@@ -1,0 +1,12 @@
+# Org-level skills are edited in git, in the repository `defaults.skills_repo` names, and activating a skill draft needs an eval with a pass rate of at least 0.7.
+
+seed:
+  skills_source:
+    org: git
+    repo: git
+  activation:
+    require_eval: true
+    min_eval_pass_rate: 0.7
+
+defaults:
+  skills_repo: github/acme/factory-skills

@@ -1,0 +1,278 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: The dashboard
+description: "A tour of the kōjō dashboard with screenshots. Sign-in, the overview, sessions and their replay, the Run dialog, the Skills studio and kōjō's own proposals, evals, memory, schedules, settings with history and rollback, the audit log and doctor."
+---
+
+# The dashboard
+
+The dashboard is the web UI of a running kōjō. It is where a team watches what the factory is doing, replays a session step by step, edits and tests skills, and changes settings with a form instead of a YAML file. `kojo serve` serves it on the same port as the API and the webhooks (`server.listen`, default `:8080`): open `server.public_url` in a browser.
+
+<figure>
+  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, the goal critic's pass rate per skill, pull requests by skill, and the latest sessions." width="2000" height="1265" loading="lazy" />
+  <figcaption>The Overview. The screenshots on this page come from the demo data of <code>go run ./test/dashdev</code>, so the repositories, people and amounts are made up.</figcaption>
+</figure>
+
+Everything a screen does goes through the [HTTP API](/docs/manage/api/), so anything you do here can also be scripted. What you may do depends on your [role](/docs/manage/#roles); a page you cannot change is shown read-only.
+
+## Sign-in
+
+The web UI signs people in with OpenID Connect, configured under `server.auth.oidc` in `kojo.yaml`.
+
+1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie that lasts 10 minutes.
+2. The identity provider redirects to `<public_url>/auth/callback`. Register that URL as the redirect URI.
+3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused. With `allowed_domains` set, other email domains are refused.
+4. The user is recorded and gets a session cookie: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The sign-in is recorded in the audit log as `auth.login`.
+5. `GET /auth/logout` clears the cookie.
+
+Set `server.auth.session_secret`. Without it kōjō generates a random secret at start, which signs everyone out on a restart and does not work with more than one replica.
+
+Roles are not stored in the cookie. They are read from the `rbac` object on every request, so a role change applies at once.
+
+A signed-in user whom `rbac` does not name gets `viewer` only when `server.auth.oidc.allowed_domains` is set. Without that restriction, anyone the identity provider signs in could look around, so such a user has no role: every API call answers 403 with a message to ask an admin for access.
+
+Other ways in:
+
+- **API tokens.** `server.auth.tokens` in `kojo.yaml` lists static tokens, each with a `name`, a `token` of at least 16 characters and a `role` (default `operator`). Send one as `Authorization: Bearer <token>`. The CLI and MCP clients use tokens (`--token` or `KOJO_TOKEN`). The web UI has no token sign-in: it works with the session cookie only.
+- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin. Do not expose such a server.
+
+`kojo.yaml` must configure OIDC or at least one token, unless `dev: true` is set.
+
+## Sessions
+
+The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. **Sessions** is the full list, filtered by repository, status and surface. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
+
+<figure>
+  <img src="/screenshots/dashboard-sessions.webp" alt="The Sessions screen: a table of sessions with status, repository, trigger, cost, tokens and duration, and filters above it." width="2000" height="1265" loading="lazy" />
+  <figcaption>Sessions, with what triggered each one, what it cost and how it ended.</figcaption>
+</figure>
+
+### Start a session
+
+**Run a session** starts work by hand. Choose a repository, optionally a skill ("Let the orchestrator choose" is the default), write what it should do, and optionally name an issue or a pull request by number. A dry run does the work but pushes and posts nothing. It needs the `operator` role and does the same as [`kojo run`](/docs/manage/cli/#sessions).
+
+<figure>
+  <img src="/screenshots/dashboard-run-dialog.webp" alt="The Run a session dialog with a repository, a skill selector, a text box with a feature request, an issue number field and a dry run checkbox." width="2000" height="1265" loading="lazy" />
+  <figcaption>The Run dialog.</figcaption>
+</figure>
+
+### One session
+
+A session's page shows what was asked, the result, the goal critic's report check by check, the risk assessment the merge policy made, and the config revisions and skill versions the session ran with. A change across [linked repositories](/docs/multi-repo/) lists its pull requests, one per repository. A running session can be cancelled from here. At the bottom is the diff of the session's change.
+
+When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`.
+
+<figure>
+  <img src="/screenshots/dashboard-session-followup.webp" alt="A follow-up session's page: a failed lint check started it; its summary, its critic report, a Follow-ups on #419 panel with two rounds, the first asked for by a reviewer and this one, each with its pushed commit, and the request naming the session that opened the pull request, round 2." width="2000" height="1265" loading="lazy" />
+  <figcaption>The second follow-up round on a pull request, started by a failed check: both rounds and the commit each pushed.</figcaption>
+</figure>
+
+<figure>
+  <img src="/screenshots/dashboard-session.webp" alt="A session page: status, outcome, cost and duration at the top, then the summary, the critic report with its checks, the follow-ups on its pull request, the request, the risk assessment and the revisions it ran with." width="2000" height="1265" loading="lazy" />
+  <figcaption>A finished session: the summary, the critic's report, the follow-ups on its pull request, the risk score and the revisions it ran with.</figcaption>
+</figure>
+
+While a session is queued or running, **Messages**, between the summary and the replay, lets an operator tell it something without cancelling it: a correction or a detail, up to 4000 characters. Its next model step reads the message as guidance, which cannot change a skill's goals, constraints or limits; a message does not stop the session, the Cancel button does. The section lists every message the session was given, from the dashboard and from mentions and chat threads, with who sent it, from where and when, and whether it is waiting for the next step, was read (by the orchestrator, or by which subagent), or was not read because the work ended first. [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) has the rules.
+
+<figure>
+  <img src="/screenshots/dashboard-session-messages.webp" alt="A running session's page: the request and the revisions it ran with at the top, then a Messages section with three messages, two marked as read by the build-feature subagent and by the orchestrator and one waiting for the next step, and a box to write a new one with a Send button." width="2000" height="1265" loading="lazy" />
+  <figcaption>A running session with the messages people sent it, and the box to send another.</figcaption>
+</figure>
+
+### Replay
+
+Below that is the replay: every recorded step as a tree, one row per step with a waterfall of durations. It covers orchestrator turns, subagents, model turns, tool calls, sandbox commands, critic verdicts, merge decisions, surface actions, the sandbox lifecycle, and the messages people sent, at the moment a model read them. Filter by kind and text, jump between failures, and open a step to see its input and output. Commands are shown as a terminal would show them. A tool call that wrote lines of the session's change is marked with how many (`+18 in the change`), and its detail lists each file with the line ranges it wrote (`+`) and removed (`−`). `/sessions/<id>?step=<step id>` opens the page with that step unfolded, open and in view.
+
+<figure>
+  <img src="/screenshots/dashboard-replay.webp" alt="The replay of a session: a tree of steps with the orchestrator, a subagent, sandbox creation, model turns, tool calls, commands and the goal critic, each with a duration bar, and one tool call open with the file and lines it wrote that are in the session's change." width="2000" height="1265" loading="lazy" />
+  <figcaption>The replay tree with a tool call open: the lines it wrote that are in the session's change, then its input and output. <code>kojo sessions logs</code> prints the same steps.</figcaption>
+</figure>
+
+### Diff
+
+The diff of the session's change, file by file. In a column of its own, each block of changed lines links to the step that last wrote it, by its number in the replay; hovering the link shows the step's tool, skill and intent, and a `·` marks lines no tool call wrote (a kit's setup, a check of the goal critic). Following a link opens that step in the replay. How the steps are worked out is in [Session replay](/docs/observability/#where-each-changed-line-came-from); when they could not be, the diff says why.
+
+<figure>
+  <img src="/screenshots/dashboard-session-diff.webp" alt="The diff of a session: two files, each changed block with a link such as #13, #14 or #16 to the step of the replay that wrote it, in a column left of the line numbers." width="2000" height="1265" loading="lazy" />
+  <figcaption>Each block of the diff names the step that wrote it: #14 rounded the last page up, #16 added the comment below it.</figcaption>
+</figure>
+
+## Skills
+
+**Skills** lists what the org or one repository resolves to, with the layer each skill comes from (the repository, the org or built in) and the layers it overrides, and the drafts in progress.
+
+<figure>
+  <img src="/screenshots/dashboard-skills.webp" alt="The Skills screen: a table of the organisation's skills with their description, the layer they come from, model tier, number of tools and what they can reach, with fix-bug marked ready for review." width="2000" height="1265" loading="lazy" />
+  <figcaption>The skills in use and where each one comes from; fix-bug has a change proposed by kōjō waiting for review.</figcaption>
+</figure>
+
+### Skills studio
+
+The studio changes a skill in four steps: draft, test, eval, activate. A draft never runs in a real session.
+
+<figure>
+  <img src="/screenshots/dashboard-studio.webp" alt="The Skills studio for a draft of fix-bug: four steps across the top (Edit, Test, Eval, Activate), a form with the description, model tier and tools, and a validation panel." width="2000" height="1265" loading="lazy" />
+  <figcaption>The Skills studio. Edit has a form view, a raw editor per file and a view of the changes against the active version, with validation as you type.</figcaption>
+</figure>
+
+#### 1. Draft
+
+Create a draft for a scope and a skill name. Without files, the draft copies the skill that scope currently resolves to. For a built-in skill that is how you customise it: the copy becomes a skill of the scope and shadows the built-in. For a new name the draft starts with a `SKILL.md` skeleton.
+
+- A draft holds the skill's files: `SKILL.md`, `goals.yaml`, `kit.yaml`. Together they may be at most 1 MiB.
+- Every save names the version it edited. A save from a stale version is refused with 409, so two editors do not overwrite each other.
+- An edit clears the draft's test sessions and its eval run: they measured the previous content.
+- Reading a draft returns its validation: schema errors, and separately the ways its kit exceeds the scope's `settings/egress`. It also returns the active version, for a diff.
+
+Requires `skill:edit`.
+
+#### 2. Test
+
+A test runs the draft against a repository, optionally against a chosen issue or pull request, as a dry run in a throwaway sandbox. Nothing is pushed and nothing is posted. The diff and the critic's report are in the test session's result, and the session ID is attached to the draft. The repository must be enabled: a test is not a way to read a repository kōjō does not work on.
+
+Requires `skill:edit`.
+
+#### 3. Eval
+
+An eval runs the draft against the skill's eval fixtures in the background. The run is attached to the draft with its pass rate. See [Evals](/docs/evals/).
+
+Requires `skill:edit`.
+
+#### 4. Activate
+
+Activation checks, in order:
+
+1. The files validate.
+2. The kit stays inside the scope's `settings/egress`.
+3. `SKILL.md` names the same skill as the draft.
+4. With `require_second_reviewer`: the person activating is not the draft's author.
+5. With `require_eval`: the draft has an eval run that finished, with a pass rate of at least `min_eval_pass_rate`. A skill that has no eval fixtures cannot be measured that way. It needs a test run of this draft that the goal critic accepted instead. Saving a draft forgets its earlier tests, so the proof is always of the current content.
+
+What happens next depends on the scope's skills source:
+
+| Source | Activation does |
+|---|---|
+| `dashboard` | Writes a new `skill/<name>` revision in the draft's scope and makes it active. New sessions use it at once. |
+| `git` | Opens a pull request that writes the files to `.factory/skills/<name>/` in the source repository, from a `kojo/skill-<name>-<id>` branch. The skill changes when that pull request is merged. |
+
+In both cases the draft is deleted and the activation is recorded in the audit log as `skill.activate`.
+
+Requires `operator`.
+
+#### Proposals kōjō makes
+
+With [self-improvement](/docs/self-improvement/) on, **Skills** has a section "Proposed by kōjō": the changes kōjō proposed to its own skills, with their status, their eval next to the version in use's, and how many goals each loosens. A skill with an open proposal carries its status in the skill list, and an operator can press **Propose a change** on a skill that self-improvement covers. A proposal's draft is listed among the drafts as "proposed by kōjō".
+
+A proposal's page (`/skills/proposals/<id>`) is where it is decided. It shows, from the top: what it loosens, in a box that is never folded away; the rationale, each change with the evidence it cites; the evidence, each item linked to its session, pull request or review; the diff against the version in use now; and the eval, case by case, for the version in use and the proposal. **Approve and activate** runs the activation above, for a person signed in only, and **Reject** takes an optional reason. To change the proposal first, or to test it, open it in the studio: the studio shows that kōjō proposed it, and saving refuses anything that would widen the skill.
+
+<figure>
+  <img src="/screenshots/dashboard-proposal.webp" alt="A proposal page for fix-bug, ready for review: a box saying it loosens the bar in one way (max_attempts raised from 3 to 4), its pass rate of 100% against 75% for the version in use, the rationale with the evidence each change answers, and the start of the evidence list." width="2000" height="1265" loading="lazy" />
+  <figcaption>A change kōjō proposed to fix-bug; what it loosens stays at the top, above the numbers and the rationale.</figcaption>
+</figure>
+
+#### Deleting a skill
+
+Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
+
+## Evals
+
+**Evals** lists the eval runs, newest first, with the skill, the pass rate, the cost, who started each run and when; a run of a draft says so, and so does a run on the history of a repository. Filter it by skill. **Cases** opens a run: its models and duration, and each case with its result, its attempts, its cost and how close its diff is to the human fix. **Run an eval** evaluates a skill's active version and needs `skill:edit`; to evaluate a draft, run the eval from the studio. See [Evals](/docs/evals/).
+
+<figure>
+  <img src="/screenshots/dashboard-evals.webp" alt="The Evals screen: five eval runs with their status, pass rate, cost, who ran them and when, two of them on the history of a repository, and one fixture run of fix-bug open with its models and four cases, three passed and one failed, each with attempts, cost and similarity to the human fix." width="2000" height="1265" loading="lazy" />
+  <figcaption>An open run; the failed case names the check that failed.</figcaption>
+</figure>
+
+With the `operator` role, **Run an eval** can also run a skill on issues a repository already fixed: choose the repository, give the test command, the number of cases (at most 50) and how far back to look. The run first checks every case in a sandbox without calling a model, then waits as **awaiting confirmation** with the valid cases and the most running them can cost. Nothing runs on live models until someone with the `operator` role presses **Run**. An open history run shows the repository, how many merged pull requests were looked at, the valid and invalid cases, the bound and who confirmed it; each case links to its issue and to the pull request that fixed it, says whether it passed the fix's tests, failed them, or was invalid and why, gives the goal critic's verdict, the similarity to the fix, the cost and the time, and links to its sessions: **Replay** for the skill's session, **Tests** for the run of the fix's tests on its result, **Check** for the validation. The pull requests that were left out are listed under the cases with the reason. See [Evals from your own history](/docs/evals/#evals-from-your-own-history).
+
+<figure>
+  <img src="/screenshots/dashboard-evals-confirm.webp" alt="An eval of build-feature on the history of github/acme/web awaiting confirmation: 9 merged pull requests looked at, 3 valid cases and 1 invalid, and a banner saying no model has run yet, that the 3 cases stop at the 5 dollar per-session budget, at most 15 dollars in all, and how much of the daily budget is spent, with a Run 3 cases button." width="2000" height="1265" loading="lazy" />
+  <figcaption>A history eval after validation: the bound, and the button that starts the model runs.</figcaption>
+</figure>
+
+## Memory
+
+**Memory** has three tabs: the team's memories, the lessons learned from reviews of kōjō's pull requests, and your own. Each memory shows the repository it applies to and where it came from. Search a tab, narrow it to one repository, add a memory for the team or only for yourself, and delete one. Who may see and delete which memories is described in [Memory](/docs/memory/#who-can-see-and-delete-what).
+
+<figure>
+  <img src="/screenshots/dashboard-memory.webp" alt="The Memory screen on its Team tab: a search box with a repository filter, and three team memories with their topic, the repository they apply to, where each came from and when it was saved." width="2000" height="1265" loading="lazy" />
+  <figcaption>The Team tab; the other two tabs hold what was learned from reviews and your own memories.</figcaption>
+</figure>
+
+## Schedules
+
+**Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/).
+
+<figure>
+  <img src="/screenshots/dashboard-schedules.webp" alt="The Schedules screen: a list of schedules with their cron expression, skill, repositories, last run and next run." width="2000" height="1265" loading="lazy" />
+  <figcaption>Schedules, with their last and next run.</figcaption>
+</figure>
+
+## Settings
+
+There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, merge policy, egress and credentials, activation, skills source, access, memory and self-improvement. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
+
+Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory and self-improvement pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
+
+<figure>
+  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
+  <figcaption>Models and budgets. The history panel on the right lists the object's revisions and rolls back to one.</figcaption>
+</figure>
+
+**Export & apply** downloads the whole runtime config as YAML and applies a document, with a dry run first. It is the same as [`kojo config export` and `kojo config apply`](/docs/manage/cli/#config-as-code) and needs the `admin` role.
+
+<figure>
+  <img src="/screenshots/dashboard-settings-config.webp" alt="The Export and apply page after a preview: buttons to download or show the export, an edited export loaded into the apply box, and a result saying two of three objects would change, with one row per object." width="2000" height="1265" loading="lazy" />
+  <figcaption>Export &amp; apply after <strong>Preview changes</strong>; <strong>Apply</strong> is offered only for the exact text that was previewed.</figcaption>
+</figure>
+
+## Audit log and doctor
+
+The **Audit log** is the append-only record of who did what: sign-ins, config changes and rollbacks, skill activations, session starts and ends, sandboxes, and pull requests opened and merged. Filter it by actor, action, session and time, and export it as newline-delimited JSON.
+
+<figure>
+  <img src="/screenshots/dashboard-audit.webp" alt="The Audit log: a table of entries with time, actor, action, target and session, and filters above it." width="2000" height="1265" loading="lazy" />
+  <figcaption>The audit log.</figcaption>
+</figure>
+
+**Doctor** runs the checks of [`kojo doctor`](/docs/cli/#kojo-doctor) on the running server and shows the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets and the model tiers.
+
+<figure>
+  <img src="/screenshots/dashboard-doctor.webp" alt="The Doctor screen: a list of checks, each marked ok, warning or failed, with a detail line." width="2000" height="1265" loading="lazy" />
+  <figcaption>Doctor on the demo server, whose fake sandbox driver fails the isolation check.</figcaption>
+</figure>
+
+## Every screen
+
+The web UI is a single-page app embedded in the binary, written as plain ES modules. Its static files carry one `ETag` per build, so a browser reloads them after an upgrade and not before. Every screen is a client of the API below, so everything it does can also be scripted.
+
+| Path | Screen |
+|---|---|
+| `/` | Overview: the last seven days of sessions, one column per day, with spend and the goal critic's pass rate per skill, and the latest sessions |
+| `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
+| `/sessions/<id>` | One session: what was asked, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, and cancel. `?step=<step id>` opens that step of the replay |
+| `/schedules` | Every schedule with its last and next run; add, edit, disable and delete; the history of the org's schedule list |
+| `/skills` | The skills the org or one repository resolves to, with the layer each comes from and the layers it overrides, the proposals kōjō made, and the drafts in progress |
+| `/skills/drafts/<id>` | The Skills studio for one draft |
+| `/skills/proposals/<id>` | A change kōjō proposed to one of its skills: rationale, evidence, diff, eval comparison, approve and reject |
+| `/evals` | Eval runs per skill with their cases; start a run |
+| `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
+| `/settings/repos` | Repositories |
+| `/settings/models` | Models and budgets |
+| `/settings/merge-policy` | Merge policy, for the org or one repository |
+| `/settings/egress` | Egress and credential limits, for the org or one repository |
+| `/settings/activation` | The activation policy |
+| `/settings/skills-source` | The skills source |
+| `/settings/memory` | Learning from reviews, per-person memory, and links between a person's logins |
+| `/settings/self-improvement` | Whether kōjō proposes changes to the skills of the org or one repository |
+| `/settings/access` | Users, teams and roles |
+| `/settings/config` | Export the whole config as YAML, and apply a document, with a dry run |
+| `/audit` | The audit log, filtered by actor, action, session and time, and its export |
+| `/doctor` | Run the doctor checks of the running server |
+
+## Known limits
+
+- Skills have no history or rollback screen. Their revisions are in the API (`/api/v1/revisions` with `object=skill/<name>`).
+- The form view of the studio rewrites a YAML file without its comments. It warns before it touches a file that has any; the raw editor keeps them.
+- Approvals cannot be decided in the dashboard. They happen in chat.
+- There is no sign-in with an API token. The web UI needs OIDC, or development mode.

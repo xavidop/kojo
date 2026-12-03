@@ -1,0 +1,10 @@
+max_attempts: 2
+constraints:
+  no_changes: true
+judge:
+  model_tier: fast
+  rubric: |
+    - A category was recorded and it matches the issue.
+    - A triage comment was posted, and it is specific to this issue (it names files, issue numbers or missing facts), not generic advice.
+    - Any duplicate claim names an issue that really reports the same behaviour.
+    - The note does not promise a fix or a date.

@@ -1,0 +1,146 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: Manage with the CLI
+description: "Run kōjō day to day from a terminal. Point the CLI at the server, start and follow sessions, list and validate skills, run evals, and export and apply the whole runtime config from CI."
+---
+
+# Manage with the CLI
+
+The `kojo` binary that runs the server is also its client. Use it for work that belongs in a terminal or a pipeline: starting and following sessions, checking skill files before a push, and keeping the runtime config in a file. Every flag of every command is in the [CLI reference](/docs/cli/); this page is the working subset.
+
+## Point the CLI at the server
+
+The client commands talk to a running server over the [HTTP API](/docs/manage/api/). They need its URL and an API token:
+
+```sh
+export KOJO_SERVER=https://kojo.example.com
+export KOJO_TOKEN=...   # a token from server.auth.tokens in kojo.yaml
+```
+
+`--server` and `--token` do the same per command. A token carries one [role](/docs/manage/#roles), and a command fails with 403 when the role is too low: starting a session needs `operator`, exporting and applying the config needs `admin`.
+
+## Sessions
+
+Start a piece of work and follow it until it ends:
+
+```sh
+kojo run --repo github/acme/api --skill build-feature --issue 415
+kojo run --repo github/acme/api --issue 412 "fix this"
+kojo run --repo github/acme/api --pr 418 --skill review-pr
+kojo run --repo github/acme/api --skill security-audit --dry-run "audit the auth package"
+```
+
+Without `--skill` the orchestrator chooses the skill. `--dry-run` does the work but pushes and posts nothing, and prints the diff. `--detach` prints the session ID and returns.
+
+Look at sessions afterwards:
+
+```sh
+kojo sessions list --repo github/acme/api --status failed
+kojo sessions show <session>
+kojo sessions logs <session> --follow
+kojo sessions message <session> use the v2 client, not v1
+kojo sessions cancel <session>
+```
+
+`kojo sessions message` corrects a session at work without cancelling it: its next model step reads the message as guidance. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work).
+
+`kojo sessions logs` prints the same replay the dashboard shows: orchestrator turns, subagents, tool calls, sandbox commands and the goal critic's verdicts.
+
+## Skills
+
+```sh
+kojo skills list --repo github/acme/api
+kojo skills validate .factory/skills
+```
+
+`kojo skills list` shows what a repository resolves to and the layer each skill comes from: the repository, the org, or built in. `kojo skills validate` checks skill directories without a server, so it fits a pre-commit hook or a CI job on the repository that holds them.
+
+Run a skill against its eval fixtures and fail the job below a pass rate:
+
+```sh
+kojo eval fix-bug --min-pass-rate 0.8
+```
+
+See [Evals](/docs/evals/).
+
+## Config as code
+
+`kojo config export` writes every active runtime config object as one YAML document, and `kojo config apply` loads such a document. Together they keep the runtime config in a repository: export it once, review changes as pull requests, apply from CI.
+
+```mermaid
+flowchart LR
+    S["Running kōjō"] -- "kojo config export" --> F["kojo-config.yaml in a repository"]
+    F -- "pull request and review" --> M["Merged"]
+    M -- "kojo config apply, from CI" --> S
+```
+
+### Export
+
+`kojo config export` writes every active object of every scope as one YAML document. It holds no secrets.
+
+```sh
+kojo config export -o kojo-config.yaml
+```
+
+| Flag | Meaning |
+|---|---|
+| `-o`, `--output` | Write to this file instead of standard output |
+
+The document has a `version` (always `1`) and a list of `objects`, each with `scope`, `object` and `content`. Its schema is [config-export.schema.json](/schema/config-export.schema.json).
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/activation
+    content:
+      require_eval: true
+      min_eval_pass_rate: 0.7
+      require_second_reviewer: false
+  - scope: org
+    object: settings/skills_source
+    content:
+      org: dashboard
+      repo: git
+```
+
+### Apply
+
+`kojo config apply` loads such a document.
+
+```sh
+kojo config apply -i kojo-config.yaml --dry-run
+kojo config apply -i kojo-config.yaml
+```
+
+| Flag | Meaning |
+|---|---|
+| `-i`, `--input` | The document to apply. `-` reads standard input. Required. |
+| `--dry-run` | Show what would change without writing |
+
+- Every object in the document is validated before anything is written. If one is invalid, nothing is applied.
+- An object that equals the active revision is left alone, so applying from CI is idempotent.
+- An object that differs becomes a new active revision with the message `kojo config apply`.
+- Objects that the document does not list are not touched. Apply never deletes.
+- Each listed object replaces the active one as a whole.
+- The guards of the API apply: enabling a repository needs a protected default branch, and the `rbac` object must keep an admin.
+
+Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a token with the `admin` role (`--token` or `KOJO_TOKEN`).
+
+### Validate kojo.yaml
+
+`kojo config validate` checks the boot config, `kojo.yaml`, and nothing else: it expands `${VAR}` references, applies defaults and reports every problem. It does not contact a server. To check a runtime config document, use `kojo config apply --dry-run`.
+
+## Check the deployment
+
+```sh
+kojo doctor --remote
+```
+
+`--remote` asks the running server to run its checks and prints the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets and the model tiers. Without `--remote` the checks run from the local `kojo.yaml`.
+
+## What the CLI does not do
+
+- Roll back an object to an earlier revision. Use the [dashboard](/docs/manage/dashboard/#settings) or the [HTTP API](/docs/manage/api/#revisions-and-rollback), or apply an older export.
+- Edit skill drafts. Drafts live in the [Skills studio](/docs/manage/dashboard/#skills-studio); a skill kept in git is edited in its repository.
+- Decide approvals. They happen in chat.

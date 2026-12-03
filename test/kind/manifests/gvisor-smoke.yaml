@@ -1,0 +1,16 @@
+# One pod that only succeeds inside a gVisor sandbox: the kernel log of a
+# runsc sandbox starts with "Starting gVisor...". up.sh runs it after the
+# cluster is up and deletes it again.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kojo-gvisor-smoke
+  namespace: default
+spec:
+  runtimeClassName: gvisor
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: smoke
+      image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+      command: ["sh", "-c", "dmesg | grep -i gvisor"]

@@ -1,0 +1,4 @@
+task: |
+  The Python implementation of textkit gained a `truncate` function. It is the
+  reference repository `source`, with the change as a diff next to it. Port
+  `truncate` to this repository, the shell implementation of the same library.

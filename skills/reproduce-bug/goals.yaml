@@ -1,0 +1,16 @@
+max_attempts: 3
+checks:
+  - name: reproduction fails before the fix
+    run: ${REPRO_CMD}
+    expect_failure: true
+    timeout: 15m
+constraints:
+  max_changed_lines: 200
+  required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+judge:
+  rubric: |
+    - The new test targets the behaviour described in the bug report.
+    - The test output shows an assertion failing for the reported reason, not a build or setup error.
+    - Only test code changed.
+    - REPRO_CMD runs just the new test.

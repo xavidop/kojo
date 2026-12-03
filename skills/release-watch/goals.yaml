@@ -1,0 +1,8 @@
+max_attempts: 1
+constraints:
+  no_changes: true
+judge:
+  model_tier: fast
+  rubric: |
+    - Each reported release names the current and the new version.
+    - Each says why it matters to this repository specifically.

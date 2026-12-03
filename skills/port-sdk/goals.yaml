@@ -1,0 +1,34 @@
+max_attempts: 3
+checks:
+  # The port is made from the reference repository, never from memory.
+  - name: source is attached
+    run: test -d .kojo/refs/source
+  - name: builds
+    run: ${BUILD_CMD}
+    skip_if_unset: true
+    timeout: 20m
+  - name: tests pass
+    run: ${TEST_CMD}
+    timeout: 30m
+  - name: lint
+    run: ${LINT_CMD}
+    skip_if_unset: true
+    timeout: 15m
+  # A port without a test is not done. A run that found nothing to port
+  # changes nothing and passes.
+  - name: a change comes with tests
+    run: |
+      changed=$(git -c safe.directory='*' status --porcelain)
+      [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Eiq 'test|spec'
+constraints:
+  max_changed_lines: 1500
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+judge:
+  rubric: |
+    - Every item of SOURCE_CHANGE (public API, behaviour, defaults, errors) is implemented in the diff, or is listed in DIFFERENCES with a reason. If SOURCE_CHANGE says there is nothing to port, the diff is empty and the report says why.
+    - The port is idiomatic: names, optional arguments, errors and documentation follow this repository's language and its existing API, not the source language's. It is not a line-by-line translation.
+    - What users of both SDKs see as the same thing is the same: defaults, error conditions, wire names, config keys.
+    - Each ported behaviour has a test that would fail without the implementation, and at least one failure case is tested.
+    - User-facing docs describe the new behaviour, and the changelog has an entry when the repository keeps one by hand.
+    - The report names the source change it ports and lists every deliberate difference; it agrees with DIFFERENCES.
+    - No unrelated refactors, renames or formatting changes; no existing test was weakened.

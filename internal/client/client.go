@@ -1,0 +1,370 @@
+// Package client is the HTTP client of kōjō's API. The CLI's remote commands
+// (kojo run, kojo sessions, kojo eval, kojo config) and the MCP server are
+// built on it.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// Client talks to one kōjō server.
+type Client struct {
+	base    string
+	token   string
+	http    *http.Client
+	surface string
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithTransport replaces the HTTP transport. The MCP endpoint of a running
+// server uses it to call its own API in process.
+func WithTransport(rt http.RoundTripper) Option {
+	return func(c *Client) { c.http = &http.Client{Transport: rt, Timeout: 60 * time.Second} }
+}
+
+// WithSurface names the surface requests are attributed to: cli or mcp.
+func WithSurface(s string) Option { return func(c *Client) { c.surface = s } }
+
+// New returns a client for the server at base, authenticating with an API
+// token (server.auth.tokens in kojo.yaml).
+func New(base, token string, opts ...Option) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("server URL %q is not valid", base)
+	}
+	c := &Client{base: strings.TrimSuffix(base, "/"), token: token, http: &http.Client{Timeout: 60 * time.Second}, surface: "cli"}
+	for _, o := range opts {
+		o(c)
+	}
+	return c, nil
+}
+
+// Error is an error answer of the API.
+type Error struct {
+	Status  int
+	Message string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%s (HTTP %d)", e.Message, e.Status) }
+
+// IsNotFound reports whether err is the API's 404.
+func IsNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusNotFound
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	contentType := ""
+	switch b := body.(type) {
+	case nil:
+	case []byte:
+		rd, contentType = bytes.NewReader(b), "application/yaml"
+	default:
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd, contentType = bytes.NewReader(buf), "application/json"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+"/api/v1"+path, rd)
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	req.Header.Set("X-Kojo-Surface", c.surface)
+	req.Header.Set("User-Agent", "kojo-cli")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach kōjō at %s: %w", c.base, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
+			e.Error = strings.TrimSpace(string(raw))
+		}
+		if resp.StatusCode == http.StatusUnauthorized && c.token == "" {
+			e.Error = "no API token: set KOJO_TOKEN or pass --token"
+		}
+		return &Error{Status: resp.StatusCode, Message: e.Error}
+	}
+	switch o := out.(type) {
+	case nil:
+		return nil
+	case *[]byte:
+		*o = raw
+		return nil
+	default:
+		return json.Unmarshal(raw, out)
+	}
+}
+
+// Call makes one API request and returns the response body as it came. path
+// is relative to /api/v1 and starts with a slash. A []byte body is sent as
+// YAML, anything else as JSON. It is for callers that pass the API through,
+// such as the MCP server; the typed methods below are for everything else.
+func (c *Client) Call(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var raw []byte
+	if err := c.do(ctx, method, path, body, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// NewSession is the body of a session request.
+type NewSession struct {
+	Repo    string            `json:"repo,omitempty"`
+	Text    string            `json:"text,omitempty"`
+	Skill   string            `json:"skill,omitempty"`
+	Number  int               `json:"number,omitempty"`
+	IsPR    bool              `json:"is_pr,omitempty"`
+	DryRun  bool              `json:"dry_run,omitempty"`
+	DraftID string            `json:"draft_id,omitempty"`
+	Inputs  map[string]string `json:"inputs,omitempty"`
+}
+
+// Run starts a session.
+func (c *Client) Run(ctx context.Context, in NewSession) (*store.Session, error) {
+	var s store.Session
+	return &s, c.do(ctx, http.MethodPost, "/sessions", in, &s)
+}
+
+// Session returns one session.
+func (c *Client) Session(ctx context.Context, id string) (*store.Session, error) {
+	var s store.Session
+	return &s, c.do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(id), nil, &s)
+}
+
+// Sessions lists sessions, newest first.
+func (c *Client) Sessions(ctx context.Context, status, repo string, limit int) ([]store.Session, error) {
+	q := url.Values{}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if repo != "" {
+		q.Set("repo", repo)
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprint(limit))
+	}
+	var out struct {
+		Sessions []store.Session `json:"sessions"`
+	}
+	return out.Sessions, c.do(ctx, http.MethodGet, "/sessions?"+q.Encode(), nil, &out)
+}
+
+// Steps returns a session's recorded steps.
+func (c *Client) Steps(ctx context.Context, id string) ([]store.Step, error) {
+	var out struct {
+		Steps []store.Step `json:"steps"`
+	}
+	return out.Steps, c.do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(id)+"/steps", nil, &out)
+}
+
+// Cancel asks a session to stop.
+func (c *Client) Cancel(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/cancel", nil, nil)
+}
+
+// SendMessage gives a session at work a message its next model step reads.
+func (c *Client) SendMessage(ctx context.Context, id, text string) (*store.SessionMessage, error) {
+	var m store.SessionMessage
+	return &m, c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/messages", map[string]string{"text": text}, &m)
+}
+
+// Wait polls a session until it ends or waits for a human, calling onStep
+// for every new step.
+func (c *Client) Wait(ctx context.Context, id string, onStep func(store.Step)) (*store.Session, error) {
+	seen := 0
+	for {
+		if onStep != nil {
+			steps, err := c.Steps(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			for ; seen < len(steps); seen++ {
+				onStep(steps[seen])
+			}
+		}
+		s, err := c.Session(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if s.Status.Terminal() || s.Status == store.SessionWaiting {
+			return s, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// Skill is a resolved skill, as listed.
+type Skill struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Layer       string   `json:"layer"`
+	Tier        string   `json:"tier"`
+	Tools       []string `json:"tools"`
+	Overrides   []string `json:"overrides"`
+	Writes      bool     `json:"writes"`
+}
+
+// Skills lists the skills a repository (or the org, when empty) resolves to.
+func (c *Client) Skills(ctx context.Context, repo string) ([]Skill, map[string]string, error) {
+	var out struct {
+		Skills   []Skill           `json:"skills"`
+		Problems map[string]string `json:"problems"`
+	}
+	err := c.do(ctx, http.MethodGet, "/skills?repo="+url.QueryEscape(repo), nil, &out)
+	return out.Skills, out.Problems, err
+}
+
+// StartProposal asks kōjō to propose a change to one skill of a scope (org
+// or repo:<forge/owner/name>) from the evidence it has gathered.
+func (c *Client) StartProposal(ctx context.Context, scope, skill string) (*store.Proposal, error) {
+	var out struct {
+		Proposal store.Proposal `json:"proposal"`
+	}
+	return &out.Proposal, c.do(ctx, http.MethodPost, "/proposals", map[string]string{"scope": scope, "skill": skill}, &out)
+}
+
+// Proposals lists the changes kōjō proposed to its skills, newest first.
+// Empty scope and skill list them all; open lists only those not decided.
+func (c *Client) Proposals(ctx context.Context, scope, skill string, open bool, limit int) ([]store.Proposal, error) {
+	q := url.Values{}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	if skill != "" {
+		q.Set("skill", skill)
+	}
+	if open {
+		q.Set("open", "true")
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprint(limit))
+	}
+	var out struct {
+		Proposals []store.Proposal `json:"proposals"`
+	}
+	return out.Proposals, c.do(ctx, http.MethodGet, "/proposals?"+q.Encode(), nil, &out)
+}
+
+// StartEval starts an eval of a skill and returns the run's ID.
+func (c *Client) StartEval(ctx context.Context, skill string) (string, error) {
+	var out struct {
+		ID string `json:"id"`
+	}
+	return out.ID, c.do(ctx, http.MethodPost, "/evals", map[string]string{"skill": skill}, &out)
+}
+
+// HistoryEval asks for an eval of a skill from a repository's history.
+type HistoryEval struct {
+	Skill   string `json:"skill"`
+	Repo    string `json:"repo"`
+	TestCmd string `json:"test_cmd"`
+	Limit   int    `json:"limit"`
+	// Since is a date (2026-06-01) or an RFC 3339 time; empty is the
+	// server's default.
+	Since string `json:"since,omitempty"`
+}
+
+// StartHistoryEval starts mining and validating the cases of an eval from
+// a repository's history and returns the run's ID. No model runs until
+// ConfirmHistoryEval.
+func (c *Client) StartHistoryEval(ctx context.Context, in HistoryEval) (string, error) {
+	var out struct {
+		ID string `json:"id"`
+	}
+	return out.ID, c.do(ctx, http.MethodPost, "/evals/history", in, &out)
+}
+
+// ConfirmHistoryEval starts the model runs of a validated eval from
+// history. maxCostUSD is the bound the caller agreed to.
+func (c *Client) ConfirmHistoryEval(ctx context.Context, id string, maxCostUSD float64) (*store.EvalRun, error) {
+	var r store.EvalRun
+	return &r, c.do(ctx, http.MethodPost, "/evals/"+url.PathEscape(id)+"/confirm", map[string]float64{"max_cost_usd": maxCostUSD}, &r)
+}
+
+// Eval returns an eval run.
+func (c *Client) Eval(ctx context.Context, id string) (*store.EvalRun, error) {
+	var r store.EvalRun
+	return &r, c.do(ctx, http.MethodGet, "/evals/"+url.PathEscape(id), nil, &r)
+}
+
+// ExportConfig returns the day-2 state as YAML.
+func (c *Client) ExportConfig(ctx context.Context) ([]byte, error) {
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, "/config/export", nil, &b)
+}
+
+// ApplyResult is what applying one object did.
+type ApplyResult struct {
+	Scope    string `json:"scope"`
+	Object   string `json:"object"`
+	Revision string `json:"revision"`
+	Changed  bool   `json:"changed"`
+}
+
+// ApplyConfig loads an export. With dryRun nothing is written.
+func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) ([]ApplyResult, error) {
+	path := "/config/apply"
+	if dryRun {
+		path += "?dry_run=1"
+	}
+	var out struct {
+		Results []ApplyResult `json:"results"`
+	}
+	return out.Results, c.do(ctx, http.MethodPost, path, doc, &out)
+}
+
+// Doctor runs the server's doctor checks and returns the report as JSON.
+func (c *Client) Doctor(ctx context.Context) (json.RawMessage, error) {
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, "/doctor", nil, &b)
+}
+
+// MinEvalPassRate returns the pass rate the server's activation policy
+// requires of an eval.
+func (c *Client) MinEvalPassRate(ctx context.Context) (float64, error) {
+	var out struct {
+		Revision struct {
+			Content struct {
+				MinEvalPassRate float64 `json:"min_eval_pass_rate"`
+			} `json:"content"`
+		} `json:"revision"`
+	}
+	err := c.do(ctx, http.MethodGet, "/config/object?scope=org&object=settings/activation", nil, &out)
+	return out.Revision.Content.MinEvalPassRate, err
+}

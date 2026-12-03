@@ -1,0 +1,78 @@
+# A single VM: kōjō runs on the host next to Docker Sandboxes (`sbx`), and Postgres runs in Docker Compose. The `${NAME}` values come from the environment, usually an `.env` file that the systemd unit loads.
+
+server:
+  # How forges, Slack and browsers reach kōjō.
+  public_url: "${KOJO_PUBLIC_URL}"
+  # Loopback: a TLS reverse proxy in front of kōjō takes the public traffic,
+  # the forges' webhooks included.
+  listen: "127.0.0.1:8080"
+  auth:
+    # Signs the dashboard's session cookie.
+    session_secret: "${KOJO_SESSION_SECRET}"
+    # Sign-in for people.
+    oidc:
+      issuer: https://accounts.google.com
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      allowed_domains: [example.com]
+    # Written to the rbac object with the admin role on the first start.
+    admins: [ana@example.com]
+    # A static API token for the CLI, CI and MCP clients.
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  # The Postgres of docker-compose.yml, published on loopback.
+  url: "postgres://kojo:${POSTGRES_PASSWORD}@127.0.0.1:5432/kojo?sslmode=disable"
+
+forges:
+  # The GitHub App that `kojo setup github` creates.
+  github:
+    app_id: "${GITHUB_APP_ID}"
+    private_key_file: /etc/kojo/secrets/github-app.pem
+    webhook_secret: "${GITHUB_WEBHOOK_SECRET}"
+
+chat:
+  slack:
+    # Socket mode needs no inbound connection.
+    mode: socket
+    bot_token: "${SLACK_BOT_TOKEN}"
+    app_token: "${SLACK_APP_TOKEN}"
+
+models:
+  # kōjō calls the providers itself.
+  gateway: embedded
+  providers:
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+  # Tiers and budgets are initial values: after the first start they are the
+  # settings/models object.
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+      # USD per million tokens. Without a price the tier's calls cost 0 and
+      # the budgets do not bound them.
+      price:
+        input_per_mtok: 0.10
+        output_per_mtok: 0.50
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+      price:
+        input_per_mtok: 4
+        output_per_mtok: 20
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  # One microVM per session. sbx enforces egress and injects credentials with
+  # its own proxy on the host, so this driver takes no sandbox.proxy block.
+  driver: sbx
+
+defaults:
+  # Draft pull requests only.
+  merge_policy: draft_only

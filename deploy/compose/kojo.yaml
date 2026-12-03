@@ -1,0 +1,86 @@
+# kojo.yaml for the single-VM install: kōjō on the host, next to Docker
+# Sandboxes (sbx), with the Postgres of docker-compose.yml. It holds what kōjō
+# needs to start. Skills, schedules, budgets and policies are changed live in
+# the dashboard afterwards.
+#
+# ${NAME} is replaced by the environment variable NAME, which comes from .env
+# (the systemd unit loads it; by hand: set -a; . ./.env; set +a).
+# ${NAME:-default} has a default. kōjō refuses to start when a variable is
+# not set. Commented-out lines are not read, so a block you leave commented
+# does not ask for its variables.
+#
+# Check it without starting anything: kojo config validate -f kojo.yaml
+
+server:
+  # How forges, Slack and browsers reach kōjō.
+  public_url: "${KOJO_PUBLIC_URL}"
+  # The address kōjō binds. Loopback: put a TLS reverse proxy in front of it,
+  # which is also where forges deliver their webhooks.
+  listen: "127.0.0.1:8080"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    # A static API token, for the CLI, CI and MCP clients. The dashboard is
+    # for signed-in users: configure server.auth.oidc for it.
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+    # Sign-in for people. Add OIDC_CLIENT_ID and OIDC_CLIENT_SECRET to .env.
+    # oidc:
+    #   issuer: https://accounts.google.com
+    #   client_id: "${OIDC_CLIENT_ID}"
+    #   client_secret: "${OIDC_CLIENT_SECRET}"
+    #   allowed_domains: [example.com]
+    # admins: [you@example.com]
+
+database:
+  # The Postgres of docker-compose.yml, published on loopback.
+  url: "postgres://kojo:${POSTGRES_PASSWORD}@127.0.0.1:5432/kojo?sslmode=disable"
+
+# Forges. `kojo setup github` creates the GitHub App through the manifest
+# flow; its ID and webhook secret go to .env, its private key to the file
+# named here (readable by the user kōjō runs as, and by nobody else).
+# forges:
+#   github:
+#     app_id: "${GITHUB_APP_ID}"
+#     private_key_file: /etc/kojo/secrets/github-app.pem
+#     webhook_secret: "${GITHUB_WEBHOOK_SECRET}"
+
+# Slack. Socket mode needs no inbound connection.
+# chat:
+#   slack:
+#     mode: socket
+#     bot_token: "${SLACK_BOT_TOKEN}"
+#     app_token: "${SLACK_APP_TOKEN}"
+
+models:
+  # "embedded": kōjō calls the providers itself, with the API keys of .env.
+  gateway: embedded
+  # Initial values. After the first start, tiers and budgets are managed in
+  # the dashboard.
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  # Docker Sandboxes: one microVM per session, with its own kernel and its
+  # own Docker daemon. kōjō runs the sbx CLI of this host, as the user it
+  # runs as: that user must have run `sbx login` and `sbx policy init
+  # deny-all`, and on Linux be in the kvm group.
+  #
+  # sbx enforces egress and injects credentials with its own proxy on the
+  # host, outside the microVM. kōjō generates a kit per skill for it, with the
+  # skill's allowlist and credential names; kojo-proxy is not used with this
+  # driver, so there is no sandbox.proxy block here.
+  driver: sbx
+
+defaults:
+  # Draft pull requests only. Auto-merge is opt-in per repository.
+  merge_policy: draft_only

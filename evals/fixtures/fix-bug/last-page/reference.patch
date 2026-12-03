@@ -1,0 +1,7 @@
+--- a/lib/pages.sh
++++ b/lib/pages.sh
+@@ -7,4 +7,4 @@
+   exit 2
+ fi
+-echo $(( total / size ))
++echo $(( (total + size - 1) / size ))

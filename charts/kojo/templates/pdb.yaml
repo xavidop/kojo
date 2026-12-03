@@ -1,0 +1,38 @@
+{{- if .Values.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kojo.fullname" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  {{- if not (kindIs "invalid" .Values.pdb.maxUnavailable) }}
+  maxUnavailable: {{ .Values.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kojo.serverSelectorLabels" . | nindent 6 }}
+{{- end }}
+{{- if and .Values.proxy.enabled .Values.proxy.pdb.enabled }}
+---
+{{- /* Keeps kojo-proxy replicas up through node drains: sandboxes have no other way out. */}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kojo.proxyName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  {{- if not (kindIs "invalid" .Values.proxy.pdb.maxUnavailable) }}
+  maxUnavailable: {{ .Values.proxy.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.proxy.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kojo.proxySelectorLabels" . | nindent 6 }}
+{{- end }}

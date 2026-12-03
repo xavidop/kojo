@@ -1,0 +1,616 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+// The landing page: what kōjō is and the work it takes on (hero), the path
+// every request follows, what keeps it in bounds, and how to start.
+// Everything longer lives in the docs.
+//
+// The mark of kōjō is 工 drawn as a beam: two flanges, three blocks between
+// them, the middle one orange. "From a request to a draft pull request" lays
+// that beam on its side, with the goal critic as the middle block. It is the
+// only orange on the page.
+
+const base = import.meta.env.BASE_URL;
+const repo = "https://github.com/xavidop/kojo";
+const doc = (slug: string) => `${base}docs/${slug ? slug + "/" : ""}`;
+const description =
+  "kōjō is an open-source, self-hosted software factory: agents that build features, fix bugs, review pull requests and audit for vulnerabilities, from a request to a draft pull request. One Go binary plus Postgres, any model, sandboxed execution.";
+
+// --- Highlighting for the hand-set shell block (the classes of pre.code in
+// global.css): commands and comments. Everything is escaped first; the spans
+// are the only markup.
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const span = (c: string, s: string) => (s ? `<span class="${c}">${esc(s)}</span>` : "");
+const shell = (src: string) =>
+  src
+    .trim()
+    .split("\n")
+    .map((line) => {
+      if (/^\s*#/.test(line)) return span("c", line);
+      const m = line.match(/^(\s*)([\w./-]+)(.*)$/);
+      return m ? esc(m[1]) + span("f", m[2]) + esc(m[3]) : esc(line);
+    })
+    .join("\n");
+
+// What keeps it in bounds: one sentence each; the docs have the rest.
+const bounds = [
+  {
+    title: "Your infrastructure, any model",
+    text: "One binary and Postgres, with Anthropic, OpenAI, Google, OpenRouter, Ollama or your own gateway.",
+    link: "Models",
+    href: doc("models"),
+  },
+  {
+    title: "Keys never meet repository code",
+    text: "Code runs in a sandbox. A proxy outside it adds credentials, only for allowlisted hosts.",
+    link: "Security",
+    href: doc("security"),
+  },
+  {
+    title: "“Done” is checked",
+    text: "Every result must pass the skill’s goals: commands, limits on the diff, a rubric.",
+    link: "Skills",
+    href: doc("skills/goals"),
+  },
+  {
+    title: "Draft pull requests by default",
+    text: "Asking a person first, or merging low-risk changes, is something you turn on.",
+    link: "Merge policy",
+    href: doc("merge-policy"),
+  },
+];
+
+// The kinds of work, and the built-in skills that do each (docs/built-in-skills).
+const work = [
+  {
+    name: "Build a feature",
+    what: "From an issue or a request to one change: acceptance criteria, a plan, the code, its tests and the docs.",
+    skills: ["build-feature"],
+  },
+  {
+    name: "Fix a bug",
+    what: "First a failing test that reproduces the report, then a minimal fix that makes it pass.",
+    skills: ["reproduce-bug", "fix-bug"],
+  },
+  {
+    name: "Port a change across SDKs",
+    what: "A change that landed in one language's SDK, carried over to another the way that language does it, with its tests.",
+    skills: ["port-sdk"],
+  },
+  {
+    name: "Review a pull request",
+    what: "One comment on correctness bugs, missing tests and convention breaks.",
+    skills: ["review-pr"],
+  },
+  {
+    name: "Audit for vulnerabilities",
+    what: "Each finding with evidence, impact and a fix, in a report that stays out of public places.",
+    skills: ["security-audit"],
+  },
+  {
+    name: "Keep a codebase healthy",
+    what: "On a schedule: safe dependency upgrades, flaky tests, stale issues, upstream releases, a daily digest. New issues get a triage note.",
+    skills: ["dependency-review", "flaky-test-hunt", "stale-issue-triage", "release-watch", "daily-digest", "triage"],
+  },
+];
+
+// The docs page each built-in skill is described on, under docs/built-in-skills/.
+// The pages group the skills by kind of work, more coarsely than the list above.
+const skillPage: Record<string, string> = {
+  "build-feature": "changing-code",
+  "reproduce-bug": "changing-code",
+  "fix-bug": "changing-code",
+  "port-sdk": "changing-code",
+  "review-pr": "reviews-and-audits",
+  "security-audit": "reviews-and-audits",
+  triage: "reviews-and-audits",
+  "dependency-review": "scheduled-upkeep",
+  "daily-digest": "scheduled-upkeep",
+  "stale-issue-triage": "scheduled-upkeep",
+  "flaky-test-hunt": "scheduled-upkeep",
+  "release-watch": "scheduled-upkeep",
+};
+
+const startCmd = `
+# the binary and the single-machine files, checksum verified
+curl -fsSL https://xavidop.github.io/kojo/install.sh \\
+  | sh -s -- --compose-dir kojo
+cd kojo
+
+# connect GitHub, start it, check it
+kojo setup github --public-url https://kojo.example.com
+docker compose up -d
+kojo serve -f kojo.yaml
+kojo doctor --remote
+
+# ask for a piece of work
+kojo run --repo github/acme/api \\
+  "add a --json flag to the export command, with a test"
+`;
+---
+
+<Layout description={description}>
+  <section class="hero">
+    <div class="wrap hero__grid">
+      <div class="hero__copy">
+        <h1>A software factory you run yourself.</h1>
+        <p class="hero__lede">
+          kōjō puts agents to work on your repositories, from a request to a draft pull request. They build
+          features, fix bugs, review code and audit for vulnerabilities, when someone asks or on a schedule. It is
+          one Go binary and Postgres, in your infrastructure, with the model you choose.
+        </p>
+        <div class="hero__cta">
+          <a class="btn btn--primary" href={doc("quickstart")}>Get started</a>
+          <a class="btn btn--ghost" href={repo} target="_blank" rel="noopener">Source on GitHub</a>
+        </div>
+        <p class="hero__meta">
+          Open source under Apache 2.0. Works with GitHub, GitLab, Forgejo and Slack, from the CLI and over MCP.
+        </p>
+      </div>
+
+      <div class="work">
+        <h2 class="caption">What it does</h2>
+        <ul class="ruled work__list">
+          {
+            work.map((w) => (
+              <li class="work__item">
+                <h3>{w.name}</h3>
+                <div>
+                  <p>{w.what}</p>
+                  <p class="work__skills">
+                    {w.skills.map((s) => (
+                      <a href={`${doc("built-in-skills/" + skillPage[s])}#${s}`}>{s}</a>
+                    ))}
+                  </p>
+                </div>
+              </li>
+            ))
+          }
+        </ul>
+        <p class="note">
+          These are the twelve skills in the binary. None runs until someone asks, an operator maps a forge event to
+          it, or a schedule is created. <a href={doc("built-in-skills")}>Built-in skills</a>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="path-title">
+    <div class="wrap">
+      <div class="band__head">
+        <h2 id="path-title" class="band__title">From a request to a draft pull request</h2>
+        <p>
+          Whatever the work, it takes the same path. What happens on the way is set by a skill: three files in your
+          repository, under <code>.factory/skills/&lt;name&gt;/</code>.
+        </p>
+      </div>
+      {/* Drawn with Gemini (gemini-3.1-flash-image) and colour-matched to the palette: five
+          stations in the order of the beam below, the inspection gate in Signal. */}
+      <div class="line-art" aria-hidden="true">
+        <img class="only-light" src={`${base}illustrations/factory-line-light.webp`} alt="" width="1584" height="672" loading="lazy" decoding="async" />
+        <img class="only-dark" src={`${base}illustrations/factory-line-dark.webp`} alt="" width="1584" height="672" loading="lazy" decoding="async" />
+      </div>
+      <ol class="beam">
+        <li class="beam__station beam__station--flange">
+          <span class="beam__piece">Request</span>
+          <span class="beam__note"
+            >A comment on an issue or a pull request, a Slack message, <code>kojo run</code>, an MCP call or a
+            schedule.</span
+          >
+        </li>
+        <li class="beam__station">
+          <span class="beam__piece">Sandbox</span>
+          <span class="beam__note"
+            ><span class="beam__file">SKILL.md, kit.yaml</span> The orchestrator picks the skills. Each one works on
+            a clone, in a sandbox. Repository code runs here and nowhere else.</span
+          >
+        </li>
+        <li class="beam__station beam__station--live">
+          <span class="beam__piece">Goal critic</span>
+          <span class="beam__note"
+            ><span class="beam__file">goals.yaml</span> Runs the checks, measures the diff, asks the judge. Work that
+            falls short goes back with the reasons.</span
+          >
+        </li>
+        <li class="beam__station">
+          <span class="beam__piece">Merge policy</span>
+          <span class="beam__note"
+            ><span class="beam__file">merge_policy</span> Scores the risk of the change. The default mode is{" "}
+            <code>draft_only</code>.</span
+          >
+        </li>
+        <li class="beam__station beam__station--flange">
+          <span class="beam__piece">Draft pull request</span>
+          <span class="beam__note"
+            >Opened by the core, through the forge API. A review or an audit ends with a report instead.</span
+          >
+        </li>
+      </ol>
+      <p class="band__foot">
+        <code>SKILL.md</code> says what to do, with which tools and on which model tier. <code>kit.yaml</code> says
+        what the sandbox gets and the only hosts it may reach. <code>goals.yaml</code> says what “done” means. A
+        repository's skill wins over the org's, and the org's over the built-in one.{" "}
+        <a href={doc("skills")}>How skills work</a>
+      </p>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="bounds-title">
+    <div class="wrap">
+      <h2 id="bounds-title" class="band__title">What keeps it in bounds</h2>
+      <ul class="bounds">
+        {
+          bounds.map((b) => (
+            <li>
+              <h3>{b.title}</h3>
+              <p>
+                {b.text} <a href={b.href}>{b.link}</a>
+              </p>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section class="band band--last" aria-labelledby="start-title">
+    <div class="wrap split">
+      <div>
+        <h2 id="start-title" class="band__title">Start</h2>
+        <p class="split__lede">
+          The quick start goes from nothing to a first session on one of your repositories: one machine with Docker,
+          a model key and a GitHub repository. The result is a draft pull request the goal critic has checked.
+        </p>
+        <ul class="ruled start">
+          <li><a href={doc("quickstart")}>Quick start</a> Install, connect a repository and run a first session, step by step.</li>
+          <li>
+            <a href={doc("install")}>Install</a> One VM with Docker Compose, or Kubernetes with Helm, then{" "}
+            <code>kojo doctor</code>.
+          </li>
+          <li>
+            <a href={doc("")}>Docs</a> Concepts, skills, sandboxes, managing kōjō and the CLI.
+          </li>
+        </ul>
+      </div>
+      <pre class="code"><code set:html={shell(startCmd)} /></pre>
+    </div>
+  </section>
+</Layout>
+
+<style>
+  /* ---------- hero ---------- */
+  .hero {
+    padding-block: clamp(2.5rem, 1.5rem + 4vw, 5.5rem) clamp(3rem, 2rem + 4vw, 6rem);
+  }
+  .hero__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+    gap: clamp(2rem, 1rem + 4vw, 4.5rem);
+    align-items: start;
+  }
+  .hero h1 {
+    font-size: var(--step-5);
+    font-weight: 800;
+    font-stretch: 118%;
+    line-height: 1;
+    letter-spacing: -0.035em;
+    max-width: 11ch;
+  }
+  .hero__lede {
+    margin-top: 1.6rem;
+    font-size: var(--step-1);
+    line-height: 1.5;
+    color: var(--muted);
+    max-width: 34rem;
+  }
+  .hero__cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem;
+    margin-top: 1.9rem;
+  }
+  .hero__meta {
+    margin: 1.5rem 0 0;
+    font-size: 0.95rem;
+    color: var(--muted-2);
+    max-width: 30rem;
+  }
+
+  /* ---------- shared: a caption, a note, a ruled list ---------- */
+  .caption {
+    margin: 0 0 0.8rem;
+    font-family: var(--font-body);
+    font-stretch: normal;
+    font-size: 0.95rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--muted);
+  }
+  .note {
+    margin: 1rem 0 0;
+    font-size: 0.92rem;
+    color: var(--muted-2);
+  }
+  .ruled {
+    list-style: none;
+    margin: 1.75rem 0 0;
+    padding: 0;
+    border-top: 1px solid var(--ink);
+  }
+  .ruled > * {
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--line-strong);
+    font-size: 0.97rem;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+
+  /* ---------- the work it takes on ---------- */
+  .work__list {
+    margin-top: 0;
+  }
+  .work__item {
+    display: grid;
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+    gap: 0.3rem 1.5rem;
+    padding-block: 0.95rem;
+  }
+  .work__item h3 {
+    font-size: var(--step-1);
+    line-height: 1.2;
+  }
+  .work__item p {
+    margin: 0;
+  }
+  .work__item .work__skills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.9rem;
+    margin-top: 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+  }
+
+  /* ---------- bands ---------- */
+  .band {
+    border-top: 1px solid var(--line-strong);
+    padding-block: clamp(2.75rem, 2rem + 3.2vw, 5rem);
+  }
+  .band--last {
+    padding-bottom: 1rem;
+  }
+  .band__title {
+    font-size: var(--step-3);
+    max-width: 22ch;
+  }
+  .band__head,
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1rem clamp(2rem, 1rem + 4vw, 4.5rem);
+  }
+  .band__head {
+    align-items: end;
+    margin-bottom: 2.25rem;
+  }
+  .band__head p {
+    margin: 0;
+    color: var(--muted);
+    max-width: 36rem;
+  }
+  .band__foot {
+    margin: 1.6rem 0 0;
+    color: var(--muted);
+    max-width: 46rem;
+    font-size: 0.98rem;
+  }
+  :is(.hero, .band) :is(p, dd, li) > a:not(.btn) {
+    color: var(--ink);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+    text-decoration-color: var(--muted-2);
+    white-space: nowrap;
+  }
+  :is(.hero, .band) :is(p, dd, li) > a:not(.btn):hover {
+    text-decoration-thickness: 2px;
+    text-decoration-color: var(--signal);
+  }
+  /* Long link texts may wrap on a narrow screen. */
+  .band :is(.bounds, .start) :is(p, li) > a {
+    white-space: normal;
+  }
+  .band :is(p, li, dd) code {
+    font-size: 0.86em;
+    background: var(--bg-3);
+    padding: 0.08rem 0.32rem;
+    border-radius: 2px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- the factory line, drawn above the beam it stands for ---------- */
+  .line-art {
+    margin: 0 auto clamp(1rem, 0.5rem + 1.5vw, 2rem);
+    max-width: 68rem;
+  }
+  .line-art img {
+    display: block;
+    width: 100%;
+    height: auto;
+    /* The drawing's own background is the page colour to within a shade;
+       darken (lighten in the dark theme) hides the last of the difference
+       without tinting the paper, as multiply and screen would. */
+    mix-blend-mode: darken;
+  }
+  .line-art img.only-dark {
+    mix-blend-mode: lighten;
+  }
+
+  /* ---------- the beam on its side: 工 as the path of a request ---------- */
+  .beam {
+    --flange: 9.5rem;
+    --block: 5.4rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+  .beam__station {
+    display: grid;
+    grid-template-rows: var(--flange) auto;
+  }
+  .beam__piece {
+    align-self: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--block);
+    padding: 0.6rem 0.75rem;
+    text-align: center;
+    background: var(--plate);
+    color: var(--on-plate);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-display);
+    font-stretch: 112%;
+    font-weight: 700;
+    font-size: 1.08rem;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+  }
+  .beam__station--flange .beam__piece {
+    height: 100%;
+    border-radius: var(--radius);
+  }
+  .beam__station--live .beam__piece {
+    background: var(--signal);
+    color: var(--on-signal);
+  }
+  .beam__note {
+    padding: 0.9rem 0.8rem 0 0;
+    font-size: 0.93rem;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .beam__file {
+    display: block;
+    margin-bottom: 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--muted-2);
+  }
+
+  /* ---------- the bounds: four short points side by side ---------- */
+  .bounds {
+    list-style: none;
+    margin: 2rem 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.5rem clamp(1.25rem, 0.5rem + 2vw, 2.5rem);
+  }
+  .bounds li {
+    padding-top: 1rem;
+    border-top: 1px solid var(--ink);
+  }
+  .bounds h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-stretch: 112%;
+    font-weight: 700;
+    font-size: var(--step-1);
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+  .bounds p {
+    margin: 0.55rem 0 0;
+    color: var(--muted);
+    font-size: 0.98rem;
+  }
+
+  /* ---------- the start: text beside a block of code ---------- */
+  .split {
+    align-items: start;
+  }
+  .split__lede {
+    margin: 1.1rem 0 0;
+    color: var(--muted);
+    max-width: 34rem;
+  }
+  .start li > a:first-child {
+    margin-right: 0.5rem;
+    font-weight: 600;
+  }
+  .split pre {
+    font-size: 0.82rem;
+    min-width: 0;
+  }
+
+  /* ---------- narrower screens ---------- */
+  @media (max-width: 1040px) {
+    .hero__grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .hero h1 {
+      max-width: 14ch;
+    }
+  }
+  @media (max-width: 900px) {
+    .band__head,
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .band__head {
+      align-items: start;
+    }
+    .split {
+      gap: 1.75rem;
+    }
+    .bounds {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    /* The beam stands back up: the flanges become bars across the top and
+       the bottom, the blocks a stem down the left edge with their notes
+       beside them. */
+    .beam {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .beam__station {
+      grid-template-rows: none;
+      grid-template-columns: 7.5rem minmax(0, 1fr);
+      gap: 0 1rem;
+      align-items: center;
+    }
+    .beam__station--flange {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .beam__piece {
+      align-self: stretch;
+      height: auto;
+      min-height: var(--block);
+      font-size: 1rem;
+    }
+    .beam__station--flange .beam__piece {
+      height: auto;
+      min-height: 0;
+      justify-content: flex-start;
+      padding: 0.9rem 1.1rem;
+    }
+    .beam__note {
+      padding: 0.3rem 0;
+    }
+    .beam__station--flange .beam__note {
+      padding: 0.5rem 0 0.35rem;
+    }
+  }
+  @media (max-width: 520px) {
+    .work__item,
+    .bounds {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -1,0 +1,14 @@
+# The pull request's code is untrusted: it runs here, never in the core.
+resources: { cpu: "4", memory: 8Gi, disk: 40Gi }
+egress:
+  allow:
+    - proxy.golang.org
+    - sum.golang.org
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+    - crates.io
+    - static.crates.io
+    - index.crates.io
+    - repo.maven.apache.org
+    - rubygems.org

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xavidop.github.io/kojo/schema/config-export.schema.json",
+  "$ref": "#/$defs/Export",
+  "$defs": {
+    "Export": {
+      "properties": {
+        "version": {
+          "type": "integer"
+        },
+        "objects": {
+          "items": {
+            "$ref": "#/$defs/ExportObject"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Export is the full runtime config as a document: what `kojo config export` writes and `kojo config apply` reads."
+    },
+    "ExportObject": {
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "object": {
+          "type": "string"
+        },
+        "content": true
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "ExportObject is one active config object."
+    }
+  },
+  "title": "kojo config export: the runtime config"
+}

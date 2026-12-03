@@ -1,0 +1,68 @@
+name: 🧩 Skill request
+description: Request (or volunteer to build) a skill - a role an agent can take on, with its acceptance criteria and its sandbox kit
+labels: [skill, triage]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Skill
+      placeholder: "write-release-notes, upgrade-dependency, port-sdk, ..."
+    validations:
+      required: true
+  - type: textarea
+    id: job
+    attributes:
+      label: What should the agent do?
+      description: The role in a few sentences, as you would brief a new team member. What does it receive (an issue, a pull request, a schedule tick), and what does it hand back (a comment, a draft pull request, a report)?
+    validations:
+      required: true
+  - type: dropdown
+    id: trigger
+    attributes:
+      label: What starts it?
+      multiple: true
+      options:
+        - A mention in an issue or pull request
+        - A new issue or pull request
+        - A failing check
+        - A Slack message
+        - A schedule
+        - Another skill (as a subagent)
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: What does "done" mean?
+      description: The acceptance criteria the goal critic would check. Commands that must exit 0 (tests, lint, build), files that must or must not change, a diff size limit, and what a judge should look for.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: kit
+    attributes:
+      label: What does its sandbox need?
+      description: Toolchains, whether it needs its own Docker daemon, the hosts it must reach (the egress allowlist), and the credentials it needs by name. The less, the better.
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Model tier
+      options:
+        - fast (triage, classification)
+        - strong (fixes, reviews)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: evals
+    attributes:
+      label: How would we evaluate it?
+      description: A fixture repository with a seeded problem, or closed issues with a known fixing pull request that the skill could be replayed on.
+  - type: checkboxes
+    id: volunteer
+    attributes:
+      label: Are you volunteering to build it?
+      options:
+        - label: I'd like to write this skill (SKILL.md, goals.yaml, kit.yaml and an eval fixture) under skills/.

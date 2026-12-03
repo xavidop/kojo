@@ -1,0 +1,26 @@
+max_attempts: 3
+checks:
+  - name: builds
+    run: ${BUILD_CMD}
+    skip_if_unset: true
+    timeout: 20m
+  - name: tests pass
+    run: ${TEST_CMD}
+    timeout: 30m
+  - name: lint
+    run: ${LINT_CMD}
+    skip_if_unset: true
+    timeout: 15m
+constraints:
+  max_changed_lines: 1500
+  # A feature without a test is not done.
+  required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**", "**/__tests__/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+judge:
+  rubric: |
+    - Every acceptance criterion recorded in ACCEPTANCE is implemented, and the report says where.
+    - Each criterion has a test that would fail without the implementation, and at least one failure case is tested.
+    - The feature is wired in end to end (reachable through the route, command, config or API it is meant for), not only implemented as an unused function.
+    - User-facing docs describe the new behaviour.
+    - No unrelated refactors, renames or formatting changes; no existing test was weakened.
+    - The code follows the repository's conventions (see AGENTS.md).

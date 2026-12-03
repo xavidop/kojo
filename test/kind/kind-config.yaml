@@ -1,0 +1,12 @@
+# kind cluster for `make dev-kind` (design §11.2).
+#
+# The default CNI (kindnet) is off: up.sh installs Cilium, so FQDN egress
+# policies and the kojo-proxy path are tested for real. The node image is the
+# one built from node/Dockerfile (kind node + gVisor); up.sh passes it with
+# --image, and the cluster name with --name.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane

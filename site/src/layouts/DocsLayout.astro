@@ -1,0 +1,1123 @@
+---
+import type { MarkdownHeading } from "astro";
+import Layout from "./Layout.astro";
+import Search from "../components/Search.astro";
+
+// The layout of every Markdown page under src/pages/docs (frontmatter
+// `layout: ../../layouts/DocsLayout.astro`), including config-reference.md,
+// the kojo.yaml reference that `make schema` generates from the Go structs. Astro passes a Markdown page's frontmatter and
+// its headings; `title` is the only frontmatter key a page needs, and
+// `description` (optional) becomes the meta description.
+const { frontmatter, headings = [] } = Astro.props as {
+  frontmatter?: { title?: string; description?: string };
+  headings?: MarkdownHeading[];
+};
+const title = frontmatter?.title
+  ? `${frontmatter.title} - kōjō docs`
+  : "kōjō docs";
+const description = frontmatter?.description;
+
+// In-page table of contents: the h2/h3 headings of the current page, rendered
+// on the right with scroll-spy so a reader always sees where they are. Astro
+// generates a slug for every heading (matching the anchor id it emits), so the
+// links here point straight at those anchors. Rendered only when a page has
+// enough structure to be worth navigating (2+ entries).
+const pageHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const showPageToc = pageHeadings.length >= 2;
+
+const base = import.meta.env.BASE_URL;
+
+// Ordered, grouped multi-page navigation. slug "" is the docs index. An item
+// with sub: true is a subpage of the item above it and is drawn indented.
+// Every page under src/pages/docs has exactly one entry here, and every entry
+// has a page. src/lib/docs-content.ts lists the same order for llms.txt.
+type NavItem = { slug: string; title: string; sub?: boolean };
+const groups: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Start",
+    items: [
+      { slug: "", title: "Overview" },
+      { slug: "quickstart", title: "Quick start" },
+      { slug: "install", title: "Install" },
+      { slug: "concepts", title: "Concepts" },
+    ],
+  },
+  {
+    label: "Skills",
+    items: [
+      { slug: "skills", title: "Skills" },
+      { slug: "skills/skill-md", title: "SKILL.md", sub: true },
+      { slug: "skills/goals", title: "goals.yaml", sub: true },
+      { slug: "skills/kit", title: "kit.yaml", sub: true },
+      { slug: "skills/reference-repositories", title: "Reference repositories", sub: true },
+      { slug: "skills/example", title: "Example: fix-bug", sub: true },
+      { slug: "built-in-skills", title: "Built-in skills" },
+      { slug: "built-in-skills/changing-code", title: "Changing code", sub: true },
+      { slug: "built-in-skills/reviews-and-audits", title: "Reviews and audits", sub: true },
+      { slug: "built-in-skills/scheduled-upkeep", title: "Scheduled upkeep", sub: true },
+      { slug: "schedules", title: "Schedules" },
+      { slug: "evals", title: "Evals" },
+      { slug: "memory", title: "Memory" },
+      { slug: "self-improvement", title: "Self-improvement" },
+    ],
+  },
+  {
+    label: "Configure",
+    items: [
+      { slug: "config-reference", title: "kojo.yaml reference" },
+      { slug: "models", title: "Models" },
+      { slug: "surfaces", title: "Surfaces" },
+      { slug: "surfaces/triggers", title: "Who may trigger what", sub: true },
+      { slug: "merge-policy", title: "Merge policy" },
+      { slug: "multi-repo", title: "Linked repositories" },
+    ],
+  },
+  {
+    label: "Sandboxes",
+    items: [
+      { slug: "sandboxes", title: "Sandboxes" },
+      { slug: "sandboxes/sbx", title: "sbx (one machine)", sub: true },
+      { slug: "sandboxes/k8s", title: "k8s (Kubernetes)", sub: true },
+      { slug: "sandboxes/e2b", title: "e2b (sandbox service)", sub: true },
+      { slug: "sandboxes/docker", title: "docker, fake (development)", sub: true },
+      { slug: "sandboxes/proxy", title: "kojo-proxy", sub: true },
+    ],
+  },
+  {
+    label: "Code platforms",
+    items: [
+      { slug: "surfaces/github", title: "GitHub" },
+      { slug: "surfaces/gitlab", title: "GitLab" },
+      { slug: "surfaces/forgejo", title: "Forgejo and Gitea" },
+    ],
+  },
+  {
+    label: "Chat platforms",
+    items: [
+      { slug: "surfaces/slack", title: "Slack" },
+      { slug: "surfaces/mattermost", title: "Mattermost" },
+      { slug: "surfaces/discord", title: "Discord" },
+      { slug: "surfaces/teams", title: "Microsoft Teams" },
+    ],
+  },
+  {
+    label: "Manage",
+    items: [
+      { slug: "manage", title: "Managing kōjō" },
+      { slug: "manage/dashboard", title: "Dashboard", sub: true },
+      { slug: "manage/cli", title: "CLI", sub: true },
+      { slug: "manage/git", title: "Git", sub: true },
+      { slug: "manage/mcp", title: "MCP", sub: true },
+      { slug: "manage/api", title: "HTTP API", sub: true },
+      { slug: "manage/objects", title: "Config objects", sub: true },
+    ],
+  },
+  {
+    label: "Operate",
+    items: [
+      { slug: "deploy", title: "Deploy" },
+      { slug: "deploy/compose", title: "Single VM (Compose)", sub: true },
+      { slug: "deploy/helm", title: "Kubernetes (Helm)", sub: true },
+      { slug: "cli", title: "CLI reference" },
+      { slug: "observability", title: "Observability" },
+      { slug: "observability/metrics", title: "Metrics", sub: true },
+      { slug: "observability/audit-log", title: "Audit log", sub: true },
+      { slug: "security", title: "Security" },
+    ],
+  },
+  {
+    label: "Project",
+    items: [
+      { slug: "development", title: "Development" },
+      { slug: "development/local-stacks", title: "Local stacks", sub: true },
+      { slug: "development/testing", title: "Testing", sub: true },
+      { slug: "contributing", title: "Contributing" },
+    ],
+  },
+];
+
+// Emit directory-style hrefs with a trailing slash so relative links inside
+// pages resolve the same way no matter how the visitor arrived.
+const hrefFor = (slug?: string) => {
+  const s = slug ?? "";
+  return base + "docs/" + (s ? s + "/" : "");
+};
+const norm = (p: string) => p.replace(/\/+$/, "") || "/";
+const here = norm(Astro.url.pathname);
+
+const flat = groups.flatMap((g) => g.items).filter((i) => typeof i.slug === "string");
+const idx = flat.findIndex((i) => norm(hrefFor(i.slug)) === here);
+const prev = idx > 0 ? flat[idx - 1] : null;
+const next = idx >= 0 && idx < flat.length - 1 ? flat[idx + 1] : null;
+---
+
+<Layout title={title} description={description}>
+  <div class="docs wrap">
+    <aside class="toc" data-toc aria-label="Docs navigation">
+      <Search />
+      <button class="toc__toggle" data-toc-toggle aria-controls="toc-nav" aria-expanded="false">
+        <span>Documentation menu</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </button>
+      <div class="toc__inner" id="toc-nav">
+        {
+          groups.map((g) => (
+            <div class="toc__group">
+              <p class="toc__title">{g.label}</p>
+              <ul>
+                {g.items.map((i) => (
+                  <li>
+                    <a
+                      href={hrefFor(i.slug)}
+                      aria-current={norm(hrefFor(i.slug)) === here ? "page" : undefined}
+                      class:list={[
+                        "toc__link",
+                        { "toc__link--sub": i.sub },
+                        { "toc__link--active": norm(hrefFor(i.slug)) === here },
+                      ]}
+                    >
+                      {i.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        }
+      </div>
+    </aside>
+
+    <article class="doc">
+      <slot />
+
+      <nav class="doc-nav" aria-label="Page navigation">
+        {
+          prev ? (
+            <a class="doc-nav__link doc-nav__link--prev" href={hrefFor(prev.slug)}>
+              <span>← Previous</span>
+              <strong>{prev.title}</strong>
+            </a>
+          ) : (
+            <span />
+          )
+        }
+        {
+          next && (
+            <a class="doc-nav__link doc-nav__link--next" href={hrefFor(next.slug)}>
+              <span>Next →</span>
+              <strong>{next.title}</strong>
+            </a>
+          )
+        }
+      </nav>
+    </article>
+
+    {
+      showPageToc && (
+        <aside class="page-toc" aria-label="On this page">
+          <p class="page-toc__title">On this page</p>
+          <ul>
+            {pageHeadings.map((h) => (
+              <li
+                class:list={[
+                  "page-toc__item",
+                  { "page-toc__item--sub": h.depth === 3 },
+                ]}
+              >
+                <a href={`#${h.slug}`} class="page-toc__link" data-toc-link={h.slug}>
+                  {h.text}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )
+    }
+  </div>
+  <!-- A diagram opened large: DocsLayout's last script fills and drives it. -->
+  <dialog class="zoom" data-zoom aria-label="Diagram">
+    <div class="zoom__bar">
+      <span class="zoom__hint">Scroll to move. <kbd>+</kbd> <kbd>-</kbd> zoom, <kbd>0</kbd> fit, <kbd>Esc</kbd> close.</span>
+      <button type="button" class="zoom__btn" data-zoom-act="out" aria-label="Zoom out">&minus;</button>
+      <output class="zoom__level" data-zoom-level>100%</output>
+      <button type="button" class="zoom__btn" data-zoom-act="in" aria-label="Zoom in">+</button>
+      <button type="button" class="zoom__btn" data-zoom-act="fit">Fit</button>
+      <button type="button" class="zoom__btn zoom__btn--close" data-zoom-act="close">Close</button>
+    </div>
+    <div class="zoom__stage" data-zoom-stage></div>
+  </dialog>
+</Layout>
+
+<style is:global>
+  .docs {
+    display: grid;
+    grid-template-columns: 228px minmax(0, 1fr) 200px;
+    gap: 3rem;
+    padding-block: 3rem 4rem;
+    align-items: start;
+  }
+  .toc {
+    position: sticky;
+    top: 88px;
+    max-height: calc(100vh - 104px);
+    display: flex;
+    flex-direction: column;
+  }
+  .toc__inner {
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .toc__group {
+    margin-bottom: 1.4rem;
+  }
+  .toc__title {
+    font-family: var(--font-display);
+    font-stretch: 112%;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin: 0 0 0.45rem;
+    padding-left: 0.85rem;
+  }
+  .toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0;
+    border-left: 1px solid var(--line-strong);
+    margin-left: 2px;
+  }
+  /* The sidebar is a line with one block on it: the current page. That
+     block is the only orange in the navigation. */
+  .toc__link {
+    position: relative;
+    display: block;
+    font-size: 0.93rem;
+    line-height: 1.35;
+    color: var(--muted);
+    padding: 0.34rem 0.6rem 0.34rem 0.85rem;
+    transition: color 0.18s var(--ease);
+  }
+  .toc__link--sub {
+    padding-left: 1.7rem;
+    font-size: 0.89rem;
+  }
+  .toc__link:hover {
+    color: var(--ink);
+  }
+  .toc__link::before {
+    content: "";
+    position: absolute;
+    left: -3px;
+    top: 0.3rem;
+    bottom: 0.3rem;
+    width: 5px;
+    border-radius: 1px;
+    background: transparent;
+  }
+  .toc__link:hover::before {
+    background: var(--line-strong);
+  }
+  .toc__link--active {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .toc__link--active::before,
+  .toc__link--active:hover::before {
+    background: var(--signal);
+  }
+
+  .doc {
+    max-width: 860px;
+    font-size: 1.02rem;
+  }
+  /* Keep prose at a readable measure, but let tables, code, and diagrams use
+     the full content width so wide tables are not cramped. */
+  .doc > p,
+  .doc > ul,
+  .doc > ol,
+  .doc > blockquote {
+    max-width: 72ch;
+  }
+  .doc > :first-child {
+    margin-top: 0;
+  }
+  /* Images never grow past the content column. */
+  .doc img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+  }
+  /* A screenshot or an illustration with its caption: write
+       <figure><img src="..." alt="..." /><figcaption>...</figcaption></figure>
+     in the Markdown. It uses the full content width, like a table. */
+  .doc figure {
+    margin: 1.75rem 0;
+  }
+  .doc figure img {
+    width: 100%;
+  }
+  .doc figcaption {
+    margin-top: 0.55rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+    max-width: 72ch;
+  }
+  /* An illustration: <figure class="art"> with an only-light and an
+     only-dark image. Each is drawn on its theme's page colour, so it has no
+     frame; darken and lighten hide the last shade of difference without
+     tinting the drawing. */
+  .doc figure.art img {
+    border: 0;
+    border-radius: 0;
+    mix-blend-mode: darken;
+  }
+  .doc figure.art img.only-dark {
+    mix-blend-mode: lighten;
+  }
+  /* A Mermaid diagram (a ```mermaid fence). Before the script has drawn it,
+     and without JavaScript, it is the diagram's source in a code block. */
+  .doc pre.mermaid {
+    margin: 1.75rem 0;
+    padding: 1.25rem 1rem;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.5;
+  }
+  .doc pre.mermaid[data-rendered] {
+    display: flex;
+    justify-content: center;
+    font-family: inherit;
+    white-space: normal;
+  }
+  .doc pre.mermaid[data-rendered] svg {
+    max-width: 100%;
+    height: auto;
+  }
+  /* A drawn diagram opens large on a click: inline it is scaled down to the
+     column, which makes a big one hard to read. */
+  .doc pre.mermaid[data-rendered] {
+    position: relative;
+    cursor: zoom-in;
+  }
+  .mermaid__expand {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    padding: 0.2rem 0.55rem;
+    font: 600 0.75rem/1.4 var(--font-body);
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    cursor: zoom-in;
+  }
+  .mermaid__expand:hover {
+    background: var(--bg-3);
+  }
+  /* A window over the page, not the whole screen: as large as the drawing
+     needs, up to most of the viewport, with the page still visible around it. */
+  dialog.zoom {
+    width: fit-content;
+    max-width: 92vw;
+    max-height: 88dvh;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    color: var(--ink);
+    background: var(--bg-2);
+    box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+  }
+  dialog.zoom::backdrop {
+    background: var(--backdrop);
+  }
+  dialog.zoom[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .zoom__bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid var(--line);
+    font-size: 0.85rem;
+  }
+  .zoom__hint {
+    margin-right: auto;
+    color: var(--muted);
+  }
+  .zoom__hint kbd {
+    font: 600 0.75rem var(--font-mono);
+    padding: 0.05rem 0.3rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+  }
+  .zoom__level {
+    min-width: 3.2rem;
+    text-align: center;
+    font: 500 0.8rem var(--font-mono);
+    color: var(--muted);
+  }
+  .zoom__btn {
+    min-width: 2rem;
+    padding: 0.3rem 0.65rem;
+    font: 600 0.85rem/1.3 var(--font-body);
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .zoom__btn:hover {
+    background: var(--bg-3);
+  }
+  .zoom__btn--close {
+    margin-left: 0.5rem;
+  }
+  /* The drawing is centred while it fits and scrolls in both directions once
+     it does not: auto margins on a flex child do both. */
+  .zoom__stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: auto;
+    padding: 1.5rem;
+    cursor: zoom-out;
+  }
+  .zoom__stage svg {
+    flex: none;
+    margin: auto;
+    max-width: none !important;
+    cursor: default;
+  }
+  @media (max-width: 640px) {
+    .zoom__hint {
+      display: none;
+    }
+    .zoom__bar {
+      justify-content: flex-end;
+    }
+  }
+  /* Headings set their own bottom margin. The global reset zeroes every
+     heading margin, which left a h2 sitting directly on the paragraph under
+     it with only the line-height between them: the heading read as part of
+     the sentence rather than as a label above it. */
+  .doc h1 {
+    font-size: var(--step-4);
+    margin-bottom: 1rem;
+  }
+  .doc h2 {
+    font-size: var(--step-2);
+    margin-top: 3.2rem;
+    padding-top: 1.5rem;
+    margin-bottom: 1.15rem;
+    border-top: 1px solid var(--line-strong);
+    scroll-margin-top: 80px;
+  }
+  .doc h3 {
+    font-size: var(--step-1);
+    margin-top: 2.4rem;
+    margin-bottom: 0.85rem;
+    scroll-margin-top: 80px;
+  }
+  .doc h4 {
+    font-size: var(--step-0);
+    margin-top: 1.9rem;
+    margin-bottom: 0.7rem;
+    scroll-margin-top: 80px;
+  }
+  /* A heading immediately followed by a table or a code block needs the same
+     gap; those elements carry their own margin, so collapse it into one. */
+  .doc h2 + table,
+  .doc h3 + table,
+  .doc h4 + table,
+  .doc h2 + pre,
+  .doc h3 + pre,
+  .doc h4 + pre {
+    margin-top: 0;
+  }
+  .doc p {
+    color: var(--muted);
+  }
+  .doc strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  /* Links are ink with a steel underline that turns orange under the
+     pointer: a page of reference prose has dozens of links, and dozens of
+     orange words would stop the accent meaning anything. */
+  .doc a:not(.badge):not(.doc-nav__link) {
+    color: var(--ink);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+    text-decoration-color: var(--muted-2);
+  }
+  .doc a:not(.doc-nav__link):hover {
+    text-decoration-thickness: 2px;
+    text-decoration-color: var(--signal);
+  }
+  .doc ul,
+  .doc ol {
+    color: var(--muted);
+    padding-left: 1.2rem;
+  }
+  .doc li {
+    margin: 0.35rem 0;
+  }
+  .doc li::marker {
+    color: var(--muted-2);
+  }
+  /* Inline code is set in the ink colour: the docs are dense with keys and
+     flags. */
+  /* A long one (a metric with its labels, the yaml-language-server line) may
+     break anywhere rather than push the page wider than a phone: the body
+     clips horizontal overflow, so an unbreakable pill would be cut off, not
+     scrolled. Short table identifiers stay whole through code-atom below. */
+  .doc :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    background: var(--bg-3);
+    border: 1px solid var(--line);
+    padding: 0.08rem 0.35rem;
+    border-radius: 2px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  .doc pre.astro-code,
+  .doc pre {
+    background: var(--code-bg) !important;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 1.05rem 1.2rem;
+    overflow-x: auto;
+    margin: 1.2rem 0;
+    font-size: 0.9rem;
+    line-height: 1.7;
+  }
+  /* Dark mode takes Shiki's second theme. Three selectors, matching the
+     pattern in global.css exactly: the media query is the default "system"
+     state and must not win over an explicit light choice, and the data-theme
+     rules are the toggle in both directions. Without this the tokens keep
+     their light-theme colours and punctuation disappears. */
+  /* Only the tokens lose their background: on the <pre> itself, a
+     transparent !important would outrank the --code-bg rule above, and in
+     dark mode every block would sit on the page colour instead of reading as
+     a card. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .doc .astro-code,
+    :root:not([data-theme="light"]) .doc .astro-code span {
+      color: var(--shiki-dark) !important;
+    }
+    :root:not([data-theme="light"]) .doc .astro-code span {
+      background-color: transparent !important;
+    }
+  }
+  :root[data-theme="dark"] .doc .astro-code,
+  :root[data-theme="dark"] .doc .astro-code span {
+    color: var(--shiki-dark) !important;
+  }
+  :root[data-theme="dark"] .doc .astro-code span {
+    background-color: transparent !important;
+  }
+
+  .doc pre code {
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+  /* A blockquote is a note ("Not verified.", a caveat). It is the one place
+     in the prose where the reader must stop, so it carries the orange bar. */
+  .doc blockquote {
+    margin: 1.4rem 0;
+    padding: 0.7rem 1.1rem;
+    border: 1px solid var(--line-strong);
+    border-left: 4px solid var(--signal);
+    background: var(--bg-2);
+    border-radius: var(--radius-sm);
+    max-width: 72ch;
+  }
+  .doc blockquote p {
+    color: var(--ink);
+    margin: 0;
+  }
+  /* A table is a block scroll container so a genuinely wide one can be
+     dragged sideways rather than clipped. The scrollbar is asked for
+     explicitly: macOS hides overlay scrollbars until something scrolls, so a
+     table that overflowed simply looked cut off, with nothing to say the rest
+     was still there. */
+  .doc table {
+    width: 100%;
+    max-width: 100%;
+    border-collapse: collapse;
+    margin: 1.2rem 0;
+    font-size: 0.86rem;
+    display: block;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .doc th,
+  .doc td {
+    text-align: left;
+    padding: 0.5rem 0.6rem;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    vertical-align: top;
+  }
+  .doc th {
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 0.84rem;
+    border-bottom-color: var(--ink);
+  }
+  /* Code in a table cell wraps: the cells hold metric names with their
+     labels and image names like ghcr.io/xavidop/kojo-toolchain, and one of
+     those unwrapped would force the whole table wider than the
+     content column.
+     box-decoration-break keeps each fragment of a wrapped pill looking like a
+     pill instead of one open-ended box. */
+  .doc td code,
+  .doc th code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  /* Short code stays whole. Wrapping alone is not enough: the browser breaks
+     at every hyphen and dot it finds, so sandbox.k8s.namespace and --min-pass-rate
+     came apart mid-identifier with room to spare on the line. remarkTableCode
+     in astro.config.mjs flags the ones short enough to fit a column. */
+  .doc td code.code-atom,
+  .doc th code.code-atom {
+    white-space: nowrap;
+  }
+  .doc th,
+  .doc td {
+    overflow-wrap: break-word;
+  }
+  .doc hr {
+    border: 0;
+    border-top: 1px solid var(--line);
+    margin: 2.5rem 0;
+  }
+
+  .doc-nav {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 3.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--line);
+  }
+  .doc-nav__link {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.9rem 1.2rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    min-width: 44%;
+    transition: border-color 0.18s var(--ease);
+  }
+  .doc-nav__link:hover {
+    border-color: var(--ink);
+  }
+  .doc-nav__link--next {
+    text-align: right;
+  }
+  .doc-nav__link span {
+    font-size: 0.8rem;
+    color: var(--muted-2);
+  }
+  .doc-nav__link strong {
+    color: var(--ink);
+  }
+
+  .page-toc {
+    position: sticky;
+    top: 88px;
+    max-height: calc(100vh - 104px);
+    overflow-y: auto;
+    font-size: 0.85rem;
+  }
+  .page-toc__title {
+    font-family: var(--font-display);
+    font-stretch: 112%;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin: 0 0 0.6rem;
+  }
+  .page-toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.1rem;
+    border-left: 1px solid var(--line);
+  }
+  .page-toc__item {
+    margin: 0;
+  }
+  .page-toc__link {
+    display: block;
+    color: var(--muted-2);
+    padding: 0.25rem 0.8rem;
+    margin-left: -1px;
+    border-left: 2px solid transparent;
+    line-height: 1.35;
+    transition:
+      color 0.2s var(--ease),
+      border-color 0.2s var(--ease);
+  }
+  .page-toc__item--sub .page-toc__link {
+    padding-left: 1.6rem;
+    font-size: 0.8rem;
+  }
+  .page-toc__link:hover {
+    color: var(--ink);
+  }
+  .page-toc__link--active {
+    color: var(--ink);
+    border-left-color: var(--ink);
+    font-weight: 600;
+  }
+
+  .toc__toggle {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    background: var(--bg-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-body);
+    font-size: 0.92rem;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .toc__toggle svg {
+    color: var(--muted-2);
+    transition: transform 0.22s var(--ease);
+  }
+  .toc[data-open] .toc__toggle svg {
+    transform: rotate(180deg);
+  }
+
+  @media (max-width: 1180px) {
+    .docs {
+      grid-template-columns: 228px minmax(0, 1fr);
+    }
+    .page-toc {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .docs {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
+      padding-block: 1.5rem 3rem;
+    }
+    .toc {
+      position: static;
+      max-height: none;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 1.2rem;
+      margin-bottom: 1.5rem;
+    }
+    .toc__toggle {
+      display: flex;
+      margin-top: 0.25rem;
+    }
+    .toc__inner {
+      display: none;
+      margin-top: 0.5rem;
+      max-height: 65vh;
+      overflow-y: auto;
+    }
+    .toc[data-open] .toc__inner {
+      display: block;
+    }
+    .toc__group {
+      margin-bottom: 0.9rem;
+    }
+  }
+</style>
+
+<script>
+  const tocToggle = document.querySelector("[data-toc-toggle]");
+  const toc = document.querySelector("[data-toc]");
+  if (tocToggle && toc) {
+    tocToggle.addEventListener("click", () => {
+      const open = toc.toggleAttribute("data-open");
+      tocToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    toc.querySelectorAll(".toc__inner a").forEach((a) => {
+      a.addEventListener("click", () => {
+        toc.removeAttribute("data-open");
+        tocToggle.setAttribute("aria-expanded", "false");
+      });
+    });
+  }
+
+  // Keep your place in the sidebar across page loads: this is a multi-page
+  // site, so each navigation re-renders the nav scrolled to the top. Bring the
+  // active entry back into view within the nav's own scroll container (only the
+  // container scrolls, never the page), so the sidebar does not jump to the top
+  // every time you follow a link.
+  const tocInner = document.getElementById("toc-nav");
+  const activeLink = tocInner?.querySelector(".toc__link--active");
+  if (tocInner && activeLink) {
+    const c = tocInner.getBoundingClientRect();
+    const a = activeLink.getBoundingClientRect();
+    if (a.top < c.top || a.bottom > c.bottom) {
+      tocInner.scrollTop += a.top - c.top - c.height / 2 + a.height / 2;
+    }
+  }
+</script>
+
+<script>
+  // Scroll-spy for the on-this-page TOC: highlight the section the reader is
+  // currently in. The active heading is the last one whose top has scrolled
+  // above a line ~100px below the viewport top, computed on scroll (throttled
+  // with requestAnimationFrame) so it stays deterministic rather than relying
+  // on IntersectionObserver's fire-order across fast scrolls.
+  const tocLinks = Array.from(document.querySelectorAll("[data-toc-link]"));
+  if (tocLinks.length) {
+    const linkBySlug = new Map(
+      tocLinks.map((a) => [a.getAttribute("data-toc-link"), a]),
+    );
+    const headingEls = tocLinks
+      .map((a) => document.getElementById(a.getAttribute("data-toc-link") || ""))
+      .filter((el) => el !== null);
+
+    let activeSlug: string | null = null;
+    const setActive = (slug: string | null) => {
+      if (slug === activeSlug) return;
+      if (activeSlug) linkBySlug.get(activeSlug)?.classList.remove("page-toc__link--active");
+      activeSlug = slug;
+      if (slug) linkBySlug.get(slug)?.classList.add("page-toc__link--active");
+    };
+
+    // A click on a TOC link wins over the scroll-spy until the reader scrolls
+    // again. Without this, clicking an entry whose section sits in the last
+    // screenful highlights a different one the moment the smooth scroll
+    // settles, because that heading can never reach the activation line (see
+    // the bottom-of-page case in update below).
+    let pinned: string | null = null;
+
+    const update = () => {
+      if (pinned) {
+        setActive(pinned);
+        return;
+      }
+
+      let current = headingEls[0];
+      for (const h of headingEls) {
+        if (h.getBoundingClientRect().top - 100 <= 0) current = h;
+        else break;
+      }
+
+      // Once the page is scrolled to the bottom, every remaining heading is
+      // stuck below the activation line forever: there is no scroll left to
+      // bring it up. The reader is looking at the last section, so say so
+      // rather than leaving the previous one highlighted.
+      const doc = document.documentElement;
+      const atBottom =
+        Math.ceil(window.scrollY + window.innerHeight) >= doc.scrollHeight - 1;
+      if (atBottom) {
+        const last = headingEls[headingEls.length - 1];
+        if (last) current = last;
+      }
+
+      setActive(current ? current.id : null);
+    };
+
+    // Pin on click, release on the reader's next deliberate scroll. A plain
+    // scroll listener cannot release it, because the click's own smooth scroll
+    // fires scroll events too.
+    for (const a of tocLinks) {
+      a.addEventListener("click", () => {
+        const slug = a.getAttribute("data-toc-link");
+        if (!slug) return;
+        pinned = slug;
+        setActive(slug);
+      });
+    }
+    for (const ev of ["wheel", "touchmove", "keydown"]) {
+      window.addEventListener(ev, () => { pinned = null; }, { passive: true });
+    }
+
+    let ticking = false;
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          update();
+          ticking = false;
+        });
+      },
+      { passive: true },
+    );
+    update();
+  }
+</script>
+
+<script>
+  // Mermaid diagrams. The library is large, so it is only fetched on a page
+  // that has one. Each diagram keeps its source and is drawn again when the
+  // theme changes, with the colours of the theme in use.
+  const diagrams = Array.from(document.querySelectorAll<HTMLElement>("pre.mermaid[data-diagram]"));
+  if (diagrams.length) {
+    const sources = new Map(diagrams.map((el) => [el, el.textContent ?? ""]));
+    const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    let run = 0;
+    const draw = async () => {
+      const mine = ++run;
+      const { default: mermaid } = await import("mermaid");
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: "base",
+        fontFamily: getComputedStyle(document.body).fontFamily,
+        themeVariables: {
+          background: token("--bg-2"),
+          primaryColor: token("--bg"),
+          primaryTextColor: token("--ink"),
+          primaryBorderColor: token("--line-strong"),
+          secondaryColor: token("--bg-3"),
+          tertiaryColor: token("--bg-2"),
+          lineColor: token("--muted"),
+          textColor: token("--ink"),
+          mainBkg: token("--bg"),
+          nodeBorder: token("--muted-2"),
+          clusterBkg: token("--bg-2"),
+          clusterBorder: token("--line-strong"),
+          edgeLabelBackground: token("--bg-2"),
+          actorBkg: token("--bg"),
+          actorBorder: token("--muted-2"),
+          actorTextColor: token("--ink"),
+          signalColor: token("--muted"),
+          signalTextColor: token("--ink"),
+          labelBoxBkgColor: token("--bg-3"),
+          labelBoxBorderColor: token("--line-strong"),
+          labelTextColor: token("--ink"),
+          loopTextColor: token("--ink"),
+          noteBkgColor: token("--bg-3"),
+          noteBorderColor: token("--line-strong"),
+          noteTextColor: token("--ink"),
+          activationBkgColor: token("--bg-3"),
+          activationBorderColor: token("--muted-2"),
+          fontSize: "15px",
+        },
+      });
+      for (const [i, el] of diagrams.entries()) {
+        try {
+          const { svg } = await mermaid.render(`diagram-${mine}-${i}`, sources.get(el) ?? "");
+          if (mine !== run) return;
+          el.innerHTML = svg;
+          el.setAttribute("data-rendered", "");
+          const expand = document.createElement("button");
+          expand.type = "button";
+          expand.className = "mermaid__expand";
+          expand.textContent = "Expand";
+          expand.setAttribute("aria-label", "Open the diagram larger");
+          el.append(expand);
+        } catch (err) {
+          // Leave the source in place: it is readable, and the console says why.
+          console.error("mermaid: could not draw a diagram", err);
+          el.textContent = sources.get(el) ?? "";
+          el.removeAttribute("data-rendered");
+          el.setAttribute("data-error", "");
+        }
+      }
+    };
+    void draw();
+    new MutationObserver(() => void draw()).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => void draw());
+
+    // Opening a diagram larger. The dialog gets a copy of the drawing at a
+    // size that is readable and is only as big as that copy, up to most of the
+    // viewport; a drawing that needs more scrolls inside it.
+    const dialog = document.querySelector<HTMLDialogElement>("[data-zoom]");
+    const stage = dialog?.querySelector<HTMLElement>("[data-zoom-stage]");
+    const level = dialog?.querySelector<HTMLElement>("[data-zoom-level]");
+    if (dialog && stage && level) {
+      let shown: SVGSVGElement | null = null;
+      let natural = { w: 1, h: 1 };
+      let scale = 1;
+      const apply = () => {
+        if (!shown) return;
+        shown.style.width = `${Math.round(natural.w * scale)}px`;
+        shown.style.height = `${Math.round(natural.h * scale)}px`;
+        level.textContent = `${Math.round(scale * 100)}%`;
+      };
+      const fit = () => {
+        // The room the dialog may take (its max-width and max-height in the
+        // stylesheet), less the bar and the stage's padding.
+        const w = Math.min(window.innerWidth * 0.92, 1280) - 50;
+        const h = window.innerHeight * 0.88 - 100;
+        scale = Math.max(0.2, Math.min(w / natural.w, Math.max(h / natural.h, 1.25), 2.5));
+        apply();
+      };
+      const zoom = (factor: number) => {
+        scale = Math.max(0.2, Math.min(scale * factor, 6));
+        apply();
+      };
+      const open = (pre: Element) => {
+        const drawn = pre.querySelector<SVGSVGElement>("svg");
+        if (!drawn) return;
+        const box = drawn.viewBox.baseVal;
+        const rect = drawn.getBoundingClientRect();
+        natural = { w: box.width || rect.width || 1, h: box.height || rect.height || 1 };
+        shown = drawn.cloneNode(true) as SVGSVGElement;
+        shown.removeAttribute("style");
+        shown.removeAttribute("width");
+        shown.removeAttribute("height");
+        stage.replaceChildren(shown);
+        dialog.showModal();
+        fit();
+      };
+      document.addEventListener("click", (e) => {
+        const pre = (e.target as Element | null)?.closest?.("pre.mermaid[data-rendered]");
+        if (pre) open(pre);
+      });
+      dialog.addEventListener("click", (e) => {
+        const act = (e.target as Element).closest<HTMLElement>("[data-zoom-act]")?.dataset.zoomAct;
+        if (act === "in") zoom(1.25);
+        else if (act === "out") zoom(0.8);
+        else if (act === "fit") fit();
+        else if (act === "close" || e.target === stage) dialog.close();
+      });
+      dialog.addEventListener("keydown", (e) => {
+        if (e.key === "+" || e.key === "=") zoom(1.25);
+        else if (e.key === "-") zoom(0.8);
+        else if (e.key === "0") fit();
+      });
+      dialog.addEventListener("close", () => {
+        stage.replaceChildren();
+        shown = null;
+      });
+    }
+  }
+</script>

@@ -1,0 +1,279 @@
+name: Release
+
+# Releases are driven by Conventional Commits:
+#   0. A snapshot of the kojo binary is built and smoke-tested (`kojo version`,
+#      `kojo --help`) before anything is tagged.
+#   1. semantic-release analyzes commits on main, decides the next version,
+#      updates CHANGELOG.md, and creates + pushes the git tag (vX.Y.Z).
+#   2. GoReleaser builds kojo (CGO_ENABLED=0, cross-compiled for
+#      linux/darwin/windows on amd64/arm64) and creates the GitHub Release
+#      with the archives, deb/rpm/apk packages, checksums, SBOMs and the cosign
+#      signature, pushes the signed multi-arch image to ghcr.io, and updates the
+#      Homebrew cask and the Scoop manifest.
+#   3. SLSA provenance is generated for the released artifacts.
+#   4. helm.yml publishes the Helm chart at the same version (the release's
+#      tag push starts no workflow, so this one calls it).
+#   5. The sandbox toolchain image (deploy/toolchain) is built for
+#      linux/amd64 and linux/arm64, pushed to ghcr.io/xavidop/kojo-toolchain
+#      at the same version, and signed: it is the image a sandbox runs when a
+#      skill's kit names none, and kōjō looks for it at its own version.
+#
+# kōjō is one Go module and nothing in it needs CGO, so GoReleaser
+# cross-compiles every target in the one job.
+#
+# Run it by hand with a tag (workflow_dispatch, input `tag`) to publish a tag
+# that already exists but has no GitHub Release, for instance after
+# GoReleaser failed: the tag is checked out and only steps 2 to 5 run.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag (vX.Y.Z) to publish with GoReleaser, skipping semantic-release"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One release at a time: two runs started by quick pushes would race for the
+# same version. Never cancel one in progress: a half-published release is
+# worse than a queued one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Version, build & publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create tags, releases, and commit the changelog
+      id-token: write # keyless signing (cosign)
+      packages: write # the image on ghcr.io
+    env:
+      RETAG: ${{ inputs.tag }}
+    outputs:
+      published: ${{ inputs.tag != '' && 'true' || steps.semantic.outputs.new_release_published }}
+      tag: ${{ inputs.tag != '' && inputs.tag || steps.semantic.outputs.new_release_git_tag }}
+      hashes: ${{ steps.hashes.outputs.hashes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history so semantic-release can analyze commits
+          persist-credentials: true # semantic-release pushes the changelog commit and the tag
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Check the tag to publish
+        if: env.RETAG != ''
+        run: |
+          [[ "$RETAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must look like vX.Y.Z"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$RETAG^{commit}")"
+
+      # The archives and the image carry the third-party notices, and
+      # dockers_v2 fails late when one is missing. Stop before anything is
+      # tagged instead.
+      - name: The third-party notices are committed
+        run: |
+          for f in THIRD_PARTY_LICENSES.csv THIRD_PARTY_NOTICES.md; do
+            test -s "$f" || { echo "::error::$f is missing: run make notices and commit the result"; exit 1; }
+          done
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24 # semantic-release runs on it
+
+      - name: Install Syft (SBOM)
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+      # cosign v2: its sign-blob writes the .sig/.pem pair .goreleaser.yaml
+      # publishes and the release notes verify. cosign v3 (the installer's
+      # default) writes a bundle instead, so the version is pinned here.
+      - name: Install cosign (signatures)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.5"
+
+      # dockers_v2 builds the linux/amd64 + linux/arm64 image with buildx, which
+      # needs a builder that can build for several platforms. The Dockerfile
+      # runs no command, so no QEMU emulation is needed.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 0. Smoke-test a snapshot build for this runner BEFORE semantic-release
+      #    runs: semantic-release pushes the tag and the CHANGELOG commit as
+      #    soon as it runs, so a binary that does not start must stop the job
+      #    while nothing has been tagged or published yet. (Casks have no test
+      #    block, so this is the only check that the released binary runs.)
+      - name: Build a snapshot for the smoke test
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean --single-target
+
+      - name: Smoke-test the snapshot binary
+        run: |
+          bin=$(find "$PWD/dist" -type f -name kojo -path '*/kojo_*' | head -n 1)
+          test -n "$bin"
+          "$bin" version
+          "$bin" --help >/dev/null
+
+      # 1. Determine the next version, update CHANGELOG.md, create and push the tag.
+      - name: Semantic Release
+        id: semantic
+        if: env.RETAG == ''
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          # The action loads semantic-release into its own runtime (node24),
+          # and semantic-release 26 needs Node 26.13 or later: stay on 25
+          # until the action runs on node26.
+          semantic_version: 25
+          extra_plugins: |
+            @semantic-release/changelog@7
+            @semantic-release/git@11
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 2. Build and publish the GitHub Release for the tag semantic-release created.
+      - name: Run GoReleaser
+        if: env.RETAG != '' || steps.semantic.outputs.new_release_published == 'true'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The Homebrew cask is committed to xavidop/homebrew-tap, a
+          # different repository, which GITHUB_TOKEN cannot write to.
+          # HOMEBREW_TAP_TOKEN must be a PAT (or GitHub App token) with
+          # contents:write on the tap repo. The fallback keeps the variable
+          # defined: .goreleaser.yaml interpolates it, and an undefined env var
+          # there is a template error that would fail the ENTIRE release.
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN || secrets.GITHUB_TOKEN }}
+          # The Scoop manifest goes to xavidop/scoop-bucket the same way. A PAT
+          # that covers both repositories can be set as HOMEBREW_TAP_TOKEN alone.
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN || secrets.HOMEBREW_TAP_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # 3. Export the artifact hashes for the provenance job.
+      - name: Export artifact hashes
+        id: hashes
+        if: env.RETAG != '' || steps.semantic.outputs.new_release_published == 'true'
+        run: echo "hashes=$(base64 -w0 < dist/checksums.txt)" >> "$GITHUB_OUTPUT"
+
+  provenance:
+    name: SLSA provenance
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+    # Referenced by its release tag, not a SHA: the generator verifies its own
+    # ref, and only a vX.Y.Z tag passes.
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: ${{ needs.release.outputs.hashes }}
+      upload-assets: true
+      upload-tag-name: ${{ needs.release.outputs.tag }}
+      provenance-name: kojo.intoto.jsonl
+
+  # semantic-release pushes its tag with GITHUB_TOKEN, and such a push starts no
+  # workflow, so the chart is published from here: helm.yml attaches it to the
+  # GitHub Release GoReleaser made, indexes it on gh-pages, pushes it to
+  # oci://ghcr.io/xavidop/charts and redeploys the docs site, which serves the
+  # index.
+  helm:
+    name: Helm chart
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    permissions:
+      contents: write # the chart on the GitHub Release, index.yaml on gh-pages
+      packages: write # oci://ghcr.io/xavidop/charts
+      actions: write # start the Docs workflow
+    uses: ./.github/workflows/helm.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+
+  # The image kōjō starts a sandbox from when a skill's kit names none:
+  # sandbox.image defaults to ghcr.io/xavidop/kojo-toolchain:<this version>.
+  # It has nothing of kōjō in it, so it is built here and not by GoReleaser.
+  # Its Dockerfile runs commands (apt, downloads), so the arm64 half is built
+  # under QEMU emulation.
+  toolchain:
+    name: Toolchain image
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write # keyless signing (cosign)
+      packages: write # the image on ghcr.io
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      IMAGE: ghcr.io/xavidop/kojo-toolchain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Install cosign (signatures)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.5"
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Nothing is pushed before the image passed its smoke test on this
+      # runner's architecture.
+      - name: Build for this runner and smoke-test
+        run: bash scripts/toolchain-build.sh "$IMAGE:ci"
+      - name: Build for linux/amd64 and linux/arm64, and push
+        run: |
+          version="${TAG#v}"
+          docker buildx build deploy/toolchain \
+            --platform linux/amd64,linux/arm64 \
+            --tag "$IMAGE:$version" --tag "$IMAGE:latest" \
+            --label "org.opencontainers.image.title=kojo-toolchain" \
+            --label "org.opencontainers.image.description=The default sandbox image of kōjō: git, a C toolchain, Python, Node.js and Go." \
+            --label "org.opencontainers.image.source=https://github.com/xavidop/kojo" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/xavidop/kojo" \
+            --annotation "index:org.opencontainers.image.description=The default sandbox image of kōjō: git, a C toolchain, Python, Node.js and Go." \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            --metadata-file "$RUNNER_TEMP/toolchain.json" \
+            --push
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/toolchain.json")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::buildx reported no digest"; exit 1; }
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      # By digest, with the workflow's OIDC identity, like the kōjō image:
+      # cosign verify ghcr.io/xavidop/kojo-toolchain:<version> with the
+      # identity and issuer the release notes give.
+      - name: Sign the image
+        run: cosign sign --yes "$IMAGE@$DIGEST"

@@ -1,0 +1,31 @@
+# Helm values for Cilium on the kind cluster (chart version: CILIUM_VERSION in
+# versions.env). Only what differs from the chart defaults is set.
+
+# kind hands each node a pod CIDR; let Cilium use it.
+ipam:
+  mode: kubernetes
+
+# One node, one operator.
+operator:
+  replicas: 1
+
+image:
+  pullPolicy: IfNotPresent
+
+# kube-proxy stays in charge of Services. Cilium's socket-level load balancer
+# works on the host's sockets and does not see the sockets of a gVisor
+# sandbox, which has its own network stack.
+kubeProxyReplacement: false
+
+# FQDN egress policies (toFQDNs) need the DNS proxy, which is part of the L7
+# proxy. Both are chart defaults; they are spelled out because the kojo
+# chart's CiliumNetworkPolicy depends on them.
+l7Proxy: true
+dnsProxy:
+  enableTransparentMode: false
+
+hubble:
+  relay:
+    enabled: false
+  ui:
+    enabled: false

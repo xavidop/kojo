@@ -1,0 +1,78 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: k8s driver
+description: "Sandboxes on Kubernetes: each session in a pod managed by Agent Sandbox and isolated by Kata or gVisor. Requirements, configuration, how the driver works, isolation, egress and credentials, and its limits."
+---
+
+# k8s driver
+
+The driver for sandboxes on Kubernetes. This page is for whoever runs kōjō on a cluster, usually with the [Helm chart](/docs/deploy/helm/); the sandboxes reach the network through [kojo-proxy](/docs/sandboxes/proxy/).
+
+The `k8s` driver runs each session in a pod managed by [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox), isolated by the cluster's Kata or gVisor RuntimeClass. It was written against Agent Sandbox v1.0.12.
+
+## Requirements
+
+- Agent Sandbox v1.0.12 installed in the cluster (its CRDs and controller).
+- A RuntimeClass that isolates. The chart does not install a runtime.
+- kojo-proxy, and a NetworkPolicy or CiliumNetworkPolicy that only lets sandbox pods reach it, on a CNI that enforces policies.
+
+The Helm chart sets all of this up except the runtime; see [Kubernetes with Helm](/docs/deploy/helm/).
+
+## Configuration
+
+The `sandbox` block the chart writes looks like this:
+
+```yaml
+sandbox:
+  driver: k8s
+  ttl: 4h
+  k8s:
+    namespace: kojo-sandboxes
+    runtime_class: kata
+    warm_pool_size: 2
+    storage_class: fast-ssd
+  proxy:
+    mode: remote
+    listen: ":3128"
+    admin_listen: ":3129"
+    advertise_url: http://kojo-proxy.kojo.svc:3128
+    # A headless Service: each address it resolves to is one proxy replica.
+    admin_url: http://kojo-proxy-admin.kojo.svc:3129
+    admin_discovery: dns
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    ca_cert_file: /var/run/kojo/proxy-ca/tls.crt
+    ca_key_file: /var/run/kojo/proxy-ca/tls.key
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sandbox.k8s.namespace` | kōjō's own namespace in a cluster, else the kubeconfig context's | Namespace sandboxes run in. |
+| `sandbox.k8s.runtime_class` | `kata` | RuntimeClass of every sandbox pod. |
+| `sandbox.k8s.warm_pool_size` | `0` | Pre-warmed pods per skill. Zero keeps none: every sandbox starts cold. |
+| `sandbox.k8s.storage_class` | the cluster's default | StorageClass of the workspace volumes. |
+| `sandbox.k8s.kubeconfig` | in-cluster config | Kubeconfig file, for kōjō running outside the cluster. |
+| `sandbox.k8s.proxy_image` | none | Informational. The Helm chart deploys the proxy and writes its image here so the rendered config says what runs. The binary does not read it. |
+
+## How it works
+
+- Per skill, kōjō writes a `SandboxTemplate` named `kojo-<skill>` (image, resources, RuntimeClass, the workspace volume claim, the proxy's CA) and a `SandboxWarmPool` of the same name. Skills are runtime configuration, so the templates are created at runtime and the chart ships none.
+- Per sandbox, kōjō creates a `SandboxClaim` named `kojo-<random>`. The claim's name is the sandbox ID. It carries the labels `kojo.dev/session` and `kojo.dev/skill`.
+- The driver keeps no state outside the cluster, so any kōjō replica finds any sandbox.
+
+## Isolation
+
+- The isolation level comes from the RuntimeClass handler: a handler that starts with `kata` is `microvm`; `runsc` or a handler containing `gvisor` is `gvisor`; anything else is `container`.
+- A `container` RuntimeClass is refused, unless `dev: true` is set and the RuntimeClass carries the label `kojo.dev/insecure-dev=true`. That is how runc is used on kind.
+
+## Egress and credentials
+
+- No real credential is written to the cluster. The pod spec, the claim and the ConfigMap `kojo-proxy-ca` hold the proxy's CA certificate and placeholders.
+- Sandbox pods carry the label `kojo.dev/sandbox=true`, which the chart's network policies select. Their service account token is not mounted.
+
+## Limits
+
+- The proxy variables direct traffic; they do not force it. The network policy does. `Health` reports egress as enforced only when a NetworkPolicy or CiliumNetworkPolicy labelled `app.kubernetes.io/component=sandbox-egress` in the sandbox namespace selects the sandbox pods. It does not judge the policy's rules.
+- Proxy settings are set per command, not in the pod spec, so that warm-pool pods work unchanged. A daemon the image starts by itself does not get them.
+- The CA bundle a sandbox trusts is the system roots of the machine kōjō runs on plus the proxy CA, not the roots of the sandbox image.
+- There is one template per skill, replaced in place when the kit changes. Two revisions of one skill's kit used side by side keep replacing each other's template and warm pods.
+- With `sandbox.proxy.mode: embedded` the k8s driver needs `sandbox.proxy.advertise_url`, because pods cannot use the address kōjō listens on.

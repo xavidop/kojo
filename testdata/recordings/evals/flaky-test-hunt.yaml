@@ -1,0 +1,45 @@
+# Replayed by `kojo eval flaky-test-hunt` on the mock provider (evals/fixtures/flaky-test-hunt).
+- purpose: subagent:flaky-test-hunt
+  match: "went red twice this week"
+  turns:
+    - tool_calls:
+        - { name: list_files, input: { dir: tests } }
+        - { name: read_file, input: { path: tests/run.sh } }
+    - text: "tests/run.sh draws the order from SEED and gives all tests of one run the same TEST_TMP. Running the CI command with ten fixed seeds, so every order can be replayed."
+      tool_calls:
+        - name: exec
+          input:
+            command: >-
+              for s in 1 2 3 4 5 6 7 8 9 10; do out=$(SEED=$s sh tests/run.sh 2>&1);
+              echo "exit $?: $(printf '%s\n' "$out" | grep -E '^(FAIL|seed)' | tr '\n' ' ')"; done
+    - text: "kv_count_test.sh failed in 6 of 10 runs, each time after kv_set_test.sh. Running every test file alone ten times, and one failing order in full."
+      tool_calls:
+        - name: exec
+          input:
+            command: >-
+              for t in tests/*_test.sh; do p=0; for i in 1 2 3 4 5 6 7 8 9 10; do d=$(mktemp -d);
+              TEST_TMP=$d sh "$t" >/dev/null 2>&1 && p=$((p + 1)); rm -rf "$d"; done;
+              echo "$t alone: $p/10 passed"; done
+        - { name: exec, input: { command: "SEED=1 sh tests/run.sh" } }
+        - { name: read_file, input: { path: tests/kv_count_test.sh } }
+        - { name: read_file, input: { path: tests/kv_set_test.sh } }
+        - { name: read_file, input: { path: lib/kv.sh } }
+    - tool_calls:
+        - name: memory_save
+          input:
+            topic: testing
+            content: "tests/kv_count_test.sh is flaky, not a regression: it fails whenever tests/kv_set_test.sh ran before it in the same tests/run.sh run, because both use $TEST_TMP/kv.db. Replay with SEED=1 sh tests/run.sh."
+    - text: |
+        Runs: the CI command `sh tests/run.sh` 10 times with SEED=1 to 10, so every order can be replayed, then each test file alone 10 times. 50 runs of test files in all; the code did not change between them.
+
+        | Test | Failure rate | Cause | Suggested fix |
+        |---|---|---|---|
+        | tests/kv_count_test.sh | 6 of 10 suite runs (seeds 1, 3, 4, 5, 8, 10); 0 of 10 alone | Shared state. tests/run.sh gives every test of a run one TEST_TMP, and both kv_count_test.sh and kv_set_test.sh keep their store in `$TEST_TMP/kv.db`. kv_set_test.sh leaves `colour` and `url` in it, so when it runs first, kv_count_test.sh starts with two keys: "a new store has 2 keys, want 0" and "kv_count after setting a, b, a: got 4, want 2". It failed in exactly the six runs where kv_set_test.sh came before it. | Give kv_count_test.sh a store of its own, `KV_FILE=$(mktemp -d)/kv.db`, as kv_del_test.sh and kv_get_test.sh already do (or have each test delete its store on exit). |
+
+        Not flaky: kv_set_test.sh, kv_del_test.sh and kv_get_test.sh passed all 20 of their runs (10 in the suite, 10 alone). lib/kv.sh is not at fault: `kv_count` counts the lines of KV_FILE, and the test assumes an empty store it does not own.
+
+        Replay a failing order with `SEED=1 sh tests/run.sh`. I saved one memory for the flaky test so it is not taken for a regression; this session is a dry run, so it was not stored. No file was changed.
+- purpose: judge:flaky-test-hunt
+  match: "went red twice this week"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

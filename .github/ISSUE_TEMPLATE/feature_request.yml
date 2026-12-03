@@ -1,0 +1,28 @@
+name: ✨ Feature request
+description: Suggest a capability for kōjō
+labels: [enhancement, triage]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to get done, and what gets in the way?
+      description: Describe the use case (the repositories, the kind of work, where people talk to kōjō), not just the proposed solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed config, command or behaviour
+      description: Sketch the kojo.yaml or .factory keys, the command or the behaviour you have in mind.
+      render: yaml
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: I checked that this fits kōjō's scope (a self-hosted software factory that runs on your own infrastructure with Postgres as its only dependency; not a hosted service, and not an isolation runtime of its own).
+        - label: It keeps the defaults safe (no credentials inside sandboxes, deny-all egress, draft pull requests only), or it is opt-in.

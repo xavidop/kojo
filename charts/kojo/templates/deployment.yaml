@@ -1,0 +1,14 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kojo.fullname" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ int .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kojo.serverSelectorLabels" . | nindent 6 }}
+  template:
+    {{- include "kojo.podTemplate" . | nindent 4 }}

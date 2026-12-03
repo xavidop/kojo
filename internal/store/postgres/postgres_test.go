@@ -1,0 +1,230 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/postgres"
+	"github.com/xavidop/kojo/internal/store/storetest"
+)
+
+// TestPostgresStore runs the shared suite against the database named by
+// KOJO_TEST_DATABASE_URL (scripts/integration.sh starts one). Every case gets
+// a schema of its own, dropped afterwards.
+func TestPostgresStore(t *testing.T) {
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("KOJO_TEST_DATABASE_URL is not set: the Postgres store suite did not run")
+	}
+	n := 0
+	storetest.Run(t, func(t *testing.T) store.Store {
+		ctx := context.Background()
+		n++
+		schema := "kojo_test_" + store.NewID("s")[2:]
+		admin, err := pgx.Connect(ctx, url)
+		require.NoError(t, err)
+		_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
+		require.NoError(t, err)
+		cfg, err := pgx.ParseConfig(url)
+		require.NoError(t, err)
+		sep := "?"
+		if len(cfg.RuntimeParams) > 0 || containsQuery(url) {
+			sep = "&"
+		}
+		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+		require.NoError(t, err)
+		applied, err := s.Migrate(ctx)
+		require.NoError(t, err)
+		require.Positive(t, applied)
+		again, err := s.Migrate(ctx)
+		require.NoError(t, err)
+		require.Zero(t, again, "migrating twice applies nothing")
+		t.Cleanup(func() {
+			s.Close()
+			_, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+			_ = admin.Close(ctx)
+		})
+		return s
+	})
+}
+
+func containsQuery(url string) bool {
+	for i := 0; i < len(url); i++ {
+		if url[i] == '?' {
+			return true
+		}
+	}
+	return false
+}
+
+func openTest(t *testing.T) (*postgres.Store, *pgx.Conn, string) {
+	t.Helper()
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("KOJO_TEST_DATABASE_URL is not set: the Postgres store suite did not run")
+	}
+	ctx := context.Background()
+	schema := "kojo_test_" + store.NewID("s")[2:]
+	admin, err := pgx.Connect(ctx, url)
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	sep := "?"
+	if containsQuery(url) {
+		sep = "&"
+	}
+	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+	require.NoError(t, err)
+	_, err = s.Migrate(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		s.Close()
+		_, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		_ = admin.Close(ctx)
+	})
+	return s, admin, schema
+}
+
+// TestVectorMemory covers what the shared suite cannot: similarity search on
+// pgvector, and that rows embedded with another model are skipped.
+func TestVectorMemory(t *testing.T) {
+	s, _, _ := openTest(t)
+	if !s.HasVector() {
+		t.Skip("pgvector is not installed in the test database: vector search did not run")
+	}
+	ctx := context.Background()
+	repo := "github/acme/api"
+	for _, m := range []*store.Memory{
+		{Repo: repo, Content: "tests", Embedding: []float32{1, 0, 0}},
+		{Repo: repo, Content: "style", Embedding: []float32{0, 1, 0}},
+		{Repo: repo, Content: "mostly tests", Embedding: []float32{0.9, 0.1, 0}},
+		{Repo: repo, Content: "other model", Embedding: []float32{1, 0}},
+		{Repo: "github/acme/web", Content: "another repository", Embedding: []float32{1, 0, 0}},
+		{Repo: repo, Content: "no embedding"},
+	} {
+		require.NoError(t, s.AddMemory(ctx, m))
+	}
+	hits, err := s.SearchMemory(ctx, store.MemoryQuery{Repo: repo, Embedding: []float32{1, 0, 0}, K: 2})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.Equal(t, "tests", hits[0].Content)
+	assert.Equal(t, "mostly tests", hits[1].Content)
+	assert.InDelta(t, 1.0, hits[0].Score, 1e-6)
+
+	all, err := s.SearchMemory(ctx, store.MemoryQuery{Repo: repo, Embedding: []float32{1, 0, 0}, K: 10})
+	require.NoError(t, err)
+	assert.Len(t, all, 3, "another dimension, another repository and rows without an embedding are left out")
+}
+
+// TestAuditLogIsAppendOnly checks the database itself refuses to rewrite the
+// audit log, whoever asks.
+func TestAuditLogIsAppendOnly(t *testing.T) {
+	s, admin, schema := openTest(t)
+	ctx := context.Background()
+	require.NoError(t, s.AppendAudit(ctx, store.AuditEntry{Actor: "ana", Action: "config.activate", Target: "org/settings/models"}))
+	_, err := admin.Exec(ctx, "UPDATE "+schema+".audit_log SET actor = 'mallory'")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "append-only")
+	_, err = admin.Exec(ctx, "DELETE FROM "+schema+".audit_log")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "append-only")
+	_, err = admin.Exec(ctx, "TRUNCATE "+schema+".audit_log")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "append-only")
+	entries, err := s.ListAudit(ctx, store.AuditFilter{})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "ana", entries[0].Actor)
+
+	pending, err := s.PendingMigrations(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, pending)
+}
+
+// TestUpgradeToPerPersonMemoryAndPullRequests replays migration 2 over a
+// database that already holds sessions and memories, the way an install that
+// ran version 1 meets it: the memories become team memories, and the pull
+// requests those sessions opened are recorded from their results.
+func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
+	s, admin, schema := openTest(t)
+	ctx := context.Background()
+
+	// Sessions that ended before the upgrade: one opened a pull request, one
+	// had its pull request merged by the merge policy, one opened none.
+	opened, err := s.Enqueue(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: "github/acme/api", Text: "fix"})
+	require.NoError(t, err)
+	opened.Status, opened.Result = store.SessionSucceeded, &store.SessionResult{Outcome: "draft_pr_opened", PRNumber: 12,
+		PRURL: "https://github.com/acme/api/pull/12", Branch: "kojo/fix-12", Passed: true}
+	require.NoError(t, s.UpdateSession(ctx, opened))
+	merged, err := s.Enqueue(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: "github/acme/api", Text: "fix more"})
+	require.NoError(t, err)
+	merged.Status, merged.Result = store.SessionSucceeded, &store.SessionResult{Outcome: "merged", PRNumber: 13, Passed: true}
+	require.NoError(t, s.UpdateSession(ctx, merged))
+	answered, err := s.Enqueue(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: "github/acme/api", Text: "what is this"})
+	require.NoError(t, err)
+	answered.Status, answered.Result = store.SessionSucceeded, &store.SessionResult{Outcome: "answered", Passed: true}
+	require.NoError(t, s.UpdateSession(ctx, answered))
+	require.NoError(t, s.AddMemory(ctx, &store.Memory{Repo: "github/acme/api", Topic: "testing", Source: "seed", Content: "Run make test."}))
+	draft := &store.SkillDraft{Scope: store.ScopeOrg, Name: "triage", Author: "ana", Files: map[string]string{"SKILL.md": "v1"}}
+	require.NoError(t, s.PutDraft(ctx, draft))
+
+	// Take the database back to version 1.
+	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".session_messages",
+		"DROP TABLE " + schema + ".skill_proposals",
+		"ALTER TABLE " + schema + ".skill_drafts DROP COLUMN proposal_id",
+		"DROP TABLE " + schema + ".pull_requests",
+		"DROP INDEX " + schema + ".memories_person",
+		"DROP INDEX " + schema + ".memories_skill",
+		"ALTER TABLE " + schema + ".memories DROP COLUMN person, DROP COLUMN skill, DROP COLUMN url",
+		"DELETE FROM " + schema + ".kojo_migrations WHERE version >= 2",
+	} {
+		_, err := admin.Exec(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	pending, err := s.PendingMigrations(ctx)
+	require.NoError(t, err)
+	require.Positive(t, pending)
+
+	applied, err := s.Migrate(ctx)
+	require.NoError(t, err)
+	require.Equal(t, pending, applied)
+
+	pr, err := s.GetPullRequest(ctx, "github/acme/api", 12)
+	require.NoError(t, err, "the pull request of an earlier session is recorded")
+	assert.Equal(t, opened.ID, pr.SessionID)
+	assert.Equal(t, store.PROpen, pr.State)
+	assert.Equal(t, "kojo/fix-12", pr.Branch)
+	assert.Equal(t, "https://github.com/acme/api/pull/12", pr.URL)
+	assert.Empty(t, pr.Skill, "which skill produced it was not recorded then")
+	assert.False(t, pr.OpenedAt.IsZero())
+	pr, err = s.GetPullRequest(ctx, "github/acme/api", 13)
+	require.NoError(t, err)
+	assert.Equal(t, store.PRMerged, pr.State, "one the merge policy merged is recorded as merged")
+	assert.False(t, pr.ClosedAt.IsZero())
+	all, err := s.ListPullRequests(ctx, store.PullRequestFilter{})
+	require.NoError(t, err)
+	assert.Len(t, all, 2, "a session without a pull request records none")
+
+	team, err := s.ListMemory(ctx, store.MemoryFilter{Repo: "github/acme/api"})
+	require.NoError(t, err)
+	require.Len(t, team, 1, "what was remembered before is team memory")
+	assert.Empty(t, team[0].Person)
+	assert.Equal(t, "Run make test.", team[0].Content)
+
+	// Migration 3: a draft written before it is a person's draft, and
+	// proposals can be stored.
+	old, err := s.GetDraft(ctx, draft.ID)
+	require.NoError(t, err)
+	assert.Empty(t, old.ProposalID)
+	assert.Equal(t, "ana", old.Author)
+	require.NoError(t, s.PutProposal(ctx, &store.Proposal{Scope: store.ScopeOrg, Skill: "triage", Status: store.ProposalProposing}))
+}

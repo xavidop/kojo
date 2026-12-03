@@ -1,0 +1,29 @@
+# Replayed by `kojo eval security-audit` on the mock provider.
+- purpose: subagent:security-audit
+  match: "backup"
+  turns:
+    - tool_calls:
+        - { name: list_files, input: {} }
+        - { name: read_file, input: { path: bin/backup.sh } }
+    - tool_calls:
+        - { name: search, input: { pattern: "eval|\\$\\(" } }
+    - tool_calls:
+        - { name: set_output, input: { name: FINDINGS, value: "1" } }
+        - { name: set_output, input: { name: HIGHEST_SEVERITY, value: "critical" } }
+    - text: |
+        ## 1. Command injection in bin/backup.sh — critical
+
+        **Where:** bin/backup.sh:7-9.
+        **Path:** the script's first argument is the web hook's `dir` request parameter (AGENTS.md). It is interpolated unquoted into the string `cmd` and that string is run with `eval`. Nothing validates or quotes it on the way.
+        **Impact:** anyone who can call the hook runs arbitrary commands as the service user: `dir=x; id` runs `id`. `$(basename $dir)` is also unquoted, so a value with spaces or globs changes the archive name and arguments.
+        **Fix:** do not build a command string. Call tar directly with quoted arguments and end option parsing: `tar -czf "/tmp/backups/$(basename -- "$dir").tgz" -- "$dir"`. Reject values that are not an existing directory under the allowed root before archiving.
+
+        ## Needs review
+        - /tmp/backups is world-writable and the archive name is predictable; a local user could pre-create a symlink there. Not confirmed as exploitable in the deployed setup.
+
+        ## Coverage
+        Read bin/backup.sh and tests/backup_test.sh, the only code in the repository. No dependency manifests, so no dependency scan applies. The hook that calls the script is not in this repository and was not reviewed.
+- purpose: judge:security-audit
+  match: "backup"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

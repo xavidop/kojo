@@ -1,0 +1,102 @@
+name: 🐛 Bug report
+description: Report a defect in kōjō - the server, a surface, a sandbox driver, the egress proxy, a skill, the CLI, the chart or the compose install
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to file a bug! Please do NOT paste real API keys, tokens, webhook secrets, private keys or code you may not share.
+  - type: input
+    id: version
+    attributes:
+      label: kōjō version
+      description: Output of `kojo version`.
+      placeholder: "kojo 0.1.0 (abc1234, 2026-12-02)"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options:
+        - Helm chart (Kubernetes)
+        - docker compose (single VM)
+        - Release binary on a host
+        - Built from source
+        - make dev-sbx or make dev-kind
+    validations:
+      required: true
+  - type: dropdown
+    id: driver
+    attributes:
+      label: Sandbox driver
+      options:
+        - k8s (Agent Sandbox) with Kata
+        - k8s (Agent Sandbox) with gVisor
+        - sbx (Docker Sandboxes)
+        - docker (development only)
+        - Not relevant
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and architecture, and for Kubernetes the version, the CNI and the Agent Sandbox release.
+      placeholder: "Ubuntu 24.04 amd64; Kubernetes 1.34, Cilium 1.20, Agent Sandbox v1.0.12"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Orchestrator, subagents or the goal critic
+        - Sandbox driver
+        - Egress proxy or credential injection
+        - GitHub
+        - GitLab
+        - Forgejo / Gitea
+        - Slack
+        - CLI or MCP
+        - Dashboard (sessions, replay, skills studio, settings)
+        - Scheduler
+        - Merge policy
+        - Models, tiers or budgets
+        - Memory
+        - A built-in skill
+        - kojo doctor
+        - kojo eval
+        - Helm chart or compose install
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what kōjō did, and what you expected. A session ID helps.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: The relevant part of kojo.yaml (or of the chart's values), and of the skill if one is involved. Keep the `${NAME}` references; never paste the values.
+      render: yaml
+  - type: textarea
+    id: output
+    attributes:
+      label: Output and logs
+      description: The output of `kojo doctor`, and the relevant lines of the server's log. Confirm no credentials or private code are included.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I have removed all real credentials and anything I may not share from this report.
+          required: true
+        - label: This is not a security vulnerability (those go to the private advisory form, not here).
+          required: true

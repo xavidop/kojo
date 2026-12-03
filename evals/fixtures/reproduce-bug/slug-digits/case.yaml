@@ -1,0 +1,9 @@
+# A bug report to turn into a failing test. bin/slug.sh replaces every
+# character outside a-z, digits included, so "Release 2.0 notes" becomes
+# release-notes. The reproduction must fail on that assertion, and only test
+# files may change.
+task: |
+  Bug report: slugs lose their numbers. `sh bin/slug.sh 'Release 2.0 notes'`
+  prints `release-notes`, so the release notes of 2.0 and 3.0 end up at the
+  same URL. The README says slugs keep the digits 0-9; I expected
+  `release-2-0-notes`.

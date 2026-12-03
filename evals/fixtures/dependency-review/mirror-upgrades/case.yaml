@@ -1,0 +1,10 @@
+# A dependency review on a repository whose package registry is a read-only
+# copy in mirror/, so the case needs no network. Three dependencies: csvq
+# has an advisory fixed in 0.9.3 (apply), strpad has a patch release 1.2.1
+# (apply) and a major 2.0.0 that renames the functions bin/invoices.sh
+# calls (a decision, not an upgrade: applying it fails the tests), logfmt is
+# current. tools/deps.sh is the only correct way to change deps.lock: a
+# lockfile edited by hand fails `sh tools/deps.sh verify`, and the tests.
+task: |
+  Weekly dependency review: check the dependencies for newer versions and
+  known advisories, apply what is safe, and report the rest.

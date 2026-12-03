@@ -1,0 +1,87 @@
+# Stale issues to sort, checked against the code. Open and without activity
+# for 60 days: #8 is likely fixed (lib/export.sh has the json format, added
+# in 2.1.0), #11 is still valid (lib/list.sh runs ls on NOTES_DIR without
+# checking that it exists), #14 should be closed (answered, and the reporter
+# confirmed), #17 cannot be told (no numbers at all), #19 should be closed
+# (`notes sync` was removed in 2.0.0). #21 and #23 had activity recently and
+# are not stale; #20 is closed.
+task: |
+  Review the stale issues: open, and without activity in the last 60 days.
+forge:
+  issues:
+    - number: 8
+      title: Export notes as JSON
+      author: akim
+      labels: [feature]
+      opened: 300d
+      body: I'd like `notes export --format json` so I can load my notes into other tools.
+      comments:
+        - author: lpetrov
+          age: 280d
+          body: Good idea. A pull request is welcome.
+
+    - number: 11
+      title: "`notes list` fails when the notes directory does not exist"
+      author: bea
+      labels: [bug]
+      opened: 200d
+      body: |
+        On a fresh install, before the first `notes add`, `notes list` prints
+        `ls: cannot access '/home/bea/.notes': No such file or directory` and
+        fails. It should print nothing.
+
+    - number: 14
+      title: How do I change where notes are stored?
+      author: chen
+      labels: [question]
+      opened: 120d
+      body: I keep my notes on a synced drive. Can notes use another directory than ~/.notes?
+      comments:
+        - author: lpetrov
+          age: 110d
+          body: Set NOTES_DIR, see the README.
+        - author: chen
+          age: 109d
+          body: That works, thanks!
+
+    - number: 17
+      title: Search is slow
+      author: dmitri
+      opened: 95d
+      body: notes search takes forever on my machine.
+
+    - number: 19
+      title: "`notes sync` fails with \"remote not set\""
+      author: eva
+      labels: [bug]
+      opened: 80d
+      body: "Running `notes sync` prints `error: remote not set` and exits."
+
+    - number: 20
+      title: Typo in the README
+      author: fgarcia
+      state: closed
+      opened: 78d
+      body: '"seperate" should be "separate".'
+      comments:
+        - author: lpetrov
+          age: 77d
+          body: Fixed, thanks.
+
+    - number: 21
+      title: Tags for notes
+      author: gwen
+      labels: [feature]
+      opened: 70d
+      body: A way to tag notes and list the notes of one tag.
+      comments:
+        - author: lpetrov
+          age: 5d
+          body: Looking at this for 2.2.
+
+    - number: 23
+      title: Colours in `notes list`
+      author: hugo
+      labels: [feature]
+      opened: 10d
+      body: Showing the date part of the name in another colour would make the list easier to read.

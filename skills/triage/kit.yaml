@@ -1,0 +1,3 @@
+# Triage only reads: a small sandbox with the repository cloned, no egress
+# beyond the forge the repository lives on (added by kōjō for the clone).
+resources: { cpu: "1", memory: 2Gi, disk: 10Gi }

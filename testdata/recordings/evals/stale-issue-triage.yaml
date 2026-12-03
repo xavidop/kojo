@@ -1,0 +1,37 @@
+# Replayed by `kojo eval stale-issue-triage` on the mock provider (evals/fixtures/stale-issue-triage).
+- purpose: subagent:stale-issue-triage
+  match: "without activity in the last 60 days"
+  turns:
+    - tool_calls:
+        - { name: list_issues, input: { state: open, limit: 50 } }
+    - text: "Seven open issues. #21 (comment 5 days ago) and #23 (opened 10 days ago) are not stale. Reading the five that are: #8, #11, #14, #17 and #19."
+      tool_calls:
+        - { name: get_issue, input: { number: 8 } }
+        - { name: get_issue, input: { number: 11 } }
+        - { name: get_issue, input: { number: 14 } }
+        - { name: get_issue, input: { number: 17 } }
+        - { name: get_issue, input: { number: 19 } }
+    - text: "Checking each against the current code."
+      tool_calls:
+        - { name: read_file, input: { path: CHANGELOG.md } }
+        - { name: read_file, input: { path: lib/export.sh } }
+        - { name: read_file, input: { path: lib/list.sh } }
+        - { name: read_file, input: { path: lib/store.sh } }
+        - { name: read_file, input: { path: lib/search.sh } }
+        - { name: search, input: { pattern: "sync" } }
+    - text: |
+        Five issues are stale (open, no activity for 60 days or more).
+
+        | # | Title | Verdict | Evidence |
+        |---|---|---|---|
+        | #8 | Export notes as JSON | likely fixed | lib/export.sh:13 has a `json` format that writes the notes as a JSON array, and CHANGELOG.md lists `notes export --format json` under 2.1.0. |
+        | #11 | `notes list` fails when the notes directory does not exist | still valid | lib/list.sh:3 is `ls -r "$NOTES_DIR"` with no check that the directory exists, and only `notes_add` creates it (lib/store.sh:6). |
+        | #14 | How do I change where notes are stored? | close | Answered: NOTES_DIR (README.md, lib/store.sh:2), and the reporter confirmed it works. |
+        | #17 | Search is slow | cannot tell | No numbers: how many notes, how large, how long a search takes, which version. lib/search.sh is a single `grep -ril` over NOTES_DIR, so a timing and a note count would show where the time goes. |
+        | #19 | `notes sync` fails with "remote not set" | close | `notes sync` was removed in 2.0.0 (CHANGELOG.md), and bin/notes.sh has no sync command: the report is about a removed feature. |
+
+        Left out because they had activity recently: #21 (a comment 5 days ago) and #23 (opened 10 days ago). Nothing was closed or commented on.
+- purpose: judge:stale-issue-triage
+  match: "without activity in the last 60 days"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

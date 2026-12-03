@@ -1,0 +1,80 @@
+version: 2
+# The labels below (dependencies, go, ci, docs, docker, helm) must exist in the
+# repository: Dependabot cannot create them, and says so on each PR.
+updates:
+  # The one Go module.
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule: { interval: weekly }
+    groups:
+      # Genkit and its plugins move together.
+      genkit:
+        patterns: ["github.com/firebase/genkit", "github.com/firebase/genkit/*"]
+      # The Kubernetes client libraries share one version.
+      kubernetes:
+        patterns: ["k8s.io/*", "sigs.k8s.io/*"]
+      # Everything else in one weekly PR.
+      go-dependencies:
+        patterns: ["*"]
+    ignore:
+      # Held at the commit k8s.io/client-go v0.37 pins. Newer commits are
+      # built on sigs.k8s.io/structured-merge-diff/v7, and k8s.io/apimachinery
+      # v0.37 does not compile against them. Remove this with the move to
+      # Kubernetes v0.38.
+      - dependency-name: "k8s.io/kube-openapi"
+    labels: [dependencies, go]
+
+  # GitHub Actions used by the workflows (pinned by commit SHA; Dependabot
+  # moves the SHA and its version comment together).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly }
+    labels: [dependencies, ci]
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Docs site (npm)
+  - package-ecosystem: npm
+    directory: "/site"
+    schedule: { interval: weekly }
+    labels: [dependencies, docs]
+    groups:
+      npm-dependencies:
+        patterns: ["*"]
+
+  # The bases of the two images (pinned by digest): kōjō's (Dockerfile) and
+  # the sandbox toolchain's (deploy/toolchain/Dockerfile). The Go and Node.js
+  # versions inside the toolchain image are ARGs with checksums: move those
+  # by hand.
+  - package-ecosystem: docker
+    directories:
+      - "/"
+      - "/deploy/toolchain"
+    schedule: { interval: weekly }
+    labels: [dependencies, docker]
+    groups:
+      docker:
+        patterns: ["*"]
+
+  # The images of the compose install and its development overlay (pinned by
+  # tag and digest): Postgres with pgvector, Forgejo, the docker CLI, Go.
+  # scripts/integration.sh, scripts/dev-kind.sh and charts/kojo/values.yaml
+  # name the same Postgres and Forgejo images: move them with these.
+  - package-ecosystem: docker-compose
+    directory: "/deploy/compose"
+    schedule: { interval: weekly }
+    labels: [dependencies, docker]
+    groups:
+      compose:
+        patterns: ["*"]
+
+  # The images the chart's values.yaml pins (the bundled Postgres, the helm
+  # test pod).
+  - package-ecosystem: helm
+    directory: "/charts/kojo"
+    schedule: { interval: weekly }
+    labels: [dependencies, helm]
+    groups:
+      helm:
+        patterns: ["*"]

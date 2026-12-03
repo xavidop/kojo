@@ -1,0 +1,250 @@
+name: Nightly
+
+# The test layers of design §11.3 that are too slow, too costly or too
+# dependent on outside services for every pull request:
+#
+#   e2e-live    the end-to-end scenarios of test/e2e on the kind stack with
+#               LIVE models (every pull request runs them with recorded
+#               responses);
+#   evals       `kojo eval --all --local` with a LIVE model, against the
+#               fixture repositories (every pull request runs them with
+#               recorded responses; also on a push that changes skills/ or
+#               evals/);
+#   security    escape attempts from the sandbox, blocked egress, secret
+#               scanning of sandbox filesystems and logs, prompt-injection
+#               fixtures in issues and pull requests;
+#   kata        the driver conformance suite on a cluster with Kata
+#               Containers, which kind cannot run (design §11.2).
+#
+# Each job needs something a repository may not have: a model provider's API
+# key, a suite that exists, a cluster with nested virtualization. The gate job
+# works out what this run has. A job whose requirement is missing is SKIPPED,
+# and the gate says so in a warning and in the run summary: nothing here
+# passes without having run.
+#
+# Secrets and variables (Settings > Secrets and variables > Actions):
+#   ANTHROPIC_API_KEY     secret: the provider of the default model tiers.
+#   KATA_KUBECONFIG_B64   secret: base64 of a kubeconfig for a cluster with
+#                         Agent Sandbox and a `kata` RuntimeClass.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC, off the hour to stay out of the scheduling rush
+  push:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - "evals/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.event_name }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: What can this run test?
+    runs-on: ubuntu-latest
+    outputs:
+      models: ${{ steps.gate.outputs.models }}
+      e2e: ${{ steps.gate.outputs.e2e }}
+      evals: ${{ steps.gate.outputs.evals }}
+      security: ${{ steps.gate.outputs.security }}
+      kata: ${{ steps.gate.outputs.kata }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check secrets and suites
+        id: gate
+        env:
+          HAS_MODEL_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_KATA_CLUSTER: ${{ secrets.KATA_KUBECONFIG_B64 != '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          no_key="the ANTHROPIC_API_KEY secret is not set"
+          # decide <output> <title> <reason it cannot run, or empty>
+          decide() {
+            if [ -z "$3" ]; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+              echo "| $2 | will run | |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+              echo "| $2 | **SKIPPED** | $3 |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=$2 SKIPPED::$3. This run did NOT test it."
+            fi
+          }
+          {
+            echo "### Nightly"
+            echo
+            echo "| Suite | This run | Why |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          reason=""
+          [ "$HAS_MODEL_KEY" = true ] || reason="$no_key"
+          echo "models=$([ -z "$reason" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+          # A push to skills/ or evals/ runs the evals only.
+          on_push=""
+          [ "$EVENT" != push ] || on_push="this run was started by a push to skills/ or evals/, which runs the evals only"
+
+          r="$on_push"
+          [ -n "$r" ] || { [ -d test/e2e ] || r="test/e2e does not exist"; }
+          [ -n "$r" ] || r="$reason"
+          decide e2e "End to end (live models)" "$r"
+
+          r=""
+          ls evals/fixtures/*/*/case.yaml >/dev/null 2>&1 || r="there is no eval fixture under evals/fixtures"
+          [ -n "$r" ] || r="$reason"
+          decide evals "Skill evals" "$r"
+
+          r="$on_push"
+          [ -n "$r" ] || { [ -d test/security ] || r="test/security does not exist"; }
+          [ -n "$r" ] || r="$reason"
+          decide security "Security suite" "$r"
+
+          r="$on_push"
+          [ -n "$r" ] || { [ "$HAS_KATA_CLUSTER" = true ] || r="the KATA_KUBECONFIG_B64 secret is not set (no cluster with Kata Containers)"; }
+          decide kata "Driver conformance (k8s, Kata)" "$r"
+
+  # The kind stack of `make dev-kind`, with KOJO_LIVE_MODELS=1: the real
+  # providers answer instead of testdata/recordings.
+  e2e-live:
+    name: End to end (kind, live models)
+    needs: gate
+    if: needs.gate.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      KUBECONFIG: ${{ github.workspace }}/test/kind/.kubeconfig
+      KOJO_LIVE_MODELS: "1"
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - name: Install the pinned kind
+        run: |
+          . test/kind/versions.env
+          go install "sigs.k8s.io/kind@$KIND_VERSION"
+      - name: make dev-kind (live models)
+        run: make dev-kind
+      - name: kojo doctor
+        run: kubectl -n kojo exec deploy/kojo -- kojo doctor -f /etc/kojo/kojo.yaml
+      # With live models the scenarios assert on what happened (a draft pull
+      # request, a threaded reply), not on the recorded wording.
+      - name: make e2e
+        run: make e2e
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n kojo logs deploy/kojo --all-containers --tail 500 || true
+          kubectl -n kojo logs deploy/kojo-proxy --tail 200 || true
+
+  # The skill evals with a live model: `kojo eval --all --local` with
+  # evals/kojo.record.yaml, which is the eval config with real model tiers
+  # (without KOJO_RECORD, nothing is recorded). A skill below the pass rate
+  # fails the job. Sandboxes are containers on the runner's Docker.
+  evals:
+    name: Skill evals (live model)
+    needs: gate
+    if: needs.gate.outputs.evals == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      KOJO_LIVE_MODELS: "1"
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: kojo eval --all --local (live model)
+        run: make eval EVAL_CONFIG=evals/kojo.record.yaml
+
+  # The security suite has two halves. test/security attacks the factory
+  # itself on fakes: prompt injection in an issue, requests from people who
+  # may not trigger writes, a subagent reaching past its skill. The driver
+  # conformance suite attacks a real sandbox on the kind stack (gVisor, with
+  # Cilium enforcing egress): blocked egress, direct egress around the proxy,
+  # credential injection, and no secret visible inside the sandbox.
+  security:
+    name: Security suite
+    needs: gate
+    if: needs.gate.outputs.security == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      KUBECONFIG: ${{ github.workspace }}/test/kind/.kubeconfig
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - name: Install the pinned kind
+        run: |
+          . test/kind/versions.env
+          go install "sigs.k8s.io/kind@$KIND_VERSION"
+      - name: Security suite (prompt injection, untrusted requests, tool limits)
+        run: go test -count=1 -race ./test/security/... ./internal/proxy/...
+      - name: make dev-kind
+        run: make dev-kind
+      - name: Driver conformance on real sandboxes (egress, credentials, secrets)
+        run: make conformance DRIVER=k8s
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n kojo logs deploy/kojo --all-containers --tail 500 || true
+          kubectl -n kojo logs deploy/kojo-proxy --tail 200 || true
+
+  # kind nodes are containers and cannot run Kata's VMs, so the k8s driver's
+  # default runtime is covered here, on a cluster that can: nested
+  # virtualization or bare metal, with Agent Sandbox and a `kata` RuntimeClass.
+  kata:
+    name: Driver conformance (k8s, Kata)
+    needs: gate
+    if: needs.gate.outputs.kata == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Write the kubeconfig
+        env:
+          KATA_KUBECONFIG_B64: ${{ secrets.KATA_KUBECONFIG_B64 }}
+        run: |
+          umask 077
+          echo "$KATA_KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kata.kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kata.kubeconfig" >> "$GITHUB_ENV"
+      - name: The cluster has the kata RuntimeClass
+        run: kubectl get runtimeclass kata
+      - name: Driver conformance (k8s, Kata)
+        env:
+          # What test/conformance/k8s_test.go reads: the RuntimeClass, and the
+          # cluster by name (a plain KUBECONFIG is only taken for kind).
+          KOJO_K8S_RUNTIME_CLASS: kata
+          KOJO_K8S_KUBECONFIG: ${{ runner.temp }}/kata.kubeconfig
+        run: make conformance DRIVER=k8s

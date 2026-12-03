@@ -1,0 +1,297 @@
+// Package dashboard is kōjō's web UI and its API, served by the same binary
+// as everything else. It is the day-2 control plane: skills, repositories,
+// schedules, models, budgets, merge policy and RBAC are changed here, each
+// change a versioned revision with one-click rollback. Secrets are never
+// entered or shown here: the dashboard only names credentials.
+package dashboard
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// Identity is who makes a request.
+type Identity struct {
+	// Subject is the OIDC subject, or "token:<name>" for an API token.
+	Subject string   `json:"subject"`
+	Email   string   `json:"email,omitempty"`
+	Name    string   `json:"name,omitempty"`
+	Roles   []string `json:"roles"`
+	// Token is true for API tokens, which need no CSRF header.
+	Token bool `json:"token,omitempty"`
+}
+
+// Actor is the name the identity is audited under.
+func (i *Identity) Actor() string {
+	if i.Email != "" {
+		return i.Email
+	}
+	return i.Subject
+}
+
+// Can reports whether the identity has at least the given role.
+func (i *Identity) Can(role string) bool { return config.RoleAtLeast(i.Roles, role) }
+
+type ctxKey struct{}
+
+func identity(r *http.Request) *Identity {
+	id, _ := r.Context().Value(ctxKey{}).(*Identity)
+	return id
+}
+
+const (
+	cookieSession = "kojo_session"
+	cookieFlow    = "kojo_oidc"
+	sessionTTL    = 12 * time.Hour
+	// csrfHeader must be present on state-changing requests made with the
+	// session cookie. A browser only sends a custom header cross-site after
+	// a CORS preflight, which this server never approves.
+	csrfHeader = "X-Kojo-Csrf"
+)
+
+// auth holds the sign-in machinery.
+type auth struct {
+	s        *Server
+	secret   []byte
+	provider *oidc.Provider
+	verifier *oidc.IDTokenVerifier
+	oauth    *oauth2.Config
+}
+
+func newAuth(ctx context.Context, s *Server) (*auth, error) {
+	a := &auth{s: s, secret: []byte(s.d.Boot.Server.Auth.SessionSecret)}
+	if len(a.secret) == 0 {
+		a.secret = make([]byte, 32)
+		if _, err := rand.Read(a.secret); err != nil {
+			return nil, err
+		}
+	}
+	o := s.d.Boot.Server.Auth.OIDC
+	if o == nil {
+		return a, nil
+	}
+	provider, err := oidc.NewProvider(ctx, o.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: OIDC issuer %s: %w", o.Issuer, err)
+	}
+	a.provider = provider
+	a.verifier = provider.Verifier(&oidc.Config{ClientID: o.ClientID})
+	a.oauth = &oauth2.Config{
+		ClientID: o.ClientID, ClientSecret: o.ClientSecret, Endpoint: provider.Endpoint(), Scopes: o.Scopes,
+		RedirectURL: strings.TrimSuffix(s.d.Boot.Server.PublicURL, "/") + "/auth/callback",
+	}
+	return a, nil
+}
+
+func (a *auth) sign(payload []byte) string {
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write(payload)
+	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (a *auth) verify(token string) ([]byte, bool) {
+	p, sig, ok := strings.Cut(token, ".")
+	if !ok {
+		return nil, false
+	}
+	payload, err1 := base64.RawURLEncoding.DecodeString(p)
+	got, err2 := base64.RawURLEncoding.DecodeString(sig)
+	if err1 != nil || err2 != nil {
+		return nil, false
+	}
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write(payload)
+	if !hmac.Equal(got, mac.Sum(nil)) {
+		return nil, false
+	}
+	return payload, true
+}
+
+type sessionCookie struct {
+	Subject string `json:"sub"`
+	Email   string `json:"email"`
+	Name    string `json:"name"`
+	Expires int64  `json:"exp"`
+}
+
+func (a *auth) secure() bool { return strings.HasPrefix(a.s.d.Boot.Server.PublicURL, "https://") }
+
+func (a *auth) setCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: a.secure(),
+		SameSite: http.SameSiteLaxMode, MaxAge: int(ttl.Seconds())})
+}
+
+// identify resolves who makes the request: an API token, a signed-in user,
+// or, in dev mode without OIDC, a local admin.
+func (a *auth) identify(r *http.Request) *Identity {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		tok := strings.TrimPrefix(h, "Bearer ")
+		for _, t := range a.s.d.Boot.Server.Auth.Tokens {
+			if subtle.ConstantTimeCompare([]byte(tok), []byte(t.Token)) == 1 {
+				return &Identity{Subject: "token:" + t.Name, Name: t.Name, Roles: []string{t.Role}, Token: true}
+			}
+		}
+		return nil
+	}
+	if c, err := r.Cookie(cookieSession); err == nil {
+		if payload, ok := a.verify(c.Value); ok {
+			var sc sessionCookie
+			if json.Unmarshal(payload, &sc) == nil && time.Now().Unix() < sc.Expires {
+				// Roles are read on every request, so a role change in the
+				// dashboard applies at once.
+				roles := a.s.d.Config.Snapshot("").RBAC.RolesOf(sc.Email)
+				// Someone the access settings do not name may look around
+				// only when sign-in is restricted to the organization's own
+				// email domains. With an open identity provider (any Google
+				// account can sign in) an unknown user gets nothing.
+				if len(roles) == 0 && len(a.s.d.Boot.Server.Auth.OIDC.AllowedDomains) > 0 {
+					roles = []string{config.RoleViewer}
+				}
+				return &Identity{Subject: sc.Subject, Email: sc.Email, Name: sc.Name, Roles: roles}
+			}
+		}
+	}
+	if a.oauth == nil && a.s.d.Boot.Dev {
+		return &Identity{Subject: "dev", Email: "dev@localhost", Name: "Developer", Roles: []string{config.RoleAdmin}}
+	}
+	return nil
+}
+
+// require wraps a handler with authentication, the CSRF check and a role.
+func (a *auth) require(role string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := a.identify(r)
+		if id == nil {
+			writeError(w, http.StatusUnauthorized, "sign in, or send an API token as a Bearer token")
+			return
+		}
+		if !id.Token && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(csrfHeader) == "" {
+			writeError(w, http.StatusForbidden, "missing "+csrfHeader+" header")
+			return
+		}
+		if len(id.Roles) == 0 {
+			writeError(w, http.StatusForbidden, "you are signed in as "+id.Actor()+" but have no role in kōjō: ask an admin to add you under Settings → Access")
+			return
+		}
+		if !id.Can(role) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("this needs the %s role", role))
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
+	}
+}
+
+func randomString() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+type flowCookie struct {
+	State    string `json:"state"`
+	Nonce    string `json:"nonce"`
+	Verifier string `json:"verifier"`
+	Next     string `json:"next"`
+}
+
+func (a *auth) login(w http.ResponseWriter, r *http.Request) {
+	if a.oauth == nil {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	next := r.URL.Query().Get("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next = "/" // never redirect off-site after sign-in
+	}
+	f := flowCookie{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(), Next: next}
+	b, _ := json.Marshal(f)
+	a.setCookie(w, cookieFlow, a.sign(b), 10*time.Minute)
+	http.Redirect(w, r, a.oauth.AuthCodeURL(f.State, oidc.Nonce(f.Nonce), oauth2.S256ChallengeOption(f.Verifier)), http.StatusFound)
+}
+
+func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
+	if a.oauth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	fail := func(status int, msg string) {
+		a.s.d.Log.Warn("sign-in failed", "reason", msg)
+		http.Error(w, "Sign-in failed: "+msg, status)
+	}
+	c, err := r.Cookie(cookieFlow)
+	if err != nil {
+		fail(http.StatusBadRequest, "the sign-in expired; start again")
+		return
+	}
+	payload, ok := a.verify(c.Value)
+	var f flowCookie
+	if !ok || json.Unmarshal(payload, &f) != nil || subtle.ConstantTimeCompare([]byte(f.State), []byte(r.URL.Query().Get("state"))) != 1 {
+		fail(http.StatusBadRequest, "state does not match")
+		return
+	}
+	a.setCookie(w, cookieFlow, "", -time.Second)
+	tok, err := a.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(f.Verifier))
+	if err != nil {
+		fail(http.StatusBadGateway, "the identity provider refused the code")
+		return
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	idt, err := a.verifier.Verify(r.Context(), raw)
+	if err != nil || idt.Nonce != f.Nonce {
+		fail(http.StatusUnauthorized, "the ID token does not verify")
+		return
+	}
+	var claims struct {
+		Email         string `json:"email"`
+		EmailVerified *bool  `json:"email_verified"`
+		Name          string `json:"name"`
+	}
+	if err := idt.Claims(&claims); err != nil || claims.Email == "" {
+		fail(http.StatusUnauthorized, "the identity provider sent no email")
+		return
+	}
+	if claims.EmailVerified != nil && !*claims.EmailVerified {
+		fail(http.StatusForbidden, "the email address is not verified")
+		return
+	}
+	email := strings.ToLower(claims.Email)
+	if domains := a.s.d.Boot.Server.Auth.OIDC.AllowedDomains; len(domains) > 0 {
+		_, domain, _ := strings.Cut(email, "@")
+		if !slices.Contains(domains, domain) {
+			fail(http.StatusForbidden, "this email domain is not allowed")
+			return
+		}
+	}
+	if err := a.s.d.Store.UpsertUser(r.Context(), store.User{Subject: idt.Subject, Email: email, Name: claims.Name}); err != nil {
+		fail(http.StatusInternalServerError, "could not record the user")
+		return
+	}
+	b, _ := json.Marshal(sessionCookie{Subject: idt.Subject, Email: email, Name: claims.Name, Expires: time.Now().Add(sessionTTL).Unix()})
+	a.setCookie(w, cookieSession, a.sign(b), sessionTTL)
+	_ = a.s.d.Store.AppendAudit(r.Context(), store.AuditEntry{Actor: email, Action: "auth.login"})
+	http.Redirect(w, r, f.Next, http.StatusFound)
+}
+
+func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
+	a.setCookie(w, cookieSession, "", -time.Second)
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+var errForbidden = errors.New("forbidden")

@@ -1,0 +1,16 @@
+kōjō
+Copyright 2026 Xavier Portilla Edo and the kōjō contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software
+--------------------
+
+The kojo binary links the Go modules listed in THIRD_PARTY_LICENSES.csv; their
+license texts and NOTICE files are in THIRD_PARTY_NOTICES.md. `make notices`
+regenerates both files.
+
+The Helm chart (charts/kojo) carries an unmodified copy of the release manifest
+of Kubernetes Agent Sandbox (https://github.com/kubernetes-sigs/agent-sandbox),
+Copyright The Kubernetes Authors, licensed under the Apache License, Version
+2.0. It is under charts/kojo/files/agent-sandbox/.

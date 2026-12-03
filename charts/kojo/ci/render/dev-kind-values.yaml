@@ -1,0 +1,77 @@
+# The values of the local kind stack (make dev-kind; scripts/dev-kind.sh
+# installs the chart with them). DEVELOPMENT ONLY: `dev: true`, fixed tokens
+# that are not secrets, an image that exists only in the kind cluster.
+#
+# The stack's cluster comes from test/kind/up.sh: Cilium as the CNI, gVisor as
+# the sandbox runtime, and Agent Sandbox already installed (so
+# agentSandbox.install stays off). scripts/dev-kind.sh adds what is created at
+# runtime with --set: secrets.create.FORGEJO_TOKEN.
+#
+# It is also linted and rendered by make helm-lint, like the other files of
+# this directory, and never installed by chart-testing.
+image:
+  # ghcr.io/xavidop/kojo:dev plus testdata/recordings at /recordings, built
+  # and loaded into the cluster by scripts/dev-kind.sh.
+  tag: dev-kind
+  pullPolicy: Never
+
+config:
+  dev: true
+  server:
+    auth:
+      tokens:
+        - name: dev
+          token: ${KOJO_ADMIN_TOKEN}
+          role: admin
+  forges:
+    # The throwaway Forgejo scripts/dev-kind.sh runs next to kōjō.
+    forgejo:
+      base_url: http://forgejo.kojo.svc:3000
+      token: ${FORGEJO_TOKEN}
+      webhook_secret: ${FORGEJO_WEBHOOK_SECRET}
+  chat:
+    # The Slack mock, in http mode so that it can deliver events and clicks.
+    slack:
+      mode: http
+      bot_token: ${SLACK_BOT_TOKEN}
+      signing_secret: ${SLACK_SIGNING_SECRET}
+      api_url: http://slackmock.kojo.svc:8090/api/
+  models:
+    # The mock provider replays these (testdata/recordings/dev, the scenarios
+    # of test/e2e); KOJO_LIVE_MODELS=1 calls the real providers of the
+    # default tiers instead.
+    recordings: /recordings/dev
+    budgets:
+      per_session_usd: 5
+      per_day_usd: 50
+  sandbox:
+    ttl: 1h
+    # The toolchain image of this working tree (deploy/toolchain), built and
+    # loaded into the cluster by scripts/dev-kind.sh.
+    image: ghcr.io/xavidop/kojo-toolchain:dev
+
+# The same fixed development values as deploy/compose/dev.env.
+secrets:
+  create:
+    KOJO_ADMIN_TOKEN: dev-admin-token-not-a-secret
+    FORGEJO_WEBHOOK_SECRET: dev-forgejo-webhook-secret
+    SLACK_BOT_TOKEN: xoxb-dev-not-a-token
+    SLACK_SIGNING_SECRET: dev-slack-signing-secret
+
+sandbox:
+  # kind nodes are containers, so Kata's VMs are not an option there: the node
+  # image carries gVisor's runsc instead.
+  runtimeClassName: gvisor
+
+proxy:
+  # Forgejo runs in the cluster, on a private address.
+  allowPrivate: true
+
+networkPolicy:
+  enabled: true
+  cilium:
+    enabled: true
+
+postgresql:
+  persistence:
+    size: 1Gi

@@ -1,0 +1,3 @@
+# Flags containerd-shim-runsc-v1 passes to runsc for every sandbox on a kind
+# node. Each key is a runsc flag without the leading dashes.
+[runsc_config]

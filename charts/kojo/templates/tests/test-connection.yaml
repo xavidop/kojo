@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "kojo.componentName" (dict "root" . "suffix" "test") }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  # 100:101 is curl_user of the curlimages/curl image.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    {{- $image := printf "%s:%s" .Values.tests.image.repository (toString .Values.tests.image.tag) }}
+    {{- $checks := list (dict "name" "healthz" "url" (printf "http://%s:%d/healthz" (include "kojo.fullname" .) (int .Values.service.port))) }}
+    {{- /* /readyz answers 200 once the migrations ran and Postgres is reachable. */}}
+    {{- $checks = append $checks (dict "name" "readyz" "url" (printf "http://%s:%d/readyz" (include "kojo.fullname" .) (int .Values.service.port))) }}
+    {{- if .Values.proxy.enabled }}
+    {{- /* A kojo-proxy replica, through the headless admin Service: ready once kōjō sent it the policies. */}}
+    {{- $checks = append $checks (dict "name" "proxy-readyz" "url" (printf "http://%s:3129/readyz" (include "kojo.proxyAdminName" .))) }}
+    {{- end }}
+    {{- range $checks }}
+    - name: {{ .name }}
+      image: {{ $image | quote }}
+      imagePullPolicy: {{ $.Values.tests.image.pullPolicy }}
+      command:
+        - curl
+      args:
+        - --fail
+        - --silent
+        - --show-error
+        - --retry
+        - "10"
+        - --retry-delay
+        - "3"
+        - --retry-all-errors
+        - --max-time
+        - "5"
+        - {{ .url | quote }}
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 64Mi
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+    {{- end }}

@@ -1,0 +1,18 @@
+# chart-testing: the chart's defaults (two kōjō replicas on the k8s driver,
+# kojo-proxy, the sandbox egress policy, the bundled Postgres), with the mock
+# model provider in place of the default tiers so that nothing needs an API
+# key. The mock replays recordings from a directory; the pod's state
+# directory is an empty one, which is enough to start.
+# ct passes --set image.tag=ci --set image.pullPolicy=Never on top of every ci
+# file, and the cluster has Agent Sandbox already (scripts/helm-test.sh and
+# the Helm workflow apply the release the chart vendors).
+config:
+  models:
+    recordings: /var/lib/kojo
+    tiers:
+      fast:
+        provider: mock
+        model: mock-fast
+      strong:
+        provider: mock
+        model: mock-strong

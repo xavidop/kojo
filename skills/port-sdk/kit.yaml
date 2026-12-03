@@ -1,0 +1,17 @@
+# A port builds and tests the target SDK, so the sandbox reaches the package
+# registries. The source repository is not in this list: the core clones it
+# next to the workspace before the skill starts, and its clone credential is
+# in the proxy only while that clone runs.
+resources: { cpu: "4", memory: 8Gi, disk: 40Gi }
+egress:
+  allow:
+    - proxy.golang.org
+    - sum.golang.org
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+    - crates.io
+    - static.crates.io
+    - index.crates.io
+    - repo.maven.apache.org
+    - rubygems.org

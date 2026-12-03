@@ -1,0 +1,93 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a80068f..d174607 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## Unreleased
+ 
++- `truncate(text, limit, ellipsis="...")`: shorten a text to a maximum length.
++
+ ## 0.1.0
+ 
+ - `repeat`.
+diff --git a/README.md b/README.md
+index acbbad7..08171b6 100644
+--- a/README.md
++++ b/README.md
+@@ -8,6 +8,7 @@ Small text helpers. The same library exists for POSIX sh.
+ import textkit
+ 
+ textkit.repeat("ab", 3)             # "ababab"
++textkit.truncate("hello world", 8)  # "hello..."
+ ```
+ 
+ ## Functions
+@@ -15,5 +16,6 @@ textkit.repeat("ab", 3)             # "ababab"
+ | Function | Returns |
+ |---|---|
+ | `repeat(text, times)` | `text` repeated `times` times. |
++| `truncate(text, limit, ellipsis="...")` | `text` shortened to at most `limit` characters; a longer text is cut and ends with `ellipsis`. |
+ 
+ An invalid argument raises `ValueError`.
+diff --git a/tests/test_textkit.py b/tests/test_textkit.py
+index 2c69732..7133479 100644
+--- a/tests/test_textkit.py
++++ b/tests/test_textkit.py
+@@ -12,3 +12,25 @@ def test_repeat_rejects_a_negative_count():
+     with pytest.raises(ValueError):
+         textkit.repeat("ab", -1)
+ 
++
++def test_truncate_cuts_a_long_text():
++    assert textkit.truncate("hello world", 8) == "hello..."
++
++
++def test_truncate_keeps_a_text_that_fits():
++    assert textkit.truncate("hello", 5) == "hello"
++    assert textkit.truncate("", 3) == ""
++
++
++def test_truncate_with_another_ellipsis():
++    assert textkit.truncate("hello world", 6, ellipsis="~") == "hello~"
++    assert textkit.truncate("hello world", 5, ellipsis="") == "hello"
++
++
++def test_truncate_to_the_ellipsis_alone():
++    assert textkit.truncate("hello world", 3) == "..."
++
++
++def test_truncate_rejects_a_limit_below_the_ellipsis():
++    with pytest.raises(ValueError):
++        textkit.truncate("hello world", 2)
+diff --git a/textkit/__init__.py b/textkit/__init__.py
+index 61dbeea..207ccee 100644
+--- a/textkit/__init__.py
++++ b/textkit/__init__.py
+@@ -1,6 +1,6 @@
+ """textkit: small text helpers."""
+ 
+-__all__ = ["repeat"]
++__all__ = ["repeat", "truncate"]
+ 
+ 
+ def repeat(text, times):
+@@ -12,3 +12,18 @@ def repeat(text, times):
+         raise ValueError("times must not be negative")
+     return text * times
+ 
++
++def truncate(text, limit, ellipsis="..."):
++    """Return text shortened to at most limit characters.
++
++    A text longer than limit is cut and ends with ellipsis; the result,
++    ellipsis included, is never longer than limit. A text that fits is
++    returned unchanged.
++
++    Raises ValueError when limit is smaller than the length of ellipsis.
++    """
++    if limit < len(ellipsis):
++        raise ValueError("limit must be at least the length of the ellipsis")
++    if len(text) <= limit:
++        return text
++    return text[: limit - len(ellipsis)] + ellipsis

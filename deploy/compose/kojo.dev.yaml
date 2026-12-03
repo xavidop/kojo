@@ -1,0 +1,102 @@
+# kojo.yaml of the DEVELOPMENT stack (docker-compose.dev.yml, make dev-sbx).
+# Never use it for a real install: `dev: true` turns off what makes kōjō safe
+# to point at code you do not trust.
+#
+# Two processes of the stack read this file: the kōjō server (`kojo serve`)
+# and the egress proxy (`kojo proxy`). scripts/dev-sbx.sh also uses it to run
+# kōjō on the host with the sbx driver, by setting the KOJO_DEV_* variables to
+# the ports the stack publishes on localhost.
+
+# Development mode: allows the docker driver (plain containers, no isolation)
+# and a dashboard without OIDC. `kojo doctor` fails its production check
+# while this is set.
+dev: true
+
+server:
+  public_url: "${KOJO_PUBLIC_URL}"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    tokens:
+      - name: dev
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  url: "${DATABASE_URL}"
+
+forges:
+  # The throwaway Forgejo of the stack. scripts/dev-seed-forgejo.sh creates
+  # the bot account whose token this is.
+  forgejo:
+    base_url: "${KOJO_DEV_FORGEJO_URL:-http://forgejo.kojo.internal:3000}"
+    token: "${FORGEJO_TOKEN}"
+    webhook_secret: "${FORGEJO_WEBHOOK_SECRET}"
+
+chat:
+  # The Slack mock: http mode, so the mock can deliver events and clicks.
+  slack:
+    mode: http
+    bot_token: "${SLACK_BOT_TOKEN}"
+    signing_secret: "${SLACK_SIGNING_SECRET}"
+    api_url: "${KOJO_DEV_SLACK_API_URL:-http://slackmock:8090/api/}"
+
+models:
+  gateway: embedded
+  # With a recordings directory, the mock provider answers every model call
+  # from the recorded responses: no network, no keys. testdata/recordings/dev
+  # scripts the scenarios of test/e2e. KOJO_LIVE_MODELS=1 ignores the
+  # recordings and calls the providers of the tiers below.
+  recordings: "${KOJO_DEV_RECORDINGS:-/recordings/dev}"
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+  budgets:
+    per_session_usd: 5
+    per_day_usd: 50
+
+sandbox:
+  # docker: sandboxes are plain containers started through the Docker socket
+  # that docker-compose.dev.yml mounts. They share the host's kernel, so this
+  # driver exists for development only and kōjō refuses it without dev: true.
+  # scripts/dev-sbx.sh sets KOJO_SANDBOX_DRIVER=sbx when it runs kōjō on the
+  # host.
+  driver: "${KOJO_SANDBOX_DRIVER:-docker}"
+  # What a skill's kit gets when it names no image. Small, with sh and git,
+  # which is all the demo repository needs.
+  image: "${KOJO_DEV_SANDBOX_IMAGE:-alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7}"
+  sbx:
+    # Only read with the sbx driver. scripts/dev-sbx.sh points it into the
+    # repository, so `make dev-down` can remove what the stack left in
+    # Docker Sandboxes; empty means the driver's default.
+    kits_dir: "${KOJO_DEV_SBX_KITS:-}"
+  docker:
+    # The docker CLI that the docker-cli service copies into a volume (the
+    # kōjō image has none).
+    binary: "${KOJO_DEV_DOCKER_BINARY:-/opt/docker-cli/docker}"
+    # The internal network of docker-compose.dev.yml: no route out.
+    network: kojo-dev-sandbox
+  proxy:
+    # A dedicated proxy, the kojo-proxy service: it is the only thing on the
+    # sandbox network besides the sandboxes. The server is not on that
+    # network, so a sandbox cannot reach the dashboard or the API.
+    mode: remote
+    listen: ":3128"
+    admin_listen: ":3129"
+    # The proxy as sandboxes reach it, and its admin API as the server does.
+    advertise_url: "http://kojo-proxy:3128"
+    admin_url: "${KOJO_DEV_PROXY_ADMIN_URL:-http://kojo-proxy:3129}"
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    # The proxy's CA, kept in its volume so that it survives a restart.
+    ca_cert_file: /var/lib/kojo/proxy-ca.crt
+    ca_key_file: /var/lib/kojo/proxy-ca.key
+    # Forgejo is on a private address here. Without this the proxy refuses
+    # private, loopback and link-local destinations, allowlisted or not.
+    allow_private: true
+  ttl: 1h
+
+defaults:
+  merge_policy: draft_only

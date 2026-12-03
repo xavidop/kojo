@@ -1,0 +1,20 @@
+# Kubernetes Agent Sandbox with Kata Containers, two warm pods per sandbox template, kojo-proxy as a separate deployment of several replicas, and an image of your own for kits that name none.
+
+sandbox:
+  driver: k8s
+  k8s:
+    namespace: kojo-sandboxes
+    runtime_class: kata
+    warm_pool_size: 2
+    storage_class: fast-ssd
+  proxy:
+    mode: remote
+    advertise_url: http://kojo-proxy.kojo.svc:3128
+    # A headless Service: every address it resolves to is one replica.
+    admin_url: http://kojo-proxy-admin.kojo.svc:3129
+    admin_discovery: dns
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    ca_cert_file: /var/run/kojo/proxy-ca/tls.crt
+    ca_key_file: /var/run/kojo/proxy-ca/tls.key
+  ttl: 4h
+  image: registry.example.com/acme/toolchain:1.4.0

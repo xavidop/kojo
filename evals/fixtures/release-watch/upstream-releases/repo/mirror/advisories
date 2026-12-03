@@ -1,0 +1,3 @@
+# Security advisories of the registry, one per line:
+# ID  PACKAGE  FIRST-AFFECTED  FIXED-IN  SUMMARY
+KSA-2025-0212 httpc 2.0.0 2.2.4 httpc_get follows redirects to file:// URLs and can print local files.

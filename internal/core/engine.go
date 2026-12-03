@@ -1,0 +1,349 @@
+// Package core is the factory itself: the orchestrator that delegates to
+// skill subagents, the goal critic that checks their work, the merge policy
+// that decides what happens to a change, and the scheduler.
+//
+// The core holds every credential and never runs a repository command: all
+// untrusted code runs in a sandbox, reached only through a sandbox.Driver.
+// Pushes, pull requests and comments are made by the core through the
+// forge's API.
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/skills"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/chat"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
+)
+
+// lease is how long a worker's claim on a session lasts without a heartbeat.
+const lease = 2 * time.Minute
+
+// Engine runs sessions.
+type Engine struct {
+	Store  store.Store
+	Config *config.Manager
+	Skills *skills.Resolver
+	Models models.Gateway
+	Driver sandbox.Driver
+	// Forges and Chats are the configured surfaces, by name.
+	Forges map[string]forge.Forge
+	Chats  map[string]chat.Adapter
+	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
+	Fixtures func(name string) (fs.FS, error)
+	// FixtureForge opens the forge an eval fixture seeds with issues, pull
+	// requests and comments, by fixture name, and the repository on it they
+	// belong to. The forge tools of an eval session read it. Nil outside
+	// evals; forge.ErrNotFound for a fixture that seeds none.
+	FixtureForge func(name string) (forge.Forge, forge.Repo, error)
+	// Evals measures the proposals kōjō makes for its own skills. Without
+	// one a proposal is left for review unmeasured.
+	Evals Evaluator
+
+	// DefaultImage is the sandbox image of kits that name none.
+	DefaultImage string
+	// SandboxTTL bounds a sandbox's life.
+	SandboxTTL time.Duration
+	// PublicURL is the dashboard's address, for links in comments.
+	PublicURL string
+	// Workers is how many sessions run at once.
+	Workers int
+	// KeepSandboxes leaves sandboxes running after a session, for debugging.
+	KeepSandboxes bool
+	// Reap removes sandboxes whose TTL has passed, when the driver can.
+	Reap func(ctx context.Context) error
+
+	Log     *slog.Logger
+	Metrics *Metrics
+
+	workerID string
+	tracer   trace.Tracer
+	once     sync.Once
+	wake     chan struct{}
+
+	healthOnce sync.Once
+	health     sandbox.Health
+
+	// improveNext is when the scheduler loop next runs the periodic check
+	// of self-improvement.
+	improveNext time.Time
+
+	// clock is the time approval deadlines, and the sandbox creation times
+	// that cap them, are measured in; nil means time.Now. Tests move it.
+	clock func() time.Time
+}
+
+// dockerAvailable reports whether the driver's sandboxes can run their own
+// Docker daemon. The driver is asked once.
+func (e *Engine) dockerAvailable(ctx context.Context) bool {
+	e.healthOnce.Do(func() {
+		h, err := e.Driver.Health(ctx)
+		if err != nil {
+			e.Log.Warn("sandbox driver health", "err", err)
+		}
+		e.health = h
+	})
+	return e.health.Docker
+}
+
+func (e *Engine) init() {
+	e.once.Do(func() {
+		if e.Log == nil {
+			e.Log = slog.Default()
+		}
+		if e.Metrics == nil {
+			e.Metrics = NewMetrics(nil)
+		}
+		if e.Workers <= 0 {
+			e.Workers = 4
+		}
+		if e.SandboxTTL <= 0 {
+			e.SandboxTTL = 4 * time.Hour
+		}
+		host, _ := os.Hostname()
+		e.workerID = fmt.Sprintf("%s-%d-%s", host, os.Getpid(), store.NewID("w")[2:10])
+		e.tracer = otel.Tracer("github.com/xavidop/kojo/internal/core")
+		e.wake = make(chan struct{}, 1)
+	})
+}
+
+// Wake makes an idle worker look at the queue now instead of at its next
+// poll. Surfaces call it after enqueueing.
+func (e *Engine) Wake() {
+	e.init()
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run claims and runs sessions until ctx ends, then waits for the sessions
+// in flight to checkpoint.
+func (e *Engine) Run(ctx context.Context) error {
+	e.init()
+	var wg sync.WaitGroup
+	for i := 0; i < e.Workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.worker(ctx)
+		}()
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+func (e *Engine) worker(ctx context.Context) {
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
+	for {
+		ran, err := e.RunOne(ctx)
+		if err != nil && ctx.Err() == nil {
+			e.Log.Error("worker", "err", err)
+		}
+		if ran {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+		case <-e.wake:
+		}
+	}
+}
+
+// RunOne claims one session, if there is one, and runs it to its next stop:
+// done, failed, or waiting for a human. It reports whether it ran one.
+func (e *Engine) RunOne(ctx context.Context) (bool, error) {
+	e.init()
+	ses, err := e.Store.Claim(ctx, e.workerID, lease)
+	if err != nil || ses == nil {
+		return false, err
+	}
+	e.runClaimed(ctx, ses)
+	return true, nil
+}
+
+// runClaimed runs one claimed session, keeping its lock alive.
+func (e *Engine) runClaimed(ctx context.Context, ses *store.Session) {
+	sctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	// Heartbeat: keeps the lock, and notices cancellation requests.
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		t := time.NewTicker(lease / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case <-t.C:
+				if err := e.Store.Heartbeat(sctx, ses.ID, e.workerID, lease); errors.Is(err, store.ErrConflict) {
+					cancel(errLostLock)
+					return
+				}
+				if cur, err := e.Store.GetSession(sctx, ses.ID); err == nil && cur.CancelRequested {
+					cancel(errCancelled)
+					return
+				}
+			}
+		}
+	}()
+
+	// A new variable: the heartbeat goroutine is reading sctx.
+	tctx, span := e.tracer.Start(sctx, "session", trace.WithAttributes(
+		attribute.String("kojo.session", ses.ID), attribute.String("kojo.repo", ses.Repo),
+		attribute.String("kojo.trigger", ses.Trigger)))
+	r := &run{e: e, ses: ses, log: e.Log.With("session", ses.ID, "repo", ses.Repo)}
+	status, runAfter := r.execute(tctx)
+	span.SetAttributes(attribute.String("kojo.status", string(status)))
+	span.End()
+	cancel(nil)
+	<-hbDone
+
+	// The parent context may be ending (shutdown): the release must still
+	// be written, or the session would wait out its lease.
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer rcancel()
+	if err := e.Store.Release(rctx, ses.ID, e.workerID, status, runAfter); err != nil && !errors.Is(err, store.ErrConflict) {
+		e.Log.Error("release session", "session", ses.ID, "err", err)
+	}
+	if status.Terminal() {
+		e.Metrics.sessionDone(ses, status)
+		// The session's status says it is over, so no message can be added
+		// any more: the ones no model read are closed (messages.go).
+		e.closeMessages(rctx, ses)
+	}
+}
+
+var (
+	errLostLock  = errors.New("the session's lock was taken by another worker")
+	errCancelled = errors.New("the session was cancelled")
+	// errBudget stops a session that reached its spend cap.
+	errBudget = errors.New("budget reached")
+)
+
+// run is one session being executed by this worker.
+type run struct {
+	e    *Engine
+	ses  *store.Session
+	log  *slog.Logger
+	snap *config.Snapshot
+	set  *skills.Set
+	st   *state
+	ws   *workspace
+	// fixtureForge is the forge an eval fixture seeds, once a forge tool
+	// opened it (toolForge).
+	fixtureForge *openedForge
+}
+
+type openedForge struct {
+	f    forge.Forge
+	repo forge.Repo
+}
+
+// audit appends an audit entry for the session. The audit log is how every
+// action is traced back to a session and an actor, so a failed write is
+// logged loudly but does not stop the work.
+func (r *run) audit(ctx context.Context, action, target string, detail any) {
+	var d json.RawMessage
+	if detail != nil {
+		d, _ = json.Marshal(detail)
+	}
+	err := r.e.Store.AppendAudit(context.WithoutCancel(ctx), store.AuditEntry{
+		Actor: "kojo", SessionID: r.ses.ID, Action: action, Target: target, Detail: d})
+	if err != nil {
+		r.log.Error("audit write failed", "action", action, "err", err)
+	}
+}
+
+// step records the start of a step and returns a function that completes
+// it. Steps are what session replay shows.
+func (r *run) step(ctx context.Context, parent string, kind store.StepKind, name string, input any) (*store.Step, func(output any, err error)) {
+	st := &store.Step{SessionID: r.ses.ID, ParentID: parent, Kind: kind, Name: name, Status: "running", StartedAt: time.Now().UTC()}
+	if input != nil {
+		st.Input, _ = json.Marshal(input)
+	}
+	wctx := context.WithoutCancel(ctx)
+	if err := r.e.Store.AppendStep(wctx, st); err != nil {
+		r.log.Error("record step", "err", err)
+	}
+	return st, func(output any, err error) {
+		st.Status, st.EndedAt = "ok", time.Now().UTC()
+		if output != nil {
+			st.Output, _ = json.Marshal(output)
+		}
+		if err != nil {
+			st.Status, st.Error = "failed", err.Error()
+		}
+		if st.ID == "" {
+			return
+		}
+		if uerr := r.e.Store.UpdateStep(wctx, st); uerr != nil {
+			r.log.Error("record step", "err", uerr)
+		}
+	}
+}
+
+// generate is the only way the session calls a model: it enforces the
+// budgets first, records the turn as a step and adds its cost to the session.
+func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, req models.Request) (*models.Response, error) {
+	b := r.snap.Models.Budgets
+	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
+		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
+	}
+	if b.PerDayUSD > 0 {
+		spent, err := r.e.Store.SpendSince(ctx, time.Now().Add(-24*time.Hour))
+		if err != nil {
+			return nil, err
+		}
+		if spent >= b.PerDayUSD {
+			return nil, fmt.Errorf("%w: $%.2f spent in the last 24h, the daily cap is $%.2f", errBudget, spent, b.PerDayUSD)
+		}
+	}
+	req.Settings, req.SessionID = r.snap.Models, r.ses.ID
+	st, done := r.step(ctx, parent, kind, req.Purpose, map[string]any{"tier": req.Tier, "messages": len(req.Messages)})
+	resp, err := r.e.Models.Generate(ctx, req)
+	if err != nil {
+		done(nil, err)
+		return nil, err
+	}
+	st.Model, st.TokensIn, st.TokensOut, st.CostUSD = resp.Model, resp.TokensIn, resp.TokensOut, resp.CostUSD
+	done(map[string]any{"text": resp.Message.Text, "tool_calls": resp.Message.ToolCalls}, nil)
+	r.ses.CostUSD += resp.CostUSD
+	r.ses.TokensIn += resp.TokensIn
+	r.ses.TokensOut += resp.TokensOut
+	r.e.Metrics.modelCall(req.Tier, resp)
+	return resp, nil
+}
+
+// save writes the session with its checkpoint. It is called after every
+// completed step of the orchestrator, so a restart resumes from there.
+func (r *run) save(ctx context.Context) {
+	if r.st != nil {
+		r.ses.Checkpoint, _ = json.Marshal(r.st)
+		r.ses.Sandboxes = r.st.sandboxIDs()
+	}
+	if err := r.e.Store.UpdateSession(context.WithoutCancel(ctx), r.ses); err != nil {
+		r.log.Error("checkpoint session", "err", err)
+	}
+}

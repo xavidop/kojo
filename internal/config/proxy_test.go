@@ -1,0 +1,51 @@
+package config_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+)
+
+func TestProxyReplicas(t *testing.T) {
+	doc := func(proxy string) string {
+		return `
+server: { public_url: https://k.example, auth: { tokens: [{ name: ci, token: 0123456789abcdef0123 }] } }
+database: { url: postgres://db/kojo }
+models: { tiers: { fast: { provider: anthropic, model: a }, strong: { provider: anthropic, model: b } } }
+sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123, ` + proxy + ` } }
+`
+	}
+	const ca = `ca_cert_file: /ca/tls.crt, ca_key_file: /ca/tls.key`
+
+	b, err := config.Parse([]byte(doc(`admin_url: "http://kojo-proxy:3129"`)), lookup(nil))
+	require.NoError(t, err, "one replica needs no CA file")
+	assert.Equal(t, 30*time.Second, b.Sandbox.Proxy.SyncTimeout.D(), "the default sync timeout")
+	assert.Empty(t, b.Sandbox.Proxy.AdminDiscovery)
+
+	b, err = config.Parse([]byte(doc(`admin_url: "http://kojo-proxy-admin.kojo.svc:3129", admin_discovery: dns, sync_timeout: 1m, `+ca)), lookup(nil))
+	require.NoError(t, err)
+	assert.Equal(t, "dns", b.Sandbox.Proxy.AdminDiscovery)
+	assert.Equal(t, time.Minute, b.Sandbox.Proxy.SyncTimeout.D())
+
+	b, err = config.Parse([]byte(doc(`admin_urls: ["http://10.0.0.1:3129", "https://10.0.0.2:3129"], `+ca)), lookup(nil))
+	require.NoError(t, err)
+	assert.Len(t, b.Sandbox.Proxy.AdminURLs, 2)
+
+	for name, proxy := range map[string]string{
+		"dns without a CA":         `admin_url: "http://kojo-proxy-admin:3129", admin_discovery: dns`,
+		"a list without a CA":      `admin_urls: ["http://10.0.0.1:3129", "http://10.0.0.2:3129"]`,
+		"a URL and a list":         `admin_url: "http://kojo-proxy:3129", admin_urls: ["http://10.0.0.1:3129"], ` + ca,
+		"dns without a URL":        `admin_urls: ["http://10.0.0.1:3129"], admin_discovery: dns, ` + ca,
+		"an unknown discovery":     `admin_url: "http://kojo-proxy:3129", admin_discovery: consul, ` + ca,
+		"a list entry not a URL":   `admin_urls: ["kojo-proxy:3129"]`,
+		"no admin URL at all":      `allow_private: true`,
+		"an admin URL not on http": `admin_url: "ftp://kojo-proxy:3129"`,
+	} {
+		_, err := config.Parse([]byte(doc(proxy)), lookup(nil))
+		assert.Error(t, err, name)
+	}
+}

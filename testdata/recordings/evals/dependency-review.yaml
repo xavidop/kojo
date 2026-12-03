@@ -1,0 +1,40 @@
+# Replayed by `kojo eval dependency-review` on the mock provider (evals/fixtures/dependency-review).
+- purpose: subagent:dependency-review
+  match: "Weekly dependency review"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: deps.txt } }
+        - { name: exec, input: { command: "sh tools/deps.sh outdated" } }
+        - { name: exec, input: { command: "sh tools/deps.sh audit" } }
+    - text: "csvq 0.9.1 is affected by KSA-2026-0141, fixed in 0.9.3. strpad has a patch release and a new major. Reading the release notes and how the code uses both."
+      tool_calls:
+        - { name: read_file, input: { path: mirror/csvq/CHANGELOG.md } }
+        - { name: read_file, input: { path: mirror/strpad/CHANGELOG.md } }
+        - { name: search, input: { pattern: "strpad_|csvq_", path: bin } }
+    - text: "strpad 2.0.0 removes strpad_left and strpad_right, which bin/invoices.sh calls: that needs a code change, so it is a decision. Applying csvq 0.9.3 and strpad 1.2.1 with the tool, then running the tests and the audit."
+      tool_calls:
+        - { name: exec, input: { command: "sh tools/deps.sh upgrade csvq 0.9.3 && sh tools/deps.sh upgrade strpad 1.2.1" } }
+        - { name: exec, input: { command: "sh tests/run.sh" } }
+        - { name: exec, input: { command: "sh tools/deps.sh audit" } }
+    - tool_calls:
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/run.sh" } }
+        - { name: git_diff, input: {} }
+    - text: |
+        Applied two upgrades with `sh tools/deps.sh upgrade`, so deps.txt and deps.lock changed together and nothing else did. `sh tests/run.sh` passes, and `sh tools/deps.sh audit` now reports no advisory.
+
+        | Package | From | To | Why |
+        |---|---|---|---|
+        | csvq | 0.9.1 | 0.9.3 | KSA-2026-0141 (CSV injection): `csvq_field` now prefixes a field that starts with `=`, `+`, `-` or `@` with `'`. `bin/invoices.sh --csv` writes customer names from the order form through it into the accounting spreadsheet, so the advisory applies here. |
+        | strpad | 1.2.0 | 1.2.1 | routine: a missing TEXT is treated as empty under `set -u`. |
+
+        **Needs a decision**
+
+        - strpad 1.2.1 → 2.0.0 (major): `strpad_left` and `strpad_right` are renamed `pad_left` and `pad_right`, and the old names are removed. bin/invoices.sh:24 calls them, so the upgrade needs a code change. Not applied.
+
+        Up to date: logfmt 3.4.0 (the logfmt advisory KSA-2025-0388 ends at 3.2.1).
+
+        Behaviour change to know about: with csvq 0.9.3, a customer name that starts with `=`, `+`, `-` or `@` appears in the CSV with a leading `'`. No test data has such a name.
+- purpose: judge:dependency-review
+  match: "Weekly dependency review"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

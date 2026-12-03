@@ -1,0 +1,27 @@
+# Rendered and linted, never installed (ct only installs ci/*-values.yaml): the
+# e2b driver. kōjō and kojo-proxy run in the cluster, the sandboxes at an
+# E2B-compatible service, which reaches the proxy through a load balancer.
+sandbox:
+  driver: e2b
+
+proxy:
+  advertiseURL: http://203.0.113.7:3128
+  external:
+    enabled: true
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    loadBalancerSourceRanges:
+      - 198.51.100.0/24
+
+networkPolicy:
+  enabled: true
+
+secrets:
+  existingSecret: kojo-env
+
+config:
+  sandbox:
+    ttl: 1h
+    e2b:
+      api_key: ${E2B_API_KEY}
+      template: kojo-toolchain

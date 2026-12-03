@@ -1,0 +1,19 @@
+# kōjō's metrics port (server.metrics_listen, :9090): /metrics only. Always a
+# ClusterIP Service, apart from the HTTP one, so exposing the dashboard never
+# exposes the metrics. The ServiceMonitor scrapes it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kojo.fullname" . }}-metrics
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    {{- include "kojo.serverSelectorLabels" . | nindent 4 }}

@@ -1,0 +1,4 @@
+# Security advisories of the registry, one per line:
+# ID  PACKAGE  FIRST-AFFECTED  FIXED-IN  SUMMARY
+KSA-2026-0141 csvq 0.5.0 0.9.3 csvq_field does not neutralise formulas: a field that starts with = + - or @ runs as a formula when the CSV is opened in a spreadsheet (CSV injection).
+KSA-2025-0388 logfmt 3.0.0 3.2.1 logfmt_kv does not quote values that contain a newline, so a value can forge extra log lines.

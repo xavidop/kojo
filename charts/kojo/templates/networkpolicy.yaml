@@ -1,0 +1,126 @@
+{{- /*
+networkPolicy.enabled: policies for the pods the chart runs. The lock-down of
+the sandbox pods is a separate policy (networkpolicy-sandbox.yaml), on by
+default. Probes need no rule: traffic from a pod's own node is always allowed.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kojo.fullname" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kojo.serverSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # The dashboard, the API and the webhooks.
+    - ports:
+        - port: 8080
+          protocol: TCP
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    # /metrics.
+    - ports:
+        - port: 9090
+          protocol: TCP
+      {{- with .Values.networkPolicy.metricsFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- with .Values.networkPolicy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- else }}
+    # Forges, Slack, model providers, Postgres and the Kubernetes API can be
+    # anywhere: allow all egress.
+    - {}
+    {{- end }}
+{{- if .Values.proxy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kojo.proxyName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kojo.proxySelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # The proxy port: sandboxes only.
+    - ports:
+        - port: 3128
+          protocol: TCP
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "kojo.sandboxNamespace" . }}
+          podSelector:
+            matchLabels:
+              kojo.dev/sandbox: "true"
+    {{- if .Values.proxy.external.enabled }}
+    # Sandboxes outside the cluster, through the external Service. A load
+    # balancer may hide where they come from, so the source is not restricted
+    # here: proxy.external.loadBalancerSourceRanges does that.
+    - ports:
+        - port: 3128
+          protocol: TCP
+    {{- end }}
+    # The admin API: kōjō, and the helm test pod.
+    - ports:
+        - port: 3129
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "kojo.serverSelectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "kojo.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: test
+  egress:
+    # The proxy forwards to whatever a skill's allowlist names.
+    - {}
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kojo.postgresqlName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kojo.postgresqlSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Only kōjō talks to the database.
+    - ports:
+        - port: 5432
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "kojo.serverSelectorLabels" . | nindent 14 }}
+  # Postgres opens no connection of its own.
+  egress: []
+{{- end }}
+{{- end }}

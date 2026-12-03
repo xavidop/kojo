@@ -1,0 +1,24 @@
+# RuntimeClasses of the kind cluster (design §11.2).
+#
+# The kojo k8s driver maps a RuntimeClass to an isolation level by its
+# handler: kata* is a microVM, runsc is gVisor, anything else is a plain
+# container, which the driver only accepts in dev mode and only when the
+# RuntimeClass carries the kojo.dev/insecure-dev label.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+  labels:
+    app.kubernetes.io/part-of: kojo
+handler: runsc
+---
+# Plain runc, for quick loops. It shares the node's kernel with the sandbox:
+# `kojo doctor` refuses it outside dev mode.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: runc
+  labels:
+    app.kubernetes.io/part-of: kojo
+    kojo.dev/insecure-dev: "true"
+handler: runc

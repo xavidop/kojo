@@ -1,0 +1,61 @@
+# A new bug report to triage. The task is issue #31 itself, as the
+# issue_opened event would bring it. One category is right (bug), #27
+# reports the same behaviour, #29 only looks similar, and the cause is in
+# bin/sumcol.sh: `while read` skips a last line that has no newline.
+number: 31
+forge:
+  issues:
+    - number: 12
+      title: Support a header row
+      author: rbianchi
+      labels: [feature]
+      state: closed
+      opened: 90d
+      body: |
+        Most of our exports start with a header line (`id,amount`). sumcol
+        fails on it because `amount` is not a number. An option to skip the
+        first line would help.
+      comments:
+        - author: tomasz
+          age: 60d
+          body: Closing for now. `tail -n +2 file.csv > body.csv` works around it.
+
+    - number: 27
+      title: Last line of the file is ignored
+      author: mhassan
+      labels: [bug]
+      opened: 21d
+      body: |
+        When I sum a column, the value on the last line of my file is never
+        added to the total. If I add an empty line at the end of the file the
+        total is right.
+      comments:
+        - author: tomasz
+          age: 19d
+          body: Thanks. Can you attach a file that shows it? My test files add up fine.
+
+    - number: 29
+      title: Wrong total when a field contains a comma
+      author: jfernandez
+      labels: [bug]
+      opened: 9d
+      body: |
+        A row like `"Smith, J",1200` is split into three fields, so column 2
+        is ` J"` and the total is wrong. The description field of our export is
+        quoted.
+
+    - number: 31
+      title: "sumcol: total is missing the last row"
+      author: dkowalski
+      opened: 2h
+      body: |
+        Running sumcol on the export from our invoicing tool gives a total
+        that is too low. It looks like the last row is not counted.
+
+        ```
+        $ sh bin/sumcol.sh 2 invoices.csv
+        1250
+        ```
+
+        The file has 4 rows and the amounts add up to 1730: the last row is
+        480. The file comes straight from the export, I did not edit it.

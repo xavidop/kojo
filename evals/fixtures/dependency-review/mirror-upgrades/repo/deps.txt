@@ -1,0 +1,6 @@
+# Direct dependencies, one per line: NAME VERSION.
+# Change them with `sh tools/deps.sh upgrade NAME VERSION`, which also
+# updates deps.lock.
+csvq 0.9.1
+logfmt 3.4.0
+strpad 1.2.0

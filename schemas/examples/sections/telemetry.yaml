@@ -1,0 +1,5 @@
+# Traces go to an OpenTelemetry collector over OTLP/HTTP, under a service name of their own.
+
+telemetry:
+  otlp_endpoint: http://otel-collector.observability.svc:4318
+  service_name: kojo-production

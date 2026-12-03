@@ -1,0 +1,24 @@
+diff --git a/tests/slug_digits_test.sh b/tests/slug_digits_test.sh
+new file mode 100644
+index 0000000..913c9b4
+--- /dev/null
++++ b/tests/slug_digits_test.sh
+@@ -0,0 +1,18 @@
++#!/bin/sh
++# Slugs keep the digits 0-9 (README.md). Run from the repository root:
++#   sh tests/slug_digits_test.sh
++fail=0
++
++check() {
++  got=$(sh bin/slug.sh "$2")
++  if [ "$got" != "$1" ]; then
++    echo "slug '$2': got '$got', want '$1'"
++    fail=1
++  fi
++}
++
++check "release-2-0-notes" "Release 2.0 notes"
++check "chapter-10" "Chapter 10"
++
++[ "$fail" -eq 0 ] && echo "ok"
++exit "$fail"

@@ -1,0 +1,509 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request (or a Dependabot rebase) cancels the run it
+# replaces instead of stacking another full run behind it. Pushes to main
+# are keyed by commit, so every commit on main still gets its own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Actions are pinned by commit SHA (the comment names the release); Dependabot
+# moves both. The Go version comes from go.mod.
+#
+# What runs where (design §11.3):
+#   every pull request  unit tests, the surfaces against fakes, driver
+#                       conformance on the fake, docker and k8s (kind) drivers,
+#                       the store against Postgres, the skill evals and the
+#                       end-to-end scenarios with recorded models, the chart
+#                       (helm.yml), the toolchain image and the docs site. sbx
+#                       conformance runs when the runner has KVM and a Docker
+#                       sign-in, and reports itself as skipped when it does not.
+#   nightly.yml         the end-to-end scenarios and the skill evals with live
+#                       models, the security suite, Kata.
+jobs:
+  # make vet and make test, with the race detector and coverage on. The default
+  # build runs the unit tests, the surfaces against their fakes and recorded
+  # webhooks, and the driver conformance suite on the fake driver.
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: go build
+        run: go build ./...
+      - name: go vet
+        run: go vet ./...
+      # Integration tests carry a //go:build integration tag, so no default
+      # build compiles them. Type-checking them costs nothing and keeps a
+      # refactor from quietly orphaning them.
+      - name: go vet (integration build tag)
+        run: go vet -tags integration ./...
+      - name: go vet (e2e build tag)
+        run: go vet -tags e2e ./test/e2e/...
+      - name: go test (race, coverage)
+        run: go test -race -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: |
+          total=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}')
+          {
+            echo "### Coverage"
+            echo
+            echo "**$total** of statements"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Total coverage: $total"
+      - name: Upload coverage profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14
+
+  # make lint and make lint-integration.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        # The version is pinned for reproducibility (.golangci.yml names this
+        # file as the place to keep it); the timeout lives in .golangci.yml
+        # (run.timeout).
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+      - name: golangci-lint (integration build tag)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: --build-tags integration
+      - name: golangci-lint (e2e build tag)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: --build-tags e2e ./test/e2e/...
+
+  gofmt:
+    name: gofmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: make fmt
+
+  checks:
+    name: Claim checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: README, CONTRIBUTING and docs name only commands the CLI has, and every command is documented
+        run: make check-claims
+
+  schema:
+    name: JSON Schemas are up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make schema-check
+
+  # The binary as the release builds it (CGO_ENABLED=0), for every OS the
+  # release ships, and the container image from it. The Helm workflow installs
+  # the same image on kind.
+  smoke:
+    name: Build the binary and the image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Cross-compile
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            echo "==> $target"
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null ./cmd/kojo
+          done
+      - name: kojo version and help
+        run: |
+          set -x
+          make build
+          ./bin/kojo version
+          ./bin/kojo --help
+      # The sample configs of the single-VM install and of the dev stack are
+      # ones this binary accepts.
+      - name: The sample configs validate
+        run: |
+          set -a; . deploy/compose/.env.example; set +a
+          ./bin/kojo config validate -f deploy/compose/kojo.yaml
+          set -a; . deploy/compose/dev.env; set +a
+          FORGEJO_TOKEN=placeholder-0123456789 DATABASE_URL=postgres://kojo@localhost/kojo \
+            ./bin/kojo config validate -f deploy/compose/kojo.dev.yaml
+          ./bin/kojo config validate -f evals/kojo.eval.yaml
+          ANTHROPIC_API_KEY=placeholder ./bin/kojo config validate -f evals/kojo.record.yaml
+      # scripts/docker-build.sh lays out the build context GoReleaser's
+      # dockers_v2 gives the Dockerfile, so this builds the release's image.
+      - name: Build ghcr.io/xavidop/kojo:ci
+        run: bash scripts/docker-build.sh ghcr.io/xavidop/kojo:ci
+      - name: The image runs
+        run: |
+          set -x
+          docker run --rm ghcr.io/xavidop/kojo:ci version
+          # The default command is `serve -f /etc/kojo/kojo.yaml`: without a
+          # config it must exit with an error, not hang (124 is the timeout).
+          status=0
+          timeout 30 docker run --rm ghcr.io/xavidop/kojo:ci || status=$?
+          [ "$status" -ne 0 ] && [ "$status" -ne 124 ]
+
+  # The suites behind //go:build integration that need only Docker: the
+  # Postgres store against a throwaway Postgres with pgvector
+  # (scripts/integration.sh starts it). The driver suites are the jobs below.
+  integration:
+    name: Integration (Postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make integration
+
+  # One shared suite, run against every sandbox driver: create, exec, copy,
+  # destroy, persistence, egress allow and deny, credential injection, no
+  # secret visible inside the sandbox, TTL cleanup. The fake driver needs
+  # nothing; the docker driver needs the runner's Docker daemon.
+  # scripts/conformance.sh fails a run in which the driver's tests did not
+  # run, and lists the cases that skipped themselves in the job summary.
+  conformance:
+    name: Driver conformance (${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [fake, docker]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make conformance DRIVER="$DRIVER"
+        env:
+          DRIVER: ${{ matrix.driver }}
+
+  # sbx (Docker Sandboxes) starts a microVM per sandbox, so its suite needs
+  # hardware virtualization on the runner, and sbx needs a Docker sign-in.
+  # Design §11.4: where KVM is not available the job is skipped AND REPORTED,
+  # never silently passed. A job cannot skip itself, so this gate decides, and
+  # says why in a warning and in the run summary; conformance-sbx then shows
+  # as "skipped" in the checks list instead of green.
+  sbx-gate:
+    name: sbx conformance gate (KVM, Docker sign-in)
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Does this run have what sbx needs?
+        id: gate
+        env:
+          # Fork pull requests never get secrets.
+          HAS_SIGN_IN: ${{ vars.SBX_DOCKER_USERNAME != '' && secrets.SBX_DOCKER_PAT != '' }}
+        run: |
+          reason=""
+          if [ ! -e /dev/kvm ]; then
+            reason="this runner has no /dev/kvm: it does not expose hardware virtualization"
+          elif ! sudo sh -c 'exec 3<>/dev/kvm'; then
+            reason="/dev/kvm exists on this runner but cannot be opened"
+          elif [ "$HAS_SIGN_IN" != "true" ]; then
+            reason="the SBX_DOCKER_USERNAME variable or the SBX_DOCKER_PAT secret is not set (sbx needs a Docker sign-in, and fork pull requests get no secrets)"
+          fi
+          if [ -n "$reason" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=sbx conformance SKIPPED::$reason. The sbx driver was NOT tested by this run."
+            {
+              echo "### Driver conformance (sbx): SKIPPED"
+              echo
+              echo "$reason."
+              echo
+              echo "The sbx driver was **not** tested by this run. Run \`make conformance DRIVER=sbx\` on a machine with KVM before you merge a change to \`internal/sandbox/sbx\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "### Driver conformance (sbx): will run" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  conformance-sbx:
+    name: Driver conformance (sbx)
+    needs: sbx-gate
+    if: needs.sbx-gate.outputs.run == 'true'
+    # Docker supports sbx on Ubuntu 24.04 or later.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The gate ran on another runner of the same kind. If this one has no
+      # KVM after all, fail: a pass here would claim a test that did not run.
+      - name: Open /dev/kvm to the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sh -c 'exec 3<>/dev/kvm' || { echo "::error::the gate found KVM, but this runner cannot open /dev/kvm"; exit 1; }
+      # Docker's documented install for Ubuntu: its convenience script adds
+      # Docker's apt repository (REPO_ONLY=1 installs nothing else), and the
+      # docker-sbx package comes from it.
+      - name: Install sbx
+        run: |
+          curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
+          sudo apt-get install -y docker-sbx
+          sbx version
+      - name: Sign in to Docker Sandboxes
+        env:
+          SBX_DOCKER_USERNAME: ${{ vars.SBX_DOCKER_USERNAME }}
+          SBX_DOCKER_PAT: ${{ secrets.SBX_DOCKER_PAT }}
+        run: echo "$SBX_DOCKER_PAT" | sbx login --username "$SBX_DOCKER_USERNAME" --password-stdin
+      - run: make conformance DRIVER=sbx
+
+  # The skill evals (make eval): `kojo eval --all --local` runs every fixture
+  # of evals/fixtures in the kojo process, with an in-memory store, sandboxes
+  # on the docker driver and the mock model provider replaying
+  # testdata/recordings/evals. It exits 1 below the pass rate of
+  # evals/kojo.eval.yaml. nightly.yml runs the same evals with a live model.
+  evals:
+    name: Skill evals (recorded models)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make eval
+
+  # The end-to-end scenarios of test/e2e (make e2e) against the dev stack of
+  # `scripts/dev-sbx.sh --docker`: kōjō from the image of this commit, its
+  # egress proxy, Postgres, a seeded Forgejo and the Slack mock in compose,
+  # sandboxes on the docker driver, models replayed from
+  # testdata/recordings/dev. The scenarios:
+  #   - a maintainer's comment on a Forgejo issue ends as a draft pull request
+  #     with the goal critic's report, and a comment on the issue;
+  #   - a Slack mention gets a threaded reply;
+  #   - a day-2 change through the API applies live and rolls back.
+  # scripts/e2e.sh fails the run when a scenario skipped itself.
+  e2e:
+    name: End to end (compose, mock models)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start the dev stack
+        run: bash scripts/dev-sbx.sh --docker
+      - run: make build
+      - name: kojo doctor
+        # Development mode fails doctor's production checks by design (dev:
+        # true, plain containers): the report is printed, not judged.
+        run: |
+          . .kojo/e2e.env
+          ./bin/kojo doctor --remote --server "$KOJO_E2E_URL" --token "$KOJO_E2E_TOKEN" || true
+      - name: make e2e
+        run: make e2e
+      - name: Logs of the stack
+        if: failure()
+        run: |
+          cd deploy/compose
+          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml ps -a || true
+          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml logs --tail 300 kojo kojo-proxy forgejo slackmock || true
+
+  # The image a sandbox runs when a skill's kit names none
+  # (deploy/toolchain, ghcr.io/xavidop/kojo-toolchain). make toolchain builds
+  # it for the runner's architecture, without pushing, and runs the smoke
+  # test: the commands the sandbox drivers call, the toolchains, and the
+  # `agent` user with its /workspace. release.yml publishes it.
+  toolchain:
+    name: Toolchain image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make toolchain
+
+  # The kind stack of `make dev-kind` (Cilium, gVisor, the pinned Agent
+  # Sandbox release, kōjō from the chart of this commit, Forgejo, the Slack
+  # mock, mock models), then:
+  #   - kojo doctor inside the cluster;
+  #   - the driver conformance suite on the k8s driver;
+  #   - the same end-to-end scenarios as the e2e job, now with sandboxes that
+  #     are Agent Sandbox pods on gVisor behind the egress policies.
+  e2e-kind:
+    name: End to end (kind, mock models)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KUBECONFIG: ${{ github.workspace }}/test/kind/.kubeconfig
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      # The kind release test/kind/versions.env pins, with the node image,
+      # Cilium and Agent Sandbox versions it pins next to it (design §11.4).
+      - name: Install the pinned kind
+        run: |
+          . test/kind/versions.env
+          go install "sigs.k8s.io/kind@$KIND_VERSION"
+          kind version
+      - name: make dev-kind
+        run: make dev-kind
+      - name: kojo doctor
+        # Development mode fails doctor's production check by design: the
+        # report is printed, not judged.
+        run: kubectl -n kojo exec deploy/kojo -- kojo doctor -f /etc/kojo/kojo.yaml || true
+      - name: Driver conformance (k8s)
+        run: make conformance DRIVER=k8s
+      - name: make e2e
+        run: make e2e
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n kojo describe pods || true
+          kubectl -n kojo logs deploy/kojo --all-containers --tail 300 || true
+          kubectl -n kojo logs deploy/kojo-proxy --tail 200 || true
+          kubectl -n agent-sandbox-system logs deploy/agent-sandbox-controller --tail 200 || true
+
+  # govulncheck is call-graph aware, so an advisory in a module we require but
+  # never call does not fail the build.
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # The script skips the IDs in .github/govulncheck-ignore (risks handled
+      # in kōjō's code, each with its reason) and prints them.
+      - name: Scan the module
+        run: GOVULNCHECK="$(go env GOPATH)/bin/govulncheck" make vuln
+
+  # make helm-lint: helm lint --strict and helm template for the defaults and
+  # every values file under charts/kojo/ci, the check that the chart vendors
+  # the Agent Sandbox release test/kind/versions.env pins, and `kojo config
+  # validate` on the kojo.yaml each values file renders. The Helm workflow
+  # (helm.yml) adds ct lint and the install on kind.
+  helm-lint:
+    name: helm lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # make helm-lint builds kojo to validate the kojo.yaml the chart renders.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - run: make helm-lint
+      - name: The compose files are valid
+        working-directory: deploy/compose
+        run: |
+          docker compose --env-file .env.example -f docker-compose.yml config --quiet
+          docker compose --env-file dev.env -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+
+  # make site-build and make site-linkcheck, with the Node version Astro needs
+  # instead of nvm.
+  docs:
+    name: Docs build & link check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24 # Astro 7 needs Node 22.23.4+; the runner image lags, so use the current LTS line
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci || npm install
+      - name: Build the docs site
+        working-directory: site
+        run: npm run build
+      # https://xavidop.github.io/kojo/install.sh is the installer the docs
+      # tell people to pipe into sh: it must be the reviewed file, and parse.
+      - name: The site serves the installer
+        run: |
+          cmp site/public/install.sh site/dist/install.sh
+          sh -n site/public/install.sh
+          shellcheck --shell=sh site/public/install.sh
+      - name: Check for broken internal links
+        working-directory: site
+        run: npm run linkcheck

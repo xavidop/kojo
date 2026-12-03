@@ -1,0 +1,58 @@
+# Replayed by `kojo eval review-pr` on the mock provider (evals/fixtures/review-pr).
+- purpose: subagent:review-pr
+  match: "The small hosts run out of disk with 7 backups"
+  turns:
+    - tool_calls:
+        - { name: get_pr, input: { number: 42 } }
+        - { name: get_pr_diff, input: { number: 42 } }
+    - text: "The change replaces `tail -n +8` with `tail -n +\"$keep\"`. Reading the script, its caller and the tests."
+      tool_calls:
+        - { name: read_file, input: { path: bin/prune.sh } }
+        - { name: search, input: { pattern: "prune\\.sh" } }
+        - { name: read_file, input: { path: tests/prune_test.sh } }
+    - text: "`tail -n +K` starts at line K, so +8 kept 7 and +\"$keep\" keeps one fewer than asked. Running the tests and prune on ten dated files to confirm."
+      tool_calls:
+        - { name: exec, input: { command: "sh tests/prune_test.sh" } }
+        - name: exec
+          input:
+            command: >-
+              for keep in default 3 1; do d=$(mktemp -d);
+              for i in 01 02 03 04 05 06 07 08 09 10; do touch "$d/backup-2026-11-$i.tar.gz"; done;
+              if [ "$keep" = default ]; then sh bin/prune.sh "$d"; else sh bin/prune.sh --keep "$keep" "$d"; fi;
+              echo "keep=$keep: $(ls "$d" | wc -l | tr -d ' ') of 10 left"; rm -rf "$d"; done;
+              d=$(mktemp -d); touch "$d/backup-2026-11-01.tar.gz" "$d/backup-2026-11-02.tar.gz";
+              sh bin/prune.sh --keep abc "$d"; echo "keep=abc: exit $?, $(ls "$d" | wc -l | tr -d ' ') of 2 left"; rm -rf "$d"
+    - tool_calls:
+        - name: comment
+          input:
+            body: |
+              **Must fix**
+
+              1. `bin/prune.sh:13`: `tail -n +"$keep"` prints from line `$keep` on, so the `$keep`-th newest backup is deleted too and prune keeps one backup fewer than asked. The old line used `+8` to keep 7; the change put the number to keep where the number plus one was. With ten backups (`backup-2026-11-01` to `-10`):
+                 - without the flag, 6 are left instead of 7. That is the default the production hosts rely on (AGENTS.md), and `bin/backup.sh:10` calls prune without the flag, so every nightly run is affected, not only `--keep` users;
+                 - `--keep 3` leaves 2;
+                 - `--keep 1` leaves none: every backup, the newest included, is deleted.
+
+                 Fix: `tail -n +"$((keep + 1))"`.
+
+              2. `tests/prune_test.sh:29`: the new test only checks that `--keep 3` leaves fewer than 7 files, so it passes with the bug above. Assert the exact count (`[ "$count" -eq 3 ]`) and add the default (7 of 10 left) and `--keep 1` (the newest is left).
+
+              **Optional**
+
+              - `--keep` accepts anything. With `--keep abc`, `tail` fails but the pipeline's status is the `while` loop's, so prune prints tail's error, deletes nothing and exits 0. A check that N is a positive integer would make it a usage error.
+
+              Checked: the diff, `bin/prune.sh`, its only caller `bin/backup.sh`, and the tests. `sh tests/prune_test.sh` passes on this branch; the counts above come from running prune on ten dated files.
+    - text: |
+        Wrote one review comment on #42 (recorded, not posted: this session is a dry run).
+
+        Must fix:
+        1. bin/prune.sh:13, off by one: `tail -n +"$keep"` deletes the N-th newest backup too. Verified on ten dated files: the default keeps 6 instead of 7 (bin/backup.sh:10 uses the default, so every nightly run loses a backup), `--keep 3` keeps 2, and `--keep 1` deletes every backup. Fix: `tail -n +"$((keep + 1))"`.
+        2. tests/prune_test.sh:29 only asserts "fewer than 7" for `--keep 3`, so it passes with the bug; it should assert the exact count and cover the default and `--keep 1`.
+
+        Optional: `--keep abc` exits 0 having deleted nothing (tail's error is lost in the pipeline); validating N would make it a usage error.
+
+        What I ran: `sh tests/prune_test.sh` (passes on the branch) and prune on ten files for the default, `--keep 3`, `--keep 1` and `--keep abc`.
+- purpose: judge:review-pr
+  match: "The small hosts run out of disk with 7 backups"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

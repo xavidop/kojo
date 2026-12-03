@@ -1,0 +1,5 @@
+# The password comes from a variable, and the pool is capped at 20 connections.
+
+database:
+  url: "postgres://kojo:${POSTGRES_PASSWORD}@db.example.com:5432/kojo?sslmode=require"
+  max_conns: 20

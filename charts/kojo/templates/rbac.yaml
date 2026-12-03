@@ -1,0 +1,112 @@
+{{- /*
+What the k8s sandbox driver may do, in the sandbox namespace only:
+
+  - Agent Sandbox objects. kōjō creates a SandboxTemplate per skill, a
+    SandboxWarmPool per template, a SandboxClaim per session, and reads the
+    Sandbox the controller makes for it.
+  - Pods: find a sandbox's pod, run commands in it (pods/exec is how Exec and
+    the file copies work) and read its logs.
+  - ConfigMaps and PersistentVolumeClaims: the proxy settings and CA
+    certificate a sandbox mounts, and a session's workspace volume.
+  - Events: why a sandbox did not start.
+  - NetworkPolicies and CiliumNetworkPolicies, read-only: the driver looks
+    for the policy labelled app.kubernetes.io/component: sandbox-egress to
+    report whether egress is enforced.
+
+RuntimeClasses are cluster-scoped, hence the ClusterRole: read-only, so
+`kojo doctor` can check that sandbox.runtimeClassName exists and isolates.
+*/ -}}
+{{- if and .Values.rbac.create (eq .Values.sandbox.driver "k8s") }}
+{{- $name := include "kojo.componentName" (dict "root" . "suffix" "sandbox") }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "kojo.sandboxNamespace" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+rules:
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes/status"]
+    verbs: ["get"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxtemplates", "sandboxclaims", "sandboxwarmpools"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxtemplates/status", "sandboxclaims/status", "sandboxwarmpools/status"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "kojo.sandboxNamespace" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kojo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.rbac.clusterRole }}
+{{- /* Cluster-scoped names carry the namespace: two releases can share a cluster. */}}
+{{- $clusterName := printf "%s-%s-runtimeclasses" .Release.Namespace (include "kojo.fullname" .) | trunc 63 | trimSuffix "-" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+rules:
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kojo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

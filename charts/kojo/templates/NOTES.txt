@@ -1,0 +1,50 @@
+{{- $fullname := include "kojo.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $port := int .Values.service.port -}}
+{{- $cfg := include "kojo.configDict" . | fromJson -}}
+kōjō {{ .Values.image.tag | default .Chart.AppVersion }} runs as the Deployment {{ $fullname }} ({{ int .Values.replicaCount }} {{ ternary "replica" "replicas" (eq (int .Values.replicaCount) 1) }}) in namespace {{ $ns }}.
+
+Config: {{ if .Values.existingConfigMap }}ConfigMap {{ .Values.existingConfigMap }} (key kojo.yaml){{ else }}ConfigMap {{ include "kojo.configMapName" . }}, rendered from `config` and the chart's values{{ end }}, mounted at /etc/kojo/kojo.yaml.
+{{- if .Values.postgresql.enabled }}
+Database: the bundled Postgres with pgvector, StatefulSet {{ include "kojo.postgresqlName" . }}{{ if .Values.postgresql.persistence.enabled }} ({{ .Values.postgresql.persistence.size }} volume){{ end }}. No replication, no backups.
+{{- else }}
+Database: external, from {{ if .Values.database.existingSecret }}Secret {{ .Values.database.existingSecret }}{{ else }}database.externalUrl{{ end }}.
+{{- end }}
+{{- if eq .Values.sandbox.driver "k8s" }}
+Sandboxes: Kubernetes Agent Sandbox {{ .Values.agentSandbox.version }}{{ if .Values.agentSandbox.install }} (installed by this release){{ end }}, in namespace {{ include "kojo.sandboxNamespace" . }}, RuntimeClass {{ .Values.sandbox.runtimeClassName }}.
+Egress: sandboxes reach only kojo-proxy ({{ include "kojo.proxyAdvertiseURL" . }}){{ if .Values.networkPolicy.sandboxEgress.enabled }}, enforced by the NetworkPolicy{{ if .Values.networkPolicy.cilium.enabled }} and the CiliumNetworkPolicy{{ end }} {{ include "kojo.componentName" (dict "root" . "suffix" "sandbox-egress") }}{{ end }}.
+{{- else if eq .Values.sandbox.driver "e2b" }}
+Sandboxes: microVMs at an E2B-compatible service (config.sandbox.e2b), outside this cluster.
+Egress: sandboxes are created with kojo-proxy at {{ include "kojo.proxyAdvertiseURL" . }} as their only allowed destination{{ if .Values.proxy.external.enabled }}, which the Service {{ include "kojo.proxyName" . }}-external exposes{{ end }}. `kojo doctor` reports whether the service enforces it.
+{{- else }}
+Sandboxes: the {{ .Values.sandbox.driver }} driver. It isolates nothing and is for tests only.
+{{- end }}
+
+Dashboard and API:
+{{- if .Values.ingress.enabled }}
+{{- range (.Values.ingress.hosts | default (list (dict))) }}
+  {{ if $.Values.ingress.tls }}https{{ else }}http{{ end }}://{{ .host | default "<any host>" }}{{ (first (.paths | default (list (dict "path" "/")))).path | default "/" }}
+{{- end }}
+{{- else if .Values.gatewayAPI.enabled }}
+  HTTPRoute {{ $fullname }} on {{ range $i, $ref := .Values.gatewayAPI.parentRefs }}{{ if $i }}, {{ end }}{{ $ref.namespace | default $ns }}/{{ $ref.name }}{{ end }}{{ with .Values.gatewayAPI.hostnames }} for {{ join ", " . }}{{ end }}
+{{- else }}
+  kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} {{ $port }}:{{ $port }}
+  open http://127.0.0.1:{{ $port }}
+{{- end }}
+{{- if not .Values.existingConfigMap }}
+  server.public_url is {{ dig "server" "public_url" "" $cfg }}: forges and Slack call kōjō there, and sign-in redirects to it.
+{{- end }}
+{{- if include "kojo.usesBootstrapToken" . }}
+
+Sign in to the API with the bootstrap admin token:
+  kubectl -n {{ $ns }} get secret {{ include "kojo.generatedSecretName" . }} -o jsonpath='{.data.KOJO_BOOTSTRAP_TOKEN}' | base64 -d
+{{- end }}
+
+Check the install (database, migrations, driver, proxy enforcement, forges, models):
+  kubectl -n {{ $ns }} exec deploy/{{ $fullname }} -- kojo doctor -f /etc/kojo/kojo.yaml
+{{- $warnings := include "kojo.warnings" . | trim }}
+{{- if $warnings }}
+
+WARNING:
+{{ $warnings | indent 2 }}
+{{- end }}

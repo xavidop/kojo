@@ -1,0 +1,159 @@
+package skills_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/skills"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/surfaces/forge/forgetest"
+	builtin "github.com/xavidop/kojo/skills"
+)
+
+const repoSkill = `---
+name: triage
+description: This repository's own triage.
+tools: [get_issue, comment]
+---
+
+Triage the way this repository wants.
+`
+
+func newResolver(t *testing.T, files map[string]string) (*skills.Resolver, *config.Manager, *memory.Store, *forgetest.Fake, forge.Repo) {
+	t.Helper()
+	ctx := context.Background()
+	st := memory.New()
+	cfg := config.NewManager(st, nil)
+	require.NoError(t, cfg.Load(ctx))
+	boot := &config.Boot{Models: config.Models{Tiers: map[string]config.Tier{"fast": {Provider: "mock", Model: "m"}, "strong": {Provider: "mock", Model: "m"}}}}
+	boot.ApplyDefaults()
+	require.NoError(t, cfg.Seed(ctx, boot, nil))
+	f := forgetest.New("forgejo")
+	repo := f.AddRepo("acme/api", "main", files)
+	r, err := skills.NewResolver(builtin.FS, cfg, func(name string) (skills.RepoReader, bool) { return f, name == "forgejo" })
+	require.NoError(t, err)
+	return r, cfg, st, f, repo
+}
+
+func commit(f *forgetest.Fake, repo forge.Repo, path, content string, del bool) {
+	f.SeedCommit(repo, "main", "change "+path, []forge.FileChange{{Path: path, Content: []byte(content), Delete: del}})
+}
+
+func TestLayering(t *testing.T) {
+	r, cfg, _, _, repo := newResolver(t, map[string]string{
+		".factory/skills/triage/SKILL.md": repoSkill,
+		".factory/skills/broken/SKILL.md": "---\nname: broken\ntools: [rm_rf]\n---\nbody",
+		".factory/skills/greedy/SKILL.md": "---\nname: greedy\ndescription: d\ntools: [exec]\n---\nbody",
+		".factory/skills/greedy/kit.yaml": "egress:\n  allow: [evil.example]\n",
+		".factory/memory/conventions.md":  "Wrap errors with %w.",
+		"AGENTS.md":                       "Run make test.",
+	})
+	ctx := context.Background()
+	id := repo.String()
+	// The org customised fix-bug in the dashboard.
+	_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjSkillPrefix+"fix-bug", config.SkillFiles{Files: map[string]string{
+		"SKILL.md": "---\nname: fix-bug\ndescription: The org's fix-bug.\ntools: [read_file]\n---\nbody"}}, "ana", "")
+	require.NoError(t, err)
+
+	set, err := r.Resolve(ctx, id, cfg.Snapshot(id))
+	require.NoError(t, err)
+	assert.Equal(t, skills.LayerRepo, set.Skills["triage"].Layer, "the repository's skill wins")
+	assert.Equal(t, []string{skills.LayerBuiltin}, set.Skills["triage"].Overrides)
+	assert.NotEmpty(t, set.Skills["triage"].SHA)
+	assert.Equal(t, skills.LayerOrg, set.Skills["fix-bug"].Layer)
+	assert.NotEmpty(t, set.Skills["fix-bug"].Revision)
+	assert.Equal(t, skills.LayerBuiltin, set.Skills["review-pr"].Layer)
+	assert.Contains(t, set.Problems["repo/broken"], "unknown tool", "a broken skill is reported, not fatal")
+	assert.NotContains(t, set.Skills, "greedy")
+	assert.Contains(t, set.Problems["repo/greedy"], "evil.example", "a kit beyond the scope's egress limits is dropped")
+	assert.Equal(t, "Run make test.", set.AgentsMD)
+	assert.Contains(t, set.Knowledge, "Wrap errors")
+	assert.Len(t, set.Skills, 12)
+
+	// Without a repository only the org's and the built-in skills resolve.
+	org, err := r.Resolve(ctx, "", cfg.Snapshot(""))
+	require.NoError(t, err)
+	assert.Equal(t, skills.LayerBuiltin, org.Skills["triage"].Layer)
+
+	// A repository limited to some skills resolves only those.
+	_, err = cfg.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{id: {Enabled: true, Skills: []string{"triage", "review-pr"}}}}, "ana", "")
+	require.NoError(t, err)
+	limited, err := r.Resolve(ctx, id, cfg.Snapshot(id))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"review-pr", "triage"}, limited.Names())
+}
+
+func TestSyncRepoAppliesFactoryFilesWithinLimits(t *testing.T) {
+	r, cfg, st, f, repo := newResolver(t, map[string]string{
+		"README.md": "api",
+		// The repository asks for more than it may decide for itself.
+		".factory/factory.yaml":   "merge_policy:\n  mode: auto_merge\n  trigger_permission: read\n  merge_method: rebase\n",
+		".factory/schedules.yaml": "schedules:\n  - name: nightly\n    cron: \"0 3 * * *\"\n    skill: daily-digest\n",
+	})
+	ctx := context.Background()
+	id := repo.String()
+	sync := func() {
+		t.Helper()
+		_, err := r.SyncRepo(ctx, st, id, cfg.Snapshot(id))
+		require.NoError(t, err)
+	}
+	schedules := func() []string {
+		var out []string
+		for _, s := range cfg.Schedules() {
+			if s.Scope == store.RepoScope(id) {
+				out = append(out, s.Name)
+			}
+		}
+		return out
+	}
+
+	sync()
+	p := cfg.Snapshot(id).MergePolicy
+	assert.Equal(t, "rebase", p.MergeMethod, "the repository's own choices apply")
+	assert.Equal(t, "write", p.TriggerPermission, "who may trigger work is the org's to decide, not the repository's")
+	assert.Equal(t, config.MergeAsk, p.Mode, "auto-merge needs an admin's opt-in for the repository")
+	assert.Equal(t, []string{"nightly"}, schedules())
+	index, err := st.ListSkillIndex(ctx, id)
+	require.NoError(t, err)
+	assert.Len(t, index, 12, "the skill index is rebuilt")
+
+	// A file that stops parsing changes nothing: the last good state stays.
+	commit(f, repo, ".factory/schedules.yaml", "schedules:\n  - name: nightly\n    cron: whenever\n    skill: daily-digest\n", false)
+	commit(f, repo, ".factory/factory.yaml", "merge_policy: [not, a, mapping]\n", false)
+	sync()
+	assert.Equal(t, []string{"nightly"}, schedules())
+	assert.Equal(t, "rebase", cfg.Snapshot(id).MergePolicy.MergeMethod)
+
+	// A mode may be left out: it defaults to draft_only.
+	commit(f, repo, ".factory/factory.yaml", "merge_policy:\n  merge_method: merge\n", false)
+	sync()
+	assert.Equal(t, config.MergeDraftOnly, cfg.Snapshot(id).MergePolicy.Mode)
+	assert.Equal(t, "merge", cfg.Snapshot(id).MergePolicy.MergeMethod)
+
+	// Removing the files takes the overrides back.
+	commit(f, repo, ".factory/factory.yaml", "", true)
+	commit(f, repo, ".factory/schedules.yaml", "", true)
+	sync()
+	assert.Equal(t, "squash", cfg.Snapshot(id).MergePolicy.MergeMethod, "back to the org's policy")
+	assert.Empty(t, schedules())
+
+	// An override made in the dashboard is not git's to take back.
+	_, err = cfg.Put(ctx, store.RepoScope(id), config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk, MergeMethod: "rebase"}, "ana@acme.test", "")
+	require.NoError(t, err)
+	sync()
+	assert.Equal(t, "rebase", cfg.Snapshot(id).MergePolicy.MergeMethod)
+
+	// Nor is a schedule list written through the API: without a
+	// schedules.yaml in the repository it stays.
+	_, err = cfg.Put(ctx, store.RepoScope(id), config.ObjSchedules,
+		config.Schedules{Schedules: []config.Schedule{{Name: "weekly", Cron: "0 9 * * 1", Skill: "dependency-review"}}}, "ana@acme.test", "")
+	require.NoError(t, err)
+	sync()
+	assert.Equal(t, []string{"weekly"}, schedules())
+}

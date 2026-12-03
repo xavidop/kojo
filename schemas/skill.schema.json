@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xavidop.github.io/kojo/schema/skill.schema.json",
+  "$ref": "#/$defs/Meta",
+  "$defs": {
+    "Meta": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "model_tier": {
+          "type": "string",
+          "description": "ModelTier is the tier the subagent runs on. Default fast."
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Tools are the only tools the subagent gets."
+        },
+        "kit": {
+          "type": "string",
+          "description": "Kit is the path of the kit file, relative to the skill. Default\n./kit.yaml."
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Outputs names the values the skill must record with set_output."
+        },
+        "max_steps": {
+          "type": "integer",
+          "description": "MaxSteps bounds the model turns of each attempt. Default 40."
+        },
+        "confidential": {
+          "type": "boolean",
+          "description": "Confidential keeps the skill's report off the forge: on a repository\nthat is not private the closing comment on the issue or pull request\nis a pointer to the dashboard, not the report. Security audits set\nit, so an unfixed vulnerability is not published. It does not cover a\nchat thread the request came from (that is the team's own space), and\na confidential skill should not list the comment tool."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Meta is the front matter of SKILL.md."
+    }
+  },
+  "title": "SKILL.md front matter"
+}

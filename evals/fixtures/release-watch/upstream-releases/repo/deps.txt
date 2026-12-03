@@ -1,0 +1,6 @@
+# Direct dependencies, one per line: NAME VERSION.
+# Change them with `sh tools/deps.sh upgrade NAME VERSION`, which also
+# updates deps.lock.
+datefmt 1.1.0
+httpc 2.3.1
+strpad 1.2.0

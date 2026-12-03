@@ -1,0 +1,8 @@
+# Docker Sandboxes on a single VM. `driver: sbx` alone uses the `sbx` on the PATH and the default kits directory; the other keys override the defaults.
+
+sandbox:
+  driver: sbx
+  sbx:
+    binary: /usr/local/bin/sbx
+    kits_dir: /var/lib/kojo/sbx-kits
+  ttl: 2h

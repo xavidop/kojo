@@ -1,0 +1,35 @@
+{{- /*
+agentSandbox.install: Kubernetes Agent Sandbox, from the release manifest
+vendored under files/agent-sandbox (scripts/vendor-agent-sandbox.sh in the
+repository downloads it; VERSION names the release and the file's sha256).
+
+The manifest is rendered as upstream wrote it: the namespace
+agent-sandbox-system, the controller's ServiceAccount, RBAC, Service and
+Deployment, and four CRDs (Sandbox, SandboxTemplate, SandboxClaim,
+SandboxWarmPool). Nothing in it is configurable from the chart; for another
+registry, replica count or namespace, install Agent Sandbox yourself and leave
+this off.
+
+With agentSandbox.keepCRDs the CRDs get helm.sh/resource-policy: keep, the one
+change the chart makes: deleting a CRD deletes every object of its kind, in
+every namespace.
+*/ -}}
+{{- if .Values.agentSandbox.install }}
+{{- $raw := .Files.Get "files/agent-sandbox/sandbox-with-extensions.yaml" }}
+{{- if not $raw }}
+{{- fail "agentSandbox.install: files/agent-sandbox/sandbox-with-extensions.yaml is missing from the chart" }}
+{{- end }}
+{{- range $doc := splitList "\n---\n" (printf "\n%s" $raw) }}
+{{- if regexMatch "(?m)^kind: " $doc }}
+---
+{{- if and $.Values.agentSandbox.keepCRDs (regexMatch "(?m)^kind: CustomResourceDefinition\\s*$" $doc) }}
+{{- $crd := fromYaml $doc }}
+{{- $annotations := merge (dict "helm.sh/resource-policy" "keep") (get $crd.metadata "annotations" | default dict) }}
+{{- $_ := set $crd.metadata "annotations" $annotations }}
+{{ toYaml $crd }}
+{{- else }}
+{{ trim $doc }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

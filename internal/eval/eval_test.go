@@ -1,0 +1,151 @@
+package eval_test
+
+import (
+	"context"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/evals"
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/eval"
+	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/sandbox/fake"
+	"github.com/xavidop/kojo/internal/skills"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
+	builtin "github.com/xavidop/kojo/skills"
+)
+
+func TestFixturesAreWellFormed(t *testing.T) {
+	names := eval.Skills(evals.FS)
+	require.NotEmpty(t, names)
+	open := eval.Fixture(evals.FS)
+	openForge := eval.FixtureForge(evals.FS)
+	for _, skill := range names {
+		cases, err := eval.Cases(evals.FS, skill)
+		require.NoError(t, err, skill)
+		for _, c := range cases {
+			_, err := open(skill + "/" + c.Name)
+			assert.NoError(t, err, "%s/%s has a repo", skill, c.Name)
+			if c.Forge != nil {
+				_, _, err := openForge(skill + "/" + c.Name)
+				assert.NoError(t, err, "%s/%s: its forge builds", skill, c.Name)
+			}
+		}
+	}
+	_, err := eval.Cases(evals.FS, "no-such-skill")
+	assert.Error(t, err)
+	_, err = open("../../etc")
+	assert.Error(t, err)
+}
+
+// A fixture may bring reference repositories: the directory references/,
+// which the engine opens under its own name.
+func TestFixtureReferences(t *testing.T) {
+	open := eval.Fixture(evals.FS)
+	cases, err := eval.Cases(evals.FS, "port-sdk")
+	require.NoError(t, err)
+	require.NotEmpty(t, cases)
+	for _, c := range cases {
+		require.True(t, c.References, "%s is a port: it needs a source", c.Name)
+		refs, err := open("port-sdk/" + c.Name + "/references")
+		require.NoError(t, err)
+		_, err = fs.Stat(refs, "source")
+		assert.NoError(t, err, "%s: the reference repository is called source", c.Name)
+		_, err = fs.Stat(refs, "source.diff")
+		assert.NoError(t, err, "%s: the change comes as a diff", c.Name)
+	}
+
+	plain, err := eval.Cases(evals.FS, "fix-bug")
+	require.NoError(t, err)
+	assert.False(t, plain[0].References)
+	_, err = open("fix-bug/" + plain[0].Name + "/references")
+	assert.Error(t, err, "a fixture without references has none to open")
+	_, err = open("port-sdk/../fix-bug/references")
+	assert.Error(t, err)
+	_, err = open("port-sdk/references")
+	assert.Error(t, err, "references belong to a case")
+}
+
+func TestSimilarity(t *testing.T) {
+	a := "--- a/x\n+++ b/x\n@@\n-echo $(( total / size ))\n+echo $(( (total + size - 1) / size ))\n"
+	assert.InDelta(t, 1.0, eval.Similarity(a, a), 1e-9)
+	b := "--- a/x\n+++ b/x\n@@\n-echo $(( total / size ))\n+echo $(( total / size + 1 ))\n"
+	assert.InDelta(t, 1.0/3, eval.Similarity(a, b), 1e-9)
+	assert.Zero(t, eval.Similarity("", a))
+}
+
+// TestBuiltinSkillEvals replays the recorded model responses against every
+// fixture: the same run `make eval` does, with no network and no keys. The
+// sandbox is the fake driver's local mode, which really runs the commands.
+func TestBuiltinSkillEvals(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed: the skill evals did not run")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	tiers := map[string]config.Tier{"fast": {Provider: "mock", Model: "replay"}, "strong": {Provider: "mock", Model: "replay"}}
+	gw, err := models.New(ctx, models.Options{Config: config.Models{Recordings: "../../testdata/recordings/evals", Tiers: tiers},
+		Logger: log, Getenv: func(string) string { return "" }})
+	require.NoError(t, err)
+	st := memory.New()
+	cfg := config.NewManager(st, log)
+	require.NoError(t, cfg.Load(ctx))
+	boot := &config.Boot{Models: config.Models{Tiers: tiers}}
+	boot.ApplyDefaults()
+	require.NoError(t, cfg.Seed(ctx, boot, nil))
+	resolver, err := skills.NewResolver(builtin.FS, cfg, func(string) (skills.RepoReader, bool) { return nil, false })
+	require.NoError(t, err)
+	engine := &core.Engine{Store: st, Config: cfg, Skills: resolver, Models: gw, Driver: fake.NewLocal(t.TempDir()),
+		DefaultImage: "test:image", Fixtures: eval.Fixture(evals.FS), FixtureForge: eval.FixtureForge(evals.FS), Log: log, Workers: 1}
+	done := make(chan struct{})
+	go func() { defer close(done); _ = engine.Run(ctx) }()
+	runner := &eval.Runner{Engine: engine, Store: st, FS: evals.FS, Log: log, Models: "mock"}
+
+	for _, skill := range eval.Skills(evals.FS) {
+		t.Run(skill, func(t *testing.T) {
+			run, err := runner.Run(ctx, skill, "", "test")
+			require.NoError(t, err)
+			assert.Equal(t, "done", run.Status)
+			for _, c := range run.Cases {
+				assert.True(t, c.Passed, "%s/%s: %s", skill, c.Name, c.Detail)
+				assert.Equal(t, 1, c.Attempts, "%s/%s", skill, c.Name)
+			}
+			assert.InDelta(t, 1.0, run.PassRate, 1e-9)
+			stored, err := st.GetEvalRun(ctx, run.ID)
+			require.NoError(t, err)
+			assert.Len(t, stored.Cases, len(run.Cases))
+			if skill == "fix-bug" {
+				assert.InDelta(t, 1.0, run.Cases[0].Similarity, 1e-9, "the replayed fix is the reference fix")
+			}
+			if skill == "daily-digest" {
+				// The digest finds its pull requests by listing them.
+				steps, err := st.ListSteps(ctx, run.Cases[0].SessionID)
+				require.NoError(t, err)
+				var listed string
+				for _, s := range steps {
+					if s.Kind != store.StepTool {
+						continue
+					}
+					assert.Empty(t, s.Error, s.Name)
+					if s.Name == "list_pull_requests" {
+						listed += string(s.Output)
+					}
+				}
+				assert.Contains(t, listed, `"number":57`, "merged in the last day")
+				assert.Contains(t, listed, `"number":58`, "open")
+			}
+		})
+	}
+	cancel()
+	<-done
+	_ = store.ErrNotFound
+}

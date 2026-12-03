@@ -1,0 +1,53 @@
+diff --git a/README.md b/README.md
+index f355676..803429b 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,7 @@ Nightly backups of a directory, pruned to the newest ones.
+ 
+ ```sh
+ sh bin/backup.sh SRC DIR       # write DIR/backup-YYYY-MM-DD.tar.gz, then prune DIR
+-sh bin/prune.sh DIR            # delete all but the 7 newest backups
++sh bin/prune.sh [--keep N] DIR # delete all but the N newest backups (default 7)
+ ```
+ 
+ Only files named `backup-YYYY-MM-DD.tar.gz` are ever deleted.
+diff --git a/bin/prune.sh b/bin/prune.sh
+index 3c39d13..19261fb 100644
+--- a/bin/prune.sh
++++ b/bin/prune.sh
+@@ -1,10 +1,15 @@
+ #!/bin/sh
+-# prune DIR: delete all but the 7 newest backups in DIR.
++# prune [--keep N] DIR: delete all but the N newest backups in DIR (default 7).
+ # Backups are named backup-YYYY-MM-DD.tar.gz, so name order is date order.
+ set -eu
+ 
+-dir=${1:?usage: prune DIR}
++keep=7
++if [ "${1:-}" = "--keep" ]; then
++  keep=${2:?usage: prune [--keep N] DIR}
++  shift 2
++fi
++dir=${1:?usage: prune [--keep N] DIR}
+ 
+-ls "$dir" | grep '^backup-.*\.tar\.gz$' | sort -r | tail -n +8 | while read -r name; do
++ls "$dir" | grep '^backup-.*\.tar\.gz$' | sort -r | tail -n +"$keep" | while read -r name; do
+   rm -f "$dir/$name"
+ done
+diff --git a/tests/prune_test.sh b/tests/prune_test.sh
+index 5bef330..492bb9f 100644
+--- a/tests/prune_test.sh
++++ b/tests/prune_test.sh
+@@ -22,5 +22,12 @@ sh bin/prune.sh "$dir"
+ [ ! -e "$dir/backup-2026-11-01.tar.gz" ] || { echo "the oldest backup was kept"; fail=1; }
+ [ -e "$dir/notes.txt" ] || { echo "a file that is not a backup was deleted"; fail=1; }
+ 
++# --keep N keeps fewer backups than the default.
++make_backups 10
++sh bin/prune.sh --keep 3 "$dir"
++count=$(ls "$dir" | wc -l)
++[ "$count" -lt 7 ] || { echo "--keep 3 kept $count backups"; fail=1; }
++[ -e "$dir/backup-2026-11-10.tar.gz" ] || { echo "--keep 3 deleted the newest backup"; fail=1; }
++
+ [ "$fail" -eq 0 ] && echo "ok"
+ exit "$fail"

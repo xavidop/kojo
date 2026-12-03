@@ -1,0 +1,94 @@
+# Kubernetes with the `k8s` driver (Agent Sandbox). The Helm chart renders this file from its `config` value and sets `server.listen`, `database.url`, `sandbox.driver`, `sandbox.k8s.namespace`, `sandbox.k8s.runtime_class` and `sandbox.proxy` itself; with `existingConfigMap` you write the whole file. The chart sets the `DATABASE_URL`, `KOJO_SESSION_SECRET`, `KOJO_SANDBOX_NAMESPACE` and `KOJO_PROXY_*` variables; the others come from your Secret.
+
+server:
+  public_url: https://kojo.example.com
+  listen: ":8080"
+  # Sessions each replica runs at once.
+  workers: 4
+  auth:
+    # Shared by every replica, so a sign-in works on all of them.
+    session_secret: "${KOJO_SESSION_SECRET}"
+    oidc:
+      issuer: https://accounts.google.com
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      allowed_domains: [example.com]
+    admins: [ana@example.com]
+    tokens:
+      - name: ci
+        token: "${KOJO_CI_TOKEN}"
+        role: operator
+
+database:
+  url: "${DATABASE_URL}"
+
+forges:
+  github:
+    app_id: "${GITHUB_APP_ID}"
+    # Mounted from a Secret with the chart's extraVolumes.
+    private_key_file: /secrets/github-app.pem
+    webhook_secret: "${GITHUB_WEBHOOK_SECRET}"
+
+chat:
+  slack:
+    mode: socket
+    bot_token: "${SLACK_BOT_TOKEN}"
+    app_token: "${SLACK_APP_TOKEN}"
+
+models:
+  gateway: embedded
+  providers:
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+      price:
+        input_per_mtok: 0.10
+        output_per_mtok: 0.50
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+      price:
+        input_per_mtok: 4
+        output_per_mtok: 20
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  driver: k8s
+  k8s:
+    namespace: "${KOJO_SANDBOX_NAMESPACE}"
+    # The RuntimeClass of every sandbox pod: kata, gvisor or a name of your
+    # cluster.
+    runtime_class: kata
+    # Pods kept ready per sandbox template.
+    warm_pool_size: 2
+  # kojo-proxy is its own deployment: sandboxes reach the network only
+  # through it. Its replicas are found through the admin URL's name (the
+  # chart's headless proxy-admin Service), and each gets every policy.
+  proxy:
+    mode: remote
+    listen: ":3128"
+    admin_listen: ":3129"
+    advertise_url: "${KOJO_PROXY_ADVERTISE_URL}"
+    admin_url: "${KOJO_PROXY_ADMIN_URL}"
+    admin_discovery: dns
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    ca_cert_file: /var/run/kojo/proxy-ca/tls.crt
+    ca_key_file: /var/run/kojo/proxy-ca/tls.key
+  ttl: 4h
+
+defaults:
+  merge_policy: draft_only
+
+seed:
+  activation:
+    # Activating a skill draft needs an eval with a pass rate of at least 0.7.
+    require_eval: true
+    min_eval_pass_rate: 0.7
+
+telemetry:
+  otlp_endpoint: http://otel-collector.observability.svc:4318

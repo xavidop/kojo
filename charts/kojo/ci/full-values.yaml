@@ -1,0 +1,122 @@
+# chart-testing: most knobs at once. Ingress, the Gateway API HTTPRoute, the
+# ServiceMonitor and the CiliumNetworkPolicy stay off (kind has none of those
+# CRDs); ci/render/ covers them with helm template.
+#
+# The API token comes from secrets.create through envFrom: if that wiring
+# breaks, kōjō cannot resolve ${KOJO_CI_TOKEN} and the pods never get ready.
+replicaCount: 2
+
+config:
+  server:
+    public_url: https://kojo.example.com
+    workers: 2
+    auth:
+      tokens:
+        - name: ci
+          token: ${KOJO_CI_TOKEN}
+          role: admin
+      admins:
+        - admin@example.com
+  models:
+    recordings: /var/lib/kojo
+    tiers:
+      fast:
+        provider: mock
+        model: mock-fast
+      strong:
+        provider: mock
+        model: mock-strong
+    budgets:
+      per_session_usd: 5
+      per_day_usd: 50
+  sandbox:
+    ttl: 30m
+    k8s:
+      warm_pool_size: 0
+  defaults:
+    merge_policy: draft_only
+  seed:
+    skills_source:
+      org: dashboard
+      repo: git
+    activation:
+      require_eval: true
+      min_eval_pass_rate: 0.7
+  telemetry:
+    service_name: kojo-ci
+
+secrets:
+  create:
+    KOJO_CI_TOKEN: ci-only-not-a-secret-0123456789
+
+sandbox:
+  runtimeClassName: gvisor
+
+proxy:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  podLabels:
+    example.com/team: factory
+
+postgresql:
+  persistence:
+    size: 256Mi
+    retentionPolicy:
+      whenDeleted: Delete
+      whenScaled: Retain
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+networkPolicy:
+  enabled: true
+  # The HTTP port: pods of this namespace only (the helm test pod is one).
+  ingressFrom:
+    - podSelector: {}
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+serviceAccount:
+  annotations:
+    example.com/role: kojo-ci
+
+podAnnotations:
+  example.com/scrape: "false"
+podLabels:
+  example.com/team: factory
+
+extraEnv:
+  - name: KOJO_CI
+    value: "true"
+
+extraVolumes:
+  - name: cache
+    emptyDir: {}
+extraVolumeMounts:
+  - name: cache
+    mountPath: /var/cache/kojo
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: kojo
+        app.kubernetes.io/component: server
+
+terminationGracePeriodSeconds: 20

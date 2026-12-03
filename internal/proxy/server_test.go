@@ -1,0 +1,740 @@
+package proxy
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/sandbox"
+)
+
+const (
+	testSecret      = "ghs_REAL-secret-value"
+	testPlaceholder = "kojo-placeholder-github"
+)
+
+func bearerCredential(host string) sandbox.HostCredential {
+	return sandbox.HostCredential{
+		Name: "github", Host: host, Header: "Authorization",
+		Value: "Bearer " + testSecret, Placeholder: testPlaceholder,
+	}
+}
+
+func TestPlainHTTPAllowAndDeny(t *testing.T) {
+	f := newFixture(t, nil)
+	allowed := f.newUpstream("allowed.test", false)
+	denied := f.newUpstream("denied.test", false)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+	c := f.client("sb1", "tok", false)
+
+	status, body := get(t, c, allowed.URL+"/hello")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "upstream allowed.test /hello ", body)
+	d := f.lastDecision()
+	assert.True(t, d.Allowed)
+	assert.Equal(t, ReasonAllowed, d.Reason)
+	assert.Equal(t, "sb1", d.SandboxID)
+	assert.Equal(t, "allowed.test", d.Host)
+	assert.Equal(t, http.MethodGet, d.Method)
+	assert.False(t, d.Time.IsZero())
+	assert.Empty(t, allowed.last(t).Header.Get("Proxy-Authorization"), "proxy credentials must not reach the upstream")
+
+	status, body = get(t, c, denied.URL+"/hello")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Contains(t, body, `"denied.test"`)
+	assert.Contains(t, body, "not allowed")
+	assert.Empty(t, denied.requests(), "a denied request must not reach the upstream")
+	d = f.lastDecision()
+	assert.False(t, d.Allowed)
+	assert.Equal(t, ReasonDeniedHost, d.Reason)
+}
+
+func TestDenyAllIsTheDefault(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("anything.test", false)
+	f.set(Policy{SandboxID: "sb1", Token: "tok"})
+	status, _ := get(t, f.client("sb1", "tok", false), up.URL)
+	assert.Equal(t, http.StatusForbidden, status)
+
+	code, body := f.rawConnect("anything.test:443", "sb1", "tok")
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Contains(t, body, `"anything.test"`)
+	assert.Empty(t, up.requests())
+}
+
+func TestWildcardAndCaseAndPort(t *testing.T) {
+	f := newFixture(t, nil)
+	sub := f.newUpstream("api.Wild.test", false)
+	deep := f.newUpstream("a.b.wild.test", false)
+	apex := f.newUpstream("wild.test", false)
+	lookalike := f.newUpstream("notwild.test", false)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"*.WILD.test"}})
+	c := f.client("sb1", "tok", false)
+
+	for _, u := range []*upstream{sub, deep} {
+		status, _ := get(t, c, u.URL)
+		assert.Equal(t, http.StatusOK, status, u.URL)
+	}
+	for _, u := range []*upstream{apex, lookalike} {
+		status, _ := get(t, c, u.URL)
+		assert.Equal(t, http.StatusForbidden, status, u.URL)
+	}
+}
+
+func TestMatchHost(t *testing.T) {
+	cases := []struct {
+		pattern, host string
+		want          bool
+	}{
+		{"example.com", "example.com", true},
+		{"example.com", "api.example.com", false},
+		{"*.example.com", "api.example.com", true},
+		{"*.example.com", "a.b.example.com", true},
+		{"*.example.com", "example.com", false},
+		{"*.example.com", "badexample.com", false},
+		{"*.example.com", ".example.com", false},
+		{"10.0.0.1", "10.0.0.1", true},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, matchHost(tc.pattern, tc.host), "%s vs %s", tc.pattern, tc.host)
+	}
+}
+
+func TestCompileRefusesBadPolicies(t *testing.T) {
+	good := Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"Example.com:443", "*.example.org."}}
+	r, err := compile(good)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"example.com", "*.example.org"}, r.allow)
+
+	bad := map[string]Policy{
+		"no sandbox ID":       {Token: "t"},
+		"colon in sandbox ID": {SandboxID: "a:b", Token: "t"},
+		"no token":            {SandboxID: "sb"},
+		"URL as a host":       {SandboxID: "sb", Token: "t", EgressAllow: []string{"https://example.com"}},
+		"inner wildcard":      {SandboxID: "sb", Token: "t", EgressAllow: []string{"api.*.example.com"}},
+		"bare wildcard":       {SandboxID: "sb", Token: "t", EgressAllow: []string{"*"}},
+		"empty host":          {SandboxID: "sb", Token: "t", EgressAllow: []string{" "}},
+		"header injection": {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{
+			{Name: "x", Host: "example.com", Value: "Bearer a\r\nX-Evil: 1"}}},
+		"bad header name": {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{
+			{Name: "x", Host: "example.com", Header: "Bad Header", Value: "v"}}},
+		"empty value": {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{
+			{Name: "x", Host: "example.com"}}},
+	}
+	for name, p := range bad {
+		_, err := compile(p)
+		assert.Error(t, err, name)
+	}
+}
+
+func TestProxyAuthenticationRequired(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("allowed.test", false)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+
+	cases := map[string]*http.Client{
+		"no credentials":  f.client("", "", false),
+		"wrong token":     f.client("sb1", "nope", false),
+		"unknown sandbox": f.client("ghost", "tok", false),
+	}
+	for name, c := range cases {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
+		require.NoError(t, err)
+		resp, err := c.Do(req)
+		require.NoError(t, err, name)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode, name)
+		assert.Contains(t, resp.Header.Get("Proxy-Authenticate"), "Basic", name)
+		assert.Equal(t, ReasonUnauthenticated, f.lastDecision().Reason, name)
+	}
+	assert.Empty(t, up.requests())
+
+	code, _ := f.rawConnect("allowed.test:443", "", "")
+	assert.Equal(t, http.StatusProxyAuthRequired, code)
+	code, _ = f.rawConnect("allowed.test:443", "sb1", "wrong")
+	assert.Equal(t, http.StatusProxyAuthRequired, code)
+}
+
+func TestBlindTunnelWhenNoCredential(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("plain.test", true)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	c := f.client("sb1", "tok", true)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL+"/x", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+testPlaceholder)
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotNil(t, resp.TLS)
+	issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName
+	assert.Equal(t, f.upCA.Certificate().Subject.CommonName, issuer)
+	assert.NotEqual(t, f.srv.CA().Certificate().SerialNumber, resp.TLS.PeerCertificates[len(resp.TLS.PeerCertificates)-1].SerialNumber,
+		"a host without a credential must not be intercepted")
+	assert.Equal(t, "Bearer "+testPlaceholder, up.last(t).Header.Get("Authorization"), "a blind tunnel changes nothing")
+
+	d := f.lastDecision()
+	assert.Equal(t, http.MethodConnect, d.Method)
+	assert.True(t, d.Allowed)
+	assert.False(t, d.Intercepted)
+	assert.Empty(t, d.Injected)
+}
+
+func TestBlindTunnelIsNotTrustedByProxyCAOnly(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("plain.test", true)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	// A client that trusts only the proxy CA must fail: the certificate it
+	// sees is the upstream's own.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
+	require.NoError(t, err)
+	resp, err := f.client("sb1", "tok", false).Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "certificate")
+}
+
+func TestInterceptInjectsCredential(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	// Only the proxy CA is trusted: the request works only when intercepted.
+	c := f.client("sb1", "tok", false)
+	basic := func(userpass string) string {
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(userpass))
+	}
+
+	cases := []struct {
+		name     string
+		header   string
+		want     string
+		injected bool
+	}{
+		{"no header", "", "Bearer " + testSecret, true},
+		{"bearer placeholder", "Bearer " + testPlaceholder, "Bearer " + testSecret, true},
+		{"token placeholder", "token " + testPlaceholder, "Bearer " + testSecret, true},
+		{"basic placeholder", basic("x-access-token:" + testPlaceholder), "Bearer " + testSecret, true},
+		{"someone else's header", "Bearer own-token", "Bearer own-token", false},
+		{"basic without placeholder", basic("user:pass"), basic("user:pass"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hdr []string
+			if tc.header != "" {
+				hdr = []string{"Authorization", tc.header}
+			}
+			status, body := get(t, c, up.URL+"/repos", hdr...)
+			require.Equal(t, http.StatusOK, status, body)
+			got := up.last(t)
+			assert.Equal(t, tc.want, got.Header.Get("Authorization"))
+			assert.Equal(t, "/repos", got.Path)
+			assert.NotContains(t, body, testSecret)
+			d := f.lastDecision()
+			assert.True(t, d.Allowed)
+			assert.True(t, d.Intercepted)
+			if tc.injected {
+				assert.Equal(t, []string{"github"}, d.Injected)
+			} else {
+				assert.Empty(t, d.Injected)
+			}
+		})
+	}
+}
+
+func TestInterceptServesProxyCALeaf(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
+	require.NoError(t, err)
+	resp, err := f.client("sb1", "tok", false).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.NotNil(t, resp.TLS)
+	leaf := resp.TLS.PeerCertificates[0]
+	assert.Equal(t, []string{"api.forge.test"}, leaf.DNSNames)
+	assert.Equal(t, f.srv.CA().Certificate().Subject.CommonName, leaf.Issuer.CommonName)
+}
+
+func TestInterceptIgnoresInnerHostHeader(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	other := f.newUpstream("other.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL+"/x", nil)
+	require.NoError(t, err)
+	// The request line goes to api.forge.test, the Host header names another
+	// host. The credential must only ever go to the CONNECT target.
+	req.Host = "other.test:" + other.Port
+	resp, err := f.client("sb1", "tok", false).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, other.requests())
+	got := up.last(t)
+	assert.Equal(t, "api.forge.test:"+up.Port, got.Host)
+	assert.Equal(t, "Bearer "+testSecret, got.Header.Get("Authorization"))
+}
+
+func TestPlainHTTPInjection(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("registry.test", false)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"registry.test"},
+		Credentials: []sandbox.HostCredential{{
+			Name: "npm", Host: "registry.test", Header: "X-Api-Key", Value: "real-key", Placeholder: "kojo-placeholder-npm",
+		}},
+	})
+	c := f.client("sb1", "tok", false)
+
+	status, _ := get(t, c, up.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "real-key", up.last(t).Header.Get("X-Api-Key"))
+	assert.Equal(t, []string{"npm"}, f.lastDecision().Injected)
+	assert.False(t, f.lastDecision().Intercepted)
+
+	status, _ = get(t, c, up.URL, "X-Api-Key", "kojo-placeholder-npm")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "real-key", up.last(t).Header.Get("X-Api-Key"))
+
+	status, _ = get(t, c, up.URL, "X-Api-Key", "mine")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "mine", up.last(t).Header.Get("X-Api-Key"))
+	assert.Empty(t, f.lastDecision().Injected)
+}
+
+func TestWildcardCredentialHost(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("pkg.forge.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"*.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("*.forge.test")},
+	})
+	status, _ := get(t, f.client("sb1", "tok", false), up.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer "+testSecret, up.last(t).Header.Get("Authorization"))
+}
+
+func TestCredentialDoesNotAllowItsHost(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")}})
+	code, body := f.rawConnect("api.forge.test:"+up.Port, "sb1", "tok")
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Contains(t, body, "api.forge.test")
+	assert.Empty(t, up.requests())
+}
+
+func TestExpiredCredentialIsNotInjected(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	cred := bearerCredential("api.forge.test")
+	cred.Expires = time.Now().Add(-time.Minute)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	status, _ := get(t, f.client("sb1", "tok", false), up.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Empty(t, up.last(t).Header.Get("Authorization"))
+	assert.Empty(t, f.lastDecision().Injected)
+}
+
+func TestPolicyReplaceAndDelete(t *testing.T) {
+	f := newFixture(t, nil)
+	api := f.newUpstream("api.forge.test", true)
+	plain := f.newUpstream("plain.test", false)
+	ctx := context.Background()
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test", "plain.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	c := f.client("sb1", "tok", false)
+
+	status, _ := get(t, c, api.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer "+testSecret, api.last(t).Header.Get("Authorization"))
+
+	// A refreshed token applies to the connection that is already open.
+	rotated := bearerCredential("api.forge.test")
+	rotated.Value = "Bearer rotated"
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{rotated}})
+	status, _ = get(t, c, api.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer rotated", api.last(t).Header.Get("Authorization"))
+
+	// The replacement dropped plain.test.
+	status, _ = get(t, c, plain.URL)
+	assert.Equal(t, http.StatusForbidden, status)
+
+	// A narrower policy also cuts off the open intercepted connection.
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	before := len(api.requests())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL, nil)
+	require.NoError(t, err)
+	if resp, err := c.Do(req); err == nil {
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	}
+	assert.Len(t, api.requests(), before)
+	status, _ = get(t, c, plain.URL)
+	assert.Equal(t, http.StatusOK, status)
+
+	require.NoError(t, f.srv.Delete(ctx, "sb1"))
+	status, _ = get(t, c, plain.URL)
+	assert.Equal(t, http.StatusProxyAuthRequired, status)
+	require.NoError(t, f.srv.Delete(ctx, "sb1"), "deleting an unknown sandbox is not an error")
+	require.NoError(t, f.srv.Delete(ctx, "never-existed"))
+}
+
+func TestDeleteCutsOffInterceptedConnection(t *testing.T) {
+	f := newFixture(t, nil)
+	api := f.newUpstream("api.forge.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	c := f.client("sb1", "tok", false)
+	status, _ := get(t, c, api.URL)
+	require.Equal(t, http.StatusOK, status)
+
+	require.NoError(t, f.srv.Delete(context.Background(), "sb1"))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL, nil)
+	require.NoError(t, err)
+	if resp, err := c.Do(req); err == nil {
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	}
+	assert.Len(t, api.requests(), 1, "no request may pass after the policy is deleted")
+}
+
+func TestPoliciesAreIsolated(t *testing.T) {
+	f := newFixture(t, nil)
+	a := f.newUpstream("a.test", false)
+	b := f.newUpstream("b.test", false)
+	f.set(Policy{SandboxID: "sb-a", Token: "ta", EgressAllow: []string{"a.test"}})
+	f.set(Policy{SandboxID: "sb-b", Token: "tb", EgressAllow: []string{"b.test"}})
+
+	status, _ := get(t, f.client("sb-a", "ta", false), a.URL)
+	assert.Equal(t, http.StatusOK, status)
+	status, _ = get(t, f.client("sb-a", "ta", false), b.URL)
+	assert.Equal(t, http.StatusForbidden, status)
+	status, _ = get(t, f.client("sb-b", "tb", false), b.URL)
+	assert.Equal(t, http.StatusOK, status)
+	// One sandbox's token does not open another sandbox's policy.
+	status, _ = get(t, f.client("sb-b", "ta", false), b.URL)
+	assert.Equal(t, http.StatusProxyAuthRequired, status)
+}
+
+func TestNonProxyRequests(t *testing.T) {
+	f := newFixture(t, nil)
+	direct := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	status, body := get(t, direct, f.url+"/healthz")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, HealthBody, body)
+	status, body = get(t, direct, f.url+"/anything")
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, body, "forward proxy")
+}
+
+func TestEndpoint(t *testing.T) {
+	f := newFixture(t, nil)
+	ep, err := f.srv.Endpoint(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, f.url, ep.URL)
+	assert.Equal(t, f.srv.CA().CertPEM(), ep.CACertPEM)
+
+	bare, err := New(Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bare.Close() })
+	_, err = bare.Endpoint(context.Background())
+	assert.Error(t, err, "no advertise URL and no listener yet")
+
+	for _, bad := range []string{"kojo:3128", "https://kojo:3128", "http://user:pw@kojo:3128", "http://kojo:3128/path"} {
+		_, err := New(Options{AdvertiseURL: bad})
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	f := newFixture(t, func(o *Options) { o.Registerer = reg })
+	up := f.newUpstream("allowed.test", false)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+	c := f.client("sb1", "tok", false)
+	get(t, c, up.URL)
+	get(t, c, up.URL)
+	get(t, c, "http://denied.test/")
+	get(t, f.client("sb1", "bad", false), up.URL)
+
+	counts := counterValues(t, reg)
+	assert.Equal(t, map[string]float64{ReasonAllowed: 2, ReasonDeniedHost: 1, ReasonUnauthenticated: 1}, counts)
+
+	// A second server on the same registry shares the counter.
+	again, err := New(Options{Registerer: reg})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = again.Close() })
+	assert.Same(t, f.srv.requests, again.requests)
+}
+
+// counterValues reads kojo_proxy_requests_total by decision.
+func counterValues(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	out := map[string]float64{}
+	for _, mf := range families {
+		if mf.GetName() != "kojo_proxy_requests_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "decision" {
+					out[l.GetValue()] = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return out
+}
+
+func TestConcurrentUse(t *testing.T) {
+	f := newFixture(t, nil)
+	api := f.newUpstream("api.forge.test", true)
+	plain := f.newUpstream("plain.test", false)
+	const sandboxes, rounds = 8, 15
+
+	policy := func(i int, value string) Policy {
+		cred := bearerCredential("api.forge.test")
+		cred.Value = value
+		return Policy{
+			SandboxID: fmt.Sprintf("sb%d", i), Token: fmt.Sprintf("tok%d", i),
+			EgressAllow: []string{"api.forge.test", "plain.test"},
+			Credentials: []sandbox.HostCredential{cred},
+		}
+	}
+	for i := range sandboxes {
+		f.set(policy(i, "Bearer v0"))
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		for n := 1; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for i := range sandboxes {
+				_ = f.srv.Set(context.Background(), policy(i, fmt.Sprintf("Bearer v%d", n)))
+			}
+			_ = f.srv.Delete(context.Background(), "nobody")
+		}
+	})
+	var clients sync.WaitGroup
+	for i := range sandboxes {
+		clients.Go(func() {
+			c := f.client(fmt.Sprintf("sb%d", i), fmt.Sprintf("tok%d", i), false)
+			for range rounds {
+				status, _ := get(t, c, api.URL+"/a")
+				assert.Equal(t, http.StatusOK, status)
+				status, _ = get(t, c, plain.URL+"/b")
+				assert.Equal(t, http.StatusOK, status)
+				status, _ = get(t, c, "http://denied.test/")
+				assert.Equal(t, http.StatusForbidden, status)
+			}
+		})
+	}
+	clients.Wait()
+	close(stop)
+	wg.Wait()
+
+	for _, r := range api.requests() {
+		assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer v"), "every intercepted request carries a credential")
+	}
+	assert.Len(t, api.requests(), sandboxes*rounds)
+	assert.Len(t, plain.requests(), sandboxes*rounds)
+}
+
+func TestServeAndShutdown(t *testing.T) {
+	up, err := LoadOrCreateCA("", "")
+	require.NoError(t, err)
+	srv, err := New(Options{AdminToken: "admin", AllowPrivate: true, CA: up})
+	require.NoError(t, err)
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	adminLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, proxyLn, adminLn) }()
+
+	client, err := NewClient(ClientOptions{URL: "http://" + adminLn.Addr().String(), Token: "admin"})
+	require.NoError(t, err)
+	var ep Endpoint
+	require.Eventually(t, func() bool {
+		ep, err = client.Endpoint(context.Background())
+		return err == nil
+	}, 5*time.Second, 20*time.Millisecond)
+	assert.Equal(t, "http://"+proxyLn.Addr().String(), ep.URL, "the endpoint is derived from the listener")
+
+	// An open blind tunnel must not keep Serve from returning.
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = target.Close() })
+	go func() {
+		for {
+			c, err := target.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	require.NoError(t, client.Set(context.Background(), Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"127.0.0.1"}}))
+	pu, err := url.Parse(ep.URL)
+	require.NoError(t, err)
+	conn, err := net.Dial("tcp", pu.Host)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	auth := base64.StdEncoding.EncodeToString([]byte("sb1:tok"))
+	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: x\r\nProxy-Authorization: Basic %s\r\n\r\n", target.Addr(), auth)
+	require.NoError(t, err)
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	require.NoError(t, err)
+	require.Contains(t, string(buf[:n]), "200")
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after its context ended")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err = conn.Read(buf)
+	assert.Error(t, err, "the tunnel is closed with the server")
+}
+
+func TestRunRefusesAdminWithoutToken(t *testing.T) {
+	_, err := New(Options{AdminListen: "127.0.0.1:0"})
+	require.ErrorIs(t, err, ErrNoAdminToken)
+
+	srv, err := New(Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Close() })
+	_, err = srv.AdminHandler()
+	require.ErrorIs(t, err, ErrNoAdminToken)
+}
+
+func TestRunListens(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", AdminListen: "127.0.0.1:0", AdminToken: "admin"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+	require.Eventually(t, func() bool {
+		_, err := srv.Endpoint(context.Background())
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	ep, err := srv.Endpoint(context.Background())
+	require.NoError(t, err)
+	status, body := get(t, &http.Client{Transport: &http.Transport{Proxy: nil}}, ep.URL+"/healthz")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, HealthBody, body)
+	cancel()
+	require.NoError(t, <-done)
+}
+
+func TestInterceptHandshakeFailureIsHarmless(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	// A client that does not trust the proxy CA cannot complete the
+	// handshake, and nothing reaches the upstream.
+	pu, err := url.Parse(f.url)
+	require.NoError(t, err)
+	pu.User = url.UserPassword("sb1", "tok")
+	tr := &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	t.Cleanup(tr.CloseIdleConnections)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
+	require.NoError(t, err)
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Empty(t, up.requests())
+}
+
+// A read-only credential reaches a forge on reads and on git fetch, never on
+// a push or a writing API call: a sandbox cannot use it to change anything.
+func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("forge.test", true)
+	cred := bearerCredential("forge.test")
+	cred.ReadOnly = true
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	c := f.client("sb1", "tok", false)
+
+	status, _ := get(t, c, up.URL+"/acme/api.git/info/refs?service=git-upload-pack")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer "+testSecret, up.last(t).Header.Get("Authorization"), "reading refs is authenticated")
+
+	post := func(path string) string {
+		t.Helper()
+		resp, err := c.Post(up.URL+path, "application/octet-stream", strings.NewReader("data"))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return up.last(t).Header.Get("Authorization")
+	}
+	assert.Equal(t, "Bearer "+testSecret, post("/acme/api.git/git-upload-pack"), "a fetch is authenticated")
+	assert.Empty(t, post("/acme/api.git/git-receive-pack"), "a push goes out without the credential")
+	assert.Empty(t, post("/api/v4/projects/1/repository/commits"), "so does a writing API call")
+	assert.Empty(t, f.lastDecision().Injected)
+
+	// Even naming the placeholder does not get the secret onto a write.
+	req, err := http.NewRequest(http.MethodPut, up.URL+"/api/v1/repos/acme/api/contents/x", strings.NewReader("{}"))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+cred.Placeholder)
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.NotContains(t, up.last(t).Header.Get("Authorization"), testSecret)
+}

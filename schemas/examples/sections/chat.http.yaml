@@ -1,0 +1,7 @@
+# Slack in http mode: Slack sends events to kōjō's public URL, and the signing secret verifies them.
+
+chat:
+  slack:
+    mode: http
+    bot_token: "${SLACK_BOT_TOKEN}"
+    signing_secret: "${SLACK_SIGNING_SECRET}"

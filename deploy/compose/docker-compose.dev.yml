@@ -1,0 +1,199 @@
+# DEVELOPMENT ONLY. The local stack of `make dev-sbx`, on top of
+# docker-compose.yml (scripts/dev-sbx.sh starts it; do not copy any of this
+# into a real install):
+#
+#   docker compose --env-file dev.env --env-file .env.dev \
+#     -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# Unlike the real single-VM install, kōjō runs in a container here, on the
+# docker sandbox driver, so the whole stack needs nothing but Docker:
+#   kojo        the server, from the image of the working tree (make docker).
+#   kojo-proxy  the egress proxy (`kojo proxy`), the only service on the
+#               sandbox network.
+#   forgejo     a throwaway forge. scripts/dev-seed-forgejo.sh creates its
+#               accounts, a repository with a bug and an issue, and the
+#               webhook to kōjō.
+#   slackmock   the Slack mock of test/slackmock. It records what kōjō
+#               posts and delivers mentions and button clicks on request.
+#   mock models kojo.dev.yaml points models.recordings at
+#               testdata/recordings/dev, so the mock provider answers every
+#               model call. KOJO_LIVE_MODELS=1 switches to the real providers.
+name: kojo
+
+# What the server and the proxy share: both read kojo.dev.yaml, and kōjō
+# refuses a config that names a variable which is not set.
+x-kojo: &kojo
+  # Built from the working tree by scripts/docker-build.sh (make docker).
+  image: ${KOJO_IMAGE:-ghcr.io/xavidop/kojo:dev}
+  restart: unless-stopped
+  env_file:
+    - path: dev.env
+      required: true
+    # Written by scripts/dev-sbx.sh: FORGEJO_TOKEN.
+    - path: .env.dev
+      required: false
+  environment: &kojo-env
+    DATABASE_URL: postgres://kojo:${POSTGRES_PASSWORD}@postgres:5432/kojo?sslmode=disable
+    KOJO_LIVE_MODELS: ${KOJO_LIVE_MODELS:-}
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  # Copies a static docker CLI into a volume and exits. The kōjō image is
+  # distroless and has none, and the docker driver runs `docker`.
+  docker-cli:
+    image: docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
+    # entrypoint, not command: the image's entrypoint would run `docker cp`.
+    entrypoint: ["cp", "/usr/local/bin/docker", "/out/docker"]
+    volumes:
+      - docker-cli:/out
+    network_mode: none
+
+  kojo:
+    <<: *kojo
+    depends_on:
+      postgres:
+        condition: service_healthy
+      docker-cli:
+        condition: service_completed_successfully
+      kojo-proxy:
+        condition: service_started
+      forgejo:
+        condition: service_healthy
+      slackmock:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${KOJO_DEV_PORT:-8080}:8080"
+    # ---------------------------------------------------------------------
+    # DEVELOPMENT ONLY: the Docker socket, and root to open it.
+    #
+    # The docker driver starts each sandbox as a sibling container on the
+    # host's Docker daemon. Whoever holds this socket controls that daemon,
+    # and through it the host: it is root on your machine. The sandboxes it
+    # starts are plain containers that share the host's kernel, which is not
+    # an isolation boundary for untrusted code. kōjō refuses this driver
+    # unless kojo.yaml says dev: true, and `kojo doctor` fails its production
+    # check while it is in use. Real installs use sbx or Kubernetes Agent
+    # Sandbox, and never mount this socket.
+    # ---------------------------------------------------------------------
+    user: "0:0"
+    volumes:
+      - ./kojo.dev.yaml:/etc/kojo/kojo.yaml:ro
+      - kojo-data:/var/lib/kojo
+      - /var/run/docker.sock:/var/run/docker.sock
+      - docker-cli:/opt/docker-cli:ro
+      # The recorded model responses the mock provider replays.
+      - ../../testdata/recordings:/recordings:ro
+    # The server is NOT on the sandbox network: a sandbox that shared a
+    # network with it could reach every port of it, the dashboard and the API
+    # included. Sandboxes only ever see kojo-proxy.
+    networks:
+      - default
+
+  # The egress proxy of the sandboxes. It reads the same kojo.dev.yaml as the
+  # server (sandbox.proxy), and opens neither Postgres nor the forge on its
+  # own: it forwards what a sandbox's allowlist names, and the server drives
+  # it through the admin API on 3129 with KOJO_PROXY_ADMIN_TOKEN.
+  kojo-proxy:
+    <<: *kojo
+    command: ["proxy", "-f", "/etc/kojo/kojo.yaml"]
+    volumes:
+      - ./kojo.dev.yaml:/etc/kojo/kojo.yaml:ro
+      - kojo-proxy-data:/var/lib/kojo
+    cap_drop:
+      - ALL
+    networks:
+      # default: the way out, and where the server reaches the admin API.
+      # sandbox: where sandboxes reach it, on port 3128.
+      - default
+      - sandbox
+
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04
+    restart: unless-stopped
+    environment:
+      # Start installed, on SQLite, with nothing to click through.
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__database__DB_TYPE: sqlite3
+      # The address kōjō and the sandboxes (through the proxy) clone from.
+      # scripts/dev-sbx.sh sets it to localhost when kōjō runs on the host.
+      FORGEJO__server__ROOT_URL: ${KOJO_DEV_FORGEJO_ROOT_URL:-http://forgejo.kojo.internal:3000/}
+      FORGEJO__server__DISABLE_SSH: "true"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      # Webhooks to kōjō go to a private address, which Forgejo refuses by default.
+      FORGEJO__webhook__ALLOWED_HOST_LIST: "*"
+      FORGEJO__actions__ENABLED: "false"
+      FORGEJO__log__LEVEL: Warn
+    ports:
+      - "127.0.0.1:${KOJO_DEV_FORGEJO_PORT:-3000}:3000"
+    volumes:
+      - forgejo-data:/var/lib/gitea
+    networks:
+      default:
+        # kōjō addresses the forge by a name with a dot in it: an egress
+        # allowlist takes host names and *.domain patterns, and refuses a
+        # single-label name such as "forgejo".
+        aliases:
+          - forgejo.kojo.internal
+    # host.docker.internal: a kōjō that runs on the host (Linux needs the mapping).
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+
+  slackmock:
+    # Run from the working tree, so the mock is always the one of this commit.
+    # The first start downloads the Go modules into the go-cache volume.
+    image: golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+    restart: unless-stopped
+    working_dir: /src
+    command: ["go", "run", "./test/slackmock/cmd/slackmock"]
+    environment:
+      SLACKMOCK_LISTEN: ":8090"
+      # Where the mock delivers events and clicks: kōjō in this stack, or on
+      # the host when scripts/dev-sbx.sh runs it there.
+      SLACKMOCK_KOJO_URL: ${KOJO_DEV_BASE_URL:-http://kojo:8080}
+      SLACKMOCK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:?run with --env-file dev.env}
+      SLACKMOCK_BOT_TOKEN: ${SLACK_BOT_TOKEN:?run with --env-file dev.env}
+      GOFLAGS: -mod=readonly
+      GOCACHE: /go/cache/build
+      GOMODCACHE: /go/cache/mod
+    ports:
+      # The Web API kōjō calls (/api/...), and the control API you drive the
+      # mock with (/mock/...).
+      - "127.0.0.1:${KOJO_DEV_SLACKMOCK_PORT:-8090}:8090"
+    volumes:
+      - ../..:/src:ro
+      - go-cache:/go/cache
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+
+networks:
+  default: {}
+  sandbox:
+    # `docker network create --internal`: containers on it have no route out.
+    # The name is fixed because the docker driver attaches sandboxes to it by
+    # name (sandbox.docker.network in kojo.dev.yaml). It is not kojo-sandbox,
+    # the network the driver creates for a kōjō that runs on the host.
+    name: kojo-dev-sandbox
+    internal: true
+
+volumes:
+  docker-cli: {}
+  forgejo-data: {}
+  go-cache: {}
+  kojo-data: {}
+  kojo-proxy-data: {}

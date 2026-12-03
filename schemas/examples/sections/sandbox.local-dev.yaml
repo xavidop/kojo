@@ -1,0 +1,15 @@
+# Development only: sandboxes are plain containers, which the `docker` driver refuses without `dev: true`. A separate `kojo proxy` container is the only way out of the sandbox network, and `allow_private` lets it reach a forge on a private address.
+
+dev: true
+
+sandbox:
+  driver: docker
+  docker:
+    network: kojo-dev-sandbox
+  proxy:
+    mode: remote
+    advertise_url: http://kojo-proxy:3128
+    admin_url: http://kojo-proxy:3129
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    allow_private: true
+  ttl: 1h

@@ -1,0 +1,75 @@
+# Replayed by the mock model provider in the development stacks (make dev-sbx,
+# make dev-kind) and asserted on by test/e2e. It scripts three conversations
+# against the demo repository scripts/dev-seed-forgejo.sh creates:
+#
+#   1. A maintainer comments "@kojo-bot fix this" on the issue "mean crashes
+#      when it gets no numbers". The orchestrator delegates to fix-bug, the
+#      subagent fixes lib/mean.sh and adds a test case, the goal critic runs
+#      TEST_CMD in the sandbox and the judge accepts: a draft pull request.
+#   2. Someone asks in Slack what kōjō can do: an answer, no skill.
+#   3. The risk classifier of the merge policy rates the diff.
+#
+# A recording is picked by `purpose` and, when set, by `match`, a substring of
+# the prompt. The turn replayed is the number of model replies already in the
+# conversation. See internal/models/mock.go.
+
+- purpose: orchestrator
+  match: "mean crashes when it gets no numbers"
+  turns:
+    - text: "This is a bug with a clear report and a one-line reproduction. I will have it fixed and tested."
+      tool_calls:
+        - name: delegate
+          input:
+            skill: fix-bug
+            task: |
+              Fix the bug reported in issue #1, "mean crashes when it gets no numbers".
+
+              `sh lib/mean.sh` with no arguments fails with a division by zero instead of printing a number. Expected: it prints 0 when there is nothing to average.
+
+              The code is in lib/mean.sh and its tests in tests/mean_test.sh (run with `sh tests/mean_test.sh`). There is no reproduction test yet: add a case for the empty input to tests/mean_test.sh. Keep to POSIX sh.
+    - text: |
+        Fixed: `mean` divided the sum by the number of arguments, so it crashed with a division by zero when it got none. It now prints `0` for an empty input, and `tests/mean_test.sh` has a case for it.
+
+        The goal critic ran the test suite in the sandbox and accepted the change. Nothing else was touched.
+
+- purpose: subagent:fix-bug
+  match: "lib/mean.sh"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: lib/mean.sh } }
+        - { name: read_file, input: { path: tests/mean_test.sh } }
+    - text: "The mean is sum / $#, and $# is 0 when no number is given. The empty input needs its own answer before the division."
+      tool_calls:
+        - name: edit_file
+          input:
+            path: lib/mean.sh
+            old_string: "sum=0\n"
+            new_string: "if [ $# -eq 0 ]; then\n  echo 0\n  exit 0\nfi\nsum=0\n"
+        - name: edit_file
+          input:
+            path: tests/mean_test.sh
+            old_string: "check 3 2 4\n"
+            new_string: "check 3 2 4\ncheck 0\n"
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/mean_test.sh" } }
+    - tool_calls:
+        - { name: exec, input: { command: "sh tests/mean_test.sh" } }
+    - text: |
+        Root cause: `mean` divides the sum by `$#`, the number of arguments, which is 0 when no number is given, so the shell stops with a division by zero.
+
+        Change: lib/mean.sh prints 0 and exits before the loop when it gets no arguments. That is the right place because the mean of nothing is the one case the division cannot express. tests/mean_test.sh has a new case, `check 0`, that fails without the fix. The whole suite passes.
+
+- purpose: judge:fix-bug
+  match: "lib/mean.sh"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
+
+- purpose: orchestrator
+  match: "what can you do"
+  turns:
+    - text: |
+        I am kōjō, this team's software factory. Mention me on an issue or a pull request and I can triage it, reproduce a bug, write a tested fix, build a small feature or review the change. Code changes come back as draft pull requests.
+
+- purpose: risk
+  turns:
+    - json: { risk: low, reason: "A small guarded change with a test for it." }
+  repeat_last: true

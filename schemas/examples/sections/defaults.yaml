@@ -1,0 +1,5 @@
+# The org's first merge policy asks for an approval in chat before a pull request is opened ready for review. `skills_repo` is the repository of org-level skills, used when `seed.skills_source.org` is `git`.
+
+defaults:
+  merge_policy: ask
+  skills_repo: github/acme/factory-skills

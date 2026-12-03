@@ -1,0 +1,8 @@
+# GitHub Enterprise Server, with the App's private key passed in a variable instead of a file.
+
+forges:
+  github:
+    app_id: "${GITHUB_APP_ID}"
+    private_key: "${GITHUB_APP_PRIVATE_KEY}"
+    webhook_secret: "${GITHUB_WEBHOOK_SECRET}"
+    base_url: https://ghe.example.com/api/v3

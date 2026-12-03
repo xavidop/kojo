@@ -1,0 +1,18 @@
+# The audit runs the repository's code and its scanners here, never in the
+# core. Egress covers the package registries and the public vulnerability
+# databases the scanners query; nothing else is reachable.
+resources: { cpu: "4", memory: 8Gi, disk: 40Gi }
+egress:
+  allow:
+    - proxy.golang.org
+    - sum.golang.org
+    - vuln.go.dev
+    - api.osv.dev
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+    - crates.io
+    - static.crates.io
+    - index.crates.io
+    - repo.maven.apache.org
+    - rubygems.org

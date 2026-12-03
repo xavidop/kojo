@@ -1,0 +1,158 @@
+# Replayed by `kojo eval port-sdk` on the mock provider.
+- purpose: subagent:port-sdk
+  match: "truncate"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: .kojo/refs/source.md } }
+        - { name: read_file, input: { path: .kojo/refs/source.diff } }
+        - { name: exec, input: { command: "find .kojo/refs/source -type f ! -path '*/.git/*'" } }
+    - tool_calls:
+        - { name: read_file, input: { path: .kojo/refs/source/textkit/__init__.py } }
+        - { name: read_file, input: { path: .kojo/refs/source/tests/test_textkit.py } }
+        - name: set_output
+          input:
+            name: SOURCE_CHANGE
+            value: >-
+              1) new public function truncate(text, limit, ellipsis="...") returns text shortened to at most limit characters;
+              2) a text longer than limit is cut and ends with ellipsis, and the result is never longer than limit, ellipsis included;
+              3) a text that fits is returned unchanged;
+              4) ellipsis is optional, defaults to "..." and may be empty;
+              5) ValueError when limit is smaller than the length of ellipsis;
+              6) test cases: ("hello world", 8) gives "hello...", ("hello", 5) gives "hello", ("", 3) gives "", ("hello world", 6, "~") gives "hello~",
+              ("hello world", 5, "") gives "hello", ("hello world", 3) gives "...", ("hello world", 2) raises ValueError;
+              7) a row in the README's function table and a changelog entry under Unreleased
+    - tool_calls:
+        - { name: read_file, input: { path: lib/textkit.sh } }
+        - { name: read_file, input: { path: tests/textkit_test.sh } }
+        - { name: read_file, input: { path: README.md } }
+        - { name: read_file, input: { path: CHANGELOG.md } }
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/textkit_test.sh" } }
+        - { name: exec, input: { command: "sh tests/textkit_test.sh" } }
+    - tool_calls:
+        - name: write_file
+          input:
+            path: lib/textkit.sh
+            content: |
+              # textkit: small text helpers for POSIX sh. Source this file.
+              #
+              # Every function prints its result on stdout. A usage error prints a message
+              # on stderr and returns 2.
+
+              # textkit_repeat TEXT TIMES: TEXT repeated TIMES times.
+              textkit_repeat() {
+                if [ $# -ne 2 ]; then
+                  echo "usage: textkit_repeat TEXT TIMES" >&2
+                  return 2
+                fi
+                case $2 in
+                  '' | *[!0-9]*)
+                    echo "textkit_repeat: TIMES must be a non-negative integer" >&2
+                    return 2
+                    ;;
+                esac
+                textkit_out=
+                textkit_i=0
+                while [ "$textkit_i" -lt "$2" ]; do
+                  textkit_out=$textkit_out$1
+                  textkit_i=$((textkit_i + 1))
+                done
+                printf '%s\n' "$textkit_out"
+              }
+
+              # textkit_truncate TEXT LIMIT [ELLIPSIS]: TEXT shortened to at most LIMIT
+              # characters. A longer TEXT is cut and ends with ELLIPSIS (default "..."); the
+              # result, ELLIPSIS included, is never longer than LIMIT.
+              textkit_truncate() {
+                if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+                  echo "usage: textkit_truncate TEXT LIMIT [ELLIPSIS]" >&2
+                  return 2
+                fi
+                case $2 in
+                  '' | *[!0-9]*)
+                    echo "textkit_truncate: LIMIT must be a non-negative integer" >&2
+                    return 2
+                    ;;
+                esac
+                textkit_ellipsis=${3-...}
+                if [ "$2" -lt "${#textkit_ellipsis}" ]; then
+                  echo "textkit_truncate: LIMIT must be at least the length of the ellipsis" >&2
+                  return 2
+                fi
+                if [ "${#1}" -le "$2" ]; then
+                  printf '%s\n' "$1"
+                  return 0
+                fi
+                textkit_keep=$(($2 - ${#textkit_ellipsis}))
+                textkit_out=$(printf '%s' "$1" | awk -v n="$textkit_keep" '{ printf "%s", substr($0, 1, n) }')
+                printf '%s%s\n' "$textkit_out" "$textkit_ellipsis"
+              }
+        - name: edit_file
+          input:
+            path: tests/textkit_test.sh
+            old_string: "exit $fail\n"
+            new_string: |
+              check "hello..." textkit_truncate "hello world" 8
+              check "hello" textkit_truncate hello 5
+              check "" textkit_truncate "" 3
+              check "hello~" textkit_truncate "hello world" 6 "~"
+              check "hello" textkit_truncate "hello world" 5 ""
+              check "..." textkit_truncate "hello world" 3
+              check_error textkit_truncate "hello world" 2
+              check_error textkit_truncate "hello world" eight
+              check_error textkit_truncate "hello world"
+
+              exit $fail
+        - name: edit_file
+          input:
+            path: README.md
+            old_string: "textkit_repeat ab 3   # ababab\n"
+            new_string: |
+              textkit_repeat ab 3   # ababab
+              textkit_truncate "hello world" 8   # hello...
+        - name: edit_file
+          input:
+            path: README.md
+            old_string: "| `textkit_repeat TEXT TIMES` | `TEXT` repeated `TIMES` times. |\n"
+            new_string: |
+              | `textkit_repeat TEXT TIMES` | `TEXT` repeated `TIMES` times. |
+              | `textkit_truncate TEXT LIMIT [ELLIPSIS]` | `TEXT` shortened to at most `LIMIT` characters; a longer `TEXT` is cut and ends with `ELLIPSIS` (default `...`). |
+        - name: edit_file
+          input:
+            path: CHANGELOG.md
+            old_string: "## Unreleased\n"
+            new_string: |
+              ## Unreleased
+
+              - `textkit_truncate TEXT LIMIT [ELLIPSIS]`: shorten a text to a maximum length.
+    - tool_calls:
+        - { name: exec, input: { command: "sh tests/textkit_test.sh" } }
+        - { name: git_diff, input: {} }
+        - name: set_output
+          input:
+            name: DIFFERENCES
+            value: >-
+              1) a LIMIT that is not a non-negative integer is a usage error (status 2): shell arguments are strings, where Python raises TypeError;
+              2) the result is printed with a trailing newline, as every textkit function in shell prints;
+              3) lengths are counted the way the shell's own length expansion counts them, which is bytes in a shell without multibyte support, where Python counts code points
+    - text: |
+        Ports `truncate` from the Python implementation: fixture/acme/textkit-python pull request #12 ("Add truncate()"), the reference repository `source`.
+
+        Where each part of the source change is:
+        1. `truncate(text, limit, ellipsis="...")` is `textkit_truncate TEXT LIMIT [ELLIPSIS]` in lib/textkit.sh, following the mapping AGENTS.md gives (a `textkit_` prefix, the result on stdout, optional arguments as trailing positional ones).
+        2. A longer text is cut and ends with the ellipsis, never longer than the limit: tests `"hello world" 8` gives `hello...` and `"hello world" 3` gives `...`.
+        3. A text that fits is unchanged: tests `hello 5` and `"" 3`.
+        4. The ellipsis is optional, defaults to `...` and may be empty: tests with `"~"` and `""`.
+        5. Python's `ValueError` for a limit below the ellipsis is a message on stderr and status 2: test `"hello world" 2`.
+        6. Every test case of the source has a test in tests/textkit_test.sh, with the same inputs and results.
+        7. README has the table row and a usage line; CHANGELOG has the entry under Unreleased.
+
+        Deliberate differences:
+        - A limit that is not a non-negative integer is a usage error (status 2). Shell arguments are strings; Python raises TypeError there. Tested with `eight` and with a missing limit.
+        - The result ends with a newline, as every function of the shell library prints.
+        - Lengths are counted by the shell's length expansion: bytes in a shell without multibyte support, code points in Python.
+
+        Look twice at the cut itself: it goes through awk's `substr`, so it is right for a text of one line only.
+- purpose: judge:port-sdk
+  match: "truncate"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

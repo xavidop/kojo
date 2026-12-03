@@ -1,0 +1,84 @@
+# kōjō on a single VM, as a systemd service: `kojo serve` on the host, next to
+# Docker Sandboxes (sbx), with Postgres from deploy/compose/docker-compose.yml.
+#
+# Install:
+#   sudo useradd --system --create-home --home-dir /var/lib/kojo --shell /usr/sbin/nologin kojo
+#   sudo usermod -aG kvm kojo                       # sbx starts microVMs: /dev/kvm
+#   sudo install -d -m 0750 -o root -g kojo /etc/kojo /etc/kojo/secrets
+#   sudo install -m 0640 -o root -g kojo kojo.yaml /etc/kojo/kojo.yaml
+#   sudo install -m 0640 -o root -g kojo .env /etc/kojo/kojo.env
+#   sudo install -m 0644 kojo.service /etc/systemd/system/kojo.service
+#
+#   # sbx keeps its sign-in and its policy per user: do both as the kojo user.
+#   sudo -u kojo -H sbx login
+#   sudo -u kojo -H sbx policy init deny-all
+#
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kojo
+#   set -a; . /etc/kojo/kojo.env; set +a
+#   kojo doctor --remote --token "$KOJO_ADMIN_TOKEN"
+#
+# The kojo user's home is the state directory, /var/lib/kojo. sbx's own files
+# (~/.config/sbx) and the kits kōjō generates for it live there, so the unit
+# can lock down the rest of the filesystem.
+#
+# The hardening below was chosen not to get in the way of sbx: the sbx CLI
+# reaches the sandboxd of this user and needs /dev/kvm, so there is no
+# PrivateDevices, no PrivateTmp and no ProtectHome (which hides /run/user).
+# If your sbx release needs more than this unit allows, `systemctl edit kojo`
+# is the place to relax one directive, with a note of why.
+[Unit]
+Description=kōjō software factory
+Documentation=https://xavidop.github.io/kojo/
+# Postgres runs in Docker (deploy/compose), and so do the engines sbx starts.
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kojo
+Group=kojo
+SupplementaryGroups=kvm
+
+# The secrets kojo.yaml names as ${VARIABLES}, and the model providers' keys.
+# Mode 0640 root:kojo: the service reads it, other users do not.
+EnvironmentFile=/etc/kojo/kojo.env
+Environment=HOME=/var/lib/kojo
+WorkingDirectory=/var/lib/kojo
+
+# A config that does not validate fails here, with the reason in the journal,
+# instead of in a restart loop.
+ExecStartPre=/usr/local/bin/kojo config validate -f /etc/kojo/kojo.yaml
+# It applies pending database migrations when it starts.
+ExecStart=/usr/local/bin/kojo serve -f /etc/kojo/kojo.yaml --log-format json
+Restart=on-failure
+RestartSec=5s
+# kōjō checkpoints its sessions to Postgres and resumes them at the next
+# start; give it time to finish the step it is in.
+TimeoutStopSec=90s
+LimitNOFILE=65536
+
+# /var/lib/kojo (mode 0750), the only place the service may write.
+StateDirectory=kojo
+StateDirectoryMode=0750
+UMask=0077
+
+# Hardening.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

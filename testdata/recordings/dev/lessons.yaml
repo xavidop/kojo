@@ -1,0 +1,29 @@
+# Replayed by the mock model provider when a maintainer reviews a pull request
+# kōjō opened in the development stacks (make dev-sbx, make dev-kind). The
+# session of a review makes one model call with the purpose `lessons`: it
+# distils general lessons from the reviewer's comment, or finds none.
+#
+#   1. A comment that contains "no bashisms" (for example "Keep these scripts
+#      POSIX sh, no bashisms") teaches one lesson, saved as team memory of the
+#      repository for the skill that produced the pull request. Open the
+#      dashboard's Memory screen, "Learned from reviews", to see it.
+#   2. Any other comment teaches nothing: the session ends with "nothing
+#      learned" and saves no memory.
+#
+# The comment has to come from a user with the repository's trigger
+# permission, on a pull request a kōjō session opened. See
+# internal/core/feedback.go and internal/models/mock.go.
+
+- purpose: lessons
+  match: "no bashisms"
+  turns:
+    - json:
+        lessons:
+          - topic: shell
+            lesson: "Scripts in this repository are POSIX sh: do not use bash-only syntax such as [[ ]], arrays or local."
+        reason: "The reviewer states a rule for every script of the repository, not a correction of this change."
+
+- purpose: lessons
+  turns:
+    - json: { lessons: [], reason: "The comment is about this change only; it states no general rule." }
+  repeat_last: true

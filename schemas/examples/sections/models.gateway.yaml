@@ -1,0 +1,15 @@
+# An external OpenAI-compatible gateway. It routes on the model name alone, so a tier names no provider.
+
+models:
+  gateway: http://hikyaku:8080/v1
+  gateway_api_key: "${MODEL_GATEWAY_API_KEY}"
+  tiers:
+    fast:
+      model: claude-haiku-5-5
+    strong:
+      model: claude-opus-5-5
+      fallbacks:
+        - model: claude-sonnet-5-5
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200

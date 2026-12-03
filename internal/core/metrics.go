@@ -1,0 +1,139 @@
+package core
+
+import (
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// Metrics are the factory's Prometheus metrics (design §9): sessions by
+// status, critic pass rate and attempts per skill, tokens and cost, sandbox
+// start-up time, pull requests opened and merged, what became of each pull
+// request (the merge rate and the human-edit rate), and lessons learned.
+type Metrics struct {
+	sessions       *prometheus.CounterVec
+	sessionSeconds *prometheus.HistogramVec
+	sessionCost    *prometheus.CounterVec
+	requests       *prometheus.CounterVec
+	rejected       *prometheus.CounterVec
+	critic         *prometheus.CounterVec
+	attempts       *prometheus.HistogramVec
+	tokens         *prometheus.CounterVec
+	modelCost      *prometheus.CounterVec
+	sandboxStart   *prometheus.HistogramVec
+	prs            *prometheus.CounterVec
+	merged         prometheus.Counter
+	prOutcomes     *prometheus.CounterVec
+	lessons        *prometheus.CounterVec
+	proposals      *prometheus.CounterVec
+	proposalEnds   *prometheus.CounterVec
+}
+
+// NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
+// (tests).
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		sessions: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_sessions_total",
+			Help: "Sessions that ended, by status, surface and trigger."}, []string{"status", "surface", "trigger"}),
+		sessionSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_session_duration_seconds",
+			Help: "Time from a session's start to its end.", Buckets: prometheus.ExponentialBuckets(15, 2, 12)}, []string{"status"}),
+		sessionCost: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_session_cost_usd_total",
+			Help: "Model cost of ended sessions, by repository."}, []string{"repo"}),
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_requests_total",
+			Help: "Requests accepted into the queue, by surface and kind."}, []string{"surface", "kind"}),
+		rejected: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_requests_rejected_total",
+			Help: "Requests refused before queueing, by reason."}, []string{"reason"}),
+		critic: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_critic_verdicts_total",
+			Help: "Final goal critic verdicts per delegated skill run."}, []string{"skill", "passed"}),
+		attempts: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_skill_attempts",
+			Help: "Attempts a skill run needed.", Buckets: []float64{1, 2, 3, 4, 5, 10}}, []string{"skill"}),
+		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_model_tokens_total",
+			Help: "Model tokens, by tier, model and direction."}, []string{"tier", "model", "direction"}),
+		modelCost: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_model_cost_usd_total",
+			Help: "Model cost, by tier and model."}, []string{"tier", "model"}),
+		sandboxStart: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_sandbox_startup_seconds",
+			Help: "Time to create a sandbox until it accepts commands.", Buckets: prometheus.ExponentialBuckets(0.25, 2, 10)}, []string{"driver"}),
+		prs: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_pull_requests_opened_total",
+			Help: "Pull requests opened, by whether they are drafts."}, []string{"draft"}),
+		merged: prometheus.NewCounter(prometheus.CounterOpts{Name: "kojo_pull_requests_merged_total",
+			Help: "Pull requests merged by the merge policy."}),
+		prOutcomes: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_pull_requests_closed_total",
+			Help: "Pull requests kōjō opened that were merged or closed without merging, by whoever did it, with whether a person pushed commits to them first. A pull request closed, reopened and then merged counts under both outcomes."},
+			[]string{"repo", "skill", "outcome", "human_edited"}),
+		lessons: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_lessons_learned_total",
+			Help: "Lessons saved to team memory from maintainers' reviews of kōjō's pull requests."}, []string{"repo", "skill"}),
+		proposals: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_skill_proposals_total",
+			Help: "Proposals kōjō started for its own skills, by scope, skill and trigger (schedule or manual)."}, []string{"scope", "skill", "trigger"}),
+		proposalEnds: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_skill_proposal_outcomes_total",
+			Help: "What became of the proposals: ready (measured and left for a person), approved, rejected, did_not_hold_up, refused, nothing_to_propose or failed. A proposal counts under ready and again under what a person decided."},
+			[]string{"scope", "skill", "outcome"}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
+			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds)
+	}
+	return m
+}
+
+func boolLabel(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func (m *Metrics) sessionDone(s *store.Session, status store.SessionStatus) {
+	m.sessions.WithLabelValues(string(status), s.Surface, s.Trigger).Inc()
+	if !s.StartedAt.IsZero() {
+		m.sessionSeconds.WithLabelValues(string(status)).Observe(time.Since(s.StartedAt).Seconds())
+	}
+	if s.CostUSD > 0 {
+		m.sessionCost.WithLabelValues(s.Repo).Add(s.CostUSD)
+	}
+}
+
+func (m *Metrics) requestAccepted(surface, kind string) {
+	m.requests.WithLabelValues(surface, kind).Inc()
+}
+func (m *Metrics) requestRejected(reason string) { m.rejected.WithLabelValues(reason).Inc() }
+
+func (m *Metrics) skillDone(skill string, r *SkillResult) {
+	m.critic.WithLabelValues(skill, boolLabel(r.Passed)).Inc()
+	m.attempts.WithLabelValues(skill).Observe(float64(r.Attempts))
+}
+
+func (m *Metrics) modelCall(tier string, r *models.Response) {
+	m.tokens.WithLabelValues(tier, r.Model, "input").Add(float64(r.TokensIn))
+	m.tokens.WithLabelValues(tier, r.Model, "output").Add(float64(r.TokensOut))
+	if r.CostUSD > 0 {
+		m.modelCost.WithLabelValues(tier, r.Model).Add(r.CostUSD)
+	}
+}
+
+func (m *Metrics) sandboxStarted(driver string, d time.Duration) {
+	m.sandboxStart.WithLabelValues(driver).Observe(d.Seconds())
+}
+func (m *Metrics) prOpened(draft bool) { m.prs.WithLabelValues(boolLabel(draft)).Inc() }
+func (m *Metrics) prMerged()           { m.merged.Inc() }
+
+// prClosed counts the fate of a pull request kōjō opened. outcome is merged
+// or closed. The merge rate of a skill is merged over all of them; its
+// human-edit rate is the share of the merged ones with human_edited true.
+func (m *Metrics) prClosed(repo, skill, outcome string, humanEdited bool) {
+	m.prOutcomes.WithLabelValues(repo, skill, outcome, boolLabel(humanEdited)).Inc()
+}
+
+func (m *Metrics) lessonLearned(repo, skill string) { m.lessons.WithLabelValues(repo, skill).Inc() }
+
+// proposalStarted counts a proposal kōjō began to write for one of its
+// skills; proposalOutcome counts what became of one.
+func (m *Metrics) proposalStarted(scope, skill, trigger string) {
+	m.proposals.WithLabelValues(scope, skill, trigger).Inc()
+}
+
+func (m *Metrics) proposalOutcome(scope, skill, outcome string) {
+	m.proposalEnds.WithLabelValues(scope, skill, outcome).Inc()
+}

@@ -1,0 +1,511 @@
+---
+layout: ../../layouts/DocsLayout.astro
+title: Models
+description: Model tiers, providers, an external gateway, fallbacks, rate limits, budgets, prices and the replay provider used by the dev stacks.
+---
+
+# Models
+
+This page covers how kōjō calls language models: the tiers, the providers of the embedded gateway, an external OpenAI-compatible gateway, fallbacks, rate limits, budgets and prices. Read it when you install kōjō, change a model, or set spend caps.
+
+## How model calls work
+
+Every model call goes through one model gateway inside the kōjō process (`internal/models`). A caller names a tier, not a model. The gateway:
+
+1. resolves the tier to a model and its fallbacks,
+2. waits if the tier has a requests-per-minute limit,
+3. calls the model, and tries the fallbacks in order if the call fails,
+4. prices the answer with the tier's configured price.
+
+One model call of a session, from the budget check the session makes first to the price:
+
+```mermaid
+flowchart TD
+    A["A session calls a tier"] --> B{"Session or daily budget reached?"}
+    B -- yes --> X["Refused: budget reached"]
+    B -- no --> C["The tier resolves to its model and fallbacks"]
+    C --> D["Wait for the tier's requests-per-minute slot"]
+    D --> E["Call the tier's model"]
+    E --> F{"Answered?"}
+    F -- yes --> G["Priced with the tier's price, added to the session's cost"]
+    F -- no --> H{"A fallback left?"}
+    H -- yes --> I["Call the next fallback"]
+    I --> F
+    H -- no --> Y["The call fails, with every error joined"]
+```
+
+The gateway runs in one of three modes. `kojo doctor` reports the mode next to each tier.
+
+| Mode | When | What it calls |
+|---|---|---|
+| `embedded` | `models.gateway: embedded` (the default) | The providers, directly, through Genkit Go plugins |
+| external | `models.gateway` is a URL | One OpenAI-compatible gateway at that URL |
+| `replay` | `models.recordings` is set, or the tiers use the `mock` provider | Nothing. Recorded responses are replayed |
+
+## Tiers
+
+A tier is a name mapped to a model. The tiers `fast` and `strong` are required: kōjō refuses to start without both, because the engine and the built-in skills use them. You may add more tiers under other names and refer to them from a skill.
+
+| Caller | Tier | Set by |
+|---|---|---|
+| Orchestrator | `strong` | Fixed |
+| Subagent of a skill | `fast` unless the skill says otherwise | `model_tier` in `SKILL.md` |
+| Goal critic's judge | `strong` unless the skill says otherwise | `judge.model_tier` in `goals.yaml` |
+| Risk classifier of the merge policy | `fast` | Fixed. Runs only when the merge policy turns the classifier on |
+| Natural-language schedule conversion | `fast` | Fixed |
+| `kojo doctor` check | Every configured tier, one call each | Fixed |
+
+A skill that names a tier that is not configured fails at its first model call with `tier "<name>" is not configured`. See [SKILL.md](/docs/skills/skill-md/#front-matter) for `model_tier` and [Merge policy](/docs/merge-policy/) for the risk classifier.
+
+Each tier has these keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `provider` | string | none | Provider of the model. Required with the embedded gateway, ignored with an external one |
+| `model` | string | none | Model ID, passed to the provider unchanged. Required |
+| `fallbacks` | list of `provider` + `model` | empty | Models tried in order when the tier's model fails |
+| `price.input_per_mtok` | number | none | USD per million input tokens |
+| `price.output_per_mtok` | number | none | USD per million output tokens |
+| `requests_per_minute` | integer | `0` (no limit) | Rate limit of the tier |
+
+kōjō does not check that a model ID exists. `kojo doctor` sends one short prompt to every tier and fails the tier's check when the model does not answer.
+
+## Boot config and runtime config
+
+Model settings live in two places.
+
+| Setting | Where | How to change it |
+|---|---|---|
+| `models.gateway`, `models.gateway_api_key` | `kojo.yaml` | Edit the file, restart |
+| `models.providers.*` (API keys, URLs) | `kojo.yaml` or environment | Edit, restart |
+| `models.embedder` | `kojo.yaml` | Edit the file, restart |
+| `models.recordings` | `kojo.yaml` | Edit the file, restart |
+| Tiers (`provider`, `model`, `fallbacks`, `price`, `requests_per_minute`) | Runtime config object `settings/models` | Dashboard, or `kojo config apply` |
+| Budgets (`per_session_usd`, `per_day_usd`) | Runtime config object `settings/models` | Dashboard, or `kojo config apply` |
+
+`models.tiers` and `models.budgets` in `kojo.yaml` are initial values. On the first start kōjō copies them into the runtime object `settings/models`. After that the runtime object is the source of truth, and editing those two keys in `kojo.yaml` changes nothing on a running install. The exception is `kojo eval --local`, which starts from `kojo.yaml` with an in-memory store every time.
+
+The runtime object is org-wide: a repository cannot override it. Changing it needs the `operator` role. Every change is a new revision that can be rolled back. In the dashboard it is the **Models & budgets** page under Settings; see [the dashboard](/docs/manage/dashboard/#settings).
+
+<figure>
+  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices, request limit and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
+  <figcaption>The history on the right starts with the value copied from <code>kojo.yaml</code> on the first start; every later change is a revision above it.</figcaption>
+</figure>
+
+A session pins the config revisions it starts with. A tier or budget change applies to sessions that start after it, not to sessions in flight.
+
+The runtime object, as `kojo config export` writes it and `kojo config apply` reads it:
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/models
+    content:
+      tiers:
+        fast:
+          provider: anthropic
+          model: claude-haiku-5-5
+        strong:
+          provider: anthropic
+          model: claude-opus-5-5
+      budgets:
+        per_session_usd: 10
+        per_day_usd: 200
+```
+
+The full list of `kojo.yaml` keys is in the [kojo.yaml reference](/docs/config-reference/), and the schema is [kojo.schema.json](/schema/kojo.schema.json).
+
+## The embedded gateway
+
+With `models.gateway: embedded` kōjō calls the providers itself. The gateway is built on Genkit Go and uses its provider plugins.
+
+| Provider | `kojo.yaml` key | Environment variable | Loaded when |
+|---|---|---|---|
+| `anthropic` | `models.providers.anthropic.api_key` | `ANTHROPIC_API_KEY` | A key is set |
+| `openai` | `models.providers.openai.api_key`, `models.providers.openai.base_url` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | A key or a base URL is set |
+| `googleai` | `models.providers.googleai.api_key` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | A key is set |
+| `openrouter` | `models.providers.openrouter.api_key` | `OPENROUTER_API_KEY` | A key is set |
+| `ollama` | `models.providers.ollama.url` (default `http://localhost:11434`) | none | Always |
+
+A value in `kojo.yaml` wins over the environment variable. With the compose install the keys come from `.env`; with the Helm chart they come from the Secret named by `secrets.existingSecret`. See [Deploy](/docs/deploy/).
+
+In `kojo.yaml` the provider name of a tier must be one of the five above, or `mock` (see [the replay provider](/docs/models/#the-replay-provider)); the file is rejected otherwise. A tier changed at runtime is only checked for a non-empty `model`, so a wrong provider name there shows up at call time and in `kojo doctor`.
+
+A missing key is not a startup error. A tier whose provider has no key is skipped at call time. When no model of the tier is usable, the call fails with `provider <name> has no API key configured`. Run `kojo doctor` after changing keys or tiers.
+
+The `openai` provider also serves any OpenAI-compatible server: set `base_url` to it. When a base URL is set and no key is, kōjō sends no `Authorization` header. Use this, or an external gateway, for Bedrock, Azure, vLLM and other providers that have no entry in the table.
+
+### One provider
+
+```yaml
+server:
+  public_url: "${KOJO_PUBLIC_URL}"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  url: "${DATABASE_URL}"
+
+models:
+  gateway: embedded
+  providers:
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+      price:
+        input_per_mtok: 0.10
+        output_per_mtok: 0.50
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+      price:
+        input_per_mtok: 4
+        output_per_mtok: 20
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  driver: sbx
+```
+
+The prices in this example are placeholders. Replace them with the prices of your provider's price list.
+
+The `providers` block is optional here: without it kōjō reads `ANTHROPIC_API_KEY` from the environment.
+
+### Two providers with fallback
+
+```yaml
+server:
+  public_url: "${KOJO_PUBLIC_URL}"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  url: "${DATABASE_URL}"
+
+models:
+  gateway: embedded
+  providers:
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+    openai:
+      api_key: "${OPENAI_API_KEY}"
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+      requests_per_minute: 120
+      fallbacks:
+        - provider: openai
+          model: gpt-4o-mini
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+      requests_per_minute: 30
+      fallbacks:
+        - provider: openai
+          model: gpt-4o
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  driver: sbx
+```
+
+### Local Ollama
+
+```yaml
+server:
+  public_url: "${KOJO_PUBLIC_URL}"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  url: "${DATABASE_URL}"
+
+models:
+  gateway: embedded
+  providers:
+    ollama:
+      url: http://localhost:11434
+  tiers:
+    fast:
+      provider: ollama
+      model: qwen2.5-coder:7b
+    strong:
+      provider: ollama
+      model: qwen2.5-coder:32b
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  driver: sbx
+```
+
+Pull the models into Ollama first. Pick models that support tool calling: the orchestrator and the subagents work through tool calls.
+
+No API key is needed, and no provider is contacted outside your network. The tiers above have no price, so every call costs 0 USD and the budgets never trigger; see [prices and cost](/docs/models/#prices-and-cost).
+
+kōjō does not set the Genkit Ollama plugin's request timeout, so the plugin's default of 30 seconds per request applies.
+
+## An external gateway
+
+Set `models.gateway` to the base URL of an OpenAI-compatible gateway and kōjō sends every model call there instead of to the providers. hikyaku is one such gateway. The URL is the API base, including a path such as `/v1` when the gateway serves under one.
+
+```yaml
+server:
+  public_url: "${KOJO_PUBLIC_URL}"
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    tokens:
+      - name: admin
+        token: "${KOJO_ADMIN_TOKEN}"
+        role: admin
+
+database:
+  url: "${DATABASE_URL}"
+
+models:
+  gateway: http://hikyaku:8080/v1
+  gateway_api_key: "${MODEL_GATEWAY_API_KEY}"
+  tiers:
+    fast:
+      model: claude-haiku-5-5
+    strong:
+      model: claude-opus-5-5
+      fallbacks:
+        - model: gpt-4o
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+
+sandbox:
+  driver: sbx
+```
+
+With an external gateway:
+
+- The gateway routes on the model name alone. `provider` in a tier or a fallback is not validated and not sent.
+- `models.gateway_api_key` is sent as a bearer token. Without it kōjō sends no `Authorization` header.
+- `models.providers.*` and the provider environment variables are not read.
+- Tiers, fallbacks, requests-per-minute limits, prices and budgets still work in kōjō as described on this page. A fallback is another model name sent to the same gateway.
+- `kojo doctor` shows the gateway URL as the mode.
+
+## Fallbacks
+
+`fallbacks` is an ordered list of models for a tier. When a call to the tier's model returns an error, kōjō logs a warning and sends the same request to the next model in the list. It stops at the first model that answers. When all fail, the call fails with every error joined.
+
+- Any error triggers the fallback: there is no distinction between a rate limit, an outage and a bad request.
+- A cancelled or timed-out session does not try the remaining models.
+- The step in the session records the model that answered, as `provider/model`.
+- A tier has one price. A fallback's calls are priced with the tier's price, not its own.
+
+## Requests-per-minute limits
+
+`requests_per_minute` spaces the calls of a tier: with a limit of 60, calls to that tier start at least one second apart. A call that arrives early waits its turn. Nothing is rejected.
+
+- The limit is per tier and is shared by every session of the process.
+- It is kept in memory, per process. With several replicas, each replica applies the limit on its own, so the total rate is the limit times the number of replicas.
+- One wait covers a call and its fallbacks.
+- `0` or no value means no limit.
+
+## Budgets
+
+Two spend caps exist, both in USD. A value of `0` or no value turns that cap off.
+
+| Key | Scope | Checked |
+|---|---|---|
+| `budgets.per_session_usd` | One session | Before every model call of the session, against the session's cost so far |
+| `budgets.per_day_usd` | The whole install | Before every model call of every session, against the cost of all model calls started in the last 24 hours |
+
+There is no budget per repository, per skill or per user.
+
+Both caps are checked before a call, so a session can pass its cap by the cost of one call. The daily cap is a rolling 24-hour window, not a calendar day, and it counts every session, including evals run on the server.
+
+When a running session reaches a cap:
+
+1. The model call is refused with `budget reached` and the amounts.
+2. The session stops working. It is not retried.
+3. kōjō still delivers what exists, with a report that says the budget was reached. A change that was already made goes through the merge policy as a result that did not pass.
+4. The session ends with status `failed`, and its error is the budget message.
+
+A session that has not started waits while the daily cap is spent. It stays `queued` and is looked at again 10 minutes later, until the spend of the last 24 hours is back under the cap. A session that is already running stops at its next model call, as above. The per-session cap never makes a session wait.
+
+Budgets only bound what has a price. `kojo doctor` fails its `budgets` check when neither cap is set, and warns when a tier has no price.
+
+The Helm chart's default config sets `per_session_usd: 10` and `per_day_usd: 200`, with two tiers that have no price. On a default chart install the caps therefore bound nothing, and `kojo doctor` warns about it, until you set a price on each tier.
+
+## Prices and cost
+
+kōjō ships no price table. A price is configured per tier, in USD per million tokens, and you keep it in step with your provider's price list.
+
+The cost of a call is:
+
+```text
+cost_usd = (tokens_in * input_per_mtok + tokens_out * output_per_mtok) / 1000000
+```
+
+The token counts are the ones the provider reports for the call. A tier without a `price` costs 0 USD per call: its calls are recorded with their tokens, add nothing to the session's cost and are not capped by the budgets. For a local model, set a notional price if you want the budgets to limit token use.
+
+Where cost shows up:
+
+| Place | What |
+|---|---|
+| Each model step of a session | Model that answered, tokens in, tokens out, cost |
+| The session | Total cost and tokens, in `kojo sessions list`, `kojo sessions show` and the dashboard |
+| `kojo run` | Cost and tokens on the last line, when the cost is above 0 |
+| Dashboard overview | Cost of the last 24 hours against the daily budget, and of the last 7 days |
+| `kojo eval` report | Cost per case and per run |
+| Audit log | `cost_usd` in the `session.end` entry |
+| Prometheus | `kojo_model_cost_usd_total` (labels `tier`, `model`) and `kojo_model_tokens_total` (labels `tier`, `model`, `direction`) |
+
+See [Prometheus metrics](/docs/observability/metrics/) for the metrics and [Observability](/docs/observability/#session-replay) for session replay.
+
+## Embedder
+
+`models.embedder` names the embedding model of team memory, as a `provider` and a `model`. Without one, and whenever an embedding call fails, memory search uses Postgres full-text search. See [Skills](/docs/skills/) for memory.
+
+```yaml
+models:
+  embedder:
+    provider: googleai
+    model: gemini-embedding-001
+```
+
+This fragment goes inside the `models` block of `kojo.yaml`.
+
+## The replay provider
+
+The replay provider answers model calls from recorded responses. It needs no network and no API key. The dev stacks, the end-to-end tests and the skill evals in CI run on it. See [Recordings](/docs/development/testing/#recordings) and [Evals](/docs/evals/).
+
+Replay is on when either of these is true:
+
+- `models.recordings` names a directory and `KOJO_LIVE_MODELS` is not `1`.
+- The tiers use the `mock` provider. Then `models.recordings` is required, every tier must be `mock`, and `KOJO_LIVE_MODELS=1` has no effect.
+
+kōjō logs a warning at start when it replays, and `kojo doctor` warns that no real model is called.
+
+### Recordings
+
+`models.recordings` is a directory. Every `.yaml` and `.yml` file under it, at any depth, is a list of recordings:
+
+```yaml
+- purpose: subagent:fix-bug
+  match: "lib/pages.sh"
+  turns:
+    - tool_calls:
+        - name: read_file
+          input:
+            path: lib/pages.sh
+    - text: "The page count is an integer division, which rounds down."
+- purpose: judge:fix-bug
+  match: "lib/pages.sh"
+  turns:
+    - json:
+        pass: true
+        unmet: []
+        feedback: ""
+```
+
+| Key | Meaning |
+|---|---|
+| `purpose` | Who is calling: `orchestrator`, `subagent:<skill>`, `judge:<skill>`, `risk`, `schedule`. A trailing `*` matches any suffix, as in `judge:*`. Required |
+| `match` | A substring that must appear in the system prompt or the user messages. Recordings with a `match` are tried first |
+| `turns` | The replies, in order. At least one |
+| `turns[].text` | Text of the reply |
+| `turns[].tool_calls` | Tool calls of the reply: `name` and `input` |
+| `turns[].json` | A structured reply, such as a judge's verdict |
+| `turns[].tokens_in`, `turns[].tokens_out` | Reported token counts. Default 100 and 20 |
+| `repeat_last` | Answer with the last turn once the turns are used up, instead of failing |
+
+The reply given is the turn whose index equals the number of model messages already in the conversation. Replay keeps no state, so a session resumed from a checkpoint gets the same answers.
+
+A call with no matching recording fails with `mock model: no recording for purpose "<purpose>"`, and the session is not retried. The `doctor` purpose needs no recording: it is always answered with `OK`.
+
+The repository ships two sets of recordings under `testdata/recordings`: `evals/`, for the eval fixtures of every built-in skill, one file per skill (such as [fix-bug.yaml](https://github.com/xavidop/kojo/blob/main/testdata/recordings/evals/fix-bug.yaml)), and `dev/demo.yaml`, the scripted conversations of the [local dev stack](/docs/development/local-stacks/).
+
+A tier's price still applies in replay, to the recorded token counts.
+
+### Dev stack setup
+
+The compose dev stack ([deploy/compose/kojo.dev.yaml](https://github.com/xavidop/kojo/blob/main/deploy/compose/kojo.dev.yaml)) keeps real tiers and adds a recordings directory:
+
+```yaml
+models:
+  gateway: embedded
+  recordings: "${KOJO_DEV_RECORDINGS:-/recordings/dev}"
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+  budgets:
+    per_session_usd: 5
+    per_day_usd: 50
+```
+
+Because the tiers are real, `KOJO_LIVE_MODELS=1` switches the same file to the live providers. The chart's CI values use the other form, with `mock` tiers:
+
+```yaml
+models:
+  recordings: /var/lib/kojo
+  tiers:
+    fast:
+      provider: mock
+      model: mock-fast
+    strong:
+      provider: mock
+      model: mock-strong
+```
+
+Both fragments go inside a complete `kojo.yaml`.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `KOJO_LIVE_MODELS=1` | Ignore `models.recordings` and call the configured gateway. Needs the providers' API keys. No effect with `mock` tiers |
+| `KOJO_RECORD=1` | With `KOJO_LIVE_MODELS=1` and `models.recordings` set: write every live answer as a recording |
+
+Recorded answers go to `<recordings>/recorded/`, one file per session and purpose, named `<session>_<purpose>.yaml` with `:` replaced by `-`. A file is rewritten after each turn. A recorded file has a `purpose` and `turns` and no `match`: add one before you keep it. The recordings directory is read recursively, so files left in `recorded/` are replayed on the next start without `KOJO_LIVE_MODELS=1`.
+
+`make record` does this for the evals. It runs them against the live model with [evals/kojo.record.yaml](https://github.com/xavidop/kojo/blob/main/evals/kojo.record.yaml), which is the eval config with real tiers and `models.recordings: out/recordings/evals`:
+
+```sh
+ANTHROPIC_API_KEY=<your key> make record
+ANTHROPIC_API_KEY=<your key> make record SKILL=fix-bug
+```
+
+It needs `ANTHROPIC_API_KEY`, and it costs what the calls cost. The answers land in `out/recordings/evals/recorded/`, which nothing replays. Read them, check that no key or token is in one, then move the ones you keep into `testdata/recordings/evals/`, which is what `make eval` and CI replay.
+
+## Checking the setup
+
+Validate the file, then check that every tier answers:
+
+```sh
+kojo config validate -f kojo.yaml
+kojo doctor -f kojo.yaml
+```
+
+`kojo config validate` checks the structure: required tiers, provider names, the gateway URL, non-negative budgets. It does not contact a provider. `kojo doctor` sends one prompt to each tier, with a timeout of 60 seconds, and reports the budgets and any tier without a price. See the [CLI reference](/docs/cli/).

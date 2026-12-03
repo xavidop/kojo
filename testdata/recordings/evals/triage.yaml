@@ -1,0 +1,36 @@
+# Replayed by `kojo eval triage` on the mock provider (evals/fixtures/triage).
+- purpose: subagent:triage
+  match: "export from our invoicing tool"
+  turns:
+    - tool_calls:
+        - { name: get_issue, input: { number: 31 } }
+        - { name: list_issues, input: { state: all } }
+    - text: "#27 describes the last value not being added; #29 is about quoted fields. Checking #27 and the loop that reads the file."
+      tool_calls:
+        - { name: get_issue, input: { number: 27 } }
+        - { name: read_file, input: { path: bin/sumcol.sh } }
+    - tool_calls:
+        - { name: set_output, input: { name: CATEGORY, value: bug } }
+        - name: comment
+          input:
+            body: |
+              **Category:** bug
+
+              **Duplicate of #27.** Same behaviour: the value on the last line is not added to the total, and #27 notes that an empty line at the end of the file works around it. This report adds a real export and the numbers (1250 instead of 1730, the missing row is 480). #29 (quoted fields with commas) is a different problem.
+
+              **Likely location:** `bin/sumcol.sh`, the `while IFS= read -r line` loop. `read` returns non-zero for a last line that has no newline after it, so the loop body never runs for that line. Exports often end without a newline, which is why hand-made test files add up and this export does not.
+
+              **Missing:** confirm that the file has no newline at the end: `tail -c 1 invoices.csv | od -c` shows a digit, not `\n`.
+
+              **Next step:** track this in #27 and close this issue as its duplicate. The fix is to also handle a final line without a newline (`while IFS= read -r line || [ -n "$line" ]`), with a test that sums such a file.
+    - text: |
+        Triaged #31 as a **bug** and wrote one triage comment (this session is a dry run, so it was recorded rather than posted).
+
+        - Duplicate: #27 reports the same behaviour (the last line's value is not added; a trailing empty line works around it). #31 adds a concrete reproduction. #29 (quoted fields) and #12 (header row, closed) are unrelated.
+        - Likely location: bin/sumcol.sh, the `while IFS= read -r line` loop: `read` fails on a final line without a newline, so that row is never summed. That matches 1250 = 1730 − 480.
+        - Missing: only a confirmation that the export ends without a newline (`tail -c 1 invoices.csv | od -c`). Version and steps are not needed: the behaviour follows from the code.
+        - Suggested next step: close #31 as a duplicate of #27 and fix the loop with a test for a file without a final newline.
+- purpose: judge:triage
+  match: "export from our invoicing tool"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

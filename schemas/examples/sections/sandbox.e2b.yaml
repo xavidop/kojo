@@ -1,0 +1,11 @@
+# An E2B-compatible service (E2B Cloud here): every session in a microVM the service runs, created from a template of your own, with kojo-proxy at a public address as the only destination a sandbox may connect to.
+
+sandbox:
+  driver: e2b
+  e2b:
+    api_key: "${E2B_API_KEY}"
+    template: kojo-toolchain
+  proxy:
+    listen: ":3128"
+    advertise_url: http://203.0.113.7:3128
+  ttl: 1h

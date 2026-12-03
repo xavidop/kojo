@@ -1,0 +1,7 @@
+# Mattermost: kōjō signs in as a bot account and opens a WebSocket to the server. The server calls kōjō's public URL when someone clicks an approval button, and the action secret tells those calls from forged ones.
+
+chat:
+  mattermost:
+    url: https://chat.example.com
+    token: "${MATTERMOST_BOT_TOKEN}"
+    action_secret: "${MATTERMOST_ACTION_SECRET}"

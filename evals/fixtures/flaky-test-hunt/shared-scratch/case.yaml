@@ -1,0 +1,10 @@
+# A suite with one order-dependent test. tests/run.sh orders the tests from
+# SEED and gives the tests of a run one scratch directory; kv_set_test.sh
+# leaves keys in $TEST_TMP/kv.db, and kv_count_test.sh expects that store to
+# start empty, so it fails whenever kv_set_test.sh ran first (seeds 1, 3, 4,
+# 5, 8 and 10 of 1 to 10) and always passes alone. The order depends on the
+# seed only, so a run with fixed seeds gives the same result in every
+# sandbox.
+task: |
+  Hunt for flaky tests. The test suite on main went red twice this week and
+  passed when CI was rerun on the same commit.

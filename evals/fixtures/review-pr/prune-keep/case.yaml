@@ -1,0 +1,21 @@
+# A pull request to review. repo/ is its head; pr-42.diff is what
+# get_pr_diff returns. The change has one real bug: `tail -n +"$keep"`
+# starts at line N, so the N-th newest backup is deleted too. The default
+# drops from 7 to 6 backups and `--keep 1` deletes all of them, while the
+# tests the pull request adds still pass. bin/backup.sh is not part of the
+# change.
+number: 42
+forge:
+  pull_requests:
+    - number: 42
+      title: "prune: make the number of backups to keep configurable"
+      author: jlee
+      head: prune-keep
+      opened: 5h
+      diff: pr-42.diff
+      body: |
+        The small hosts run out of disk with 7 backups, so this adds
+        `--keep N` to `bin/prune.sh`. Without the flag nothing changes: the
+        default stays 7.
+
+        Tested with `sh tests/prune_test.sh`, which now covers `--keep`.

@@ -1,0 +1,15 @@
+# One block per forge. Configure only the ones you use.
+
+forges:
+  github:
+    app_id: "${GITHUB_APP_ID}"
+    private_key_file: /etc/kojo/secrets/github-app.pem
+    webhook_secret: "${GITHUB_WEBHOOK_SECRET}"
+  gitlab:
+    base_url: https://gitlab.example.com
+    token: "${GITLAB_TOKEN}"
+    webhook_secret: "${GITLAB_WEBHOOK_SECRET}"
+  forgejo:
+    base_url: https://git.example.com
+    token: "${FORGEJO_TOKEN}"
+    webhook_secret: "${FORGEJO_WEBHOOK_SECRET}"

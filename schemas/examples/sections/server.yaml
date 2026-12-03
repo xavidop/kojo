@@ -1,0 +1,19 @@
+# OIDC sign-in for people, one admin seeded on the first start, and a static API token for CI.
+
+server:
+  public_url: https://kojo.example.com
+  listen: ":8080"
+  workers: 8
+  auth:
+    session_secret: "${KOJO_SESSION_SECRET}"
+    oidc:
+      issuer: https://accounts.google.com
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      scopes: [openid, email, profile]
+      allowed_domains: [example.com]
+    admins: [ana@example.com]
+    tokens:
+      - name: ci
+        token: "${KOJO_CI_TOKEN}"
+        role: operator

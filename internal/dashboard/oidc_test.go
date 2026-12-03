@@ -1,0 +1,158 @@
+package dashboard_test
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+)
+
+// idp is a minimal OpenID Connect provider: discovery, keys, and a token
+// endpoint that signs an ID token for whoever the test says is signing in.
+type idp struct {
+	srv   *httptest.Server
+	key   *rsa.PrivateKey
+	email string
+	nonce string
+}
+
+func newIDP(t *testing.T) *idp {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	p := &idp{key: key}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": p.srv.URL, "authorization_endpoint": p.srv.URL + "/authorize", "token_endpoint": p.srv.URL + "/token",
+			"jwks_uri": p.srv.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
+			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": p.srv.URL, "aud": "kojo-client", "sub": "sub-" + p.email, "email": p.email, "email_verified": true,
+			"name": "Test User", "nonce": p.nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
+		tok.Header["kid"] = "k1"
+		signed, err := tok.SignedString(key)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed})
+	})
+	p.srv = httptest.NewServer(mux)
+	t.Cleanup(p.srv.Close)
+	return p
+}
+
+// signIn walks the browser's side of the code flow and returns a client that
+// holds the session cookie.
+func (p *idp) signIn(t *testing.T, e *env, email string) (*http.Client, int) {
+	t.Helper()
+	p.email = email
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(e.srv.URL + "/auth/login?next=/sessions")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	authURL, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	q := authURL.Query()
+	assert.Equal(t, "S256", q.Get("code_challenge_method"), "the flow uses PKCE")
+	p.nonce = q.Get("nonce")
+	resp, err = c.Get(e.srv.URL + "/auth/callback?code=abc&state=" + url.QueryEscape(q.Get("state")))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return c, resp.StatusCode
+}
+
+func status(t *testing.T, c *http.Client, method, u string) int {
+	t.Helper()
+	req, err := http.NewRequest(method, u, nil)
+	require.NoError(t, err)
+	if method != http.MethodGet {
+		req.Header.Set("X-Kojo-Csrf", "1")
+	}
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestOIDCSignIn(t *testing.T) {
+	p := newIDP(t)
+	oidc := func(domains ...string) func(*config.Boot) {
+		return func(b *config.Boot) {
+			b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}, AllowedDomains: domains}
+			b.Server.Auth.Admins = []string{"ana@acme.test"}
+			b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+		}
+	}
+
+	t.Run("open provider", func(t *testing.T) {
+		e := newEnv(t, oidc())
+		// The admin named in kojo.yaml signs in and is an admin.
+		admin, code := p.signIn(t, e, "ana@acme.test")
+		require.Equal(t, http.StatusFound, code)
+		assert.Equal(t, http.StatusOK, status(t, admin, "GET", e.srv.URL+"/api/v1/users"))
+		// With a session cookie, a state-changing request needs the CSRF header.
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/sessions/ses_x/cancel", nil)
+		resp, err := admin.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+		assert.Equal(t, http.StatusNotFound, status(t, admin, "POST", e.srv.URL+"/api/v1/sessions/ses_x/cancel"))
+
+		// Anyone else the provider lets in has no role: nothing is visible.
+		stranger, code := p.signIn(t, e, "mallory@gmail.test")
+		require.Equal(t, http.StatusFound, code)
+		assert.Equal(t, http.StatusForbidden, status(t, stranger, "GET", e.srv.URL+"/api/v1/sessions"))
+
+		// Signing out ends the session.
+		assert.Equal(t, http.StatusFound, status(t, admin, "GET", e.srv.URL+"/auth/logout"))
+		assert.Equal(t, http.StatusUnauthorized, status(t, admin, "GET", e.srv.URL+"/api/v1/sessions"))
+	})
+
+	t.Run("restricted domains", func(t *testing.T) {
+		e := newEnv(t, oidc("acme.test"))
+		// A colleague not named in the access settings may look, not act.
+		viewer, code := p.signIn(t, e, "bo@acme.test")
+		require.Equal(t, http.StatusFound, code)
+		assert.Equal(t, http.StatusOK, status(t, viewer, "GET", e.srv.URL+"/api/v1/sessions"))
+		assert.Equal(t, http.StatusForbidden, status(t, viewer, "GET", e.srv.URL+"/api/v1/users"))
+		// Another domain cannot sign in at all.
+		_, code = p.signIn(t, e, "mallory@gmail.test")
+		assert.Equal(t, http.StatusForbidden, code)
+	})
+
+	t.Run("forged callback", func(t *testing.T) {
+		e := newEnv(t, oidc())
+		c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Get(e.srv.URL + "/auth/callback?code=abc&state=guess")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "a callback without the flow's cookie and state is refused")
+		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/sessions"))
+	})
+}

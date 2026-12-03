@@ -1,0 +1,11 @@
+max_attempts: 2
+constraints:
+  no_changes: true
+judge:
+  rubric: |
+    - Every finding names a file and line, the input that reaches it, and the dangerous operation it reaches.
+    - Every finding explains why existing validation or checks do not stop it; none is a generic recommendation.
+    - Severities match the stated impact and preconditions.
+    - Each finding has a specific fix.
+    - No secret value is printed in the report.
+    - The report says what was covered and what was not.

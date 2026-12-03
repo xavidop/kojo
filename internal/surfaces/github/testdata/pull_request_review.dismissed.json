@@ -1,0 +1,242 @@
+{
+  "action": "dismissed",
+  "review": {
+    "id": 237895671,
+    "user": {
+      "login": "Codertocat",
+      "id": 21031067,
+      "html_url": "https://github.com/Codertocat",
+      "type": "User",
+      "site_admin": false
+    },
+    "body": null,
+    "commit_id": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+    "submitted_at": "2019-05-15T15:20:38Z",
+    "state": "dismissed",
+    "html_url": "https://github.com/Codertocat/Hello-World/pull/2#pullrequestreview-237895671",
+    "author_association": "OWNER"
+  },
+  "pull_request": {
+    "id": 370123640,
+    "html_url": "https://github.com/hellomouse/GNS/pull/902",
+    "number": 2,
+    "state": "open",
+    "locked": false,
+    "title": "Update the README with new information.",
+    "user": {
+      "login": "Codertocat",
+      "id": 21031067,
+      "html_url": "https://github.com/Codertocat",
+      "type": "User",
+      "site_admin": false
+    },
+    "body": "",
+    "created_at": "2019-05-15T15:20:33Z",
+    "updated_at": "2019-05-15T15:20:38Z",
+    "closed_at": null,
+    "merged_at": null,
+    "merge_commit_sha": "c4295bd74fb0f4fda03689c3df3f2803b658fd85",
+    "assignee": null,
+    "assignees": [
+      {
+        "login": "Codertocat",
+        "id": 21031067,
+        "html_url": "https://github.com/Codertocat",
+        "type": "User",
+        "site_admin": false
+      }
+    ],
+    "requested_reviewers": [
+      {
+        "login": "octocat",
+        "id": 5346,
+        "html_url": "http://github.com/octocat",
+        "type": "User",
+        "site_admin": false
+      }
+    ],
+    "requested_teams": [],
+    "labels": [
+      {
+        "id": 1362934389,
+        "name": "bug",
+        "color": "d73a4a",
+        "default": true,
+        "description": "Something isn't working"
+      }
+    ],
+    "milestone": null,
+    "draft": false,
+    "head": {
+      "label": "Codertocat:changes",
+      "ref": "changes",
+      "sha": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+      "user": {
+        "login": "Codertocat",
+        "id": 21031067,
+        "html_url": "https://github.com/Codertocat",
+        "type": "User",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 186853002,
+        "name": "Hello-World",
+        "full_name": "Codertocat/Hello-World",
+        "private": false,
+        "owner": {
+          "login": "Codertocat",
+          "id": 21031067,
+          "html_url": "https://github.com/Codertocat",
+          "type": "User",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/Codertocat/Hello-World",
+        "description": null,
+        "fork": false,
+        "created_at": "2019-05-15T15:19:25Z",
+        "updated_at": "2019-05-15T15:20:34Z",
+        "pushed_at": "2019-05-15T15:20:33Z",
+        "homepage": null,
+        "size": 0,
+        "stargazers_count": 0,
+        "watchers_count": 0,
+        "language": "Ruby",
+        "has_issues": true,
+        "has_projects": true,
+        "has_downloads": true,
+        "has_wiki": true,
+        "has_pages": true,
+        "forks_count": 0,
+        "archived": false,
+        "disabled": false,
+        "open_issues_count": 2,
+        "license": null,
+        "forks": 0,
+        "open_issues": 2,
+        "watchers": 0,
+        "default_branch": "master",
+        "is_template": false,
+        "topics": [],
+        "visibility": "public",
+        "web_commit_signoff_required": false,
+        "custom_properties": {}
+      }
+    },
+    "base": {
+      "label": "Codertocat:master",
+      "ref": "master",
+      "sha": "f95f852bd8fca8fcc58a9a2d6c842781e32a215e",
+      "user": {
+        "login": "Codertocat",
+        "id": 21031067,
+        "html_url": "https://github.com/Codertocat",
+        "type": "User",
+        "site_admin": false
+      },
+      "repo": {
+        "id": 186853002,
+        "name": "Hello-World",
+        "full_name": "Codertocat/Hello-World",
+        "private": false,
+        "owner": {
+          "login": "Codertocat",
+          "id": 21031067,
+          "html_url": "https://github.com/Codertocat",
+          "type": "User",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/Codertocat/Hello-World",
+        "description": null,
+        "fork": false,
+        "created_at": "2019-05-15T15:19:25Z",
+        "updated_at": "2019-05-15T15:20:34Z",
+        "pushed_at": "2019-05-15T15:20:33Z",
+        "homepage": null,
+        "size": 0,
+        "stargazers_count": 0,
+        "watchers_count": 0,
+        "language": "Ruby",
+        "has_issues": true,
+        "has_projects": true,
+        "has_downloads": true,
+        "has_wiki": true,
+        "has_pages": true,
+        "forks_count": 0,
+        "archived": false,
+        "disabled": false,
+        "open_issues_count": 2,
+        "license": null,
+        "forks": 0,
+        "open_issues": 2,
+        "watchers": 0,
+        "default_branch": "master",
+        "is_template": false,
+        "topics": [],
+        "visibility": "public",
+        "web_commit_signoff_required": false,
+        "custom_properties": {}
+      }
+    },
+    "author_association": "OWNER",
+    "auto_merge": null,
+    "active_lock_reason": null
+  },
+  "repository": {
+    "id": 186853002,
+    "name": "Hello-World",
+    "full_name": "Codertocat/Hello-World",
+    "private": false,
+    "owner": {
+      "login": "Codertocat",
+      "id": 21031067,
+      "html_url": "https://github.com/Codertocat",
+      "type": "User",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/Codertocat/Hello-World",
+    "description": null,
+    "fork": false,
+    "created_at": "2019-05-15T15:19:25Z",
+    "updated_at": "2019-05-15T15:20:34Z",
+    "pushed_at": "2019-05-15T15:20:33Z",
+    "homepage": null,
+    "size": 0,
+    "stargazers_count": 0,
+    "watchers_count": 0,
+    "language": "Ruby",
+    "has_issues": true,
+    "has_projects": true,
+    "has_downloads": true,
+    "has_wiki": true,
+    "has_pages": true,
+    "forks_count": 0,
+    "archived": false,
+    "disabled": false,
+    "open_issues_count": 2,
+    "license": null,
+    "forks": 0,
+    "open_issues": 2,
+    "watchers": 0,
+    "default_branch": "master",
+    "is_template": false,
+    "topics": [],
+    "visibility": "public",
+    "web_commit_signoff_required": false,
+    "custom_properties": {}
+  },
+  "sender": {
+    "login": "Codertocat",
+    "id": 21031067,
+    "html_url": "https://github.com/Codertocat",
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 1
+  },
+  "organization": {
+    "login": "Octocoders",
+    "id": 38302899,
+    "description": ""
+  }
+}

@@ -1,0 +1,58 @@
+# Rendered and linted, never installed (ct only installs ci/*-values.yaml): an
+# install where nothing is generated, for clusters managed through
+# `helm template` or Argo CD, which render without `lookup`. The database, the
+# secrets, the session key, the proxy CA and the proxy's admin token all come
+# from Secrets that exist already.
+postgresql:
+  enabled: false
+
+database:
+  existingSecret: kojo-database
+  existingSecretKey: url
+
+secrets:
+  existingSecret: kojo-env
+
+auth:
+  sessionSecret:
+    generate: false
+  bootstrapToken:
+    enabled: false
+
+proxy:
+  ca:
+    existingSecret: kojo-proxy-ca
+  adminToken:
+    existingSecret: kojo-proxy-admin
+    existingSecretKey: token
+
+config:
+  server:
+    public_url: https://kojo.example.com
+    auth:
+      session_secret: ${SESSION_KEY}
+      oidc:
+        issuer: https://accounts.google.com
+        client_id: ${OIDC_CLIENT_ID}
+        client_secret: ${OIDC_CLIENT_SECRET}
+        allowed_domains: [example.com]
+      admins: [admin@example.com]
+  forges:
+    github:
+      app_id: ${GITHUB_APP_ID}
+      private_key_file: /secrets/github-app.pem
+      webhook_secret: ${GITHUB_WEBHOOK_SECRET}
+  chat:
+    slack:
+      mode: socket
+      bot_token: ${SLACK_BOT_TOKEN}
+      app_token: ${SLACK_APP_TOKEN}
+
+extraVolumes:
+  - name: github-app
+    secret:
+      secretName: kojo-github-app
+extraVolumeMounts:
+  - name: github-app
+    mountPath: /secrets
+    readOnly: true

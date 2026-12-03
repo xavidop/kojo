@@ -1,0 +1,77 @@
+# Rendered and linted, never installed (ct only installs ci/*-values.yaml):
+# everything that needs something a plain kind cluster does not have. An
+# Ingress and an HTTPRoute, the ServiceMonitor, the CiliumNetworkPolicy, the
+# Agent Sandbox install, sandboxes in a namespace of their own, and three
+# kojo-proxy replicas that must sit on different nodes, spread over zones.
+agentSandbox:
+  install: true
+
+sandbox:
+  namespace: kojo-sandboxes
+  runtimeClassName: kata
+
+proxy:
+  allowPrivate: true
+  upstreamCA:
+    existingSecret: forge-ca
+  replicaCount: 3
+  syncTimeout: 45s
+  podAntiAffinity: hard
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: proxy
+  pdb:
+    maxUnavailable: 1
+
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  cilium:
+    enabled: true
+    dnsPatterns:
+      - "*.svc.cluster.local"
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: kojo.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: kojo-tls
+      hosts: [kojo.example.com]
+
+gatewayAPI:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+  hostnames:
+    - kojo.example.com
+  timeouts:
+    request: 0s
+
+serviceMonitor:
+  enabled: true
+  labels:
+    release: prometheus
+
+service:
+  type: LoadBalancer
+  port: 80
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges:
+    - 10.0.0.0/8
+
+podAntiAffinity: hard

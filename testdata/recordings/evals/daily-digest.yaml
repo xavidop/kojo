@@ -1,0 +1,35 @@
+# Replayed by `kojo eval daily-digest` on the mock provider (evals/fixtures/daily-digest).
+- purpose: subagent:daily-digest
+  match: "Daily digest for the last 24 hours"
+  turns:
+    - tool_calls:
+        - { name: list_issues, input: { state: all, since_hours: 24 } }
+        - { name: list_issues, input: { state: open, limit: 100 } }
+        - { name: list_pull_requests, input: { state: all, since_hours: 24 } }
+        - { name: list_pull_requests, input: { state: open } }
+    - text: "Five issues and one pull request changed in the last day: #57 was merged. #58 is open and has not been updated for three days. Reading the issues that need more than a title."
+      tool_calls:
+        - { name: get_issue, input: { number: 61 } }
+        - { name: get_issue, input: { number: 59 } }
+        - { name: get_issue, input: { number: 55 } }
+        - { name: get_issue, input: { number: 49 } }
+    - text: |
+        **Needs attention**
+        - #61 Upload fails with 413 for files over 10 MB since 4.2.1 (oana): regression in the latest release, no reply yet.
+        - #58 Retry failed uploads with backoff (nadia): pull request open for 3 days without a review; the author asked again in #49 20 hours ago.
+        - #59 How do I set the upload timeout? (lucia): asks the maintainers directly whether there is a config key; unanswered.
+
+        **New**
+        - #61 Upload fails with 413 for files over 10 MB since 4.2.1 (oana)
+        - #60 Document the --dry-run flag (pkumar)
+        - #59 How do I set the upload timeout? (lucia)
+
+        **Done**
+        - #57 Add a socket timeout to uploads (tomasz): merged.
+        - #55 Uploads hang forever on a slow connection: closed, fixed by #57 (released in 4.2.1).
+
+        **Numbers**: 3 issues opened, 1 closed, 1 pull request merged; 7 issues and 1 pull request still open.
+- purpose: judge:daily-digest
+  match: "Daily digest for the last 24 hours"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

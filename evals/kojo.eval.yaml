@@ -1,0 +1,48 @@
+# The config `make eval` and CI run the skill evals with:
+#
+#   kojo eval --all --local -f evals/kojo.eval.yaml      (from the repository root)
+#
+# --local runs every fixture of evals/fixtures in this process: an in-memory
+# store, no forge, no server. The model is the mock provider, which replays
+# testdata/recordings/evals, so the run needs no key and no network, and a
+# change to the orchestrator, the critic or a skill's goals shows up as a
+# changed pass rate. `make record` makes new recordings with a live model
+# (evals/kojo.record.yaml).
+#
+# Sandboxes are plain containers (the docker driver), which is why this file
+# says dev: true: the fixtures are this repository's own, small POSIX sh
+# programs, and need nothing but sh and git.
+#
+# Paths are relative to the directory the command runs in: the repository root.
+dev: true
+
+server:
+  # Required by the config, unused by a local eval.
+  public_url: http://localhost:8080
+
+database:
+  # Not opened: --local keeps everything in memory.
+  url: postgres://unused@localhost/unused
+
+models:
+  gateway: embedded
+  recordings: testdata/recordings/evals
+  tiers:
+    fast:
+      provider: mock
+      model: replay
+    strong:
+      provider: mock
+      model: replay
+
+sandbox:
+  driver: docker
+  image: alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7
+  # The driver's defaults do the rest: it creates the internal network
+  # kojo-sandbox, where a sandbox reaches nothing but the egress proxy, which
+  # runs inside this process on port 3128.
+
+seed:
+  activation:
+    # `kojo eval --local` exits 1 below this pass rate.
+    min_eval_pass_rate: 1

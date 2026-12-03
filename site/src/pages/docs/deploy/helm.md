@@ -1,0 +1,279 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: Kubernetes with Helm
+description: "Install kōjō on Kubernetes with the Helm chart: what it installs, kojo.yaml and the values, the proxy deployment, RBAC, network policies, the runtime class, Agent Sandbox, secrets, the database, traffic and the chart's tests."
+---
+
+# Kubernetes with Helm
+
+This page is for the operator who runs kōjō on a Kubernetes cluster with the chart. The sandboxes it starts are described on the [k8s driver](/docs/sandboxes/k8s/) page; what applies to every install (high availability, upgrades, secrets, sizing and the images) is on [Deploy](/docs/deploy/).
+
+The chart is [charts/kojo](https://github.com/xavidop/kojo/blob/main/charts/kojo/README.md). Chart versions follow kōjō's releases: the chart for `vX.Y.Z` has version and appVersion `X.Y.Z` and runs `ghcr.io/xavidop/kojo:X.Y.Z` by default. It needs Kubernetes 1.25 or later.
+
+```sh
+helm install kojo oci://ghcr.io/xavidop/charts/kojo --version "$KOJO_VERSION" -n kojo --create-namespace
+```
+
+```sh
+helm repo add kojo https://xavidop.github.io/kojo
+helm repo update
+helm install kojo kojo/kojo -n kojo --create-namespace
+```
+
+Both carry the same chart. `KOJO_VERSION` is a released version without the `v`.
+
+## What the chart installs
+
+| Object | What it is |
+|---|---|
+| Deployment `<fullname>` | `kojo serve`: dashboard, API, webhooks, MCP, session workers and the scheduler. 2 replicas by default. |
+| Deployment `<fullname>-proxy` | `kojo proxy`: the egress proxy of the sandboxes. 2 replicas by default, each holding every sandbox's policy. |
+| Services `<fullname>-proxy`, `<fullname>-proxy-admin` | The proxy port for sandboxes; the admin port of each replica, headless, for kōjō. |
+| ConfigMap `<fullname>-config` | The rendered `kojo.yaml`, mounted at `/etc/kojo/kojo.yaml` in both. A change to it rolls both. |
+| Secrets `<fullname>-generated`, `<fullname>-proxy-ca` | Values the chart generates once: session secret, bootstrap token, proxy admin token, the proxy's CA. |
+| Role, RoleBinding, ClusterRole | The permissions of the `k8s` driver. |
+| NetworkPolicy `<fullname>-sandbox-egress` | Locks sandbox pods down to the proxy. |
+| StatefulSet `<fullname>-postgresql` | Optional bundled Postgres with pgvector, on by default. |
+| PodDisruptionBudget, Service, ServiceAccount | For the kōjō pods; a second PodDisruptionBudget for the proxy pods. |
+| Ingress, HTTPRoute, ServiceMonitor | Optional. |
+| Agent Sandbox CRDs and controller | Optional (`agentSandbox.install`). |
+
+The cluster needs three things the chart does not install by default: Kubernetes Agent Sandbox v1.0.12, a RuntimeClass that isolates, and a CNI that enforces NetworkPolicy.
+
+## kojo.yaml
+
+The chart builds `kojo.yaml` from three layers, the later ones winning:
+
+1. The chart's defaults: `server.public_url` (the first Ingress host, else the first HTTPRoute hostname, else the Service's in-cluster address), the generated session secret, the bootstrap token, the `fast` and `strong` tiers on Anthropic, and budgets of 10 USD per session and 200 USD per day. The default tiers carry no price, so `kojo doctor` warns that their calls are not capped until you set one.
+2. `config`: your part of the file, as a map.
+3. The keys the chart owns. The chart fails when `config` sets one of them.
+
+| Key of `kojo.yaml` | Set it with |
+|---|---|
+| `server.listen` | always `:8080` |
+| `database.url` | `database.*` or `postgresql.*` |
+| `sandbox.driver` | `sandbox.driver` |
+| `sandbox.k8s.namespace` | `sandbox.namespace` |
+| `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
+| `sandbox.k8s.proxy_image` | `image.*`. Informational: the chart sets it and the binary does not read it. |
+| `sandbox.proxy.*` | `proxy.*` (`allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+
+```yaml
+config:
+  server:
+    public_url: https://kojo.example.com
+    auth:
+      oidc:
+        issuer: https://accounts.google.com
+        client_id: ${OIDC_CLIENT_ID}
+        client_secret: ${OIDC_CLIENT_SECRET}
+      admins: [you@example.com]
+  forges:
+    github:
+      app_id: ${GITHUB_APP_ID}
+      private_key_file: /secrets/github-app.pem
+      webhook_secret: ${GITHUB_WEBHOOK_SECRET}
+  models:
+    budgets:
+      per_session_usd: 10
+      per_day_usd: 200
+```
+
+The chart never runs `config` through Helm's `tpl`, so `${NAME}` references reach kōjō untouched. `existingConfigMap` names a ConfigMap you manage with the whole file under the key `kojo.yaml`; the chart then ignores `config` and checks nothing.
+
+## Main values
+
+The chart's README lists every value. These are the ones most installs touch:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `image.repository`, `image.tag`, `image.digest` | `ghcr.io/xavidop/kojo`, appVersion, none | Image of the kōjō and kojo-proxy pods. A digest wins over the tag. |
+| `replicaCount` | `2` | kōjō replicas. |
+| `config` | `{}` | Your part of `kojo.yaml`. |
+| `existingConfigMap` | `""` | A ConfigMap with the whole file. Replaces `config`. |
+| `secrets.existingSecret` | `""` | A Secret whose keys become environment variables. |
+| `secrets.create` | `{}` | `NAME: value` pairs stored in `<fullname>-secrets`. The values end up in Helm's release history. |
+| `auth.sessionSecret.generate` | `true` | Generate and keep the session cookie key. |
+| `auth.bootstrapToken.enabled` | `true` | Add an admin API token while `config` has no sign-in method. |
+| `postgresql.enabled` | `true` | Run the bundled Postgres: one replica, an 8Gi volume, no replication, no backups. |
+| `database.externalUrl`, `database.existingSecret` | `""` | An external Postgres. Needs `postgresql.enabled=false`. |
+| `sandbox.driver` | `k8s` | `k8s`; `e2b` for sandboxes at an E2B-compatible service outside the cluster (see [e2b driver](/docs/sandboxes/e2b/)); or `fake` with `config.dev: true` for tests of the chart. |
+| `sandbox.namespace` | release namespace | Where sandboxes run. Another namespace must exist. |
+| `sandbox.runtimeClassName` | `kata` | RuntimeClass of the sandbox pods. |
+| `proxy.enabled` | `true` | Deploy kojo-proxy. Required by the `k8s` driver. |
+| `proxy.replicaCount` | `2` | kojo-proxy replicas. Each holds every sandbox's policy. |
+| `proxy.syncTimeout` | `30s` | How long a new proxy replica waits for kōjō to send it the policies before it reports ready anyway. |
+| `proxy.pdb.enabled`, `proxy.pdb.minAvailable` | `true`, `1` | PodDisruptionBudget of the proxy pods. |
+| `proxy.podAntiAffinity`, `proxy.topologySpreadConstraints` | `soft`, `[]` | Spread the proxy pods over nodes (`proxy.affinity` replaces the preset). |
+| `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
+| `proxy.allowPrivate` | `false` | Let sandboxes reach allowlisted hosts on private addresses. Needed for a forge on a private network. |
+| `proxy.upstreamCA.existingSecret` | `""` | A Secret with extra root certificates the proxy trusts (key `ca.crt`): a forge with a private CA. |
+| `agentSandbox.install` | `false` | Install Agent Sandbox v1.0.12 with the release. |
+| `rbac.create`, `rbac.clusterRole` | `true`, `true` | The driver's Role, and the ClusterRole that reads RuntimeClasses. |
+| `networkPolicy.sandboxEgress.enabled` | `true` | The lock-down of the sandbox pods. |
+| `networkPolicy.cilium.enabled` | `false` | Also create the equivalent CiliumNetworkPolicy. |
+| `networkPolicy.enabled` | `false` | NetworkPolicies for the kōjō, kojo-proxy and Postgres pods. |
+| `ingress.enabled`, `gatewayAPI.enabled` | `false` | Create an Ingress or an HTTPRoute. |
+| `serviceMonitor.enabled` | `false` | Create a Prometheus Operator ServiceMonitor. |
+| `pdb.enabled`, `pdb.minAvailable` | `true`, `1` | PodDisruptionBudget of the kōjō pods. |
+| `terminationGracePeriodSeconds` | `60` | Time a pod gets to stop. |
+| `extraVolumes`, `extraVolumeMounts` | `[]` | For files such as the GitHub App's key. |
+
+`values.schema.json` validates every value and rejects unknown keys, so a typo fails the install. `config` is the exception: kōjō validates it at startup. The chart also fails on values that contradict each other and says which: the bundled Postgres together with an external database, no database at all, more than one replica without a session secret, the `k8s` driver without the proxy, and a `config` that sets a key the chart owns.
+
+## The proxy deployment
+
+kojo-proxy is the only way out of a sandbox. For each sandbox, kōjō pushes the session's allowlist and credentials to the proxy's admin API. The proxy refuses every host that is not on the allowlist and sets the real credential on requests to allowed hosts, terminating TLS for them with its own CA, which the sandbox trusts.
+
+- The Service `<fullname>-proxy` has the proxy port, `3128`, which sandboxes use. The headless Service `<fullname>-proxy-admin` has the admin API, `3129`, one address per replica, ready or not: kōjō resolves it every 5 seconds (`admin_discovery: dns`) and drives each replica on its own. The admin API takes a bearer token; `/healthz` and `/readyz` on it are open for the probes.
+- `proxy.replicaCount` (default 2) replicas each hold every sandbox's policy, so a sandbox's request may land on any of them. kōjō sends every policy and every delete to each replica, and sends a replica what it missed, after a restart or an outage, within seconds. A replica's readiness probe is `/readyz`: a new or restarted replica takes no sandbox traffic until a kōjō server has sent it the policies, or until `proxy.syncTimeout` (default 30s) has passed with no kōjō server to do it. See [Several replicas](/docs/sandboxes/proxy/#several-replicas).
+- A PodDisruptionBudget (`proxy.pdb`, `minAvailable: 1`) keeps a replica up through node drains, and `proxy.podAntiAffinity: soft` puts replicas on different nodes when it can; `hard` requires it, and `proxy.topologySpreadConstraints` spreads them over zones.
+- Every replica mounts the CA from the one Secret, `<fullname>-proxy-ca` or `proxy.ca.existingSecret`: a sandbox trusts one CA, whichever replica it reaches. Only the proxy pods mount the CA's private key. A render without access to the cluster (`helm template`, Argo CD) cannot find the generated Secret and makes a new CA each time, and replicas started on either side of such a change disagree; use `proxy.ca.existingSecret` there.
+- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. A forge on a private network needs `proxy.allowPrivate: true`, and `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA.
+- The proxy pods run the same image and read the same `kojo.yaml` and environment as the kōjō pods. They never call the Kubernetes API and mount no ServiceAccount token.
+
+What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it apart from the chart, see [Running kojo proxy separately](/docs/sandboxes/proxy/#running-kojo-proxy-separately).
+
+## RBAC for the k8s driver
+
+`rbac.create` binds the kōjō ServiceAccount to a Role in the sandbox namespace:
+
+| API group | Resources | Verbs |
+|---|---|---|
+| `agents.x-k8s.io` | `sandboxes` | read, write, delete |
+| `extensions.agents.x-k8s.io` | `sandboxtemplates`, `sandboxclaims`, `sandboxwarmpools` | read, write, delete |
+| both groups | the `/status` of the above | get |
+| core | `pods` | get, list, watch, delete |
+| core | `pods/exec` | get, create |
+| core | `pods/log` | get |
+| core | `configmaps`, `persistentvolumeclaims` | read, write, delete |
+| core | `events` | get, list, watch |
+| `networking.k8s.io` | `networkpolicies` | get, list, watch |
+| `cilium.io` | `ciliumnetworkpolicies` | get, list, watch |
+
+kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
+
+`rbac.clusterRole` adds a ClusterRole that reads RuntimeClasses, which are cluster-scoped, so `kojo doctor` can check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
+
+## Network policies
+
+The sandbox egress policy (`networkPolicy.sandboxEgress.enabled`, on by default) selects the pods labelled `kojo.dev/sandbox: "true"` and allows them:
+
+- no ingress at all; kōjō reaches a sandbox through the Kubernetes API, not over the pod network;
+- egress to the kojo-proxy pods on port 3128;
+- egress to DNS (`networkPolicy.sandboxEgress.dns.peers`, by default the `kube-dns` pods in `kube-system`), to resolve the proxy's name.
+
+Everything else is dropped: the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
+
+`networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy. DNS then goes through Cilium's DNS proxy, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) can narrow the names a sandbox may resolve; `["*.svc.cluster.local"]` is enough to find the proxy.
+
+Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
+
+`networkPolicy.enabled` is separate. It adds policies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom` (for example, your Prometheus's namespace), the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only.
+
+## Runtime class
+
+`sandbox.runtimeClassName` names the RuntimeClass of the sandbox pods. The chart installs no runtime: the RuntimeClass must exist on the cluster.
+
+| RuntimeClass | Isolation | Notes |
+|---|---|---|
+| `kata` (default) | a small VM per sandbox, with its own kernel | Nodes need hardware virtualization. It is what a session needs to run its own Docker daemon. |
+| `gvisor` | a user-space kernel | For nodes that cannot run VMs. A session cannot run Docker inside it. |
+
+For gVisor, install `runsc` on the nodes, create the RuntimeClass and select it:
+
+```yaml
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
+```
+
+```sh
+helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
+  --set sandbox.runtimeClassName=gvisor
+```
+
+The driver maps a RuntimeClass to an isolation level by its handler: `kata*` is a microVM, `runsc` is gVisor, anything else is a plain container. `kojo doctor` refuses a RuntimeClass that does not isolate outside development mode.
+
+A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so.
+
+## Agent Sandbox
+
+The chart is tested with Agent Sandbox v1.0.12 and vendors that release's manifest.
+
+- `agentSandbox.install: false` (default): the cluster has Agent Sandbox already, or you install it:
+
+  ```sh
+  kubectl apply --server-side -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
+  ```
+
+- `agentSandbox.install: true`: the release renders the vendored manifest as it is: the namespace `agent-sandbox-system`, the controller and four CRDs. Use it where one kōjō release owns Agent Sandbox; a second release that installs it conflicts with the first.
+
+With `agentSandbox.keepCRDs: true` (default) `helm uninstall` leaves the CRDs. `agentSandbox.version` states the release and is not a switch: another value fails the render.
+
+## Secrets
+
+Secret values do not go in `config`. `config` names a variable and the chart puts the value in the environment.
+
+- `secrets.existingSecret` names a Secret you manage. Each of its keys becomes an environment variable. Use this in production.
+- `secrets.create` stores `NAME: value` pairs in a Secret the chart owns. The values end up in Helm's release history.
+
+The chart generates these once and keeps them on later upgrades by reading them back from the cluster:
+
+| Secret | Key | What it is | Turn it off with |
+|---|---|---|---|
+| `<fullname>-generated` | `KOJO_SESSION_SECRET` | signs the dashboard's session cookie | `auth.sessionSecret.generate=false` |
+| `<fullname>-generated` | `KOJO_BOOTSTRAP_TOKEN` | an admin API token, used while `config` has no sign-in method | `auth.bootstrapToken.enabled=false` |
+| `<fullname>-generated` | `KOJO_PROXY_ADMIN_TOKEN` | bearer token of the proxy's admin API | `proxy.adminToken.existingSecret` |
+| `<fullname>-proxy-ca` | `tls.crt`, `tls.key` | the proxy's CA (ECDSA P-256, ten years) | `proxy.ca.existingSecret` |
+| `<fullname>-postgresql` | `password` | password of the bundled Postgres | `postgresql.auth.existingSecret` |
+
+Reading them back needs a cluster. `helm template` and tools that render without one, Argo CD for example, would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out. With those tools turn every generator off and bring your own Secrets; `charts/kojo/ci/render/bring-your-own-values.yaml` is a complete example.
+
+To rotate a generated value, delete its key from the Secret and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first.
+
+Mount the GitHub App's private key as a file:
+
+```yaml
+extraVolumes:
+  - name: github-app
+    secret:
+      secretName: kojo-github-app
+extraVolumeMounts:
+  - name: github-app
+    mountPath: /secrets
+    readOnly: true
+```
+
+## Database
+
+- `postgresql.enabled: true` (default) runs one Postgres replica with pgvector as a StatefulSet with an 8Gi volume. It has no replication and no backups. Its password Secret and its volume survive `helm uninstall`.
+- For production, point the chart at a Postgres you run:
+
+  ```sh
+  kubectl -n kojo create secret generic kojo-database \
+    --from-literal=DATABASE_URL='postgres://kojo:...@db.internal:5432/kojo?sslmode=require'
+  helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
+    --set postgresql.enabled=false --set database.existingSecret=kojo-database
+  ```
+
+There is no migrations Job. `kojo serve` applies pending migrations when it starts, and replicas that start together take turns on a Postgres advisory lock. With the bundled Postgres an init container waits for the database first. The startup probe allows two minutes for the migrations of a first start, and `/readyz` answers 200 once Postgres is reachable.
+
+## Traffic and metrics
+
+- The Service `<fullname>` exposes port 8080: the dashboard, the API, the webhooks, MCP, `/healthz` and `/readyz`.
+- The ClusterIP Service `<fullname>-metrics` exposes port 9090, with `/metrics` only. Exposing the HTTP Service, through a LoadBalancer or an Ingress, never publishes the metrics.
+- `ingress` and `gatewayAPI` route to it. The dashboard polls and needs no special timeout. The MCP endpoint at `/mcp` may answer with a stream, so if MCP clients come through the ingress, raise the read timeout of your ingress controller, or set `gatewayAPI.timeouts`, for example `{request: "0s"}`.
+- `serviceMonitor.enabled` creates a ServiceMonitor that scrapes `/metrics` on the metrics port every 30 seconds with a 10 second timeout (`serviceMonitor.interval`, `serviceMonitor.scrapeTimeout`). `serviceMonitor.labels` are the labels your Prometheus selects ServiceMonitors by. [Prometheus metrics](/docs/observability/metrics/) lists the metrics.
+- The liveness and startup probes use `/healthz`, the readiness probe `/readyz`.
+
+## Testing the chart
+
+```sh
+make helm-lint
+make helm-test
+```
+
+`make helm-lint` runs `helm lint --strict` and `helm template` with the defaults and every values file under `charts/kojo/ci`, checks the vendored Agent Sandbox release, and runs `kojo config validate` on the `kojo.yaml` each values file renders. `make helm-test` installs the chart on a kind cluster with chart-testing and runs `helm test`, which curls `/healthz` and `/readyz` on kōjō and `/readyz` on a proxy replica's admin port. `go test ./test/chart/`, which `make helm-lint` also runs, renders the chart with `helm template` and checks the proxy's objects: the replicas, the headless admin Service, the readiness probe, the PodDisruptionBudget, the shared CA and the network policy. [Chart tests](/docs/development/testing/#chart-tests) has the details.

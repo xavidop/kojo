@@ -1,0 +1,11 @@
+# Upstream releases to watch, offline: the package registry is the
+# read-only copy in mirror/, with release notes. Worth reporting: httpc 2.4.0
+# (adds httpc_retry, which lib/fetch.sh works around with its own loop, and
+# deprecates httpc_get_json, which lib/fetch.sh calls), httpc 3.0.0 (a new
+# major that removes httpc_get_json and renames HTTPC_TIMEOUT, set in
+# bin/status.sh) and datefmt 1.2.0 (deprecates datefmt_iso, used in
+# lib/report.sh). Not worth reporting: strpad 1.2.1, a fix for calls without
+# TEXT, which this repository never makes.
+task: |
+  Check the upstream releases of this repository's dependencies and report
+  the ones worth acting on.

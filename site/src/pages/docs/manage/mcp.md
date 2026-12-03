@@ -1,0 +1,189 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: Manage with MCP
+description: "Run kōjō from an editor or another coding agent over the Model Context Protocol. How to connect over stdio or HTTP, how roles apply, and every tool, from starting a session to changing config and rolling it back."
+---
+
+# Manage with MCP
+
+kōjō is an MCP server. An editor or a coding agent that speaks the Model Context Protocol can do what the [dashboard](/docs/manage/dashboard/) and the [CLI](/docs/manage/cli/) do: start a session and follow it, edit and test a skill, read and change the runtime config, roll a change back, look at the audit log.
+
+Every tool is one call to the [HTTP API](/docs/manage/api/) made with the caller's API token. So an MCP client can do exactly what that token's [role](/docs/manage/#roles) allows, and a tool's answer is the JSON the API documents.
+
+```mermaid
+flowchart LR
+    E["Editor or coding agent"] -- "stdio" --> M["kojo mcp"]
+    M -- "HTTPS, API token" --> A["kōjō API"]
+    R["Remote MCP client"] -- "HTTPS, API token" --> H["/mcp on the server"]
+    H --> A
+    A --> F["Sessions, skills, config, audit"]
+```
+
+## Connect
+
+### Over stdio
+
+`kojo mcp` runs an MCP server on standard input and output. It reads the server URL and the token from `--server` and `--token`, or from `KOJO_SERVER` and `KOJO_TOKEN`. Add it to the MCP configuration of your editor or agent:
+
+```json
+{
+  "mcpServers": {
+    "kojo": {
+      "command": "kojo",
+      "args": ["mcp"],
+      "env": {
+        "KOJO_SERVER": "https://kojo.example.com",
+        "KOJO_TOKEN": "<an API token>"
+      }
+    }
+  }
+}
+```
+
+### Over HTTP
+
+The server also serves MCP over streamable HTTP at `<public_url>/mcp`. Send the API token as a bearer token:
+
+```text
+Authorization: Bearer <an API token>
+```
+
+A request without a bearer token gets `401`. The endpoint is stateless: each request is authenticated on its own. A client that takes a URL and headers needs the URL above and the `Authorization` header.
+
+### Choose the token's role
+
+Tokens are listed under `server.auth.tokens` in `kojo.yaml`, each with one role. Give an MCP client the lowest role that covers what it should do:
+
+| Role | An MCP client with it can |
+|---|---|
+| `viewer` | Read everything: sessions and their steps, skills, drafts, config and its history, schedules, evals, memory, the audit log |
+| `skill:edit` | Also create, edit, test and eval skill drafts |
+| `operator` | Also start, message and cancel sessions, activate drafts, change models, repositories and schedules, roll those back, and manage memory |
+| `admin` | Also change merge policy, egress limits, the activation policy, the skills source and access, and export and apply the whole config |
+
+A tool the role does not cover answers with the API's `403` and changes nothing. Each tool carries the MCP hints for read-only and destructive operations, so a client can ask before it runs one that changes something.
+
+## Tools
+
+### Sessions
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_run` | `text` (required), `repo`, `skill`, `number`, `is_pr`, `dry_run`, `wait`, `inputs` | Starts a session. With `wait` it blocks until the session finishes, for up to 10 minutes, and returns the result. `inputs` takes `reference.<name>` for a [reference repository](/docs/skills/reference-repositories/) and `linked.<name>` for a [linked repository](/docs/multi-repo/) the session may also change (`"linked.web": "github/acme/web"`). | `operator` |
+| `kojo_session` | `id` | Returns a session: status, cost and result (summary, goal critic report, pull request link and, for a change across repositories, every pull request under `pull_requests`, diff of a dry run). | `viewer` |
+| `kojo_sessions` | `status`, `repo`, `limit` (default 20, at most 100) | Lists recent sessions, newest first. Diffs are left out. | `viewer` |
+| `kojo_session_steps` | `id` | Returns the session's trace: each orchestrator turn, subagent, tool call, sandbox command and critic verdict, in order. | `viewer` |
+| `kojo_cancel` | `id` | Cancels a session. | `operator` |
+| `kojo_session_message` | `id`, `text` | Sends a message to a queued or running session: its next model step reads it as guidance. A message does not stop a session. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work). | `operator` |
+| `kojo_session_messages` | `id` | Lists what people told the session, with who sent each message, from where, when and whether a model read it, and whether the session takes more. | `viewer` |
+
+### Skills
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_skills` | `repo` | Lists the skills a repository (or the org) resolves to. | `viewer` |
+| `kojo_skill` | `name` (required), `repo` | Returns one skill: its files, the layer it comes from and the layers it overrides. | `viewer` |
+| `kojo_skill_validate` | `files` (required), `scope` | Checks skill files against the schemas and the scope's egress limits. Saves nothing. | `viewer` |
+| `kojo_skill_delete` | `name` (required), `scope` | Deletes a dashboard-managed skill. Resolution falls back to the next layer. | `operator` |
+| `kojo_skill_tools` | `repo` | Lists the tools a skill may give its subagent. | `viewer` |
+| `kojo_schema` | `name` (required) | Returns a JSON Schema: `kojo`, `skill`, `goals`, `kit`, `factory`, `schedules` or `config-export`. | `viewer` |
+
+### Skill drafts
+
+These are the steps of the [Skills studio](/docs/manage/dashboard/#skills-studio): draft, test, eval, activate.
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_drafts` | `scope` | Lists the drafts in progress. | `viewer` |
+| `kojo_draft` | `id` | Returns a draft: files, version, validation, test sessions, eval run, and the active version. | `viewer` |
+| `kojo_draft_create` | `name` (required), `scope`, `files` | Starts a draft. Without `files` it copies the skill the scope resolves to. | `skill:edit` |
+| `kojo_draft_update` | `id`, `files`, `version` (all required) | Replaces the draft's files. A stale `version` is refused. | `skill:edit` |
+| `kojo_draft_delete` | `id` | Throws the draft away. | `skill:edit` |
+| `kojo_draft_test` | `id`, `repo` (required), `text`, `number`, `is_pr` | Runs the draft once as a dry run in a throwaway sandbox. Nothing is pushed or posted. | `skill:edit` |
+| `kojo_draft_eval` | `id` | Runs the draft against the skill's eval fixtures in the background. | `skill:edit` |
+| `kojo_draft_activate` | `id` (required), `message` | Makes the draft the skill in use, if the activation policy is met. Refused for the draft of a proposal kōjō made: only a person approves one, in the dashboard. | `operator` |
+
+### Skill proposals
+
+The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-improvement/)). No tool approves one: approval needs a person signed in to the dashboard, and an MCP client acts with an API token.
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_proposals` | `scope`, `skill`, `open`, `limit` | Lists proposals, newest first, with their status, summary, pass rates and what each loosens. | `viewer` |
+| `kojo_proposal` | `id` (required) | Gets one proposal: rationale, evidence, the proposed and in-use files, what it widens and loosens against the skill in use now, and its eval next to the version in use's. | `viewer` |
+| `kojo_proposal_start` | `skill` (required), `scope` | Asks kōjō to propose a change to one skill now. Refused when self-improvement is off for it, the evidence is below the threshold, or it has an open proposal. | `operator` |
+| `kojo_proposal_reject` | `id` (required), `reason` | Turns a proposal down and deletes its draft. The reason is kept so the same change is not proposed again. | `operator` |
+
+### Runtime config
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_config` | `scope` | Lists the active [config objects](/docs/manage/objects/) with the role each needs. | `viewer` |
+| `kojo_config_get` | `object` (required), `scope` | Returns one active object and its revision. | `viewer` |
+| `kojo_config_put` | `object`, `content` (required), `scope`, `message` | Replaces one object. It becomes a new revision and applies at once. | `operator` or `admin`, by object |
+| `kojo_config_export` | none | Exports every active object of every scope as one document. | `admin` |
+| `kojo_config_apply` | `document` (required), `dry_run` | Loads an export: every listed object that differs becomes a new revision. | `admin` |
+| `kojo_revisions` | `object` (required), `scope`, `limit` | Lists an object's history, newest first. `skill/<name>` lists a skill's. | `viewer` |
+| `kojo_revision` | `id` | Returns one revision. | `viewer` |
+| `kojo_rollback` | `id` | Makes an earlier revision the active one. | `operator` or `admin`, by object |
+
+`scope` is `org` (the default) or `repo:<forge/owner/name>`.
+
+### Schedules, evals, memory and audit
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_schedules` | none | Lists every schedule with its last and next run. | `viewer` |
+| `kojo_schedule_propose` | `text` | Turns a schedule described in words into a schedule entry. It stores nothing. | `operator` |
+| `kojo_evals` | `skill`, `limit` | Lists eval runs with their pass rates. | `viewer` |
+| `kojo_eval` | `id` | Returns one eval run with its cases. | `viewer` |
+| `kojo_eval_start` | `skill` | Runs a skill against its eval fixtures in the background. | `skill:edit` |
+| `kojo_eval_history` | `skill`, `repo`, `test_cmd`, `limit` (required), `since` | Starts an [eval from the repository's history](/docs/evals/#evals-from-your-own-history): mines merged pull requests and checks each case in a sandbox. No model runs; the run stops `validated` with its cost bound. | `operator` |
+| `kojo_eval_confirm` | `id`, `max_cost_usd` | Runs the valid cases of a validated history eval on live models. `max_cost_usd` is the bound the run reported; nothing starts if the bound is now higher. | `operator` |
+| `kojo_memory` | `query`, `repo`, `scope` (`team`, `mine`, `all`), `person`, `skill`, `source`, `limit` | Searches or lists [memory](/docs/memory/): the team's by default, your own with `scope: mine`. `source: "review:"` lists the lessons learned from reviews. | `viewer`; `admin` for another person's |
+| `kojo_memory_add` | `topic`, `content` (required), `repo`, `scope` (`team`, `personal`) | Saves a memory, for the team or for yourself. | `operator` for the team; any role for your own |
+| `kojo_memory_delete` | `id` | Deletes a memory. | `operator` for a team memory; the owner or an `admin` for a personal one |
+| `kojo_memory_erase` | `person` (required) | Deletes every personal memory of one person. | The person themselves, or `admin` |
+| `kojo_audit` | `actor`, `action`, `session`, `since`, `until`, `before`, `limit` | Reads the audit log. | `viewer` |
+
+### The deployment
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_whoami` | none | Shows the token's identity and roles, the version, the forges and the sandbox driver. | `viewer` |
+| `kojo_stats` | none | Shows the last seven days: sessions by status, spend, critic pass rate per skill. | `viewer` |
+| `kojo_repos` | none | Lists the configured repositories and the ones the forges can reach. | `viewer` |
+| `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
+| `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
+
+## What it looks like in use
+
+Asked in an editor to "build the role filter from issue 415 and tell me when the pull request is up", an agent with an `operator` token calls:
+
+```json
+{"name": "kojo_run", "arguments": {"repo": "github/acme/api", "skill": "build-feature", "number": 415, "wait": true}}
+```
+
+and reads the session's summary and pull request link from the answer.
+
+Changing a setting is two calls: read the object, send it back with the change. Asked to "require an eval with a 70% pass rate before a skill goes live", an agent with an `admin` token calls:
+
+```json
+{"name": "kojo_config_get", "arguments": {"object": "settings/activation"}}
+```
+
+```json
+{"name": "kojo_config_put", "arguments": {
+  "object": "settings/activation",
+  "content": {"require_eval": true, "min_eval_pass_rate": 0.7, "require_second_reviewer": false},
+  "message": "gate activation on evals"
+}}
+```
+
+`kojo_config_put` replaces the whole object, which is why the read comes first. The change is a new revision: `kojo_revisions` lists it, and `kojo_rollback` with the previous revision's ID takes it back.
+
+## What MCP does not do
+
+- Sign-in. The token comes from `kojo.yaml`; MCP has no OIDC flow.
+- Approvals. A merge or a pull request that waits for a person is decided in chat, and a skill proposal kōjō made is approved in the dashboard.
+- Setup. `kojo setup`, `kojo migrate` and `kojo config validate` work on a machine, not through a running server, so they stay in the [CLI](/docs/cli/).

@@ -1,0 +1,68 @@
+# kōjō on a single VM: Postgres in a container, kōjō itself on the host.
+#
+# kōjō runs every session in a Docker Sandbox (sbx): a microVM with its own
+# kernel and its own Docker daemon. The sbx CLI talks to the sandboxd of the
+# host it runs on, and nothing supports driving it from inside a container.
+# So kōjō must run on the host, next to sbx, and this file holds what does
+# belong in a container: the database.
+#
+#   # once, on the host
+#   sbx login                        # Docker Sandboxes needs a Docker sign-in
+#   sbx policy init deny-all         # sandboxes reach nothing unless a skill allows it
+#
+#   cp .env.example .env             # then edit it: passwords, tokens, model keys
+#   $EDITOR kojo.yaml                # public URL, sign-in, forges, Slack, model tiers
+#   docker compose up -d             # Postgres with pgvector, on 127.0.0.1:5432
+#   set -a; . ./.env; set +a
+#   kojo serve -f kojo.yaml          # or the systemd unit: deploy/systemd/kojo.service
+#   kojo doctor --remote --token "$KOJO_ADMIN_TOKEN"
+#                                    # asks the running server to check itself: among
+#                                    # other things it has a test sandbox try to get out
+#
+# What is where:
+#   ./kojo.yaml    the deployment config kōjō reads. It names secrets as
+#                  ${VARIABLES}; it holds none.
+#   ./.env         the secrets: POSTGRES_PASSWORD for this file, and the
+#                  variables kojo.yaml names, for the kōjō process.
+#   volumes        postgres-data, the database: sessions, the job queue, team
+#                  memory, the audit log and the runtime config.
+#
+# Skills, schedules, budgets and policies are not here: they are changed live
+# in the dashboard and stored in Postgres.
+#
+# docker-compose.dev.yml adds a whole development stack on top of this file,
+# with kōjō in a container on the docker sandbox driver. That is for working
+# on kōjō, not for running it.
+name: kojo
+
+services:
+  postgres:
+    # Postgres with the pgvector extension, pinned by tag and digest
+    # (Dependabot moves both). Postgres is kōjō's only dependency.
+    image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kojo
+      POSTGRES_USER: kojo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (cp .env.example .env)}
+    ports:
+      # Loopback only: kōjō on this host is the one client. Never publish
+      # the database on another address.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # CREATE EXTENSION vector, on the first start only.
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP: during its first start the image runs a temporary server
+      # that listens on the socket only, and must not count as healthy.
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U kojo -d kojo"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres-data: {}

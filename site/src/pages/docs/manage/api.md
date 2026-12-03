@@ -1,0 +1,175 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: HTTP API
+description: "The JSON API under /api/v1: authentication, CSRF, and every endpoint for sessions, skills and drafts, skill proposals, config objects, revisions and rollback, schedules, audit, evals and memory."
+---
+
+# HTTP API
+
+The API is JSON under `/api/v1`. Authenticate with the session cookie plus the `X-Kojo-Csrf` header, or with a bearer token. Request bodies are limited to 4 MiB and unknown fields are refused. Errors are `{"error": "..."}` with a 400, 401, 403, 404, 409 or 500 status.
+
+## Authentication
+
+- **API tokens.** `server.auth.tokens` in `kojo.yaml` lists static tokens, each with a `name`, a `token` of at least 16 characters and a `role` (default `operator`). Send one as `Authorization: Bearer <token>`.
+- **The session cookie** of a user signed in through the [dashboard](/docs/manage/dashboard/#sign-in), together with the `X-Kojo-Csrf` header on requests that change state.
+
+Each endpoint below names the lowest [role](/docs/manage/#roles) that may call it.
+
+## CSRF
+
+A request that changes state and is authenticated by the session cookie must carry the header `X-Kojo-Csrf` with any non-empty value. Without it the API answers 403. Requests authenticated with an API token do not need the header. The web UI sends it on every request that is not a `GET`.
+
+A browser only sends a custom header to another origin after a CORS preflight, and kōjō approves none.
+
+## Sign-in and identity
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/auth/login` | None | Starts the OIDC flow |
+| `GET` | `/auth/callback` | None | Finishes the OIDC flow |
+| `GET` | `/auth/logout` | None | Clears the session cookie |
+| `GET` | `/api/v1/auth` | None | Says whether OIDC is configured and whether the caller is signed in |
+| `GET` | `/api/v1/me` | `viewer` | The caller's identity and roles, the version, the forges, the sandbox driver |
+| `GET` | `/api/v1/users` | `admin` | Users who signed in, with their roles |
+
+## Sessions
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/stats` | `viewer` | Sessions by status, spend and critic pass rate per skill, last seven days. Also `pull_request_outcomes`: what became of the pull requests opened in the last 30 days, per repository and skill, with the merge rate and the human-edit rate |
+| `GET` | `/api/v1/sessions` | `viewer` | Lists sessions, each result without its diff and provenance. Query: `status`, `repo`, `surface`, `since`, `before`, `limit` (default 50, at most 200), and `exclude_trigger` to leave out the sessions of some triggers (`eval,skill_test`, comma-separated or repeated) |
+| `POST` | `/api/v1/sessions` | `operator` | Starts a session |
+| `GET` | `/api/v1/sessions/{id}` | `viewer` | One session with its result, its diff and the step that wrote each block of it (`provenance`), and the follow-up rounds of its pull requests (`follow_ups`) |
+| `GET` | `/api/v1/sessions/{id}/steps` | `viewer` | The session's steps: the replay |
+| `POST` | `/api/v1/sessions/{id}/cancel` | `operator` | Requests cancellation |
+| `GET` | `/api/v1/sessions/{id}/messages` | `viewer` | What people told the session while it worked, oldest first, with `takes_messages` and, when it takes none, `closed_because` |
+| `POST` | `/api/v1/sessions/{id}/messages` | `operator` | Sends the session a message: `{"text": "..."}` |
+
+The body of `POST /api/v1/sessions` has `repo`, `text`, `skill`, `number`, `is_pr`, `dry_run` and `inputs`, the fields of [`kojo run`](/docs/cli/#kojo-run). `inputs` carries named values for the skills, and two kinds of repository: `reference.<name>` a [reference repository](/docs/skills/reference-repositories/) to read, `linked.<name>` a [linked repository](/docs/multi-repo/) the session may also change, where `<name>` is the repository's last path segment. A request for an input it may not have is answered with `400`.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \
+  "$KOJO_SERVER/api/v1/sessions" \
+  -d '{"repo": "github/acme/api", "number": 420, "text": "add the endpoint and its page", "inputs": {"linked.web": "github/acme/web"}}'
+```
+
+`POST /api/v1/sessions/{id}/messages` gives a queued or running session a correction or a detail. Its next model step reads it as guidance from a maintainer, inside the same fence as the request's own text; it cannot change a skill's goals, constraints, tools or limits, and it does not stop the session: cancelling is `POST /api/v1/sessions/{id}/cancel`. The answer is `202` with the stored message (`id`, `seq`, `status` `pending`). A message has at most 4000 characters and a session takes at most 20; beyond either, and for a session that takes no messages (waiting for an approval, over, read-only, a dry run), the answer is `400` with the reason. Each message has `status` `pending` until a model of the session reads it, then `delivered` with `delivered_to` (`orchestrator` or `subagent:<skill>`) and `delivered_at`, or `unread` when the session's work ended first. [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) has the rules.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \
+  "$KOJO_SERVER/api/v1/sessions/ses_01j.../messages" \
+  -d '{"text": "keep the old endpoint working until the next release"}'
+```
+
+A session's `result` has `pr_url`, `pr_number` and `branch` for its primary pull request and, under `pull_requests`, every pull request it opened, one per repository that changed, each with `repo`, `number`, `url`, `branch` and `draft`. When the merge policy asked in chat, `approval` says how the question ended: `approved`, `denied`, or `expired` when nobody answered before its deadline. A [follow-up](/docs/surfaces/triggers/#follow-ups) session's request has `follow_up` (`session`, the one that opened the pull request; `branch`; `trigger`, `mention` or `check_failed`; `check` for a failed check), and its result `round` and, when it pushed, `commit`. `follow_ups` lists, for each pull request the session opened or continued that has follow-ups, its `repo`, `number`, `url`, `branch`, `opened_by`, `max_rounds` and `rounds`, each with `round`, `session_id`, `trigger`, `check`, `actor`, `status`, `outcome`, `commit` and `created_at`.
+
+## Skills and drafts
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/skills` | `viewer` | The skills a repository (`repo` query) or the org resolves to |
+| `GET` | `/api/v1/skills/{name}` | `viewer` | One resolved skill with its files |
+| `DELETE` | `/api/v1/skills/{name}` | `operator` | Deletes a dashboard-managed skill from a scope (`scope` query) |
+| `POST` | `/api/v1/skills/validate` | `viewer` | Validates skill files against the schemas and a scope's egress limits |
+| `GET` | `/api/v1/tools` | `viewer` | The tool catalog, the tiers, and the allowed credentials and hosts |
+| `GET` | `/api/v1/schemas` | `viewer` | The names of the JSON Schemas |
+| `GET` | `/api/v1/schemas/{name}` | `viewer` | One JSON Schema |
+| `GET` | `/api/v1/drafts` | `viewer` | Lists drafts (`scope` query) |
+| `POST` | `/api/v1/drafts` | `skill:edit` | Creates a draft |
+| `GET` | `/api/v1/drafts/{id}` | `viewer` | A draft with its validation, the active version and its eval |
+| `PUT` | `/api/v1/drafts/{id}` | `skill:edit` | Saves a draft's files |
+| `DELETE` | `/api/v1/drafts/{id}` | `skill:edit` | Deletes a draft |
+| `POST` | `/api/v1/drafts/{id}/test` | `skill:edit` | Runs the draft as a dry-run session |
+| `POST` | `/api/v1/drafts/{id}/eval` | `skill:edit` | Starts an eval of the draft |
+| `POST` | `/api/v1/drafts/{id}/activate` | `operator` | Activates the draft. The draft of a proposal is activated only by a person signed in, never with an API token |
+
+A draft kōjō proposed (`proposal_id` set, author `kojo`) cannot be deleted: reject its proposal instead. Saving it is refused while the proposal is not `ready` and when the files would widen the skill, and the proposal records who edited it and what it loosens now.
+
+## Skill proposals
+
+The changes kōjō proposes to its own skills. See [Self-improvement](/docs/self-improvement/).
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/proposals` | `viewer` | Lists proposals, newest first, without their files. Query: `scope`, `skill`, `open=true` (only those being written, measured or waiting for a person), `limit` (default 100, at most 500) |
+| `POST` | `/api/v1/proposals` | `operator` | Asks kōjō to propose a change to one skill now. Body: `skill`, `scope` (default `org`). Refused (400) when self-improvement is off for the skill, when the evidence is below `min_evidence`, or while the skill has an open proposal. Answers 202 with the `proposal` and its `session` |
+| `GET` | `/api/v1/proposals/{id}` | `viewer` | One proposal with its `draft`, the `active` version in use, the `change` it makes against that version now (`widens`, `loosens`), its `eval` and the `baseline` eval of the version in use, `has_fixtures` and `accepted_test` |
+| `POST` | `/api/v1/proposals/{id}/approve` | `operator`, a person | Activates the proposal's draft through the activation gate. Body: `message`. Refused with 403 for an API token, whatever its role; refused with 400 unless the proposal is `ready`, when it would widen the skill in use, or when the approver edited it and the policy needs a second reviewer |
+| `POST` | `/api/v1/proposals/{id}/reject` | `operator` | Closes an open proposal and deletes its draft. Body: `reason` (optional), kept so the same change is not proposed again |
+
+Start one and read it back:
+
+```sh
+curl -X POST "$KOJO_SERVER/api/v1/proposals" \
+  -H "Authorization: Bearer $KOJO_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"scope": "org", "skill": "fix-bug"}'
+
+curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROPOSAL_ID"
+```
+
+## Config and revisions
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/config` | `viewer` | Every active object (`scope` query), with the role each needs |
+| `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object` |
+| `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message` |
+| `GET` | `/api/v1/config/export` | `admin` | The whole config as YAML, or JSON with `format=json` |
+| `POST` | `/api/v1/config/apply` | `admin` | Applies an export (YAML or JSON body, at most 16 MiB). `dry_run=1` writes nothing |
+| `GET` | `/api/v1/revisions` | `viewer` | An object's history. Query: `scope`, `object`, `limit` (default 50, at most 200) |
+| `GET` | `/api/v1/revisions/{id}` | `viewer` | One revision |
+| `POST` | `/api/v1/revisions/{id}/activate` | `operator` or `admin`, by object | Rollback |
+
+## Schedules, repositories and the rest
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/schedules` | `viewer` | Every schedule of every scope with its last and next run |
+| `POST` | `/api/v1/schedules/parse` | `operator` | Turns a description in words into a schedule proposal. Stores nothing. |
+| `GET` | `/api/v1/repos` | `viewer` | The configured repositories and the ones the forges can reach |
+| `GET` | `/api/v1/audit` | `viewer` | The audit log. Query: `actor`, `session`, `action`, `since`, `until`, `before`, `limit` (default 100, at most 500) |
+| `GET` | `/api/v1/audit/export` | `operator` | The audit log as newline-delimited JSON. Query: `since`, `until` |
+| `GET` | `/api/v1/evals` | `viewer` | Eval runs. Query: `skill`, `limit` |
+| `POST` | `/api/v1/evals` | `skill:edit` | Starts an eval of a skill |
+| `GET` | `/api/v1/evals/{id}` | `viewer` | One eval run |
+| `POST` | `/api/v1/evals/history` | `operator` | Starts an [eval from a repository's history](/docs/evals/#evals-from-your-own-history). Body: `skill`, `repo`, `test_cmd`, `limit` (1 to 50, required), `since` (a date or an RFC 3339 time; default 90 days ago). It mines and checks the cases without a model and stops as `validated`; answers `202` with the run's `id` |
+| `POST` | `/api/v1/evals/{id}/confirm` | `operator` | Runs the valid cases of a validated history eval on live models. Body: `max_cost_usd`, the bound the run reported (`history.estimate.max_cost_usd`); refused when the bound is now higher, when it cannot be bounded, or while the daily budget is spent. Answers `202` with the run |
+| `GET` | `/api/v1/memory` | `viewer` | [Memory](/docs/memory/). Query: `q` to search, `repo`, `limit`, `scope` (`team`, the default; `mine`, your personal memory; `all`, both), `skill`, `source` (exact, or a prefix when it ends with `:`; `review:` lists the lessons learned from reviews), and `person` (a person's key: your own, or anyone's with the `admin` role, which is audited) |
+| `POST` | `/api/v1/memory` | `viewer` | Adds a memory. Body: `content`, `topic`, `repo`, and `scope`: `team` (the default, needs `operator`) or `personal` (your own memory, any role) |
+| `DELETE` | `/api/v1/memory/{id}` | `viewer` | Deletes a memory. A team memory needs `operator`; a personal one is deleted by its owner or by an `admin`, and is `404` to anyone else |
+| `DELETE` | `/api/v1/memory?person=<key>` | `viewer` | Deletes every personal memory of one person: your own, or anyone's with the `admin` role. Answers with the number deleted |
+| `GET` | `/api/v1/doctor` | `operator` | Runs the doctor checks on the server and returns the report |
+
+The times in `since` and `until` are RFC 3339. `before` is the ID of the last row of the previous page.
+
+## Change one object
+
+`PUT /api/v1/config/object` writes a new revision of one object and activates it:
+
+```sh
+curl -X PUT "$KOJO_SERVER/api/v1/config/object?scope=org&object=settings/activation" \
+  -H "Authorization: Bearer $KOJO_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"content": {"require_eval": true, "min_eval_pass_rate": 0.7, "require_second_reviewer": true}, "message": "gate activation on evals"}'
+```
+
+## Revisions and rollback
+
+Every object has a history. List it, newest first:
+
+```sh
+curl -H "Authorization: Bearer $KOJO_TOKEN" \
+  "$KOJO_SERVER/api/v1/revisions?scope=org&object=settings/merge_policy"
+```
+
+A rollback activates an earlier revision:
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" \
+  "$KOJO_SERVER/api/v1/revisions/$REVISION_ID/activate"
+```
+
+What a rollback checks and records is in [Revisions and rollback](/docs/manage/#revisions-and-rollback).
+
+The server also exposes `/healthz`, `/readyz`, the forge webhooks, the Slack routes and `/mcp`, and `/metrics` on a port of its own. They are covered in [Observability](/docs/observability/) and [Surfaces](/docs/surfaces/).

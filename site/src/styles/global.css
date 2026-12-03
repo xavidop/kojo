@@ -1,0 +1,337 @@
+/* kōjō 工場 - the brand palette of assets/README.md:
+     Ink    #111418  text on light, the surface in dark
+     Paper  #F4F4F2  the surface in light, text on dark
+     Steel  #4B5563  secondary text, rules
+     Signal #FF5A1F  the one accent
+   The mark is 工 drawn as a beam: two flanges and three blocks between them,
+   and "only the middle block is ever orange". The site keeps that rule.
+   Signal marks the one thing in a view that is live or decisive (the current
+   page, the goal critic, the proxy) and is never a texture: links, buttons
+   and headings are ink.
+
+   Two themes: ink on paper (light) and paper on ink (dark).
+
+   Token names: --signal is the orange as a fill (blocks, markers, focus
+   rings; 3:1 against every surface). --signal-text is its text form, deepened
+   in light until it holds 4.5:1. --muted is Steel, --muted-2 its lighter
+   label form.
+
+   How the theme is chosen: the header toggle stores light, dark or system.
+   light/dark set data-theme on <html>; system removes it and the
+   prefers-color-scheme query decides. The query is guarded with
+   :not([data-theme="light"]) so an explicit light choice always wins.
+   Every text token below holds WCAG AA (>= 4.5:1) on every surface token
+   (--bg, --bg-2, --bg-3, --code-bg) in both themes. */
+
+:root {
+  /* Dark values, defined once. The two dark blocks below only map them onto
+     the live tokens, so the media query and the toggle can never drift. */
+  --d-bg: #111418;
+  --d-bg-2: #181c22;
+  --d-bg-3: #21262e;
+  --d-code-bg: #0c0e11;
+  --d-code-key: #f4f4f2;
+  --d-code-str: #9cc0dd;
+  --d-code-num: #ff8a5c;
+  --d-code-fn: #b4c2d9;
+  --d-code-comment: #8d96a3;
+  --d-signal-text: #ff7a45;
+  --d-signal-soft: rgba(255, 90, 31, 0.16);
+  --d-ink: #f4f4f2;
+  --d-muted: #b9bfc8;
+  --d-muted-2: #8d96a3;
+  --d-line: rgba(244, 244, 242, 0.12);
+  --d-line-strong: rgba(244, 244, 242, 0.24);
+  --d-plate: #f4f4f2;
+  --d-on-plate: #111418;
+  --d-backdrop: rgba(4, 5, 6, 0.66);
+
+  /* Light theme (the default token values) */
+  color-scheme: light;
+
+  /* Surfaces: paper. A sheet (--bg-2) is lighter than the page, a well
+     (--bg-3) darker. */
+  --bg: #f4f4f2;
+  --bg-2: #fbfbfa;
+  --bg-3: #e9e9e6;
+  --code-bg: #fbfbfa;
+  /* Code tokens. Same values as src/lib/shiki-themes.mjs. */
+  --code-key: #111418;
+  --code-str: #2f5f82;
+  --code-num: #b03c0c;
+  --code-fn: #3d4f6b;
+  --code-comment: #5f6875;
+
+  /* Signal: the same orange in both themes as a fill. */
+  --signal: #ff5a1f;
+  --signal-text: #b03c0c;
+  --signal-soft: rgba(255, 90, 31, 0.12);
+  --on-signal: #111418;
+
+  /* Text and lines */
+  --ink: #111418;
+  --muted: #4b5563;
+  --muted-2: #5f6875;
+  --line: #dcddd9;
+  --line-strong: #bfc1bc;
+
+  /* A plate is the inverse surface: ink in light, paper in dark. Primary
+     buttons and the flanges of the beam figure are plates. */
+  --plate: #111418;
+  --on-plate: #f4f4f2;
+
+  --backdrop: rgba(17, 20, 24, 0.4);
+
+  --font-display: "Archivo Variable", "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* A 1.25 scale from a 17px body, fluid at the top end. */
+  --step--1: 0.84rem;
+  --step-0: 1.0625rem;
+  --step-1: clamp(1.2rem, 1.14rem + 0.3vw, 1.33rem);
+  --step-2: clamp(1.4rem, 1.27rem + 0.65vw, 1.66rem);
+  --step-3: clamp(1.7rem, 1.45rem + 1.25vw, 2.3rem);
+  --step-4: clamp(2.05rem, 1.65rem + 2vw, 3rem);
+  --step-5: clamp(2.5rem, 1.7rem + 4vw, 4.6rem);
+
+  --maxw: 1180px;
+  --radius: 4px;
+  --radius-sm: 3px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* Dark: by system preference unless the reader chose light, or by choice.
+   Both blocks are the same mapping; keep them identical. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: var(--d-bg);
+    --bg-2: var(--d-bg-2);
+    --bg-3: var(--d-bg-3);
+    --code-bg: var(--d-code-bg);
+    --code-key: var(--d-code-key);
+    --code-str: var(--d-code-str);
+    --code-num: var(--d-code-num);
+    --code-fn: var(--d-code-fn);
+    --code-comment: var(--d-code-comment);
+    --signal-text: var(--d-signal-text);
+    --signal-soft: var(--d-signal-soft);
+    --ink: var(--d-ink);
+    --muted: var(--d-muted);
+    --muted-2: var(--d-muted-2);
+    --line: var(--d-line);
+    --line-strong: var(--d-line-strong);
+    --plate: var(--d-plate);
+    --on-plate: var(--d-on-plate);
+    --backdrop: var(--d-backdrop);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: var(--d-bg);
+  --bg-2: var(--d-bg-2);
+  --bg-3: var(--d-bg-3);
+  --code-bg: var(--d-code-bg);
+  --code-key: var(--d-code-key);
+  --code-str: var(--d-code-str);
+  --code-num: var(--d-code-num);
+  --code-fn: var(--d-code-fn);
+  --code-comment: var(--d-code-comment);
+  --signal-text: var(--d-signal-text);
+  --signal-soft: var(--d-signal-soft);
+  --ink: var(--d-ink);
+  --muted: var(--d-muted);
+  --muted-2: var(--d-muted-2);
+  --line: var(--d-line);
+  --line-strong: var(--d-line-strong);
+  --plate: var(--d-plate);
+  --on-plate: var(--d-on-plate);
+  --backdrop: var(--d-backdrop);
+}
+
+/* Theme-switched images (the lockup). These rules only ever hide: a rule
+   that showed an image would have to restore its own display (a block in
+   the hero, a flex item in the header), and `revert` restores the browser's
+   `inline` instead. So each of the four states (light or dark by choice,
+   light or dark by system) hides the image of the other theme and leaves
+   the visible one alone. */
+:root[data-theme="light"] .only-dark,
+:root[data-theme="dark"] .only-light {
+  display: none !important;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .only-dark {
+    display: none !important;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .only-light {
+    display: none !important;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 80px;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+
+/* Headings are set in Archivo a little wider than its normal width: the
+   proportions of lettering stamped on a plate, and of the wordmark. */
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-stretch: 112%;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+p {
+  margin: 0 0 1.1rem;
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.wrap {
+  width: min(100% - 2.5rem, var(--maxw));
+  margin-inline: auto;
+  position: relative;
+  z-index: 1;
+}
+
+/* Buttons: rectangular, flat. The primary one is a plate (ink in light,
+   paper in dark), not orange. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  font-weight: 600;
+  padding: 0.72rem 1.25rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition:
+    background 0.18s var(--ease),
+    border-color 0.18s var(--ease),
+    color 0.18s var(--ease);
+  cursor: pointer;
+}
+.btn--primary {
+  background: var(--plate);
+  color: var(--on-plate);
+  border-color: var(--plate);
+}
+.btn--primary:hover {
+  background: color-mix(in srgb, var(--plate) 86%, var(--bg));
+}
+.btn--ghost {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: transparent;
+}
+.btn--ghost:hover {
+  border-color: var(--ink);
+}
+
+/* Code blocks written by hand (the landing page): the same token colours as
+   the Shiki themes of the docs. */
+pre.code {
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1.1rem 1.25rem;
+  overflow-x: auto;
+  max-width: 100%;
+  line-height: 1.7;
+  margin: 0;
+  color: var(--muted);
+  tab-size: 2;
+}
+pre.code .k {
+  color: var(--code-key);
+  font-weight: 600;
+} /* key or keyword */
+pre.code .s {
+  color: var(--code-str);
+} /* string */
+pre.code .n {
+  color: var(--code-num);
+} /* number or constant */
+pre.code .c {
+  color: var(--code-comment);
+  font-style: italic;
+} /* comment, prompt */
+pre.code .f {
+  color: var(--code-fn);
+  font-weight: 600;
+} /* command or function */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  background: var(--bg-2);
+}
+
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+::selection {
+  background: var(--signal);
+  color: var(--on-signal);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,12 @@
+{{- if not .Values.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kojo.configMapName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+data:
+  kojo.yaml: |
+    {{- include "kojo.configYaml" . | nindent 4 }}
+{{- end }}

@@ -1,0 +1,798 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xavidop.github.io/kojo/schema/kojo.schema.json",
+  "$ref": "#/$defs/Boot",
+  "$defs": {
+    "APIToken": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "description": "Role is viewer, skill:edit, operator or admin. Default operator."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "APIToken is a static bearer token."
+    },
+    "Activation": {
+      "properties": {
+        "require_eval": {
+          "type": "boolean"
+        },
+        "min_eval_pass_rate": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Activation gates a skill going live."
+    },
+    "Auth": {
+      "properties": {
+        "oidc": {
+          "$ref": "#/$defs/OIDC"
+        },
+        "tokens": {
+          "items": {
+            "$ref": "#/$defs/APIToken"
+          },
+          "type": "array",
+          "description": "Tokens are static API tokens for the CLI, CI and MCP clients."
+        },
+        "admins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Admins are the emails written to the rbac object with the admin role\non the first start against an empty database. After that, roles are\nmanaged in the dashboard and a change here has no effect."
+        },
+        "session_secret": {
+          "type": "string",
+          "description": "SessionSecret signs the dashboard's session cookie. When empty a\nrandom one is generated at start, which signs everyone out on restart\nand does not work with more than one replica."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Auth configures who may use the dashboard and the API."
+    },
+    "Boot": {
+      "properties": {
+        "dev": {
+          "type": "boolean",
+          "description": "Dev turns on development mode: it allows the insecure sandbox drivers\n(docker, fake), runc on Kubernetes and a dashboard without OIDC. kojo\ndoctor fails a production check while it is set."
+        },
+        "server": {
+          "$ref": "#/$defs/Server"
+        },
+        "database": {
+          "$ref": "#/$defs/Database"
+        },
+        "forges": {
+          "$ref": "#/$defs/Forges"
+        },
+        "chat": {
+          "$ref": "#/$defs/Chat"
+        },
+        "models": {
+          "$ref": "#/$defs/Models"
+        },
+        "sandbox": {
+          "$ref": "#/$defs/Sandbox"
+        },
+        "defaults": {
+          "$ref": "#/$defs/Defaults",
+          "description": "Defaults are initial values only: after install they are managed in\nthe dashboard and stored as config revisions."
+        },
+        "seed": {
+          "$ref": "#/$defs/Seed",
+          "description": "Seed is only read on the first start against an empty database."
+        },
+        "telemetry": {
+          "$ref": "#/$defs/Telemetry"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Boot is kojo.yaml."
+    },
+    "Budgets": {
+      "properties": {
+        "per_session_usd": {
+          "type": "number"
+        },
+        "per_day_usd": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Budgets are spend caps."
+    },
+    "Chat": {
+      "properties": {
+        "slack": {
+          "$ref": "#/$defs/Slack"
+        },
+        "teams": {
+          "$ref": "#/$defs/Teams"
+        },
+        "discord": {
+          "$ref": "#/$defs/Discord"
+        },
+        "mattermost": {
+          "$ref": "#/$defs/Mattermost"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Chat are the chat surfaces."
+    },
+    "Database": {
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "max_conns": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Database is the Postgres connection."
+    },
+    "Defaults": {
+      "properties": {
+        "merge_policy": {
+          "type": "string",
+          "description": "MergePolicy is draft_only (default), ask or auto_merge."
+        },
+        "skills_repo": {
+          "type": "string",
+          "description": "SkillsRepo is the shared repository of org-level skills, as\nforge/owner/name. It is used when the org's skills are edited in git\n(seed.skills_source.org)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Defaults seed the runtime settings."
+    },
+    "Discord": {
+      "properties": {
+        "bot_token": {
+          "type": "string",
+          "description": "BotToken is the bot's token from the Discord developer portal."
+        },
+        "application_id": {
+          "type": "string",
+          "description": "ApplicationID is the application the bot belongs to. When set, kojo\ndoctor checks that the token is that application's."
+        },
+        "guild_id": {
+          "type": "string",
+          "description": "GuildID is the ID of the server kōjō serves. Messages from other\nservers are ignored, and a direct message is only taken from a\nmember of this server."
+        },
+        "roles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Roles maps the ID of a role of that server to a kōjō role: viewer,\nskill:edit, operator or admin. Discord gives a bot no email, so this\nis how a sender gets a role; someone without a mapped role is\nanswered read-only. The server's own ID stands for @everyone."
+        },
+        "users": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Users maps a Discord user ID to the email of that person's entry in\nthe rbac object, for people whose roles are managed there. Those\nroles add to the ones from Roles."
+        },
+        "api_url": {
+          "type": "string",
+          "description": "APIURL overrides https://discord.com/api (a mock in tests)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Discord is the Discord bot."
+    },
+    "DockerDriver": {
+      "properties": {
+        "binary": {
+          "type": "string",
+          "description": "Binary is the docker CLI. Default \"docker\" on PATH."
+        },
+        "network": {
+          "type": "string",
+          "description": "Network is the Docker network sandboxes join. kōjō creates an internal\none (no route out except the proxy) when empty."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "DockerDriver runs sandboxes as plain containers."
+    },
+    "E2BDriver": {
+      "properties": {
+        "api_key": {
+          "type": "string",
+          "description": "APIKey authenticates to the service."
+        },
+        "api_url": {
+          "type": "string",
+          "description": "APIURL is the service's control API. Default https://api.\u003cdomain\u003e."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Domain is where sandboxes are reachable (\u003cport\u003e-\u003cid\u003e.\u003cdomain\u003e).\nDefault e2b.app."
+        },
+        "sandbox_url": {
+          "type": "string",
+          "description": "SandboxURL is one fixed URL for every sandbox, for a service whose\nsandbox proxy routes by header instead of by host name (CubeSandbox\nwithout a wildcard domain). Default: https://\u003cport\u003e-\u003cid\u003e.\u003cdomain\u003e."
+        },
+        "template": {
+          "type": "string",
+          "description": "Template is the sandbox template used when a skill's kit names no\nimage and sandbox.image is not set. On this driver a kit's image is a\ntemplate name or ID."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "E2BDriver runs sandboxes on an E2B-compatible service: E2B Cloud, a self-hosted E2B, or CubeSandbox."
+    },
+    "Forgejo": {
+      "properties": {
+        "base_url": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "webhook_secret": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Forgejo is a Forgejo or Gitea instance reached with an access token."
+    },
+    "Forges": {
+      "properties": {
+        "github": {
+          "$ref": "#/$defs/GitHub"
+        },
+        "gitlab": {
+          "$ref": "#/$defs/GitLab"
+        },
+        "forgejo": {
+          "$ref": "#/$defs/Forgejo"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Forges are the code forges kōjō is connected to."
+    },
+    "GitHub": {
+      "properties": {
+        "app_id": {
+          "type": "string"
+        },
+        "private_key_file": {
+          "type": "string",
+          "description": "PrivateKeyFile is the App's PEM private key. PrivateKey holds the PEM\nitself instead (from an environment variable)."
+        },
+        "private_key": {
+          "type": "string"
+        },
+        "webhook_secret": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL is the API root of a GitHub Enterprise Server\n(https://ghe.example.com/api/v3). Empty means github.com."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "GitHub is a GitHub App (github.com or Enterprise Server)."
+    },
+    "GitLab": {
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL defaults to https://gitlab.com."
+        },
+        "token": {
+          "type": "string"
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is the webhook's secret token (X-Gitlab-Token)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "GitLab is a GitLab instance reached with a project or group access token."
+    },
+    "K8sDriver": {
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Namespace sandboxes run in. Default: kōjō's own namespace."
+        },
+        "runtime_class": {
+          "type": "string",
+          "description": "RuntimeClass is kata, gvisor, or a cluster-specific name."
+        },
+        "warm_pool_size": {
+          "type": "integer",
+          "description": "WarmPoolSize is the number of pre-warmed pods per template."
+        },
+        "proxy_image": {
+          "type": "string",
+          "description": "ProxyImage records the image of kojo-proxy. The binary does not read\nit: the Helm chart deploys the proxy and writes its image here so the\nrendered config says what runs."
+        },
+        "kubeconfig": {
+          "type": "string",
+          "description": "Kubeconfig is used outside a cluster. Empty means in-cluster config."
+        },
+        "storage_class": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "K8sDriver is Kubernetes Agent Sandbox."
+    },
+    "Mattermost": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL is the server's base URL (https://chat.example.com)."
+        },
+        "token": {
+          "type": "string",
+          "description": "Token is the bot account's access token."
+        },
+        "action_secret": {
+          "type": "string",
+          "description": "ActionSecret signs the buttons kōjō posts, so a click can be told\nfrom a forged request. Generated at start when empty, which does not\nsurvive a restart or work with several replicas."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Mattermost is a bot account on a Mattermost server."
+    },
+    "ModelRef": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider is anthropic, openai, googleai, openrouter, ollama or mock.\nAnything else (Bedrock, Azure, vLLM) is reached through the openai\nprovider's base_url or an external gateway."
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "ModelRef names a model on a provider."
+    },
+    "Models": {
+      "properties": {
+        "gateway": {
+          "type": "string",
+          "description": "Gateway is \"embedded\" (Genkit runs in the kōjō process and calls the\nproviders directly) or the base URL of an OpenAI-compatible gateway\nsuch as hikyaku (http://hikyaku:8080/v1)."
+        },
+        "gateway_api_key": {
+          "type": "string",
+          "description": "GatewayAPIKey authenticates to an external gateway."
+        },
+        "tiers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Tier"
+          },
+          "type": "object",
+          "description": "Tiers map a tier name (fast, strong) to a model. Initial values only:\nmanaged in the dashboard after install."
+        },
+        "budgets": {
+          "$ref": "#/$defs/Budgets",
+          "description": "Budgets are initial values only."
+        },
+        "embedder": {
+          "$ref": "#/$defs/ModelRef",
+          "description": "Embedder is the embedding model of team memory. Without one, memory\nsearch falls back to Postgres full-text search."
+        },
+        "providers": {
+          "$ref": "#/$defs/Providers"
+        },
+        "recordings": {
+          "type": "string",
+          "description": "Recordings is the directory of recorded responses the mock provider\nreplays. KOJO_LIVE_MODELS=1 ignores it and calls the real providers."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Models is the model gateway."
+    },
+    "OIDC": {
+      "properties": {
+        "issuer": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AllowedDomains restricts sign-in to these email domains."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "OIDC is the identity provider of the dashboard."
+    },
+    "Ollama": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "URL defaults to http://localhost:11434."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Ollama is a local Ollama server, for air-gapped installs."
+    },
+    "OpenAI": {
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "OpenAI is OpenAI or any OpenAI-compatible server (vLLM, Azure, LiteLLM)."
+    },
+    "Price": {
+      "properties": {
+        "input_per_mtok": {
+          "type": "number"
+        },
+        "output_per_mtok": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Price is what a model costs, in USD per million tokens."
+    },
+    "ProviderKey": {
+      "properties": {
+        "api_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "ProviderKey is a provider that only needs an API key."
+    },
+    "Providers": {
+      "properties": {
+        "anthropic": {
+          "$ref": "#/$defs/ProviderKey"
+        },
+        "openai": {
+          "$ref": "#/$defs/OpenAI"
+        },
+        "googleai": {
+          "$ref": "#/$defs/ProviderKey"
+        },
+        "openrouter": {
+          "$ref": "#/$defs/ProviderKey"
+        },
+        "ollama": {
+          "$ref": "#/$defs/Ollama"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Providers hold per-provider settings."
+    },
+    "ProxySettings": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "Mode is embedded (the proxy runs in the kōjō process) or remote (a\nseparate `kojo proxy` deployment). Default: embedded, and remote for\nthe k8s driver."
+        },
+        "listen": {
+          "type": "string",
+          "description": "Listen is the address sandboxes connect to. Default \":3128\"."
+        },
+        "advertise_url": {
+          "type": "string",
+          "description": "AdvertiseURL is the proxy's address as sandboxes see it\n(http://kojo-proxy.kojo.svc:3128)."
+        },
+        "admin_url": {
+          "type": "string",
+          "description": "AdminURL is the remote proxy's admin API (http://kojo-proxy:3129). It\nis one replica, unless admin_discovery is dns."
+        },
+        "admin_discovery": {
+          "type": "string",
+          "description": "AdminDiscovery is how kōjō finds the proxy's replicas. Empty: one\nreplica at admin_url, or the replicas of admin_urls. dns: every\naddress the host of admin_url resolves to is a replica, resolved again\nevery 5 seconds; on Kubernetes, a headless Service that publishes\nreplicas before they are ready, as the Helm chart's proxy-admin\nService does. Several replicas need ca_cert_file and ca_key_file."
+        },
+        "admin_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AdminURLs are the admin APIs of several replicas, instead of\nadmin_url, for replicas at fixed addresses."
+        },
+        "sync_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "SyncTimeout is how long a `kojo proxy` replica waits, after it\nstarts, for a kōjō server to send it the sandbox policies before it\nreports ready on /readyz anyway. Until a kōjō server has synced it, a\nreplica is not ready and takes no sandbox traffic. Default 30s."
+        },
+        "admin_listen": {
+          "type": "string",
+          "description": "AdminListen is the address of the admin API in `kojo proxy`.\nDefault \":3129\"."
+        },
+        "admin_token": {
+          "type": "string",
+          "description": "AdminToken authenticates the core to the admin API."
+        },
+        "ca_cert_file": {
+          "type": "string",
+          "description": "CACertFile and CAKeyFile hold the CA that signs the certificates of\nhosts the proxy injects credentials on. Generated when empty."
+        },
+        "ca_key_file": {
+          "type": "string"
+        },
+        "allow_private": {
+          "type": "boolean",
+          "description": "AllowPrivate lets sandboxes reach allowlisted hosts on loopback,\nlink-local and private addresses. It is off by default, which stops a\nsandbox from using the proxy to reach the cluster's or the cloud's\ninternal services; turn it on for a forge on a private network."
+        },
+        "upstream_ca_file": {
+          "type": "string",
+          "description": "UpstreamCAFile holds extra root certificates (PEM) the proxy trusts\nwhen it connects to a host it injects credentials on: a forge with a\nprivate CA."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "ProxySettings configure kojo-proxy."
+    },
+    "SBXDriver": {
+      "properties": {
+        "binary": {
+          "type": "string",
+          "description": "Binary is the sbx CLI. Default \"sbx\" on PATH."
+        },
+        "kits_dir": {
+          "type": "string",
+          "description": "KitsDir is where kōjō writes the kit it generates per skill."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "SBXDriver is Docker Sandboxes: one microVM per session."
+    },
+    "Sandbox": {
+      "properties": {
+        "driver": {
+          "type": "string",
+          "description": "Driver is sbx, k8s or e2b. docker and fake exist for development and\nneed dev: true."
+        },
+        "sbx": {
+          "$ref": "#/$defs/SBXDriver"
+        },
+        "k8s": {
+          "$ref": "#/$defs/K8sDriver"
+        },
+        "e2b": {
+          "$ref": "#/$defs/E2BDriver"
+        },
+        "docker": {
+          "$ref": "#/$defs/DockerDriver"
+        },
+        "proxy": {
+          "$ref": "#/$defs/ProxySettings"
+        },
+        "ttl": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "TTL is how long a sandbox may live. Default 4h. A question to open a\npull request (merge policy ask) closes no later than 30 minutes\nbefore the sandbox that holds the change expires; without an answer\nthe change becomes a draft."
+        },
+        "image": {
+          "type": "string",
+          "description": "Image is the sandbox image of kits that name none. Default: the\nkojo-toolchain image of this release."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Sandbox selects and wires the sandbox driver."
+    },
+    "Seed": {
+      "properties": {
+        "skills_source": {
+          "$ref": "#/$defs/SkillsSource"
+        },
+        "activation": {
+          "$ref": "#/$defs/Activation"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Seed is the initial runtime config."
+    },
+    "Server": {
+      "properties": {
+        "public_url": {
+          "type": "string",
+          "description": "PublicURL is how forges, Slack and browsers reach kōjō."
+        },
+        "listen": {
+          "type": "string",
+          "description": "Listen is the address to bind. Default \":8080\"."
+        },
+        "metrics_listen": {
+          "type": "string",
+          "description": "MetricsListen is the address /metrics is served on, apart from the\ndashboard, the API and the webhooks, so that putting Listen on a\npublic network does not publish the metrics. \"off\" serves none.\nDefault \"127.0.0.1:9090\"; the Helm chart sets \":9090\"."
+        },
+        "auth": {
+          "$ref": "#/$defs/Auth"
+        },
+        "workers": {
+          "type": "integer",
+          "description": "Workers is how many sessions this replica runs at once. Default 4."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Server is the HTTP server: dashboard, API, webhooks and MCP."
+    },
+    "SkillsSource": {
+      "properties": {
+        "org": {
+          "type": "string",
+          "description": "Org is dashboard (default) or git."
+        },
+        "repo": {
+          "type": "string",
+          "description": "Repo is git (default) or dashboard."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "SkillsSource says where each scope's skills are edited."
+    },
+    "Slack": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "Mode is socket (no public ingress needed) or http. Default socket."
+        },
+        "bot_token": {
+          "type": "string"
+        },
+        "app_token": {
+          "type": "string",
+          "description": "AppToken is the app-level token (xapp-...) Socket Mode needs."
+        },
+        "signing_secret": {
+          "type": "string",
+          "description": "SigningSecret verifies requests in http mode."
+        },
+        "api_url": {
+          "type": "string",
+          "description": "APIURL overrides https://slack.com/api/ (the Slack mock in dev stacks)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Slack is the Slack app."
+    },
+    "Teams": {
+      "properties": {
+        "app_id": {
+          "type": "string",
+          "description": "AppID is the bot's Microsoft App ID (the application's client ID)."
+        },
+        "app_password": {
+          "type": "string",
+          "description": "AppPassword is the application's client secret."
+        },
+        "tenant_id": {
+          "type": "string",
+          "description": "TenantID is the Microsoft Entra tenant of a single-tenant bot\nregistration (its App Tenant ID): the bot gets its token from this\ntenant and serves only this tenant's users. Empty means a\nmulti-tenant registration, which needs allowed_tenants."
+        },
+        "allowed_tenants": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AllowedTenants are further tenants whose users may talk to the bot.\nA multi-tenant registration has no tenant_id and must list its\ntenants here: anyone can install a multi-tenant bot, and kōjō trusts\nthe email a tenant reports for a user."
+        },
+        "text_format": {
+          "type": "string",
+          "description": "TextFormat is how messages are sent: extendedmarkdown (default;\nheadings, lists, code blocks and tables) or markdown, Teams' older\nformat, in which kōjō sends tables as code blocks."
+        },
+        "service_url": {
+          "type": "string",
+          "description": "ServiceURL is the Bot Connector endpoint for messages that answer\nno incoming one, such as a schedule's notify. Default\nhttps://smba.trafficmanager.net/teams/ (the public cloud). kōjō\nsends the bot's token only to the Teams endpoints it knows and to\nthis host."
+        },
+        "login_url": {
+          "type": "string",
+          "description": "LoginURL overrides https://login.microsoftonline.com, where the bot\ngets its access token (sovereign clouds, a mock in tests)."
+        },
+        "token_scope": {
+          "type": "string",
+          "description": "TokenScope overrides https://api.botframework.com/.default."
+        },
+        "openid_metadata_url": {
+          "type": "string",
+          "description": "OpenIDMetadataURL overrides\nhttps://login.botframework.com/v1/.well-known/openidconfiguration,\nthe document that names the keys incoming requests are signed with."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Teams is the Microsoft Teams bot: an Azure Bot registration whose messaging endpoint is \u003cpublic_url\u003e/teams/messages."
+    },
+    "Telemetry": {
+      "properties": {
+        "otlp_endpoint": {
+          "type": "string",
+          "description": "OTLPEndpoint is the OTLP/HTTP endpoint traces are exported to: a base\nURL (http://collector:4318, which gets /v1/traces) or a full URL. The\nstandard OTEL_EXPORTER_OTLP_ENDPOINT variable works too."
+        },
+        "service_name": {
+          "type": "string",
+          "description": "ServiceName defaults to kojo."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Telemetry configures traces and metrics."
+    },
+    "Tier": {
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "fallbacks": {
+          "items": {
+            "$ref": "#/$defs/ModelRef"
+          },
+          "type": "array",
+          "description": "Fallbacks are tried in order when the tier's model fails."
+        },
+        "price": {
+          "$ref": "#/$defs/Price",
+          "description": "Price is what the model costs, in USD per million tokens. kōjō ships\nno price table: without a price a tier's calls cost 0 and the USD\nbudgets cannot bound them (kojo doctor warns). The tier's fallbacks\nare priced the same."
+        },
+        "requests_per_minute": {
+          "type": "integer",
+          "description": "RequestsPerMinute rate-limits the tier, per kōjō replica. Zero means\nno limit."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Tier is one model tier."
+    }
+  },
+  "title": "kojo.yaml: the deployment config"
+}

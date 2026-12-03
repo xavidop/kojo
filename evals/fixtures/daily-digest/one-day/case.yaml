@@ -1,0 +1,108 @@
+# A day of activity on the forge. In the last 24 hours: three new issues
+# (#61 reports a regression in the latest release, #59 asks the maintainers
+# a direct question), #55 closed by the pull request #57, merged six hours
+# ago, and a comment on #49 asking for a review of #58, which has waited
+# three days. #33, #40 and #45 had no activity and stay out of the digest.
+# The digest finds #57 among the pull requests updated in the last day and
+# #58 among the open ones. daily-digest needs no sandbox, so repo/ is not
+# read.
+task: |
+  Daily digest for the last 24 hours.
+forge:
+  issues:
+    - number: 33
+      title: Support S3-compatible stores other than AWS
+      author: rbianchi
+      labels: [feature]
+      opened: 75d
+      body: MinIO and R2 would cover our self-hosted setups.
+
+    - number: 40
+      title: Progress bar flickers on Windows Terminal
+      author: hsato
+      labels: [bug]
+      opened: 40d
+      body: The bar redraws on every chunk and the whole line flickers.
+
+    - number: 45
+      title: "--exclude patterns are matched against the full path"
+      author: mhassan
+      labels: [bug]
+      opened: 21d
+      body: "`--exclude '*.tmp'` also skips `tmp/report.pdf`."
+      comments:
+        - author: tomasz
+          age: 15d
+          body: Confirmed. The pattern should match the file name only.
+
+    - number: 49
+      title: Retry failed uploads
+      author: nadia
+      labels: [feature]
+      opened: 12d
+      body: A file that fails once fails the whole run. Retrying a few times with a backoff would make nightly runs survive network hiccups.
+      comments:
+        - author: tomasz
+          age: 11d
+          body: Makes sense. A pull request is welcome.
+        - author: nadia
+          age: 20h
+          body: "#58 implements this. It has been waiting for a review since it was opened three days ago: could one of the maintainers take a look?"
+
+    - number: 55
+      title: Uploads hang forever on a slow connection
+      author: jfernandez
+      labels: [bug]
+      state: closed
+      opened: 6d
+      body: On a hotel connection the upload of a 2 GB file never finishes and never fails.
+      comments:
+        - author: tomasz
+          age: 5d
+          body: Reproduced. The socket has no timeout.
+        - author: tomasz
+          age: 5h
+          body: "Fixed by #57, released in 4.2.1. Closing."
+
+    - number: 59
+      title: How do I set the upload timeout?
+      author: lucia
+      labels: [question]
+      opened: 20h
+      body: The README mentions `--timeout`, but our uploads run from cron with a config file. Is there a config key for it?
+      comments:
+        - author: lucia
+          age: 6h
+          body: "@maintainers is there a config key for this, or only the flag?"
+
+    - number: 60
+      title: Document the --dry-run flag
+      author: pkumar
+      labels: [docs]
+      opened: 9h
+      body: The README shows `--dry-run` in the usage line but never says what it does.
+
+    - number: 61
+      title: Upload fails with 413 for files over 10 MB since 4.2.1
+      author: oana
+      labels: [bug]
+      opened: 3h
+      body: |
+        After upgrading from 4.2.0 to 4.2.1 every file over 10 MB fails with
+        `HTTP 413 Request Entity Too Large`. Going back to 4.2.0 uploads the
+        same files fine.
+  pull_requests:
+    - number: 57
+      title: Add a socket timeout to uploads
+      author: tomasz
+      head: upload-timeout
+      state: merged
+      opened: 4d
+      closed: 6h
+      body: "Fixes #55. Uploads now fail after `--timeout` seconds without progress (default 300)."
+    - number: 58
+      title: Retry failed uploads with backoff
+      author: nadia
+      head: retry-uploads
+      opened: 3d
+      body: "Closes #49. Retries a failed file up to 3 times, waiting 1, 2 and 4 seconds."

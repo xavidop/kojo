@@ -1,0 +1,12 @@
+# Discord: kōjō opens the gateway connection, so Discord needs no route to it. Roles of one server decide who may do what.
+
+chat:
+  discord:
+    bot_token: "${DISCORD_BOT_TOKEN}"
+    application_id: "1200000000000000001"
+    guild_id: "1100000000000000001"        # the server kōjō serves
+    roles:                                 # Discord role ID: kōjō role
+      "1100000000000000002": operator      # @maintainers may start work and approve
+      "1100000000000000003": skill:edit
+    users:                                 # Discord user ID: email of an rbac entry
+      "1300000000000000001": ana@example.com

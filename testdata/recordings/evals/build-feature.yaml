@@ -1,0 +1,61 @@
+# Replayed by `kojo eval build-feature` on the mock provider.
+- purpose: subagent:build-feature
+  match: "--shout"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: bin/greet.sh } }
+        - { name: read_file, input: { path: tests/greet_test.sh } }
+        - { name: read_file, input: { path: README.md } }
+    - tool_calls:
+        - name: set_output
+          input:
+            name: ACCEPTANCE
+            value: "1) greet --shout NAME prints the greeting in upper case; 2) greet NAME is unchanged; 3) --shout without a name is a usage error; 4) README documents the flag"
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/greet_test.sh" } }
+        - { name: exec, input: { command: "sh tests/greet_test.sh" } }
+    - tool_calls:
+        - name: write_file
+          input:
+            path: bin/greet.sh
+            content: |
+              #!/bin/sh
+              # greet [--shout] NAME: print a greeting. --shout prints it in upper case.
+              shout=0
+              if [ "$1" = "--shout" ]; then
+                shout=1
+                shift
+              fi
+              if [ $# -lt 1 ]; then
+                echo "usage: greet [--shout] NAME" >&2
+                exit 2
+              fi
+              msg="Hello, $1!"
+              if [ "$shout" -eq 1 ]; then
+                msg=$(printf '%s' "$msg" | tr '[:lower:]' '[:upper:]')
+              fi
+              echo "$msg"
+        - name: edit_file
+          input:
+            path: tests/greet_test.sh
+            old_string: "check \"Hello, Ana!\" Ana\n"
+            new_string: "check \"Hello, Ana!\" Ana\ncheck \"HELLO, ANA!\" --shout Ana\n# --shout without a name is a usage error.\nif sh bin/greet.sh --shout >/dev/null 2>&1; then\n  echo \"greet --shout: expected a usage error\"\n  fail=1\nfi\n"
+        - name: edit_file
+          input:
+            path: README.md
+            old_string: "sh bin/greet.sh NAME\n```\n\nPrints `Hello, NAME!`.\n"
+            new_string: "sh bin/greet.sh [--shout] NAME\n```\n\nPrints `Hello, NAME!`. With `--shout` the greeting is printed in upper case: `HELLO, NAME!`.\n"
+    - tool_calls:
+        - { name: exec, input: { command: "sh tests/greet_test.sh" } }
+        - { name: git_diff, input: {} }
+    - text: |
+        Acceptance criteria and where each is met:
+        1. `greet --shout NAME` prints the greeting in upper case — bin/greet.sh; test `check "HELLO, ANA!" --shout Ana`.
+        2. `greet NAME` is unchanged — existing test `check "Hello, Ana!" Ana` still passes.
+        3. `--shout` without a name is a usage error (exit 2) — tested in tests/greet_test.sh.
+        4. README documents the flag under Usage.
+
+        Choice made: `--shout` must come before the name, as the only flag the command has. Nothing was left out.
+- purpose: judge:build-feature
+  match: "--shout"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

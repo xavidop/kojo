@@ -1,0 +1,36 @@
+# kōjō's HTTP port: the dashboard, the API, the forge and Slack webhooks, MCP,
+# /healthz and /readyz. /metrics is on the metrics port, which this Service
+# does not carry, so a LoadBalancer or an Ingress here never publishes it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kojo.fullname" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+    {{- with .Values.service.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if and .Values.service.externalTrafficPolicy (has .Values.service.type (list "NodePort" "LoadBalancer")) }}
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
+  {{- if and .Values.service.loadBalancerSourceRanges (eq .Values.service.type "LoadBalancer") }}
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.service.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ int .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+      {{- if and .Values.service.nodePort (has .Values.service.type (list "NodePort" "LoadBalancer")) }}
+      nodePort: {{ int .Values.service.nodePort }}
+      {{- end }}
+  selector:
+    {{- include "kojo.serverSelectorLabels" . | nindent 4 }}

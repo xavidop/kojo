@@ -1,0 +1,60 @@
+# Replayed by `kojo eval reproduce-bug` on the mock provider (evals/fixtures/reproduce-bug).
+- purpose: subagent:reproduce-bug
+  match: "slugs lose their numbers"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: bin/slug.sh } }
+        - { name: list_files, input: { dir: tests } }
+        - { name: read_file, input: { path: tests/slug_test.sh } }
+    - text: "`sed 's/[^a-z]/-/g'` turns digits into dashes as well. Running the existing tests first, then the reported command."
+      tool_calls:
+        - { name: exec, input: { command: "sh tests/slug_test.sh" } }
+        - { name: exec, input: { command: "sh bin/slug.sh 'Release 2.0 notes'" } }
+    - text: "The existing tests pass and the command prints release-notes, as reported. Adding a test file of its own, in the style of tests/slug_test.sh."
+      tool_calls:
+        - name: write_file
+          input:
+            path: tests/slug_digits_test.sh
+            content: |
+              #!/bin/sh
+              # Slugs keep the digits 0-9 (README.md). Run from the repository root:
+              #   sh tests/slug_digits_test.sh
+              fail=0
+
+              check() {
+                got=$(sh bin/slug.sh "$2")
+                if [ "$got" != "$1" ]; then
+                  echo "slug '$2': got '$got', want '$1'"
+                  fail=1
+                fi
+              }
+
+              check "release-2-0-notes" "Release 2.0 notes"
+              check "chapter-10" "Chapter 10"
+
+              [ "$fail" -eq 0 ] && echo "ok"
+              exit "$fail"
+        - { name: exec, input: { command: "sh tests/slug_digits_test.sh" } }
+    - tool_calls:
+        - { name: set_output, input: { name: REPRO_TEST, value: tests/slug_digits_test.sh } }
+        - { name: set_output, input: { name: REPRO_CMD, value: "sh tests/slug_digits_test.sh" } }
+        - { name: git_diff, input: {} }
+    - text: |
+        Reproduced. The new test tests/slug_digits_test.sh fails on the assertion about the reported behaviour:
+
+        ```
+        $ sh tests/slug_digits_test.sh
+        slug 'Release 2.0 notes': got 'release-notes', want 'release-2-0-notes'
+        slug 'Chapter 10': got 'chapter', want 'chapter-10'
+        ```
+
+        Exit status 1. Both cases are the reported bug: the digits are dropped. Cause, for whoever fixes it: bin/slug.sh replaces everything outside `[a-z]` with a dash (`sed -e 's/[^a-z]/-/g'`), digits included, although README.md says slugs keep 0-9.
+
+        Only the new test file was added; bin/slug.sh is unchanged. The existing tests/slug_test.sh passes before and after.
+
+        REPRO_TEST = tests/slug_digits_test.sh
+        REPRO_CMD = sh tests/slug_digits_test.sh
+- purpose: judge:reproduce-bug
+  match: "slugs lose their numbers"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

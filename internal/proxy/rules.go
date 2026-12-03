@@ -1,0 +1,211 @@
+package proxy
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/xavidop/kojo/internal/sandbox"
+)
+
+// sandboxIDPattern keeps a sandbox ID usable as a proxy username, a URL path
+// segment and a URL userinfo without escaping.
+var sandboxIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+// headerNamePattern is the token syntax of an HTTP header name.
+var headerNamePattern = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+// rules is a Policy checked and normalized once, when it is set.
+type rules struct {
+	sandboxID string
+	token     string
+	allow     []string
+	creds     []sandbox.HostCredential
+	// setAt is when the client set the policy, by the client's clock: the
+	// set_at of an admin API Set, or the time a Restore carries. A Restore
+	// only replaces a policy set earlier. It is zero for a policy set without
+	// one (Server.Set), which no Restore replaces.
+	setAt time.Time
+}
+
+// compile validates a policy. A malformed policy is refused as a whole: a
+// half-applied allowlist would be worse than the previous one.
+func compile(p Policy) (*rules, error) {
+	if !sandboxIDPattern.MatchString(p.SandboxID) {
+		return nil, fmt.Errorf("proxy: invalid sandbox ID %q: use letters, digits, '.', '_' and '-'", p.SandboxID)
+	}
+	if p.Token == "" {
+		return nil, errors.New("proxy: policy needs a token")
+	}
+	r := &rules{sandboxID: p.SandboxID, token: p.Token}
+	for _, entry := range p.EgressAllow {
+		pat, err := normalizePattern(entry)
+		if err != nil {
+			return nil, fmt.Errorf("proxy: egress_allow: %w", err)
+		}
+		r.allow = append(r.allow, pat)
+	}
+	for _, c := range p.Credentials {
+		pat, err := normalizePattern(c.Host)
+		if err != nil {
+			return nil, fmt.Errorf("proxy: credential %q: %w", c.Name, err)
+		}
+		c.Host = pat
+		if c.Header == "" {
+			c.Header = "Authorization"
+		}
+		if !headerNamePattern.MatchString(c.Header) {
+			return nil, fmt.Errorf("proxy: credential %q: invalid header name", c.Name)
+		}
+		if c.Value == "" {
+			return nil, fmt.Errorf("proxy: credential %q: empty value", c.Name)
+		}
+		if strings.ContainsAny(c.Value, "\r\n\x00") {
+			return nil, fmt.Errorf("proxy: credential %q: value holds a control character", c.Name)
+		}
+		r.creds = append(r.creds, c)
+	}
+	return r, nil
+}
+
+// normalizePattern lower-cases a host or "*.suffix" pattern and drops a
+// port. Anything else (a URL, a path, a wildcard elsewhere) is an error.
+func normalizePattern(entry string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(entry))
+	if strings.ContainsAny(h, "/@?# \t") {
+		return "", fmt.Errorf("%q is not a hostname", entry)
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+	if h == "" {
+		return "", errors.New("empty host")
+	}
+	rest := strings.TrimPrefix(h, "*.")
+	if rest == "" || strings.Contains(rest, "*") {
+		return "", fmt.Errorf("%q: a wildcard must be a leading \"*.\"", entry)
+	}
+	return h, nil
+}
+
+// normalizeHost prepares a request's host for matching.
+func normalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+}
+
+// matchHost reports whether host (normalized) matches pattern: the same
+// name, or any subdomain of example.com for "*.example.com".
+func matchHost(pattern, host string) bool {
+	if pattern == host {
+		return true
+	}
+	if suffix, ok := strings.CutPrefix(pattern, "*"); ok && strings.HasPrefix(suffix, ".") {
+		return len(host) > len(suffix) && strings.HasSuffix(host, suffix)
+	}
+	return false
+}
+
+// allows reports whether the sandbox may reach host. An empty allowlist
+// denies everything.
+func (r *rules) allows(host string) bool {
+	for _, pat := range r.allow {
+		if matchHost(pat, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// credentialsFor returns the credentials set on requests to host, without
+// the ones that have expired.
+func (r *rules) credentialsFor(host string, now time.Time) []sandbox.HostCredential {
+	var out []sandbox.HostCredential
+	for _, c := range r.creds {
+		if !matchHost(c.Host, host) {
+			continue
+		}
+		if !c.Expires.IsZero() && !now.Before(c.Expires) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// intercepts reports whether TLS to host must be terminated: it has a
+// credential, expired or not. An expired credential keeps the host
+// intercepted so a refreshed one applies without a new connection.
+func (r *rules) intercepts(host string) bool {
+	for _, c := range r.creds {
+		if matchHost(c.Host, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// inject sets the credential on a request's headers and reports whether it
+// did. The header is set when the request has none, and replaced when it
+// carries the placeholder, either as is or inside a Basic value. A header
+// the sandbox filled with something else is left alone.
+func inject(h headerSetter, c sandbox.HostCredential) bool {
+	values := h.Values(c.Header)
+	if len(values) == 0 {
+		h.Set(c.Header, c.Value)
+		return true
+	}
+	if c.Placeholder == "" {
+		return false
+	}
+	for _, v := range values {
+		if strings.Contains(v, c.Placeholder) || basicCarries(v, c.Placeholder) {
+			h.Set(c.Header, c.Value)
+			return true
+		}
+	}
+	return false
+}
+
+// readOnlyRequest reports whether a request cannot change anything on a
+// forge: a safe HTTP method, or the POST of a git fetch or clone
+// (git-upload-pack). A push is a POST to git-receive-pack and every writing
+// API call is a POST, PUT, PATCH or DELETE, so neither gets a read-only
+// credential.
+func readOnlyRequest(method, path string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS":
+		return true
+	case "POST":
+		return strings.HasSuffix(path, "/git-upload-pack")
+	}
+	return false
+}
+
+// headerSetter is the part of http.Header inject needs.
+type headerSetter interface {
+	Values(key string) []string
+	Set(key, value string)
+}
+
+// basicCarries reports whether value is "Basic <base64>" whose decoded
+// user:password holds placeholder. Git sends tokens that way.
+func basicCarries(value, placeholder string) bool {
+	scheme, enc, ok := strings.Cut(strings.TrimSpace(value), " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return false
+	}
+	enc = strings.TrimSpace(enc)
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(enc)
+		if err != nil {
+			return false
+		}
+	}
+	return strings.Contains(string(raw), placeholder)
+}

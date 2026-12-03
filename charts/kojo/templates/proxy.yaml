@@ -1,0 +1,297 @@
+{{- /*
+kojo-proxy (`kojo proxy`): the egress proxy of the sandboxes.
+
+  3128  the proxy. Sandboxes send every request here, through the Service
+        <fullname>-proxy; the sandbox egress policies allow them nothing
+        else.
+  3129  the admin API. kōjō pushes each sandbox's allowlist and credentials
+        to every replica with a bearer token, and reads the CA certificate
+        sandboxes must trust. It finds the replicas through the headless
+        Service <fullname>-proxy-admin. /healthz and /readyz are open, for
+        the probes.
+
+Each replica holds every sandbox's policy. A new or restarted replica is not
+ready, so the proxy Service sends it no sandbox traffic, until a kōjō server
+has sent it the policies (or proxy.syncTimeout has passed with no kōjō server
+to do it). Every replica mounts the same CA, from one Secret.
+
+It reads the same kojo.yaml as kōjō (sandbox.proxy.*) and so gets the same
+environment. Only these pods mount the CA's private key.
+*/ -}}
+{{- if .Values.proxy.enabled }}
+{{- if not .Values.proxy.ca.existingSecret }}
+{{- /*
+The CA is generated once: `lookup` finds the Secret of the running release and
+keeps it, so sandboxes that trust it keep working across upgrades. kojo-proxy
+needs an ECDSA key. Renders without a cluster (`helm template`, Argo CD) make
+a new CA every time: use proxy.ca.existingSecret there.
+*/ -}}
+{{- $name := include "kojo.proxyCASecretName" . }}
+{{- $current := (lookup "v1" "Secret" .Release.Namespace $name) | default dict }}
+{{- $data := get $current "data" | default dict }}
+{{- $crt := get $data "tls.crt" }}
+{{- $key := get $data "tls.key" }}
+{{- if not (and $crt $key) }}
+{{- $ca := genCAWithKey "kojo-proxy CA" 3650 (genPrivateKey "ecdsa") }}
+{{- $crt = $ca.Cert | b64enc }}
+{{- $key = $ca.Key | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $crt | quote }}
+  tls.key: {{ $key | quote }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kojo.proxyName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: {{ int .Values.proxy.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kojo.proxySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- $annotations := include "kojo.checksumAnnotations" . }}
+      {{- if or $annotations .Values.proxy.podAnnotations }}
+      annotations:
+        {{- with $annotations }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.proxy.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      labels:
+        {{- include "kojo.labels" . | nindent 8 }}
+        app.kubernetes.io/component: proxy
+        {{- with .Values.proxy.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # kojo-proxy never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (.Values.proxy.priorityClassName | default .Values.priorityClassName) }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: kojo-proxy
+          image: {{ include "kojo.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - proxy
+            - -f
+            - /etc/kojo/kojo.yaml
+          ports:
+            - name: proxy
+              containerPort: 3128
+              protocol: TCP
+            - name: admin
+              containerPort: 3129
+              protocol: TCP
+          env:
+            {{- include "kojo.env" . | nindent 12 }}
+            {{- with .Values.proxy.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with (include "kojo.envFrom" . | trim) }}
+          envFrom:
+            {{- . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Ready once a kōjō server has sent this replica the sandbox
+          # policies: until then the proxy Service routes around it.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 3
+          {{- with .Values.proxy.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kojo
+              readOnly: true
+            - name: proxy-ca
+              mountPath: /var/run/kojo/proxy-ca
+              readOnly: true
+            {{- if .Values.proxy.upstreamCA.existingSecret }}
+            - name: upstream-ca
+              mountPath: /var/run/kojo/upstream-ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /var/lib/kojo
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "kojo.configMapName" . }}
+            items:
+              - key: kojo.yaml
+                path: kojo.yaml
+        - name: proxy-ca
+          secret:
+            secretName: {{ include "kojo.proxyCASecretName" . }}
+            # Readable by the pod's fsGroup only.
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- if .Values.proxy.upstreamCA.existingSecret }}
+        - name: upstream-ca
+          secret:
+            secretName: {{ .Values.proxy.upstreamCA.existingSecret }}
+            items:
+              - key: {{ .Values.proxy.upstreamCA.existingSecretKey }}
+                path: {{ .Values.proxy.upstreamCA.existingSecretKey }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+      {{- with .Values.proxy.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (include "kojo.proxyAffinity" . | trim) }}
+      affinity:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.proxy.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.proxy.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kojo.proxyName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+    {{- with .Values.proxy.service.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.proxy.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  # The proxy port only: the admin API is reached per replica, through the
+  # headless Service below.
+  ports:
+    - name: proxy
+      port: 3128
+      targetPort: proxy
+      protocol: TCP
+  selector:
+    {{- include "kojo.proxySelectorLabels" . | nindent 4 }}
+---
+{{- /*
+The admin port of every replica. Headless, and publishing replicas that are
+not ready: kōjō resolves the name to one address per replica, sends each the
+policies, and that is what makes a new replica ready.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kojo.proxyAdminName" . }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: admin
+      port: 3129
+      targetPort: admin
+      protocol: TCP
+  selector:
+    {{- include "kojo.proxySelectorLabels" . | nindent 4 }}
+{{- if .Values.proxy.external.enabled }}
+---
+{{- /*
+kojo-proxy for sandboxes that run outside the cluster (the e2b driver): the
+proxy port only. The admin API, which takes credentials, stays on the
+in-cluster Service.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kojo.proxyName" . }}-external
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+  {{- with .Values.proxy.external.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.proxy.external.type }}
+  {{- with .Values.proxy.external.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  ports:
+    - name: proxy
+      port: {{ .Values.proxy.external.port }}
+      targetPort: proxy
+      protocol: TCP
+      {{- with .Values.proxy.external.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
+  selector:
+    {{- include "kojo.proxySelectorLabels" . | nindent 4 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,9 @@
+
+# Added by kojo (test/kind/node): the gVisor runtime handler the "gvisor"
+# RuntimeClass points at. The kind node image writes its containerd config in
+# the version 2 format, so the CRI plugin is "io.containerd.grpc.v1.cri" here.
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+  runtime_type = "io.containerd.runsc.v1"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc.options]
+    TypeUrl = "io.containerd.runsc.v1.options"
+    ConfigPath = "/etc/containerd/runsc.toml"

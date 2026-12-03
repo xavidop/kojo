@@ -1,0 +1,50 @@
+# The config `make record` records model answers with:
+#
+#   KOJO_LIVE_MODELS=1 KOJO_RECORD=1 kojo eval --all --local -f evals/kojo.record.yaml
+#
+# It is evals/kojo.eval.yaml with real model tiers. A live model answers every
+# call of the evals, and kōjō writes each answer as a recording under
+# out/recordings/evals/recorded/. Nothing replays them from there: read them
+# (a recording holds what the model was shown and what it said: make sure no
+# key or token is in it), then move the ones you want into
+# testdata/recordings/evals/, which is what CI replays.
+#
+# It needs ANTHROPIC_API_KEY in the environment, and it costs what the calls
+# cost. Paths are relative to the repository root.
+dev: true
+
+server:
+  public_url: http://localhost:8080
+
+database:
+  # Not opened: --local keeps everything in memory.
+  url: postgres://unused@localhost/unused
+
+models:
+  gateway: embedded
+  # Where the recorder writes (in recorded/, below this directory). out/ is
+  # ignored by git on purpose.
+  recordings: out/recordings/evals
+  tiers:
+    fast:
+      provider: anthropic
+      model: claude-haiku-5-5
+    strong:
+      provider: anthropic
+      model: claude-opus-5-5
+  providers:
+    anthropic:
+      api_key: "${ANTHROPIC_API_KEY}"
+  budgets:
+    per_session_usd: 5
+    per_day_usd: 50
+
+# A live eval below this pass rate fails the run (make eval, nightly).
+seed:
+  activation:
+    min_eval_pass_rate: 0.7
+
+sandbox:
+  driver: docker
+  image: alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7
+

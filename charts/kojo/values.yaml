@@ -1,0 +1,533 @@
+# Default values for the kōjō chart.
+# The top-level keys down to networkPolicy are kōjō's own; the ones after it
+# are the usual pod and workload knobs.
+
+image:
+  # -- Container image repository. The kōjō pods (`kojo serve`) and the
+  # kojo-proxy pods (`kojo proxy`) run the same image.
+  repository: ghcr.io/xavidop/kojo
+  # -- Image tag. Empty means the chart's appVersion.
+  tag: ""
+  # -- Image digest (sha256:...). When set, the image is pulled by digest and the tag is ignored.
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Replicas of kōjō. Every replica serves the dashboard, the API and the
+# webhooks and runs sessions; one of them holds the scheduler's Postgres
+# advisory lock. More than one replica needs a session secret
+# (auth.sessionSecret).
+replicaCount: 2
+
+# -- kojo.yaml, as a map. The chart merges it over its defaults
+# (server.public_url, a bootstrap API token, the fast and strong model tiers)
+# and under the keys it owns, then stores the result in a ConfigMap mounted at
+# /etc/kojo/kojo.yaml. The keys the chart owns come from other values and
+# cannot be set here:
+#
+#   server.listen                               always :8080
+#   database.url                                database.* or postgresql.*
+#   sandbox.driver                              sandbox.driver
+#   sandbox.k8s.namespace, .runtime_class       sandbox.namespace, sandbox.runtimeClassName
+#   sandbox.k8s.proxy_image                     image.*
+#   sandbox.proxy.*                             proxy.*
+#
+# Values are not run through Helm's `tpl`. ${NAME} and ${NAME:-default} are
+# kōjō's own references to environment variables: keep secrets out of this
+# map and name the variable that carries them (see `secrets`). Example:
+#
+#   config:
+#     server:
+#       public_url: https://kojo.example.com
+#       auth:
+#         oidc:
+#           issuer: https://accounts.google.com
+#           client_id: ${OIDC_CLIENT_ID}
+#           client_secret: ${OIDC_CLIENT_SECRET}
+#         admins: [you@example.com]
+#     forges:
+#       github:
+#         app_id: ${GITHUB_APP_ID}
+#         private_key: ${GITHUB_APP_PRIVATE_KEY}
+#         webhook_secret: ${GITHUB_WEBHOOK_SECRET}
+config: {}
+
+# -- An existing ConfigMap that holds the whole kojo.yaml under the key
+# kojo.yaml. When set, `config` is ignored, the chart creates no ConfigMap and
+# checks nothing in the file: it must set the keys listed above itself, from
+# the environment variables the chart injects (see the chart README).
+existingConfigMap: ""
+
+secrets:
+  # -- An existing Secret loaded with envFrom: each key becomes an environment
+  # variable for the ${NAME} references in `config` (GITHUB_WEBHOOK_SECRET,
+  # SLACK_BOT_TOKEN, ...) and for the model providers (ANTHROPIC_API_KEY,
+  # OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY).
+  existingSecret: ""
+  # -- NAME: value pairs the chart stores in a Secret (<fullname>-secrets),
+  # also loaded with envFrom. The values end up in Helm's release history:
+  # prefer existingSecret outside development.
+  create: {}
+
+auth:
+  sessionSecret:
+    # -- Generate the key that signs the dashboard's session cookie once, keep
+    # it across upgrades (<fullname>-generated, key KOJO_SESSION_SECRET) and
+    # set server.auth.session_secret to it. Turn it off to bring your own:
+    # set config.server.auth.session_secret to a ${NAME} from your Secret.
+    generate: true
+  bootstrapToken:
+    # -- While `config` sets neither server.auth.oidc nor server.auth.tokens,
+    # add an admin API token named `bootstrap` (<fullname>-generated, key
+    # KOJO_BOOTSTRAP_TOKEN), so a first install starts and the CLI can sign
+    # in. kōjō refuses to start with no sign-in method at all. The token is
+    # dropped from the config as soon as you configure one.
+    enabled: true
+
+database:
+  # -- URL of an external Postgres (postgres://user:password@host:5432/kojo?sslmode=require),
+  # stored in <fullname>-database and exported as DATABASE_URL. The database
+  # needs the pgvector extension. Requires postgresql.enabled: false.
+  externalUrl: ""
+  # -- An existing Secret that holds the URL instead. Requires postgresql.enabled: false.
+  existingSecret: ""
+  # -- The key of that Secret.
+  existingSecretKey: DATABASE_URL
+
+postgresql:
+  # -- Run a bundled single-replica Postgres with pgvector (StatefulSet and
+  # Service <fullname>-postgresql). It has no replication and no backups:
+  # use a managed Postgres (database.externalUrl) for anything you cannot
+  # lose.
+  enabled: true
+  image:
+    # -- Bundled Postgres image repository. It must ship the pgvector extension.
+    repository: pgvector/pgvector
+    # -- Bundled Postgres image tag.
+    tag: 0.8.7-pg17
+    # -- Bundled Postgres image digest. When set, the image is pulled as repository:tag@digest.
+    digest: sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    # -- Bundled Postgres image pull policy.
+    pullPolicy: IfNotPresent
+  auth:
+    # -- Database name.
+    database: kojo
+    # -- User name. It owns the database and is a superuser, so the
+    # migrations can create the vector extension.
+    username: kojo
+    # -- Password. Empty generates one once and keeps it across upgrades
+    # (<fullname>-postgresql, key password). It goes into a URL: use letters
+    # and digits only.
+    password: ""
+    # -- An existing Secret with the password under the key `password`.
+    existingSecret: ""
+  persistence:
+    # -- Keep the data on a PersistentVolumeClaim. Off: an emptyDir, lost with the pod.
+    enabled: true
+    # -- Volume size. volumeClaimTemplates are immutable: resize an existing PVC by hand.
+    size: 8Gi
+    # -- StorageClass. Empty uses the cluster default; "-" sets storageClassName: "".
+    storageClass: ""
+    # -- Access modes.
+    accessModes:
+      - ReadWriteOnce
+    # -- PVC annotations.
+    annotations: {}
+    # -- StatefulSet persistentVolumeClaimRetentionPolicy, such as {whenDeleted: Delete, whenScaled: Retain}.
+    retentionPolicy: {}
+  # -- Bundled Postgres resources.
+  resources: {}
+  # -- Bundled Postgres node selector.
+  nodeSelector: {}
+  # -- Bundled Postgres tolerations.
+  tolerations: []
+  # -- Bundled Postgres affinity.
+  affinity: {}
+  # -- Extra labels of the bundled Postgres pod.
+  podLabels: {}
+  # -- Annotations of the bundled Postgres pod.
+  podAnnotations: {}
+
+sandbox:
+  # -- Sandbox driver. `k8s` runs every session in a Kubernetes Agent Sandbox
+  # (kubernetes-sigs/agent-sandbox), in this cluster. `e2b` runs them at an
+  # E2B-compatible service instead: it needs `config.sandbox.e2b` (the API
+  # key and the template), kojo-proxy reachable from the service
+  # (`proxy.external`) and `proxy.advertiseURL`. `fake` runs nothing and
+  # needs config.dev: true; it is for tests of the chart itself.
+  driver: k8s
+  # -- Namespace sandboxes run in. Empty means the release namespace. Another
+  # namespace must exist already; the chart creates its Role, RoleBinding and
+  # egress policies there.
+  namespace: ""
+  # -- RuntimeClass of the sandbox pods. `kata` gives each sandbox its own
+  # kernel (and lets a session run its own Docker daemon); `gvisor` is for
+  # nodes that cannot run VMs. The RuntimeClass must exist in the cluster:
+  # the chart does not install a runtime.
+  runtimeClassName: kata
+
+proxy:
+  # -- Deploy kojo-proxy (`kojo proxy`): the egress proxy every sandbox must
+  # go through. It denies every host that is not on the session's allowlist
+  # and sets the real credentials on requests to allowed hosts, so a sandbox
+  # only ever holds placeholders. Required by the k8s and e2b drivers.
+  enabled: true
+  # -- The address under which sandboxes reach kojo-proxy (http://host:port).
+  # Empty is the proxy's Service inside the cluster, which is what the k8s
+  # driver needs. The e2b driver needs an address the service's sandboxes can
+  # connect to: the external address of `proxy.external`, as an IPv4 address
+  # or a name that resolves to one.
+  advertiseURL: ""
+  external:
+    # -- Create a second Service with kojo-proxy's port 3128 only, to expose
+    # the proxy outside the cluster (the e2b driver). The admin API is not
+    # on it. Every request to the proxy needs a sandbox's ID and token.
+    enabled: false
+    # -- Its type: LoadBalancer or NodePort.
+    type: LoadBalancer
+    # -- Its port.
+    port: 3128
+    # -- nodePort, for NodePort and LoadBalancer.
+    nodePort: null
+    # -- Its annotations: the cloud's load balancer settings.
+    annotations: {}
+    # -- Source ranges the load balancer accepts: the addresses the
+    # service's sandboxes come from. Empty accepts any.
+    loadBalancerSourceRanges: []
+  # -- Replicas of kojo-proxy. kōjō sends each sandbox's policy to every
+  # replica, which it finds through the headless Service
+  # <fullname>-proxy-admin, so a request may land on any of them. With one,
+  # sandboxes cannot reach the network while it restarts.
+  replicaCount: 2
+  # -- How long a new or restarted replica waits for a kōjō server to send it
+  # the sandbox policies before it reports ready anyway. Until then the proxy
+  # Service sends it no sandbox traffic. A replica that waited it out holds no
+  # policy, so it can only refuse.
+  syncTimeout: 30s
+  pdb:
+    # -- Create a PodDisruptionBudget for the kojo-proxy pods.
+    enabled: true
+    # -- Pods that must stay available (a number or a percentage).
+    minAvailable: 1
+    # maxUnavailable: 1  # when set, it is used instead of minAvailable
+  # -- Spread the kojo-proxy pods over nodes when `proxy.affinity` is empty:
+  # `soft` (preferred), `hard` (required) or "" (no rule).
+  podAntiAffinity: soft
+  # -- kojo-proxy topology spread constraints (for example over zones).
+  topologySpreadConstraints: []
+  ca:
+    # -- An existing kubernetes.io/tls Secret (tls.crt, tls.key) with the CA
+    # the proxy signs certificates with, for the hosts it injects credentials
+    # on. The key must be ECDSA. Empty: the chart generates a P-256 CA once
+    # and keeps it across upgrades (<fullname>-proxy-ca).
+    existingSecret: ""
+  adminToken:
+    # -- An existing Secret with the bearer token of the proxy's admin API.
+    # Empty: the chart generates one once and keeps it across upgrades
+    # (<fullname>-generated, key KOJO_PROXY_ADMIN_TOKEN).
+    existingSecret: ""
+    # -- The key of that Secret.
+    existingSecretKey: KOJO_PROXY_ADMIN_TOKEN
+  # -- Let sandboxes reach allowlisted hosts on private, loopback and
+  # link-local addresses. Off by default, which stops a sandbox from using
+  # the proxy to reach the cluster's or the cloud's internal services. Turn it
+  # on when your forge is on a private network (a Forgejo or GitLab in the
+  # cluster, a GitHub Enterprise Server on your LAN): without it the proxy
+  # refuses to connect there, allowlisted or not.
+  allowPrivate: false
+  upstreamCA:
+    # -- An existing Secret with extra root certificates (PEM) the proxy
+    # trusts when it connects to a host it injects credentials on: a forge
+    # with a private CA.
+    existingSecret: ""
+    # -- The key of that Secret.
+    existingSecretKey: ca.crt
+  service:
+    # -- Annotations of the kojo-proxy Service (the proxy port, which
+    # sandboxes use).
+    annotations: {}
+    # -- Extra labels of the kojo-proxy Service.
+    labels: {}
+  # -- kojo-proxy container resources.
+  resources: {}
+  # -- Annotations of the kojo-proxy pods.
+  podAnnotations: {}
+  # -- Extra labels of the kojo-proxy pods.
+  podLabels: {}
+  # -- kojo-proxy node selector.
+  nodeSelector: {}
+  # -- kojo-proxy tolerations.
+  tolerations: []
+  # -- kojo-proxy affinity. When set, proxy.podAntiAffinity is ignored.
+  affinity: {}
+  # -- kojo-proxy PriorityClass name. Empty uses priorityClassName.
+  priorityClassName: ""
+  # -- Extra environment variables of the kojo-proxy container (EnvVar list).
+  extraEnv: []
+
+agentSandbox:
+  # -- Install Kubernetes Agent Sandbox with the release: its four CRDs, the
+  # namespace agent-sandbox-system and the controller, exactly as the
+  # upstream release manifest defines them. Leave it off when the cluster has
+  # Agent Sandbox already (a second copy conflicts) or when you may not
+  # create cluster-scoped objects; then install the same version yourself.
+  install: false
+  # -- The Agent Sandbox release this chart is tested with and vendors under
+  # files/agent-sandbox. It is not a switch: another version fails the render.
+  version: v1.0.12
+  # -- Mark the CRDs `helm.sh/resource-policy: keep`, so `helm uninstall`
+  # leaves them and the sandboxes of other releases alone.
+  keepCRDs: true
+
+rbac:
+  # -- Create the Role and RoleBinding kōjō drives sandboxes with: the Agent
+  # Sandbox objects (Sandbox, SandboxTemplate, SandboxClaim, SandboxWarmPool),
+  # pods, pods/exec, pods/log, ConfigMaps, PersistentVolumeClaims and events,
+  # and read access to the egress policies, in the sandbox namespace.
+  create: true
+  # -- Also create a ClusterRole and ClusterRoleBinding to read RuntimeClasses,
+  # which are cluster-scoped. `kojo doctor` uses it to check that
+  # sandbox.runtimeClassName exists and isolates.
+  clusterRole: true
+
+networkPolicy:
+  # -- Create NetworkPolicies for the kōjō pods, the kojo-proxy pods and the
+  # bundled Postgres.
+  enabled: false
+  # -- Peers allowed to reach kōjō's HTTP port (NetworkPolicyPeer list). Empty allows any peer.
+  ingressFrom: []
+  # -- Peers allowed to scrape kōjō's metrics port, 9090 (NetworkPolicyPeer
+  # list), such as your Prometheus's namespace. Empty allows any peer.
+  metricsFrom: []
+  # -- Egress rules of the kōjō pods (NetworkPolicyEgressRule list). Empty
+  # allows all egress: forges, Slack and model providers can be anywhere.
+  egress: []
+  sandboxEgress:
+    # -- Create the NetworkPolicy that locks sandbox pods down: no ingress,
+    # and egress only to kojo-proxy on port 3128 and to DNS. It selects the
+    # pods labelled kojo.dev/sandbox: "true" and needs a CNI that enforces
+    # NetworkPolicy. `kojo doctor` reports egress as not enforced without it.
+    enabled: true
+    dns:
+      # -- Let sandboxes resolve names (they need it to find kojo-proxy).
+      enabled: true
+      # -- Where DNS runs (NetworkPolicyPeer list). With NodeLocal DNSCache,
+      # add {ipBlock: {cidr: 169.254.20.10/32}}.
+      peers:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    # -- Peers allowed to reach sandbox pods (NetworkPolicyPeer list). Empty
+    # denies all ingress; kōjō reaches a sandbox through the Kubernetes API,
+    # not over the pod network.
+    ingressFrom: []
+    # -- Extra egress rules of sandbox pods (NetworkPolicyEgressRule list).
+    # Everything added here bypasses kojo-proxy.
+    extraEgress: []
+  cilium:
+    # -- Also create the equivalent CiliumNetworkPolicy (cilium.io/v2), for
+    # clusters where Cilium is the CNI. Its DNS rule goes through Cilium's
+    # DNS proxy, so dnsPatterns can narrow what a sandbox may look up.
+    enabled: false
+    # -- Names a sandbox may resolve (Cilium matchPattern list). ["*"] allows
+    # every name, as the NetworkPolicy does.
+    dnsPatterns:
+      - "*"
+    # -- Labels of the DNS pods, in Cilium's endpoint selector form.
+    dnsEndpointLabels:
+      "k8s:io.kubernetes.pod.namespace": kube-system
+      k8s-app: kube-dns
+
+service:
+  # -- Service type of kōjō's HTTP port (dashboard, API, webhooks, MCP).
+  type: ClusterIP
+  # -- Service port. The container always listens on 8080.
+  port: 8080
+  # -- nodePort, for NodePort and LoadBalancer.
+  nodePort: null
+  # -- Service annotations.
+  annotations: {}
+  # -- Extra Service labels.
+  labels: {}
+  # -- externalTrafficPolicy (Cluster or Local), for NodePort and LoadBalancer.
+  externalTrafficPolicy: ""
+  # -- Client CIDRs allowed through a LoadBalancer.
+  loadBalancerSourceRanges: []
+
+ingress:
+  # -- Create an Ingress. Forges deliver webhooks to it and Slack calls it in
+  # http mode; Slack's socket mode needs no ingress at all. Microsoft Teams
+  # calls /teams/messages, which the default route (every path) covers.
+  enabled: false
+  # -- IngressClass name.
+  className: ""
+  # -- Ingress annotations. The dashboard polls and needs none; the MCP
+  # endpoint (/mcp) may answer with a stream, so raise the controller's read
+  # timeout here if MCP clients use this ingress.
+  annotations: {}
+  # -- Hosts and paths. Empty routes every host to / (pathType Prefix).
+  # Example: [{host: kojo.example.com, paths: [{path: /, pathType: Prefix}]}]
+  hosts: []
+  # -- TLS blocks, as in the Ingress spec.
+  tls: []
+
+gatewayAPI:
+  # -- Create a Gateway API HTTPRoute (gateway.networking.k8s.io/v1).
+  enabled: false
+  # -- Gateways to attach to, such as [{name: public, namespace: gateway-system}]. Required when enabled.
+  parentRefs: []
+  # -- Hostnames the route matches.
+  hostnames: []
+  # -- HTTPRoute annotations.
+  annotations: {}
+  # -- Extra HTTPRoute labels.
+  labels: {}
+  # -- Rule matches.
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+  # -- Rule filters.
+  filters: []
+  # -- Rule timeouts. The MCP endpoint (/mcp) may answer with a stream that
+  # outlives a default request timeout: {request: "0s"} disables it on
+  # implementations that support it.
+  timeouts: {}
+
+pdb:
+  # -- Create a PodDisruptionBudget for the kōjō pods.
+  enabled: true
+  # -- Pods that must stay available (a number or a percentage).
+  minAvailable: 1
+  # maxUnavailable: 1  # when set, it is used instead of minAvailable
+
+serviceMonitor:
+  # -- Create a Prometheus Operator ServiceMonitor (monitoring.coreos.com/v1) for /metrics on the metrics port (9090, Service <fullname>-metrics).
+  enabled: false
+  # -- Extra labels, such as the one your Prometheus selects ServiceMonitors by.
+  labels: {}
+  # -- Scrape interval.
+  interval: 30s
+  # -- Scrape timeout.
+  scrapeTimeout: 10s
+  # -- Relabelings applied before scraping.
+  relabelings: []
+  # -- Metric relabelings applied before ingestion.
+  metricRelabelings: []
+
+# -- Spread the kōjō pods over nodes when `affinity` is empty: `soft`
+# (preferred), `hard` (required: a replica stays Pending when no other node
+# is free) or "" (no rule).
+podAntiAffinity: soft
+
+# -- Container securityContext of the kōjō and kojo-proxy containers. kōjō
+# writes only to /tmp and /var/lib/kojo, which the chart mounts.
+securityContext:
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# -- Pod securityContext of the kōjō and kojo-proxy pods. 65532 is the nonroot
+# user of the distroless image.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+serviceAccount:
+  # -- Create a ServiceAccount for the kōjō pods.
+  create: true
+  # -- ServiceAccount name. Empty means the full name when create is true, and `default` otherwise.
+  name: ""
+  # -- ServiceAccount annotations (for workload identity, IRSA and so on).
+  annotations: {}
+  # -- Mount the ServiceAccount token in the kōjō pods. The k8s driver calls
+  # the Kubernetes API with it. The kojo-proxy and Postgres pods never mount
+  # a token.
+  automount: true
+
+# -- Annotations of the kōjō pods.
+podAnnotations: {}
+# -- Extra labels of the kōjō pods.
+podLabels: {}
+# -- kōjō container resources.
+resources: {}
+# -- Node selector.
+nodeSelector: {}
+# -- Tolerations.
+tolerations: []
+# -- Affinity. When set, podAntiAffinity is ignored.
+affinity: {}
+# -- Topology spread constraints.
+topologySpreadConstraints: []
+# -- PriorityClass name.
+priorityClassName: ""
+# -- Time a pod gets to stop. kōjō checkpoints its sessions to Postgres and
+# another replica (or the restarted pod) resumes them.
+terminationGracePeriodSeconds: 60
+# -- Pull secrets for a private registry.
+imagePullSecrets: []
+
+# -- Extra arguments after `serve -f /etc/kojo/kojo.yaml`.
+extraArgs: []
+# -- Extra environment variables of the kōjō container (EnvVar list).
+extraEnv: []
+# -- Extra envFrom sources of the kōjō and kojo-proxy containers (EnvFromSource list).
+extraEnvFrom: []
+# -- Extra volumes of the kōjō pods, such as a Secret with the GitHub App key
+# for forges.github.private_key_file.
+extraVolumes: []
+# -- Extra volume mounts of the kōjō container.
+extraVolumeMounts: []
+
+# -- Liveness probe.
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+# -- Readiness probe. /readyz is false until the migrations ran and Postgres answers.
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+# -- Startup probe: up to two minutes for the migrations of a first start.
+startupProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 2
+  timeoutSeconds: 3
+  failureThreshold: 60
+# -- Container lifecycle hooks, such as {preStop: {sleep: {seconds: 5}}} to let
+# the Service drop the pod before it stops (Kubernetes 1.30+; the image has no shell).
+lifecycle: {}
+
+tests:
+  image:
+    # -- Image of the helm test pod. It curls /healthz and /readyz on the
+    # kōjō Service and /healthz on kojo-proxy's admin port.
+    repository: curlimages/curl
+    # -- Test image tag.
+    tag: "8.23.0"
+    # -- Test image pull policy.
+    pullPolicy: IfNotPresent
+
+# -- Override the chart name.
+nameOverride: ""
+# -- Override the full name.
+fullnameOverride: ""

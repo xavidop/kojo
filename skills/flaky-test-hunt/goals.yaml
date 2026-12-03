@@ -1,0 +1,8 @@
+max_attempts: 1
+constraints:
+  no_changes: true
+judge:
+  rubric: |
+    - The report states how many runs were made.
+    - Every flaky test listed has an observed failure rate from those runs.
+    - Causes are tied to code that was read, or marked unknown.

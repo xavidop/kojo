@@ -1,0 +1,16 @@
+# Features may need to build images or start services for their tests, so
+# the sandbox gets its own Docker daemon (a microVM driver is required).
+resources: { cpu: "4", memory: 8Gi, disk: 40Gi }
+needs_docker: true
+egress:
+  allow:
+    - proxy.golang.org
+    - sum.golang.org
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+    - crates.io
+    - static.crates.io
+    - index.crates.io
+    - repo.maven.apache.org
+    - rubygems.org

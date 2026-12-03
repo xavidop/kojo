@@ -1,0 +1,9 @@
+max_attempts: 2
+constraints:
+  no_changes: true
+judge:
+  model_tier: fast
+  rubric: |
+    - Every listed issue has a verdict and a sentence of evidence.
+    - "Likely fixed" verdicts name code that exists in the repository.
+    - No issue was closed or commented on.

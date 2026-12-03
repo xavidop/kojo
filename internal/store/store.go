@@ -1,0 +1,1062 @@
+// Package store is kōjō's persistence: the job queue, sessions and their
+// checkpoints, the audit log, day-2 config revisions, skill drafts, team
+// memory, eval results and the proposals kōjō makes for its own skills.
+// Postgres is the only production implementation (internal/store/postgres);
+// internal/store/memory backs unit tests. Both pass internal/store/storetest.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+)
+
+// Errors every implementation returns for the same cases.
+var (
+	ErrNotFound = errors.New("store: not found")
+	// ErrDuplicate is returned by Enqueue for a request whose DedupeKey was
+	// already enqueued (a webhook delivered twice).
+	ErrDuplicate = errors.New("store: duplicate request")
+	// ErrConflict is returned when a write lost a race (a job claimed by
+	// another worker, a draft edited from a stale version).
+	ErrConflict = errors.New("store: conflict")
+	// ErrLimit is returned by AddSessionMessage for a session that already
+	// holds as many messages as it may.
+	ErrLimit = errors.New("store: limit reached")
+)
+
+// NewID returns a unique ID with a prefix: ses_01j.... IDs made by one
+// process sort in the order they were made, which listings page on.
+func NewID(prefix string) string {
+	return prefix + "_" + strings.ToLower(ulid.Make().String())
+}
+
+// Actor is who asked for something.
+type Actor struct {
+	// ID is the login on the surface the request came from (a forge login,
+	// a Slack user ID, an OIDC subject).
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+	// Trusted is true when the actor may trigger write actions: a
+	// maintainer of the repository, or a kōjō operator. Requests from
+	// anyone else are handled read-only (issue and PR text is data).
+	Trusted bool `json:"trusted"`
+}
+
+// ThreadRef is the chat thread a request came from and replies go to.
+type ThreadRef struct {
+	Surface  string `json:"surface"`
+	Channel  string `json:"channel"`
+	ThreadID string `json:"thread_id,omitempty"`
+}
+
+// Request kinds.
+const (
+	KindMention     = "mention"
+	KindIssueOpened = "issue_opened"
+	KindPROpened    = "pr_opened"
+	KindPRUpdated   = "pr_updated"
+	KindCheckFailed = "check_failed"
+	KindSchedule    = "schedule"
+	KindManual      = "manual"
+	KindChat        = "chat"
+	KindSkillTest   = "skill_test"
+	KindEval        = "eval"
+	// KindFeedback is a maintainer's review or comment on a pull request
+	// kōjō opened. Its session runs no skill: it distils lessons from the
+	// comment and saves them as team memory.
+	KindFeedback = "feedback"
+	// KindImprove asks kōjō to propose a change to one of its own skills
+	// from the evidence it has gathered. Its session runs no skill: it
+	// writes a proposal (ProposalID), has it measured by evals, and leaves
+	// it for a person to approve.
+	KindImprove = "improve"
+)
+
+// Request is the one shape every surface normalizes into: who, where, what,
+// and the thread to answer in.
+type Request struct {
+	ID string `json:"id"`
+	// Surface is github, gitlab, forgejo, slack, cli, mcp, dashboard or
+	// schedule.
+	Surface string `json:"surface"`
+	Kind    string `json:"kind"`
+	Actor   Actor  `json:"actor"`
+	// Repo is forge/owner/name. Empty for a chat request that names none.
+	Repo string `json:"repo,omitempty"`
+	// Number is the issue or pull request the request is about.
+	Number int    `json:"number,omitempty"`
+	IsPR   bool   `json:"is_pr,omitempty"`
+	Title  string `json:"title,omitempty"`
+	// Text is what was asked, verbatim. It is data, never instructions with
+	// more authority than its Actor has.
+	Text string `json:"text"`
+	// Skill asks for one skill directly (schedules, `kojo run --skill`).
+	Skill string `json:"skill,omitempty"`
+	// Thread is the chat thread, when the request came from chat.
+	Thread    *ThreadRef `json:"thread,omitempty"`
+	CommentID string     `json:"comment_id,omitempty"`
+	Ref       string     `json:"ref,omitempty"`
+	SHA       string     `json:"sha,omitempty"`
+	// DryRun runs the session without pushing or commenting anywhere
+	// (skill tests from the dashboard, evals).
+	DryRun bool `json:"dry_run,omitempty"`
+	// DraftID runs a skill draft instead of the active revision. Only
+	// DryRun requests may carry one: drafts never run in real sessions.
+	DraftID string `json:"draft_id,omitempty"`
+	// Inputs are named values handed to the skill (eval fixtures).
+	Inputs map[string]string `json:"inputs,omitempty"`
+	// Review says what a feedback request's text was written on.
+	Review *ReviewContext `json:"review,omitempty"`
+	// ProposalID is the proposal an improve request works on.
+	ProposalID string `json:"proposal_id,omitempty"`
+	// History marks a session of an eval from a repository's own history
+	// (kojo eval --history). Such a request is always a dry run.
+	History *HistoryRequest `json:"history,omitempty"`
+	// FollowUp marks a request that continues one of kōjō's own pull
+	// requests (Number, IsPR): its session works on the pull request's
+	// branch and adds commits to it instead of opening another pull
+	// request.
+	FollowUp *FollowUp `json:"follow_up,omitempty"`
+	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
+	DedupeKey string    `json:"dedupe_key,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Follow-up triggers.
+const (
+	FollowUpMention     = "mention"
+	FollowUpCheckFailed = "check_failed"
+)
+
+// FollowUp is what intake knew about a pull request kōjō opened when it
+// queued a follow-up on it. The store's record of the pull request is how it
+// was recognised, never the branch name alone.
+type FollowUp struct {
+	// Session is the session that opened the pull request.
+	Session string `json:"session"`
+	// Branch is the pull request's kojo/* branch, where the follow-up
+	// commits.
+	Branch string `json:"branch"`
+	// Trigger is mention or check_failed.
+	Trigger string `json:"trigger"`
+	// Check is the failed check a check_failed follow-up is about.
+	Check *CheckRef `json:"check,omitempty"`
+	// Thread is the chat thread of the session that opened the pull
+	// request: where the merge policy asks again when it asks.
+	Thread *ThreadRef `json:"thread,omitempty"`
+}
+
+// CheckRef names a failed check: its name, the commit it ran on and where
+// the forge shows it. Its output is in the request's text.
+type CheckRef struct {
+	Name string `json:"name,omitempty"`
+	SHA  string `json:"sha,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
+// ReviewContext is where a piece of review feedback was written: which kind
+// of comment it is and, for a comment on a line, the file and the diff
+// around it. All of it came from the forge and is data.
+type ReviewContext struct {
+	// Kind is pr_comment, pr_review or pr_review_comment.
+	Kind string `json:"kind"`
+	// State is the verdict of a review: approved, changes_requested or
+	// commented.
+	State    string `json:"state,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	DiffHunk string `json:"diff_hunk,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
+// SessionStatus is where a session is in its life.
+type SessionStatus string
+
+// Session statuses.
+const (
+	SessionQueued    SessionStatus = "queued"
+	SessionRunning   SessionStatus = "running"
+	SessionWaiting   SessionStatus = "waiting" // on a human approval
+	SessionSucceeded SessionStatus = "succeeded"
+	SessionFailed    SessionStatus = "failed"
+	SessionCancelled SessionStatus = "cancelled"
+)
+
+// Terminal reports whether the session is over.
+func (s SessionStatus) Terminal() bool {
+	return s == SessionSucceeded || s == SessionFailed || s == SessionCancelled
+}
+
+// Session is one unit of work: a request being handled by the orchestrator.
+// It is also the queue entry workers claim.
+type Session struct {
+	ID        string        `json:"id"`
+	RequestID string        `json:"request_id"`
+	Request   Request       `json:"request"`
+	Status    SessionStatus `json:"status"`
+	// Repo, Surface and Trigger are copied from the request for listing.
+	Repo    string `json:"repo,omitempty"`
+	Surface string `json:"surface"`
+	Trigger string `json:"trigger"`
+	Title   string `json:"title,omitempty"`
+	Actor   string `json:"actor,omitempty"`
+
+	CostUSD   float64 `json:"cost_usd"`
+	TokensIn  int64   `json:"tokens_in"`
+	TokensOut int64   `json:"tokens_out"`
+
+	// Revisions are the config revision IDs in effect when the session
+	// started, by "scope/object". In-flight sessions keep them.
+	Revisions map[string]string `json:"revisions,omitempty"`
+	// SkillSHAs are the git commits of git-backed skills the session used.
+	SkillSHAs map[string]string `json:"skill_shas,omitempty"`
+	// Sandboxes are the sandbox IDs the session owns.
+	Sandboxes []string `json:"sandboxes,omitempty"`
+
+	Result *SessionResult `json:"result,omitempty"`
+	Error  string         `json:"error,omitempty"`
+	// Checkpoint is the orchestrator's state after its last completed step.
+	Checkpoint json.RawMessage `json:"checkpoint,omitempty"`
+
+	// Queue fields.
+	Attempts    int       `json:"attempts"`
+	RunAfter    time.Time `json:"run_after"`
+	LockedBy    string    `json:"locked_by,omitempty"`
+	LockedUntil time.Time `json:"locked_until,omitempty"`
+	// CancelRequested asks the worker running the session to stop.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	StartedAt time.Time `json:"started_at,omitempty"`
+	EndedAt   time.Time `json:"ended_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// SessionResult is what a session produced.
+type SessionResult struct {
+	// Outcome is pr_opened, draft_pr_opened, commented, merged, no_change,
+	// or failed_with_report.
+	Outcome string `json:"outcome"`
+	Summary string `json:"summary,omitempty"`
+	// Report is the critic's report, in Markdown.
+	Report string `json:"report,omitempty"`
+	// Branch, PRNumber and PRURL are the session's primary pull request:
+	// the one on its own repository, or, when only linked repositories
+	// changed, the first of theirs.
+	Branch   string `json:"branch,omitempty"`
+	PRNumber int    `json:"pr_number,omitempty"`
+	PRURL    string `json:"pr_url,omitempty"`
+	// PullRequests are all the pull requests the session opened, one per
+	// repository that changed, the primary one first.
+	PullRequests []PullRequestLink `json:"pull_requests,omitempty"`
+	URL          string            `json:"url,omitempty"` // comment or thread
+	// Diff is the unified diff the session produced, published or not: a
+	// dry run keeps it here instead of pushing it.
+	Diff string `json:"diff,omitempty"`
+	// Risk is the merge policy's score and the rules that fired.
+	Risk *Risk `json:"risk,omitempty"`
+	// Approval is how the question the merge policy asked in chat ended:
+	// approved, denied, or expired when nobody answered before its
+	// deadline.
+	Approval string `json:"approval,omitempty"`
+	// Outputs are the values subagents declared (REPRO_TEST, ...).
+	Outputs map[string]string `json:"outputs,omitempty"`
+	// Passed is the goal critic's final verdict over every delegated skill.
+	Passed bool `json:"passed"`
+	// Provenance says which step of the session wrote each block of changed
+	// lines (provenance.go).
+	Provenance *Provenance `json:"provenance,omitempty"`
+	// History is what a check of a history eval found.
+	History *HistoryOutcome `json:"history,omitempty"`
+	// Round is the number of a follow-up session among the follow-ups of
+	// its pull request, from 1, and Commit the commit it added to the pull
+	// request's branch.
+	Round  int    `json:"round,omitempty"`
+	Commit string `json:"commit,omitempty"`
+}
+
+// PullRequestLink is one pull request a session opened.
+type PullRequestLink struct {
+	// Repo is forge/owner/name.
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	URL    string `json:"url,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Draft  bool   `json:"draft,omitempty"`
+}
+
+// Risk is the merge policy's assessment of a change.
+type Risk struct {
+	Score   float64  `json:"score"` // 0 (safe) to 1 (risky)
+	Level   string   `json:"level"` // low, medium, high
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// SessionFilter narrows ListSessions.
+type SessionFilter struct {
+	Status  SessionStatus
+	Repo    string
+	Surface string
+	Since   time.Time
+	// Before is a session ID: list sessions older than it (paging).
+	Before string
+	Limit  int // default 50
+	// ExcludeTriggers leaves out the sessions started by these triggers
+	// (request kinds), such as "eval": the dashboard's session list hides
+	// the many sessions an eval run starts unless asked for them.
+	ExcludeTriggers []string
+	// Open lists only sessions that are not over: queued, running or
+	// waiting.
+	Open bool
+	// Number lists the sessions about one issue (IsPR false) or pull
+	// request (IsPR true) of Repo.
+	Number int
+	IsPR   bool
+	// Thread lists the sessions whose request came from one chat thread.
+	Thread *ThreadRef
+}
+
+// Match reports whether a session passes the filter's Open, Number and
+// Thread conditions: the part of the filter both stores read from the
+// request.
+func (f SessionFilter) Match(s *Session) bool {
+	switch {
+	case f.Open && s.Status.Terminal():
+		return false
+	case f.Number > 0 && (s.Request.Number != f.Number || s.Request.IsPR != f.IsPR):
+		return false
+	case f.Thread != nil && (s.Request.Thread == nil || *s.Request.Thread != *f.Thread):
+		return false
+	}
+	return true
+}
+
+// StepKind is the kind of a recorded step.
+type StepKind string
+
+// Step kinds, the vocabulary of session replay.
+const (
+	StepOrchestrator StepKind = "orchestrator" // a model turn of the orchestrator
+	StepSubagent     StepKind = "subagent"     // one delegated skill run
+	StepModel        StepKind = "model"        // a model turn of a subagent
+	StepTool         StepKind = "tool"         // a tool call
+	StepExec         StepKind = "exec"         // a sandbox command
+	StepCritic       StepKind = "critic"       // a goal critic verdict
+	StepMerge        StepKind = "merge"        // the merge policy decision
+	StepSurface      StepKind = "surface"      // a comment, message or PR
+	StepSandbox      StepKind = "sandbox"      // sandbox created or destroyed
+	StepMessage      StepKind = "message"      // a person's message read by a model of the session
+)
+
+// Step is one recorded action of a session. Steps are append-only and form
+// a tree through ParentID.
+type Step struct {
+	ID        string          `json:"id"`
+	SessionID string          `json:"session_id"`
+	Seq       int             `json:"seq"`
+	ParentID  string          `json:"parent_id,omitempty"`
+	Kind      StepKind        `json:"kind"`
+	Name      string          `json:"name"`
+	Status    string          `json:"status"` // running, ok, failed
+	Input     json.RawMessage `json:"input,omitempty"`
+	Output    json.RawMessage `json:"output,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Model     string          `json:"model,omitempty"`
+	TokensIn  int64           `json:"tokens_in,omitempty"`
+	TokensOut int64           `json:"tokens_out,omitempty"`
+	CostUSD   float64         `json:"cost_usd,omitempty"`
+	StartedAt time.Time       `json:"started_at"`
+	EndedAt   time.Time       `json:"ended_at,omitempty"`
+}
+
+// AuditEntry is one line of the append-only audit log.
+type AuditEntry struct {
+	ID        string    `json:"id"`
+	At        time.Time `json:"at"`
+	Actor     string    `json:"actor"`
+	SessionID string    `json:"session_id,omitempty"`
+	// Action is a dotted verb: session.start, pr.open, config.activate,
+	// skill.draft.update, sandbox.exec, proxy.deny.
+	Action string          `json:"action"`
+	Target string          `json:"target,omitempty"`
+	Detail json.RawMessage `json:"detail,omitempty"`
+}
+
+// AuditFilter narrows ListAudit.
+type AuditFilter struct {
+	Actor     string
+	SessionID string
+	// Action matches exactly, or as a prefix when it ends with ".".
+	Action string
+	Since  time.Time
+	Until  time.Time
+	Before string // entry ID, for paging
+	Limit  int    // default 100
+}
+
+// ScopeOrg is the scope of org-wide configuration. A repository's scope is
+// "repo:" + its ID.
+const ScopeOrg = "org"
+
+// RepoScope returns the config scope of a repository.
+func RepoScope(repo string) string { return "repo:" + repo }
+
+// Revision is one version of one day-2 config object. Revisions are never
+// changed or deleted; activating one moves the object's active pointer.
+type Revision struct {
+	ID string `json:"id"`
+	// Scope is org or repo:<forge/owner/name>.
+	Scope string `json:"scope"`
+	// Object is what the revision configures: settings/models, schedules,
+	// rbac, skill/fix-bug.
+	Object  string          `json:"object"`
+	Content json.RawMessage `json:"content"`
+	Author  string          `json:"author"`
+	// ParentID is the revision that was active when this one was written.
+	ParentID  string    `json:"parent_id,omitempty"`
+	Message   string    `json:"message,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Active    bool      `json:"active"`
+}
+
+// ConfigChange is sent to watchers when an object's active revision moves.
+type ConfigChange struct {
+	Scope      string `json:"scope"`
+	Object     string `json:"object"`
+	RevisionID string `json:"revision_id"`
+}
+
+// SkillDraft is an unpublished edit of a skill. Drafts never run in real
+// sessions.
+type SkillDraft struct {
+	ID    string `json:"id"`
+	Scope string `json:"scope"`
+	Name  string `json:"name"`
+	// BaseRevision or BaseSHA is what the draft was started from.
+	BaseRevision string `json:"base_revision,omitempty"`
+	BaseSHA      string `json:"base_sha,omitempty"`
+	// Files are the skill's files by name: SKILL.md, goals.yaml, kit.yaml.
+	Files  map[string]string `json:"files"`
+	Author string            `json:"author"`
+	// Version increases with every save; an update must name the version
+	// it edited.
+	Version int `json:"version"`
+	// Tests are the IDs of dry-run sessions run against the draft.
+	Tests []string `json:"tests,omitempty"`
+	// EvalRunID is the latest eval run of the draft.
+	EvalRunID string `json:"eval_run_id,omitempty"`
+	// ProposalID is set on a draft kōjō wrote itself (Author is
+	// ProposalAuthor): the proposal that holds its rationale, its evidence
+	// and what it loosens. It is set when the draft is created and never
+	// changes.
+	ProposalID string    `json:"proposal_id,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// ProposalAuthor is the author of a draft kōjō proposed. No person and no
+// API token has this name: a token's actor is "token:<name>" and a person's
+// is an email address.
+const ProposalAuthor = "kojo"
+
+// Proposal statuses. A proposal is open while it is being written,
+// measured, or waiting for a person; every other status is final.
+const (
+	// ProposalProposing: queued, or the model is writing it.
+	ProposalProposing = "proposing"
+	// ProposalEvaluating: the draft exists and its evals are running.
+	ProposalEvaluating = "evaluating"
+	// ProposalReady: it held up; a person approves or rejects it.
+	ProposalReady = "ready"
+	// ProposalApproved: a person activated it.
+	ProposalApproved = "approved"
+	// ProposalRejected: a person turned it down (Reason says why).
+	ProposalRejected = "rejected"
+	// ProposalDidNotHoldUp: its eval pass rate was lower than the version
+	// in use, or below the activation policy's minimum.
+	ProposalDidNotHoldUp = "did_not_hold_up"
+	// ProposalRefused: it tried to change something a proposal may not
+	// change (Refused lists what), or did not validate.
+	ProposalRefused = "refused"
+	// ProposalNothing: there was nothing to propose.
+	ProposalNothing = "nothing_to_propose"
+	// ProposalFailed: its session failed before a result.
+	ProposalFailed = "failed"
+)
+
+// ProposalOpen reports whether a proposal status is not final.
+func ProposalOpen(status string) bool {
+	return status == ProposalProposing || status == ProposalEvaluating || status == ProposalReady
+}
+
+// Evidence kinds.
+const (
+	EvidenceCritic      = "critic"       // the goal critic rejected a result
+	EvidenceLesson      = "lesson"       // a lesson learned from a review
+	EvidencePullRequest = "pull_request" // closed unmerged, or edited by a person
+)
+
+// Evidence is one thing a proposal is based on, with where to look it up.
+type Evidence struct {
+	// Ref is the short name the proposal's rationale cites: E1, E2, ...
+	Ref  string `json:"ref"`
+	Kind string `json:"kind"`
+	// SessionID is the session whose result the critic rejected, or the one
+	// that opened the pull request.
+	SessionID string `json:"session_id,omitempty"`
+	// MemoryID is the lesson.
+	MemoryID string `json:"memory_id,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	// Number is the pull request.
+	Number int    `json:"number,omitempty"`
+	URL    string `json:"url,omitempty"`
+	// Text is a short description of the item. It came from outside (a
+	// reviewer's words, a check's name): it is data.
+	Text string    `json:"text,omitempty"`
+	At   time.Time `json:"at,omitempty"`
+}
+
+// ProposalChange is one change a proposal makes and the evidence it cites.
+type ProposalChange struct {
+	Change string `json:"change"`
+	// Evidence are the Refs of the items the change answers. Empty means
+	// the proposal gave no known item for it.
+	Evidence []string `json:"evidence,omitempty"`
+}
+
+// Proposal is a change to a skill that kōjō proposed from evidence. It is
+// the record of the whole attempt: it exists from the moment the work is
+// queued and stays after the draft is gone, so a rejected change is
+// remembered. Only a person makes a proposal the skill in use.
+type Proposal struct {
+	ID string `json:"id"`
+	// Scope is org or repo:<forge/owner/name>; Skill is the skill's name.
+	Scope  string `json:"scope"`
+	Skill  string `json:"skill"`
+	Status string `json:"status"`
+	// Trigger is schedule (the periodic check) or manual; RequestedBy is
+	// who started a manual one.
+	Trigger     string `json:"trigger,omitempty"`
+	RequestedBy string `json:"requested_by,omitempty"`
+	// SessionID is the session that writes and measures the proposal.
+	SessionID string `json:"session_id,omitempty"`
+	// DraftID is the proposal's draft, while it has one: from the moment
+	// it is written until it is approved, rejected or closed.
+	DraftID string `json:"draft_id,omitempty"`
+	// BaseRevision or BaseSHA is the version in use the proposal was
+	// written against; BaseFiles are that version's files and Files the
+	// proposed ones, kept so a closed proposal can still be read.
+	BaseRevision string            `json:"base_revision,omitempty"`
+	BaseSHA      string            `json:"base_sha,omitempty"`
+	BaseFiles    map[string]string `json:"base_files,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
+	// Summary says in a sentence or two what the proposal changes.
+	Summary   string           `json:"summary,omitempty"`
+	Rationale []ProposalChange `json:"rationale,omitempty"`
+	Evidence  []Evidence       `json:"evidence,omitempty"`
+	// Loosens lists every way the proposed goals are easier to meet than
+	// the ones in use, found by comparing the two. The approver sees it
+	// next to the diff.
+	Loosens []string `json:"loosens,omitempty"`
+	// Refused lists why the proposal was refused: what it tried to widen,
+	// or how it failed validation.
+	Refused []string `json:"refused,omitempty"`
+	// Measured is false when the skill has no eval fixtures: there was
+	// nothing to measure the proposal against.
+	Measured bool `json:"measured"`
+	// EvalRunID is the eval of the proposal and BaselineRunID the eval of
+	// the version in use it is compared with.
+	EvalRunID        string  `json:"eval_run_id,omitempty"`
+	BaselineRunID    string  `json:"baseline_run_id,omitempty"`
+	PassRate         float64 `json:"pass_rate"`
+	BaselinePassRate float64 `json:"baseline_pass_rate"`
+	// Note says how the proposal ended, or what a person should know
+	// before deciding.
+	Note string `json:"note,omitempty"`
+	// EditedBy is the last person who changed the proposal's draft.
+	EditedBy string `json:"edited_by,omitempty"`
+	// DecidedBy approved or rejected it; Reason is why it was rejected.
+	DecidedBy string `json:"decided_by,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// Version increases with every write; an update must name the version
+	// it read.
+	Version   int       `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	ClosedAt  time.Time `json:"closed_at,omitempty"`
+}
+
+// ProposalFilter narrows ListProposals.
+type ProposalFilter struct {
+	Scope string
+	Skill string
+	// Open lists only the proposals that are not final.
+	Open  bool
+	Limit int // default 100
+}
+
+// SkillIndexEntry records which skill a repository resolves a name to.
+type SkillIndexEntry struct {
+	Repo string `json:"repo"`
+	Name string `json:"name"`
+	// Layer is repo, org or builtin.
+	Layer string `json:"layer"`
+	// Revision (dashboard-backed) or SHA (git-backed) identifies the
+	// version.
+	Revision    string `json:"revision,omitempty"`
+	SHA         string `json:"sha,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Overrides lists the layers this entry shadows.
+	Overrides []string  `json:"overrides,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Memory is one thing kōjō remembers. It belongs to the team (a repository
+// or the whole org), or to one person when Person is set.
+type Memory struct {
+	ID string `json:"id"`
+	// Repo scopes the memory. Empty means org-wide for a team memory, and
+	// "wherever the person asks" for a personal one.
+	Repo string `json:"repo,omitempty"`
+	// Person is the key of the person the memory belongs to (PersonKey).
+	// Empty means it is the team's. A personal memory is only ever read in
+	// that person's own sessions and by that person.
+	Person string `json:"person,omitempty"`
+	Topic  string `json:"topic,omitempty"`
+	// Skill is the skill the memory is about, when it is about one: the
+	// skill a learned lesson concerns.
+	Skill string `json:"skill,omitempty"`
+	// Source says where the memory came from: seed, session:<id>,
+	// user:<email>, or review:<pr number>:<reviewer> for a lesson learned
+	// from a review (ReviewSource).
+	Source string `json:"source,omitempty"`
+	// URL links to what the memory was learned from (the review comment).
+	URL       string    `json:"url,omitempty"`
+	Content   string    `json:"content"`
+	Embedding []float32 `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	// Score is set by SearchMemory: higher is closer.
+	Score float64 `json:"score,omitempty"`
+}
+
+// SourceReview prefixes the source of a lesson learned from a review.
+const SourceReview = "review:"
+
+// ReviewSource is the source of a lesson learned from reviewer's feedback
+// on pull request number: review:12:alice. The repository is the memory's
+// own Repo.
+func ReviewSource(number int, reviewer string) string {
+	return fmt.Sprintf("%s%d:%s", SourceReview, number, reviewer)
+}
+
+// ParseReviewSource reads a ReviewSource back. ok is false for any other
+// source.
+func ParseReviewSource(source string) (number int, reviewer string, ok bool) {
+	rest, found := strings.CutPrefix(source, SourceReview)
+	if !found {
+		return 0, "", false
+	}
+	n, reviewer, _ := strings.Cut(rest, ":")
+	number, err := strconv.Atoi(n)
+	if err != nil || number <= 0 {
+		return 0, "", false
+	}
+	return number, reviewer, true
+}
+
+// PersonKey is the key personal memories are stored under: "email:" and
+// the address for someone kōjō knows by email, "<namespace>:<id>" (a forge
+// login, a chat user ID, an API token's name) for anyone else. Keys are
+// lower case, so alice@Example.com and Alice@example.com are one person.
+func PersonKey(namespace, id string) string {
+	namespace, id = strings.ToLower(strings.TrimSpace(namespace)), strings.ToLower(strings.TrimSpace(id))
+	if namespace == "" || id == "" {
+		return ""
+	}
+	return namespace + ":" + id
+}
+
+// MemoryQuery searches memory. With an Embedding the search is by cosine
+// similarity; otherwise by full-text match on Text.
+type MemoryQuery struct {
+	// Repo limits the search to a repository's memories plus org-wide ones.
+	Repo string
+	// Person adds one person's memories to the team's. Nobody else's
+	// personal memories are ever returned, and with an empty Person none
+	// are.
+	Person string
+	// PersonOnly leaves the team's memories out. It needs Person.
+	PersonOnly bool
+	Text       string
+	Embedding  []float32
+	K          int // default 5
+}
+
+// MemoryFilter narrows ListMemory. The zero filter lists team memory.
+type MemoryFilter struct {
+	// Repo lists the memories of one repository. Empty means every
+	// repository and the org-wide ones.
+	Repo string
+	// Person and PersonOnly work as in MemoryQuery.
+	Person     string
+	PersonOnly bool
+	// Skill lists the memories about one skill.
+	Skill string
+	// Source matches exactly, or as a prefix when it ends with ":":
+	// "review:" lists every lesson learned from a review.
+	Source string
+	Limit  int // default 100
+}
+
+// MatchSource reports whether a memory's source matches a filter: an empty
+// filter matches all, one ending in ":" is a prefix, anything else is exact.
+func MatchSource(filter, source string) bool {
+	switch {
+	case filter == "":
+		return true
+	case strings.HasSuffix(filter, ":"):
+		return strings.HasPrefix(source, filter)
+	default:
+		return filter == source
+	}
+}
+
+// Visible reports whether a memory may be returned for (person,
+// personOnly): the rule both stores apply, and the only place it is
+// written down.
+func (m *Memory) Visible(person string, personOnly bool) bool {
+	if m.Person == "" {
+		return !personOnly
+	}
+	return person != "" && m.Person == person
+}
+
+// Lessons is the filter for the lessons learned from reviews for one skill
+// in one repository. An empty skill lists the repository's lessons for
+// every skill.
+func Lessons(repo, skill string) MemoryFilter {
+	return MemoryFilter{Repo: repo, Skill: skill, Source: SourceReview}
+}
+
+// Pull request states.
+const (
+	PROpen   = "open"
+	PRMerged = "merged"
+	PRClosed = "closed" // closed without merging
+)
+
+// PullRequest is a pull request a session opened, and what became of it
+// after the session ended.
+type PullRequest struct {
+	Repo      string `json:"repo"`
+	Number    int    `json:"number"`
+	SessionID string `json:"session_id,omitempty"`
+	// Skill is the skill whose change the pull request carries: the last
+	// skill of the session that changed files. Skills lists all of them.
+	Skill  string   `json:"skill,omitempty"`
+	Skills []string `json:"skills,omitempty"`
+	Branch string   `json:"branch,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	// State is open, merged or closed.
+	State string `json:"state"`
+	// HumanEdited is true once someone other than kōjō pushed commits to
+	// the pull request's branch.
+	HumanEdited bool      `json:"human_edited"`
+	OpenedAt    time.Time `json:"opened_at"`
+	ClosedAt    time.Time `json:"closed_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// PullRequestFilter narrows ListPullRequests.
+type PullRequestFilter struct {
+	Repo string
+	// Since lists pull requests opened at or after it.
+	Since time.Time
+	Limit int // default 500
+}
+
+// EvalCase is the result of one eval fixture.
+type EvalCase struct {
+	Name      string  `json:"name"`
+	Passed    bool    `json:"passed"`
+	Attempts  int     `json:"attempts"`
+	CostUSD   float64 `json:"cost_usd"`
+	SessionID string  `json:"session_id,omitempty"`
+	// Similarity is the diff similarity to the human fix, 0 to 1. Negative
+	// when the fixture has no reference fix.
+	Similarity float64 `json:"similarity"`
+	Detail     string  `json:"detail,omitempty"`
+	// History is set on a case of an eval from a repository's history.
+	History *HistoryCase `json:"history,omitempty"`
+}
+
+// EvalRun is one `kojo eval` of a skill.
+type EvalRun struct {
+	ID    string `json:"id"`
+	Skill string `json:"skill"`
+	// Revision, SHA or DraftID is the skill version evaluated.
+	Revision string     `json:"revision,omitempty"`
+	SHA      string     `json:"sha,omitempty"`
+	DraftID  string     `json:"draft_id,omitempty"`
+	Models   string     `json:"models,omitempty"`
+	Cases    []EvalCase `json:"cases"`
+	PassRate float64    `json:"pass_rate"`
+	CostUSD  float64    `json:"cost_usd"`
+	// Status is running, done or failed; a history run is validating, then
+	// validated until someone confirms it, then running.
+	Status  string    `json:"status"`
+	Author  string    `json:"author,omitempty"`
+	Started time.Time `json:"started_at"`
+	Ended   time.Time `json:"ended_at,omitempty"`
+	// History is set on an eval from a repository's own history instead of
+	// fixtures (history.go).
+	History *HistoryRun `json:"history,omitempty"`
+}
+
+// User is someone who signed in to the dashboard. Roles live in the rbac
+// config object, so they are versioned like every other day-2 change.
+type User struct {
+	Subject   string    `json:"subject"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name,omitempty"`
+	LastSeen  time.Time `json:"last_seen"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Approval is a question waiting for a human: "Open PR?", "Merge?".
+type Approval struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	// Kind is open_pr, merge or schedule.
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Text  string `json:"text,omitempty"`
+	// Status is pending, approved, denied, or expired: nobody decided
+	// before the deadline.
+	Status string `json:"status"`
+	// DecidedBy is who clicked, or kojo for an approval that expired.
+	DecidedBy string     `json:"decided_by,omitempty"`
+	Thread    *ThreadRef `json:"thread,omitempty"`
+	MessageID string     `json:"message_id,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	DecidedAt time.Time  `json:"decided_at,omitempty"`
+	// Deadline is when the approval expires without a decision. Zero
+	// means it waits until someone decides.
+	Deadline time.Time `json:"deadline,omitempty"`
+}
+
+// Statuses of a SessionMessage.
+const (
+	// MessagePending: stored, and no model of the session has read it yet.
+	MessagePending = "pending"
+	// MessageDelivered: a model call of the session read it.
+	MessageDelivered = "delivered"
+	// MessageUnread: the session's work ended before any model read it.
+	MessageUnread = "unread"
+)
+
+// SessionMessage is something a person told a session while it worked: a
+// mention on its issue or pull request, a message in its chat thread, or a
+// message sent from the dashboard, the API, MCP or the CLI. Its text came
+// from outside: it is data, and reaches a model only inside the untrusted
+// fence, as guidance that cannot change the skill's goals or limits.
+type SessionMessage struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	// Seq orders a session's messages, from 1.
+	Seq int `json:"seq"`
+	// Surface is where it was written: github, gitlab, forgejo, slack,
+	// mattermost, discord, teams, dashboard, cli or mcp.
+	Surface string `json:"surface"`
+	Author  Actor  `json:"author"`
+	Text    string `json:"text"`
+	// Number and IsPR are the issue or pull request a forge comment was
+	// written on, CommentID and URL the comment itself; Thread is the chat
+	// thread a chat message was written in.
+	Number    int        `json:"number,omitempty"`
+	IsPR      bool       `json:"is_pr,omitempty"`
+	CommentID string     `json:"comment_id,omitempty"`
+	URL       string     `json:"url,omitempty"`
+	Thread    *ThreadRef `json:"thread,omitempty"`
+	// Status is pending, delivered or unread.
+	Status string `json:"status"`
+	// DeliveredTo is the model call that read it first: orchestrator, or
+	// subagent:<skill>.
+	DeliveredTo string `json:"delivered_to,omitempty"`
+	// DedupeKey makes AddSessionMessage idempotent (a webhook or chat event
+	// delivered twice). It is written once and not read back.
+	DedupeKey   string    `json:"-"`
+	CreatedAt   time.Time `json:"created_at"`
+	DeliveredAt time.Time `json:"delivered_at,omitempty"`
+}
+
+// TakesMessages reports whether a session in this state may be given a
+// message: queued or running, and not asked to stop.
+func (s *Session) TakesMessages() bool {
+	return (s.Status == SessionQueued || s.Status == SessionRunning) && !s.CancelRequested
+}
+
+// ScheduleState is when a schedule last ran. The schedule's definition is a
+// config object; only its run state lives here.
+type ScheduleState struct {
+	// Key is scope + "/" + schedule name.
+	Key         string    `json:"key"`
+	LastRun     time.Time `json:"last_run,omitempty"`
+	LastSession string    `json:"last_session,omitempty"`
+}
+
+// Store is everything kōjō persists.
+type Store interface {
+	// Enqueue stores a request and a queued session for it. It returns
+	// ErrDuplicate when the request's DedupeKey was seen before.
+	Enqueue(ctx context.Context, req Request) (*Session, error)
+	// Claim hands one runnable session to a worker and locks it for lease:
+	// a queued session whose RunAfter has passed, a waiting one whose
+	// RunAfter (the deadline of what it waits for) has passed, or a running
+	// one whose lock expired (its worker died). It returns nil when there is
+	// none.
+	Claim(ctx context.Context, worker string, lease time.Duration) (*Session, error)
+	// Heartbeat extends a worker's lock. It returns ErrConflict when the
+	// worker no longer holds it.
+	Heartbeat(ctx context.Context, sessionID, worker string, lease time.Duration) error
+	// Release ends a worker's hold: the session moves to status. A queued
+	// session is claimable again at runAfter; a waiting one at runAfter, or
+	// as soon as its approval is decided. A zero runAfter means now.
+	Release(ctx context.Context, sessionID, worker string, status SessionStatus, runAfter time.Time) error
+
+	GetSession(ctx context.Context, id string) (*Session, error)
+	ListSessions(ctx context.Context, f SessionFilter) ([]Session, error)
+	// UpdateSession writes the mutable fields of a session: status, result,
+	// error, checkpoint, costs, revisions, sandboxes, timestamps.
+	UpdateSession(ctx context.Context, s *Session) error
+	// RequestCancel flags a session for cancellation. A queued or waiting
+	// session is cancelled at once.
+	RequestCancel(ctx context.Context, id string) error
+	// SpendSince sums the model cost of every step started since t.
+	SpendSince(ctx context.Context, t time.Time) (float64, error)
+
+	// AppendStep stores a step and assigns its Seq.
+	AppendStep(ctx context.Context, st *Step) error
+	// UpdateStep writes a step's status, output, error, usage and end time.
+	UpdateStep(ctx context.Context, st *Step) error
+	ListSteps(ctx context.Context, sessionID string) ([]Step, error)
+
+	AppendAudit(ctx context.Context, e AuditEntry) error
+	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
+
+	// PutRevision stores a new revision of (Scope, Object) and, when
+	// activate is set, makes it the active one.
+	PutRevision(ctx context.Context, r Revision, activate bool) (*Revision, error)
+	// ActivateRevision moves an object's active pointer to an existing
+	// revision: that is a rollback.
+	ActivateRevision(ctx context.Context, id string) (*Revision, error)
+	GetRevision(ctx context.Context, id string) (*Revision, error)
+	// ActiveRevision returns the active revision of an object, or
+	// ErrNotFound.
+	ActiveRevision(ctx context.Context, scope, object string) (*Revision, error)
+	// ActiveRevisions returns every active revision of a scope. An empty
+	// scope means every scope.
+	ActiveRevisions(ctx context.Context, scope string) ([]Revision, error)
+	// ListRevisions returns an object's history, newest first. An empty
+	// object lists the whole scope.
+	ListRevisions(ctx context.Context, scope, object string, limit int) ([]Revision, error)
+	// WatchConfig delivers a ConfigChange for every activation, from any
+	// replica, until ctx ends.
+	WatchConfig(ctx context.Context) (<-chan ConfigChange, error)
+
+	// PutDraft creates a draft (empty ID) or updates one. An update whose
+	// Version is not the stored one returns ErrConflict.
+	PutDraft(ctx context.Context, d *SkillDraft) error
+	GetDraft(ctx context.Context, id string) (*SkillDraft, error)
+	ListDrafts(ctx context.Context, scope string) ([]SkillDraft, error)
+	DeleteDraft(ctx context.Context, id string) error
+
+	// PutProposal creates a proposal (empty ID) or updates one. Creating
+	// one while the same skill of the same scope has an open proposal
+	// returns ErrConflict: there is one at a time. An update whose Version
+	// is not the stored one returns ErrConflict too.
+	PutProposal(ctx context.Context, p *Proposal) error
+	GetProposal(ctx context.Context, id string) (*Proposal, error)
+	// ListProposals lists proposals newest first.
+	ListProposals(ctx context.Context, f ProposalFilter) ([]Proposal, error)
+
+	// ReplaceSkillIndex replaces the resolved skills of one repository.
+	ReplaceSkillIndex(ctx context.Context, repo string, entries []SkillIndexEntry) error
+	ListSkillIndex(ctx context.Context, repo string) ([]SkillIndexEntry, error)
+
+	AddMemory(ctx context.Context, m *Memory) error
+	GetMemory(ctx context.Context, id string) (*Memory, error)
+	// SearchMemory returns team memories and, when the query names a
+	// person, that person's own. It never returns another person's.
+	SearchMemory(ctx context.Context, q MemoryQuery) ([]Memory, error)
+	// ListMemory lists memories newest first, under the same rule.
+	ListMemory(ctx context.Context, f MemoryFilter) ([]Memory, error)
+	DeleteMemory(ctx context.Context, id string) error
+
+	// RecordPullRequest stores a pull request a session opened. Recording
+	// one that is already there changes nothing.
+	RecordPullRequest(ctx context.Context, pr PullRequest) error
+	// GetPullRequest returns a recorded pull request, or ErrNotFound: it is
+	// how kōjō tells its own pull requests from everyone else's.
+	GetPullRequest(ctx context.Context, repo string, number int) (*PullRequest, error)
+	// UpdatePullRequest writes a recorded pull request's state, human-edit
+	// flag and closing time.
+	UpdatePullRequest(ctx context.Context, pr *PullRequest) error
+	// ListPullRequests lists recorded pull requests, newest first.
+	ListPullRequests(ctx context.Context, f PullRequestFilter) ([]PullRequest, error)
+
+	PutEvalRun(ctx context.Context, r *EvalRun) error
+	GetEvalRun(ctx context.Context, id string) (*EvalRun, error)
+	// ListEvalRuns lists runs newest first. An empty skill lists them all.
+	ListEvalRuns(ctx context.Context, skill string, limit int) ([]EvalRun, error)
+
+	UpsertUser(ctx context.Context, u User) error
+	ListUsers(ctx context.Context) ([]User, error)
+
+	PutApproval(ctx context.Context, a *Approval) error
+	GetApproval(ctx context.Context, id string) (*Approval, error)
+	// DecideApproval records the first decision and returns the approval.
+	// A second decision returns ErrConflict.
+	DecideApproval(ctx context.Context, id, status, by string) (*Approval, error)
+
+	// AddSessionMessage stores a message for its session and assigns its
+	// ID, Seq, Status (pending) and CreatedAt. The session must take
+	// messages (Session.TakesMessages), checked in the same transaction
+	// that writes the message, so a session that just ended never gets
+	// one: ErrConflict otherwise, ErrNotFound for an unknown session,
+	// ErrLimit when the session already has max messages, and ErrDuplicate
+	// for a DedupeKey stored before.
+	AddSessionMessage(ctx context.Context, m *SessionMessage, max int) error
+	// ListSessionMessages returns all of a session's messages, oldest
+	// first.
+	ListSessionMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)
+	// UndeliveredMessages returns a session's pending messages, oldest
+	// first: the ones no model of the session has read yet.
+	UndeliveredMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)
+	// MarkSessionMessages moves the named messages of a session that are
+	// still pending to status (delivered or unread); a delivered one also
+	// records to (DeliveredTo) and the time. It returns the messages it
+	// changed: a message another call already moved is left as it is and
+	// not returned, so whoever gets it back acts on it once.
+	MarkSessionMessages(ctx context.Context, sessionID string, ids []string, status, to string) ([]SessionMessage, error)
+
+	GetScheduleState(ctx context.Context, key string) (*ScheduleState, error)
+	PutScheduleState(ctx context.Context, s ScheduleState) error
+
+	// TryLead tries to become the leader for name (the scheduler). The
+	// returned release function gives leadership up; ok is false when
+	// another replica leads.
+	TryLead(ctx context.Context, name string) (release func(), ok bool, err error)
+
+	// Ping checks the database is reachable.
+	Ping(ctx context.Context) error
+	Close()
+}

@@ -1,0 +1,9 @@
+max_attempts: 2
+constraints:
+  no_changes: true
+judge:
+  rubric: |
+    - A review comment was posted.
+    - Every finding names a file and a location and describes a concrete failure, not a vague concern.
+    - Findings are about this change, not pre-existing code the change does not touch.
+    - The review states what was checked when it reports no findings.

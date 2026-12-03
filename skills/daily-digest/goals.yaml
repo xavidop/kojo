@@ -1,0 +1,9 @@
+max_attempts: 2
+constraints:
+  no_changes: true
+judge:
+  model_tier: fast
+  rubric: |
+    - Every item names a real issue or pull request number from the listing.
+    - The digest is ordered with what needs attention first.
+    - It is short: one line per item.

@@ -1,0 +1,53 @@
+# Replayed by `kojo eval release-watch` on the mock provider (evals/fixtures/release-watch).
+- purpose: subagent:release-watch
+  match: "Check the upstream releases of this repository's dependencies"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: deps.txt } }
+        - { name: memory_search, input: { query: "release-watch" } }
+        - { name: exec, input: { command: "sh tools/deps.sh outdated && sh tools/deps.sh audit" } }
+    - text: "Nothing was reported before. httpc, datefmt and strpad have newer versions and no advisory applies. Reading their release notes."
+      tool_calls:
+        - { name: read_file, input: { path: mirror/httpc/CHANGELOG.md } }
+        - { name: read_file, input: { path: mirror/datefmt/CHANGELOG.md } }
+        - { name: read_file, input: { path: mirror/strpad/CHANGELOG.md } }
+    - text: "Checking where the repository uses what changed: httpc_get_json, HTTPC_TIMEOUT, its own retry loop, datefmt_iso and strpad."
+      tool_calls:
+        - { name: search, input: { pattern: "httpc_|HTTPC_|datefmt|strpad_", path: bin } }
+        - { name: search, input: { pattern: "httpc_|HTTPC_|datefmt|strpad_", path: lib } }
+        - { name: read_file, input: { path: lib/fetch.sh } }
+    - tool_calls:
+        - name: memory_save
+          input:
+            topic: release-watch
+            content: "Reported httpc 2.4.0: httpc_retry could replace the retry loop in lib/fetch.sh, and httpc_get_json (lib/fetch.sh:5) is deprecated."
+        - name: memory_save
+          input:
+            topic: release-watch
+            content: "Reported httpc 3.0.0: removes httpc_get_json (lib/fetch.sh:5) and renames HTTPC_TIMEOUT to HTTPC_MAX_TIME (bin/status.sh:13)."
+        - name: memory_save
+          input:
+            topic: release-watch
+            content: "Reported datefmt 1.2.0: deprecates datefmt_iso (lib/report.sh:3), removed in 2.0."
+    - text: |
+        Three releases are worth acting on. Versions come from `sh tools/deps.sh outdated`, the changes from the release notes in mirror/; no advisory affects a pinned version.
+
+        **httpc 2.3.1 → 2.4.0** (same major)
+        - Adds `httpc_retry N COMMAND...` (waits 1, 2, 4 s between tries). `fetch_status` in lib/fetch.sh:4-12 has its own retry loop with `sleep $((tries * 2))`; `httpc_retry 3 httpc_get --json "$1"` would replace it.
+        - Deprecates `httpc_get_json`, which lib/fetch.sh:5 calls; from 2.4.0 it prints a warning to stderr on every call. Replacement: `httpc_get --json`.
+
+        **httpc 2.3.1 → 3.0.0** (new major)
+        - Removes `httpc_get_json` (lib/fetch.sh:5): status.sh would fail on every service.
+        - Renames `HTTPC_TIMEOUT` to `HTTPC_MAX_TIME` and ignores the old name: bin/status.sh:13 sets `HTTPC_TIMEOUT=5`, so requests would silently go back to the 10 s default.
+        - Moving to `httpc_get --json` on 2.4.0 first makes the major a rename of one variable.
+
+        **datefmt 1.1.0 → 1.2.0** (same major)
+        - Deprecates `datefmt_iso`, used by `report_header` in lib/report.sh:3, to be removed in 2.0. Replacement: `datefmt %Y-%m-%d`.
+
+        Not worth acting on: strpad 1.2.0 → 1.2.1 only changes calls that leave out TEXT; the one call here (lib/report.sh:8) always passes it.
+
+        I saved one release-watch memory for each of the three reported releases; this session is a dry run, so they were not stored.
+- purpose: judge:release-watch
+  match: "Check the upstream releases of this repository's dependencies"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

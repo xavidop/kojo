@@ -1,0 +1,2 @@
+# The digest reads the forge through kōjō's own tools and needs no sandbox.
+resources: { cpu: "1", memory: 1Gi, disk: 5Gi }

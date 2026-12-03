@@ -1,0 +1,86 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: goals.yaml
+description: "The acceptance criteria of a skill: checks, the values they read, constraints on the diff, the judge, and how the goal critic applies them after every attempt."
+---
+
+# goals.yaml
+
+The goal critic holds every attempt of a [skill](/docs/skills/)'s subagent to this file. Read this page to write acceptance criteria, or to understand why a result was rejected.
+
+`goals.yaml` defines when the skill's result is accepted. The file is optional; unknown keys are rejected.
+
+| Key | Type | Default | Rules |
+|---|---|---|---|
+| `max_attempts` | integer | 3 | 1 to 10. How many times the subagent may try. |
+| `checks` | list | none | Commands run in the sandbox, in order. |
+| `checks[].name` | string | required | Unique within the file. |
+| `checks[].run` | string | required | A shell command, run from the repository root. |
+| `checks[].timeout` | duration | `10m` | Go duration syntax: `90s`, `15m`, `1h`. |
+| `checks[].expect_failure` | boolean | false | The command must exit non-zero. |
+| `checks[].skip_if_unset` | boolean | false | Skip the check while a `${NAME}` it uses has no value. |
+| `constraints.max_changed_lines` | integer | 0 | Cap on added plus removed lines. 0 means no cap. |
+| `constraints.forbidden_paths` | list of globs | none | Files the skill must not change. |
+| `constraints.required_paths` | list of globs | none | At least one changed file must match one of them. |
+| `constraints.no_changes` | boolean | false | The workspace must be left untouched. Cannot be combined with `required_paths`. |
+| `judge.rubric` | string | required with `judge` | What a model grades the result against. |
+| `judge.model_tier` | string | `strong` | The tier of the judge. |
+
+## Checks
+
+Each check is a command that must exit 0. All checks run after every attempt, in file order; a failed check does not stop the ones after it. The last 4000 characters of a failed check's output go back to the subagent with the verdict.
+
+`expect_failure: true` inverts a check: it passes when the command exits non-zero. The built-in `reproduce-bug` skill uses it to require that the new test fails before any fix exists. A command that hits its `timeout` never passes, whether or not failure was expected.
+
+## Values in checks
+
+`${NAME}` in a `run` command is replaced by a value. Values come from, in rising priority:
+
+1. The `inputs` of the request: `kojo run --input NAME=value`, the `inputs` of an API request, or an eval case, see [Evals](/docs/evals/). Names starting with `KOJO_` are reserved, and an input named `reference.<name>` is a [reference repository](/docs/skills/reference-repositories/).
+2. What earlier skills of the same session recorded with `set_output`.
+3. What this skill recorded with `set_output` during the run being checked.
+
+How a value is placed depends on the command:
+
+- When the whole command is one variable, as in `run: ${TEST_CMD}`, the value runs as written. This grants nothing new: it runs in the sandbox the subagent already has a shell in.
+- When the variable is part of a longer command, as in `run: go test -run ${TEST_NAME} ./...`, the value is quoted for the shell and stays a single argument.
+
+When a variable has no value, the check fails without running, and the subagent is told which value it did not record. With `skip_if_unset: true` the check is skipped instead and counts as passed. Use it for commands not every repository has, such as a linter.
+
+## Constraints
+
+Constraints bound the diff of one run of the skill: what changed in the workspace since this skill started, not since the session started. Files hidden by `.gitignore` are not part of the diff.
+
+- `forbidden_paths` and `required_paths` are globs where `**` crosses directories: `.github/**`, `**/*_test.go`.
+- A `forbidden_paths` entry may contain `${NAME}`, for example `"${REPRO_TEST}"`. While that value is unset the entry is skipped.
+- `required_paths` is met by a file that was added or modified, not by a deletion.
+- `no_changes: true` also changes how the skill is classified: a skill with `no_changes` counts as read-only even if it lists `exec`. Requests from actors who may not trigger write actions only reach read-only skills. See [Who may trigger what](/docs/surfaces/triggers/#what-an-untrusted-session-may-do).
+
+Constraints and checks need a sandbox. A skill that lists no sandbox tool and has no checks runs without one, and its constraints are not evaluated.
+
+## The judge
+
+`judge` adds a rubric that a model grades the result against. It runs only when every deterministic criterion has passed, so no model call is spent on work that already failed. The judge sees the rubric, the task, the subagent's final report, the recorded values, how many comments were posted, the names and states of the checks, and the diff. It is told to fail anything it cannot verify from that evidence and to trust the diff over the report.
+
+Write rubric items as statements that can be checked against the report and the diff. One item per line.
+
+## How the goal critic uses it
+
+After every attempt the goal critic checks, in order: that each declared output has a value and there is a final report; the constraints on the diff; the checks; then the judge. If anything is unmet, the same subagent receives the list of unmet criteria and the failing output and tries again, up to `max_attempts`. The result of the last attempt is delivered either way, with the report of what is unmet. A subagent that uses all its `max_steps` is not retried. The place of the critic in a session is described in [Concepts](/docs/concepts/).
+
+One skill run, from the first attempt to the verdict that is delivered:
+
+```mermaid
+flowchart TD
+    A["The subagent ends an attempt"] --> D["Outputs and report, constraints, every check"]
+    D --> E{"All met?"}
+    E -- no --> F{"Attempts left, and max_steps not used up?"}
+    E -- "yes, no judge" --> OK["Accepted"]
+    E -- "yes, with a judge" --> J{"Judge's verdict"}
+    J -- pass --> OK
+    J -- "unmet rubric items" --> F
+    J -- "no verdict, twice" --> ER["The skill run ends with an error"]
+    F -- yes --> R["Unmet criteria and failing output go back to the same subagent"]
+    R --> A
+    F -- no --> X["Rejected: delivered with the report"]
+```

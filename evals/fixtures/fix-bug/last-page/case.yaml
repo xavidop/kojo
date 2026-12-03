@@ -1,0 +1,7 @@
+task: |
+  Bug report: `pages` reports one page too few whenever the items do not fill
+  the last page. `sh lib/pages.sh 10 3` prints 3, but 10 items at 3 per page
+  need 4 pages. A reproduction test exists: tests/pages_test.sh.
+inputs:
+  REPRO_TEST: tests/pages_test.sh
+  REPRO_CMD: sh tests/pages_test.sh

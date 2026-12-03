@@ -1,0 +1,5 @@
+task: |
+  Feature request: `greet` should accept a `--shout` flag that prints the
+  greeting in upper case, so `sh bin/greet.sh --shout Ana` prints `HELLO, ANA!`.
+  Without the flag the output must stay as it is. Document the flag in the
+  README and cover it with a test.
