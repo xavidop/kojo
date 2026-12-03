@@ -43,27 +43,15 @@ kōjō runs in your own infrastructure as one Go binary plus Postgres, works wit
 ## How it works
 
 ```mermaid
-flowchart LR
-  subgraph requests [Requests]
-    forge["GitHub · GitLab · Forgejo"]
-    chat["Slack · Mattermost · Discord · Teams"]
-    cli["CLI · MCP · schedules"]
-  end
-  subgraph core [kōjō]
-    orch[Orchestrator]
-    sub["Skill subagents<br/>(fresh context each)"]
-    critic[Goal critic]
-    policy[Merge policy]
-    orch --> sub --> critic --> policy
-    critic -. "rejected: try again" .-> sub
-  end
-  sandbox[("Sandbox<br/>deny-all egress")]
-  proxy[kojo-proxy]
-  pr["Pull request<br/>(draft by default)"]
-  requests --> orch
-  sub <-->|every command| sandbox
-  sandbox -->|allowlisted hosts| proxy
-  policy --> pr
+flowchart TD
+  req["Issue · pull request · chat message<br/>CLI · MCP · schedule"] --> orch[Orchestrator]
+  orch --> sub["Skill subagent<br/>fresh context per skill"]
+  sub <-->|every command| sandbox[("Sandbox<br/>deny-all egress")]
+  sandbox -->|allowlisted hosts only| proxy["kojo-proxy<br/>adds credentials on the way out"]
+  sub --> critic[Goal critic]
+  critic -. "rejected: try again" .-> sub
+  critic --> policy[Merge policy]
+  policy --> pr["Pull request<br/>draft by default"]
 ```
 
 The core holds the credentials and never runs a repository command. Everything a repository or a model wants to run happens in the sandbox, which reaches the network only through kojo-proxy: it allows the hosts a skill names and adds credentials on the way out, so no secret is ever inside. Pushes are made by the core, through the forge's API, to `kojo/*` branches.
