@@ -162,10 +162,9 @@ func (m *Mock) AckHeartbeats(on bool) {
 // failure does. The session stays, so the bot can resume.
 func (m *Mock) Drop() {
 	m.mu.Lock()
-	c := m.gw.conn
-	m.mu.Unlock()
-	if c != nil {
-		_ = c.ws.UnderlyingConn().Close()
+	defer m.mu.Unlock()
+	if c := m.gw.conn; c != nil {
+		m.closeLocked(c, 0, "")
 	}
 }
 
@@ -173,15 +172,31 @@ func (m *Mock) Drop() {
 // is forgotten for the codes after which Discord does not let a bot resume.
 func (m *Mock) CloseGateway(code int, reason string) {
 	m.mu.Lock()
-	c := m.gw.conn
+	defer m.mu.Unlock()
 	switch code {
 	case websocket.CloseNormalClosure, websocket.CloseGoingAway, 4003, 4004, 4007, 4009, 4010, 4011, 4012, 4013, 4014:
 		m.gw.sess = nil
 	}
-	m.mu.Unlock()
-	if c != nil {
-		closeWith(c.ws, code, reason)
+	if c := m.gw.conn; c != nil {
+		m.closeLocked(c, code, reason)
 	}
+}
+
+// closeLocked takes c out of the gateway state and then closes it, with a
+// close frame carrying code, or with none when code is 0. Taking it out first
+// means that once the bot sees the connection end, or the caller returns, the
+// mock has no connection: a send gets ErrNotConnected and an event waits for
+// the resume, instead of a write to a closing connection. The caller holds
+// the lock.
+func (m *Mock) closeLocked(c *gatewayConn, code int, reason string) {
+	if m.gw.conn == c {
+		m.gw.conn = nil
+		m.changedLocked()
+	}
+	if code != 0 {
+		_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(writeWait))
+	}
+	_ = c.ws.Close()
 }
 
 // RequestReconnect sends Reconnect (opcode 7): the bot should connect again
@@ -287,7 +302,7 @@ func (m *Mock) serveGateway(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if q := r.URL.Query(); q.Get("v") != "10" || q.Get("encoding") != "json" {
-		closeWith(ws, 4012, "Invalid API version")
+		m.closeConn(c, 4012, "Invalid API version")
 		return
 	}
 	m.mu.Lock()
@@ -328,10 +343,17 @@ func (m *Mock) serveGateway(w http.ResponseWriter, r *http.Request) {
 			code, reason = 4001, "Unknown opcode"
 		}
 		if code != 0 {
-			closeWith(ws, code, reason)
+			m.closeConn(c, code, reason)
 			return
 		}
 	}
+}
+
+// closeConn is closeLocked for a caller that does not hold the lock.
+func (m *Mock) closeConn(c *gatewayConn, code int, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closeLocked(c, code, reason)
 }
 
 func (m *Mock) heartbeat(c *gatewayConn, d json.RawMessage) {
@@ -434,9 +456,4 @@ func writeFrame(ws *websocket.Conn, v any) error {
 func writeRaw(ws *websocket.Conn, frame []byte) error {
 	_ = ws.SetWriteDeadline(time.Now().Add(writeWait))
 	return ws.WriteMessage(websocket.TextMessage, frame)
-}
-
-func closeWith(ws *websocket.Conn, code int, reason string) {
-	_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(writeWait))
-	_ = ws.Close()
 }
