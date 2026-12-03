@@ -61,71 +61,6 @@ The core holds the credentials and never runs a repository command. Everything a
   <br><sub>Every session is recorded step by step: what was asked, what each subagent ran, what the critic decided, and what it cost.</sub>
 </p>
 
-## What it does
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**"Done" is code.** A skill is three files in `.factory/skills/<name>/`: instructions and tool limits (`SKILL.md`), what has to be true at the end (`goals.yaml`: commands that must pass, limits on the diff, a rubric), and the sandbox (`kit.yaml`). Rejected work goes back to the subagent; work that still falls short is published as a draft with the report.
-
-</td>
-<td width="50%" valign="top">
-
-**Isolated by default.** Untrusted code runs in a microVM or gVisor sandbox with deny-all egress. Credentials stay outside and are added on the way out, only for the hosts a skill names. A request from someone without the repository's trigger permission (write, by default) never changes code.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Any model.** Two tiers, `fast` and `strong`, map to Anthropic, OpenAI, Google, OpenRouter or a local Ollama, with fallbacks, rate limits and budgets, or to any OpenAI-compatible gateway. Air-gapped installs work with local models.
-
-</td>
-<td valign="top">
-
-**Merge policy.** Draft pull requests by default. A repository can opt into asking a person in chat first, or merging low-risk changes once required checks are green. A merge is pinned to the commit whose checks were read.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Talk to it while it works.** A mention on the issue, or a reply in the chat thread, reaches the running session at its next step. On its own pull requests, a mention (or a failed check, if the repository opts in) adds commits to the same branch.
-
-</td>
-<td valign="top">
-
-**Every line traced.** Each changed block in a pull request links to the step that wrote it. Sessions have OpenTelemetry traces, Prometheus metrics, an append-only audit log, and per-session and per-day spend caps.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Measured before it goes live.** Skills move from draft to test to eval to active. Evals run on fixture repositories, or on issues your repository already fixed, judged by the tests each fix added.
-
-</td>
-<td valign="top">
-
-**Operated from the dashboard.** Skills, repositories, schedules, models, budgets, the merge policy and access change live, each change a versioned revision with rollback. `kojo config export` and `apply` keep GitOps possible.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**It learns.** Team and personal memory, and lessons from maintainers' reviews of its pull requests. Optionally it proposes changes to its own skills, measured by evals and approved by a person.
-
-</td>
-<td valign="top">
-
-**Products in several repositories.** Link the repositories of one product, such as an API, its web client and its SDKs: one session changes them together and opens one pull request per repository.
-
-</td>
-</tr>
-</table>
-
 ## Works with
 
 | | |
@@ -181,36 +116,6 @@ kojo sessions list
 `make dev-kind` brings up the Kubernetes stack on kind instead, with gVisor and Cilium. See [Development](https://xavidop.github.io/kojo/docs/development/).
 
 </details>
-
-## A skill
-
-```yaml
-# .factory/skills/fix-bug/goals.yaml: what "done" means for this skill
-max_attempts: 3
-checks:
-  - name: reproduction passes
-    run: make test-one TEST=${REPRO_TEST}
-  - name: package tests pass
-    run: make test PKG=${AFFECTED_PKG}
-constraints:
-  max_changed_lines: 300
-  forbidden_paths: ["**/*_repro_test.go", ".github/**"]
-judge:
-  rubric: |
-    - Fix addresses the root cause described in the analysis.
-    - No unrelated refactors.
-```
-
-`kojo skills validate .factory/skills` checks skill files in CI. `kojo eval fix-bug` measures a skill on fixture repositories, and `kojo eval fix-bug --history github/acme/api` on issues that repository already fixed.
-
-Twelve skills are built in, in [`skills/`](skills/), in the same format. A repository overrides one by adding a skill of the same name; the org's skills sit in between.
-
-| Changing code | Reviews and audits | On a schedule |
-|---|---|---|
-| `fix-bug`: a minimal, tested fix | `triage`: category, duplicates, missing information | `daily-digest`: the repository's last day |
-| `reproduce-bug`: a failing test, nothing fixed | `review-pr`: correctness, security, missing tests | `stale-issue-triage`: old issues against the current code |
-| `build-feature`: plan, code, tests, docs | `security-audit`: findings with evidence and a fix | `flaky-test-hunt`: tests that fail intermittently |
-| `port-sdk`: a change carried to another SDK | `dependency-review`: safe upgrades applied | `release-watch`: upstream releases worth acting on |
 
 <details>
 <summary><b>Commands</b></summary>
