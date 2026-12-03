@@ -43,6 +43,16 @@ updates:
       npm-dependencies:
         patterns: ["*"]
 
+  # semantic-release and its plugins, which release.yml installs from this
+  # lockfile.
+  - package-ecosystem: npm
+    directory: "/.github/semantic-release"
+    schedule: { interval: weekly }
+    labels: [dependencies, ci]
+    groups:
+      semantic-release:
+        patterns: ["*"]
+
   # The bases of the two images (pinned by digest): kōjō's (Dockerfile) and
   # the sandbox toolchain's (deploy/toolchain/Dockerfile). The Go and Node.js
   # versions inside the toolchain image are ARGs with checksums: move those

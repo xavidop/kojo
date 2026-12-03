@@ -67,9 +67,9 @@ The files of the single-VM install are in `deploy/compose` (`docker-compose.yml`
 | `helm-test` | Installs the chart on a kind cluster with chart-testing (`scripts/helm-test.sh`) | Docker, kind, Go |
 | `docker` | Builds the image locally as `ghcr.io/xavidop/kojo:dev` from a Linux build of the binary | Docker, Go |
 | `toolchain` | Builds the sandbox toolchain image locally as `ghcr.io/xavidop/kojo-toolchain:dev` and smoke-tests it (`scripts/toolchain-build.sh`) | Docker |
-| `site-dev` | Runs the docs site dev server | Node 22 through nvm |
-| `site-build` | Builds the docs site | Node 22 through nvm |
-| `site-linkcheck` | Builds the docs site and fails on a broken internal link | Node 22 through nvm |
+| `site-dev` | Runs the docs site dev server | Node 26 through nvm |
+| `site-build` | Builds the docs site | Node 26 through nvm |
+| `site-linkcheck` | Builds the docs site and fails on a broken internal link | Node 26 through nvm |
 | `notices` | Regenerates `THIRD_PARTY_LICENSES.csv` and `THIRD_PARTY_NOTICES.md` | go-licenses, git |
 | `clean` | Removes `dist`, `bin`, `completions`, `site/dist`, `site/.astro`, `.kojo` and `out` | |
 
@@ -136,7 +136,7 @@ make site-build
 make site-linkcheck
 ```
 
-The targets load Node 22 through nvm and run `npm install` first. `site-linkcheck` builds the site and checks its internal links.
+The targets load Node 26 through nvm and run `npm install` first. `site-linkcheck` builds the site and checks its internal links.
 
 `make check-claims` runs `.github/scripts/check_docs_claims.sh`. It fails when the README, CONTRIBUTING.md, the chart's README or a page under `site/src/pages/docs` names a `kojo` command the CLI does not have, and when a command of `kojo --help` is named nowhere. To check one file:
 

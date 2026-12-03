@@ -56,7 +56,7 @@ make docker           # build the image locally as ghcr.io/xavidop/kojo:dev
 make toolchain        # build the sandbox toolchain image as ghcr.io/xavidop/kojo-toolchain:dev and smoke-test it
 make helm-lint        # helm lint the chart with every values file under charts/kojo/ci, and validate the kojo.yaml it renders
 make helm-test        # install the chart on a kind cluster with chart-testing (needs Docker)
-make site-build       # build the docs site (Node 22 through nvm)
+make site-build       # build the docs site (Node 26 through nvm)
 make site-linkcheck   # build the site and fail on a broken internal link
 ```
 

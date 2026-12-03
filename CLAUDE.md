@@ -31,9 +31,10 @@ Guidance for agents working in this repository.
 - **Dependencies** were brought to their latest releases on 2026-12-03, so Dependabot starts with nothing to propose. Held back on purpose:
   - `k8s.io/kube-openapi` stays at the commit client-go v0.37 pins: newer commits use `structured-merge-diff/v7`, which apimachinery v0.37 does not compile against. `dependabot.yml` ignores it; remove that with the move to Kubernetes v0.38.
   - `openai-go` stays on v1: Genkit's compat_oai plugin types its options against v1. `go.yaml.in/yaml/v4` is not adopted (15 files import v3).
-  - semantic-release stays at 25 (26 needs Node 26.13, and semantic-release-action runs on Node 24); cosign stays at v2.6.5 (v3's `sign-blob` writes a bundle, not the `.sig`/`.pem` pair the release publishes).
+  - cosign stays at v2.6.5 (v3's `sign-blob` writes a bundle, not the `.sig`/`.pem` pair the release publishes).
   - The npm patch releases astro 7.4.14, @astrojs/sitemap 3.7.7 and mermaid 12.4.1 (published 2026-12-01) were refused by the local npm's 5-day cooldown; install them after 2026-12-06.
   - Not watched by Dependabot, moved by hand: the Go and Node.js ARGs of the toolchain image, Cilium and gVisor in `test/kind/versions.env`, the vendored Agent Sandbox release.
+- **Node.js 26** is what the workflows set up, the toolchain image carries and the Makefile's site targets load (`nvm use 26`). semantic-release 26 needs Node 26.13 or later and JavaScript actions run on the runner's Node 24, so `release.yml` does not use an action: it runs `.github/semantic-release/release.mjs` with the versions locked in that directory's `package-lock.json` (a Dependabot npm entry), and the script writes `new_release_published`/`new_release_git_tag` to the step's outputs. The skills CI action stays on Node 24 because `actions/github-script` v9 runs on it.
 
 ## Conventions
 

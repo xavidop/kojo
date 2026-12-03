@@ -87,7 +87,9 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24 # semantic-release runs on it
+          node-version: 26 # semantic-release 26 needs Node 26.13 or later
+          cache: npm
+          cache-dependency-path: .github/semantic-release/package-lock.json
 
       - name: Install Syft (SBOM)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -133,18 +135,17 @@ jobs:
           "$bin" --help >/dev/null
 
       # 1. Determine the next version, update CHANGELOG.md, create and push the tag.
+      #    semantic-release and its plugins are locked in .github/semantic-release
+      #    (Dependabot moves them), and release.mjs runs them on the Node set up
+      #    above: a JavaScript action would run on the runner's own Node 24.
+      - name: Install semantic-release
+        if: env.RETAG == ''
+        working-directory: .github/semantic-release
+        run: npm ci --no-audit --no-fund
       - name: Semantic Release
         id: semantic
         if: env.RETAG == ''
-        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
-        with:
-          # The action loads semantic-release into its own runtime (node24),
-          # and semantic-release 26 needs Node 26.13 or later: stay on 25
-          # until the action runs on node26.
-          semantic_version: 25
-          extra_plugins: |
-            @semantic-release/changelog@7
-            @semantic-release/git@11
+        run: node .github/semantic-release/release.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

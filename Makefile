@@ -145,14 +145,14 @@ docker: ## Build the container image locally (ghcr.io/xavidop/kojo:dev) from a l
 toolchain: ## Build the sandbox toolchain image locally (ghcr.io/xavidop/kojo-toolchain:dev) and smoke-test it (scripts/toolchain-build.sh)
 	@bash scripts/toolchain-build.sh
 
-site-dev: ## Run the docs site dev server (Node 22 via nvm)
-	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 22 && cd site && npm install && npm run dev'
+site-dev: ## Run the docs site dev server (Node 26 via nvm)
+	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 26 && cd site && npm install && npm run dev'
 
-site-build: ## Build the docs site (Node 22 via nvm)
-	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 22 && cd site && npm install && npm run build'
+site-build: ## Build the docs site (Node 26 via nvm)
+	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 26 && cd site && npm install && npm run build'
 
-site-linkcheck: ## Build the docs site and check for broken internal links (Node 22 via nvm)
-	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 22 && cd site && npm install && npm run build && npm run linkcheck'
+site-linkcheck: ## Build the docs site and check for broken internal links (Node 26 via nvm)
+	@bash -lc 'source "$$HOME/.nvm/nvm.sh" && nvm use 26 && cd site && npm install && npm run build && npm run linkcheck'
 
 notices: ## Regenerate THIRD_PARTY_LICENSES.csv and THIRD_PARTY_NOTICES.md (go-licenses on cmd/kojo)
 	@bash scripts/notices.sh
