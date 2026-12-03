@@ -45,6 +45,7 @@ Guidance for agents working in this repository.
 - Secrets are never logged, never stored in Postgres, never shown in the dashboard. Kits and day-2 config name credentials; `Engine.Credentials()` resolves a name to short-lived values and hands them only to the proxy.
 - Exit codes: 0 ok, 1 failed (a session, an eval, a doctor check), 2 config or usage, 3 infrastructure.
 - Docs and comments are plain and direct: what it does and why, no marketing words. A claim in the docs must be true of the code.
+- Examples, docs, defaults and tests name each provider's latest models. Look them up in the provider's model list when you touch them; don't rely on memory. The mock (`provider: mock, model: replay`) is exempt.
 
 ## Docs site
 
@@ -63,7 +64,7 @@ Guidance for agents working in this repository.
 ### The §16 open questions
 
 - *Model tiers per skill or global?* A skill names a tier (`model_tier`); the tier-to-model mapping is one org-wide day-2 object (`settings/models`).
-- *Embed hikyaku or a separate service?* `models.gateway: embedded` runs Genkit in the kōjō process with the provider plugins (anthropic, openai, googleai, openrouter, ollama), per-tier fallbacks, rate limits and budgets. `models.gateway: <url>` points at any OpenAI-compatible gateway, hikyaku included. hikyaku's relay is not linked into the binary.
+- *Embed hikyaku or a separate service?* `models.gateway: embedded` runs Genkit in the kōjō process with the provider plugins (anthropic, openai, googleai, vertexai, azure, bedrock, openrouter, ollama), per-tier fallbacks, rate limits and budgets. `models.gateway: <url>` points at any OpenAI-compatible gateway, hikyaku included. hikyaku's relay is not linked into the binary.
 - *Default skills repo hosted or vendored?* Vendored: the built-in skills are embedded in the binary and are the last layer of resolution.
 - *Acceptance criteria for non-code tasks?* `constraints.no_changes` plus a `judge` rubric, with no checks (see `triage`, `review-pr`, `daily-digest`).
 
@@ -144,6 +145,12 @@ Guidance for agents working in this repository.
 ### Models and cost
 
 - **Gemini through the embedded gateway uses the v1beta API.** genai v1.78 moved the SDK's default to v1, and Genkit's googlegenai plugin is written against v1beta, so `internal/models/genkit.go` sets `APIVersion: "v1beta"` (`TestGoogleAIUsesV1beta`).
+- **Vertex AI (`vertexai`)** is Genkit's `googlegenai.VertexAI` with project, location and an optional `base_url`. kōjō finds Application Default Credentials itself at start (`credentials.DetectDefault`) and passes them to the plugin, which would panic without them, so a missing credential is reported at call time and by doctor, not at start. The API version is pinned to `v1beta1`, the version the plugin is written against, whatever the genai SDK's default or `GOOGLE_GENAI_API_VERSION` says.
+- **Azure (`azure`)** is Genkit's `compat_oai` against the resource's OpenAI-compatible v1 API (`<endpoint>/openai/v1/`): a key goes in the `api-key` header; without one, `DefaultAzureCredential` gives an Entra ID token for `https://ai.azure.com/.default`, cached until 5 minutes before it expires. A tier's model is a deployment name. `xavidop/genkit-azure-foundry-go` was not used: it brings `openai-go/v3`, which cost 34.5 MiB on the stripped binary, for the older `api-version` deployments route kōjō does not need. An endpoint from `AZURE_OPENAI_ENDPOINT` gets the loader's https check (`config.ProviderURL`).
+- **Bedrock (`bedrock`)** is the community plugin `github.com/xavidop/genkit-aws-bedrock-go` (Converse API; repository now `genkit-ai/aws-bedrock-go-plugin`). It cannot look models up by name, so kōjō registers a model or embedder at its first call. kōjō builds the `aws.Config` itself (region, profile, endpoint; credentials from the default chain at the first call, never from `kojo.yaml`) and sets the plugin's timeout to 10 minutes; the bedrockruntime client prefers `AWS_BEARER_TOKEN_BEDROCK` on its own.
+- **A provider that is not configured is left out with the reason**, never a start error; the reason surfaces at call time and in `kojo doctor`, which checks each provider a tier, a fallback or the embedder uses (`model provider <name>`, `Gateway.CheckProviders`: credentials resolve, then its first model answers). `openrouter` and `ollama` have no embedder: their plugins register none.
+- **System text is sent as written.** Genkit v1.14's `Generate` puts `WithSystem` text into the message without compiling it as a template; the old `escapeTemplate` (from when it did) sent a literal `\{{` to every provider and is gone (`TestSystemTextReachesTheModelAsWritten`).
+- **OpenAI models that cannot be tiers.** kōjō calls OpenAI and Azure through Chat Completions with function tools: `gpt-6.2-sol` and `gpt-6.2-astra` support that (OpenAI's model pages list `function_calling` on Chat Completions); `gpt-6.1-terra` needs the Responses API for tool calls and `gpt-6-luna` takes them on Chat Completions only with reasoning effort `none`, so neither can be a tier on `openai` or `azure`.
 - **Prices.** kōjō ships no price table. A tier's price is configured (`price.input_per_mtok`, `output_per_mtok`); without one its calls cost 0 and the USD budgets do not bound them, which `kojo doctor` warns about.
 - **The daily budget** is a rolling 24-hour sum over the whole install. A session that has not started waits while it is spent; a running one stops at its next model call.
 - **The mock provider (§11.1)** is a Genkit model that replays YAML recordings chosen by purpose (`orchestrator`, `subagent:<skill>`, `judge:<skill>`, `risk`) and an optional substring of the prompt. The turn is the number of model messages already in the conversation, so replay is stateless and survives a resume. `KOJO_LIVE_MODELS=1` switches a recordings setup to the real providers and `KOJO_RECORD=1` writes what they answer under `<recordings>/recorded/`.
@@ -207,7 +214,6 @@ Guidance for agents working in this repository.
 
 - ACP (§4.1); editors and agents use MCP.
 - Daytona as a sandbox driver; Bitbucket as a forge.
-- Bedrock and Azure as providers of the embedded gateway; reach them through an external gateway.
 - The risk rule on dependency type.
 - Model tiers and budgets in a repository's `factory.yaml`.
 - Exporting dashboard-managed skills as `.factory/` files (`kojo config export` writes one YAML document).
@@ -237,6 +243,9 @@ What each part beyond the unit and integration suites has actually run against. 
 | Part | Ran against | Not yet run against |
 |---|---|---|
 | `sbx` driver | Real CLI v0.55.0 without sign-in (2026-12-02): the `sbx version` line, every command and flag the driver issues. Real daemon v0.55.0 on macOS on Apple silicon (2026-12-02): `TestGeneratedKitsValidate`, the conformance suite (`TestSBX`), `TestRealEgressAndCredentials` (on public hosts, since sbx's proxy cannot reach the suite's throwaway upstream), and `make e2e` on the `make dev-sbx` stack | Linux with KVM; the systemd install |
+| `azure` provider | httptest fakes (`internal/models/modelstest`): v1 chat completions and embeddings, the `api-key` header, Entra ID through a fake TokenCredential, the doctor check | A live Azure OpenAI or Foundry resource; a real `DefaultAzureCredential` (managed identity, AKS workload identity) |
+| `bedrock` provider | httptest fakes: Converse with SigV4 from static credentials and a custom endpoint, InvokeModel for Titan embeddings, `AWS_BEARER_TOKEN_BEDROCK` over a TLS fake, the doctor check | Live AWS: any model, IRSA, EKS Pod Identity, instance roles |
+| `vertexai` provider | httptest fakes: `v1beta1` generateContent and embedContent through `base_url`, ADC from a generated service-account key whose token endpoint is the fake, the doctor check | Live Google Cloud: any model, a gcloud login, GKE Workload Identity, the metadata server |
 | Toolchain image's Docker client | `make toolchain` (2026-12-03): the image builds, and `docker`, `docker buildx` and `docker compose` run in it (client 26.1.5) | A `needs_docker` skill using the toolchain image on sbx or on Kata, talking to a daemon |
 | Metrics port | `internal/app` tests: `Serve` on two loopback ports (metrics on their own port, 404 on the main one, `off`); config validation; `make helm-lint` with every values file | A Prometheus scraping the chart's `<fullname>-metrics` Service in a cluster |
 | Eval cases of the eight skills added 2026-12-03 | Hand-written mock recordings, replayed by `TestBuiltinSkillEvals` (fake driver, macOS sh) and by `make eval` (docker driver, busybox in `alpine/git`); wrong answers replayed from scratch recordings fail the deterministic criteria | A live model on these cases (`make record`) |
