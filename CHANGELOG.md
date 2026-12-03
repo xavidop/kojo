@@ -1,3 +1,16 @@
 # Changelog
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
+
+# [0.1.0](https://github.com/xavidop/kojo/compare/v0.0.0...v0.1.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **evals:** commit the fixture scripts .gitignore hid ([db7bef0](https://github.com/xavidop/kojo/commit/db7bef048122019a18d212f033215ca709aea55f))
+* **sandbox:** fit kit resources to the host and an operator's cap ([bd3754c](https://github.com/xavidop/kojo/commit/bd3754c80ef9ea08ecd1e8ba6defb1894715e1d7))
+
+
+### Features
+
+* kōjō, a self-hosted software factory ([53a5951](https://github.com/xavidop/kojo/commit/53a5951ca5ac01083ae19c4e15a223058862899c))
