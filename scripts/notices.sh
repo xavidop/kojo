@@ -29,6 +29,27 @@ go-licenses report ./cmd/kojo --ignore github.com/xavidop/kojo --template "$work
 	LC_ALL=C sort >"$work/rows.tsv"
 [ -s "$work/rows.tsv" ] || { echo "notices: go-licenses reported no modules" >&2; exit 1; }
 
+# go-licenses leaves the path empty for a license text it does not classify
+# (MIT No Attribution, for one). Such a row gets the license file of its
+# module and the name its first line gives; a module with no license file
+# at all stops the script.
+while IFS=$'\t' read -r name version license url path; do
+	if [ -z "$path" ]; then
+		IFS=$'\t' read -r mod dir < <(go list -f '{{.Module.Path}}{{"\t"}}{{.Module.Dir}}' "$name")
+		for f in LICENSE LICENSE.md LICENSE.txt COPYING; do
+			[ -f "$dir/$f" ] && { path="$dir/$f"; break; }
+		done
+		[ -n "$path" ] || { echo "notices: no license file for $name ($mod $version)" >&2; exit 1; }
+		case "$(head -n 1 "$path" | tr -d '\r')" in
+		"MIT No Attribution") license=MIT-0 ;;
+		esac
+		case "$mod" in
+		github.com/*) url="https://$mod/blob/$version/$(basename "$path")" ;;
+		esac
+	fi
+	printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$version" "$license" "$url" "$path"
+done <"$work/rows.tsv" >"$work/rows.fixed" && mv "$work/rows.fixed" "$work/rows.tsv"
+
 awk -F'\t' '{ printf "%s,%s,%s\n", $1, $4, $3 }' "$work/rows.tsv" >THIRD_PARTY_LICENSES.csv
 
 # The same rows, keyed by the license text's hash, so identical texts group.
