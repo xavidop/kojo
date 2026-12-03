@@ -260,6 +260,19 @@ func TestARefusedSetFails(t *testing.T) {
 	assert.False(t, c.remembers("sb1"))
 }
 
+// statusOf is n's entry in a report.
+func statusOf(t *testing.T, report ReplicaReport, n *node) ReplicaStatus {
+	t.Helper()
+	addr := n.admin.Listener.Addr().String()
+	for _, r := range report.Replicas {
+		if r.Address == addr {
+			return r
+		}
+	}
+	t.Fatalf("no replica %s in the report", addr)
+	return ReplicaStatus{}
+}
+
 func TestADeleteIsRetriedUntilItLands(t *testing.T) {
 	rs := newReplicaSet(t, 2, nil)
 	c := rs.client(nil)
@@ -277,15 +290,17 @@ func TestADeleteIsRetriedUntilItLands(t *testing.T) {
 	assert.Never(t, func() bool { return laggard.current().policy("sb1") == nil }, 50*time.Millisecond, tick, "not while it is down")
 	report, err := c.Report(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 1, report.Replicas[1].PendingDeletes)
-	require.Error(t, report.Replicas[1].Err)
+	// The report lists replicas by address, and the test servers' ports are
+	// random: find the laggard by its address, not its place.
+	assert.Equal(t, 1, statusOf(t, report, laggard).PendingDeletes)
+	require.Error(t, statusOf(t, report, laggard).Err)
 
 	laggard.down.Store(false)
 	require.Eventually(t, func() bool { return laggard.current().policy("sb1") == nil }, waitFor, tick, "the delete lands once the replica answers")
 	assert.NotNil(t, laggard.current().policy("sb2"), "and only that one")
 	report, err = c.Report(ctx)
 	require.NoError(t, err)
-	assert.Zero(t, report.Replicas[1].PendingDeletes)
+	assert.Zero(t, statusOf(t, report, laggard).PendingDeletes)
 
 	// A replica that restarts while a delete is pending holds nothing:
 	// the delete is dropped, and the sandbox is not sent back to it.
