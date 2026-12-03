@@ -104,7 +104,7 @@ The packages under `internal/`:
 | `dashboard` | The API under `/api/v1` and the embedded web UI (`web/`, plain ES modules, no build step). |
 | `doctor` | The checks of `kojo doctor`. |
 | `eval` | Runs skills against the fixture repositories. |
-| `models` | The model gateway on Genkit Go, the mock provider and the recorder. Nothing else imports Genkit. |
+| `models` | The model gateway on Genkit Go, the mock provider and the recorder. Nothing else imports Genkit. `models/modelstest` fakes the cloud providers' APIs for tests. |
 | `proxy` | kojo-proxy: the egress proxy that allowlists hosts and sets credentials. |
 | `sandbox` | The driver interface. `sandbox/k8s`, `sandbox/sbx`, `sandbox/docker` and `sandbox/fake` are the drivers. |
 | `skills` | Loads and layers skills: a repository's `.factory/`, the org's skills, the built-in ones. |

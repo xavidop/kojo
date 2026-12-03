@@ -125,16 +125,21 @@ With `models.gateway: embedded` kōjō calls the providers itself. The gateway i
 | `anthropic` | `models.providers.anthropic.api_key` | `ANTHROPIC_API_KEY` | A key is set |
 | `openai` | `models.providers.openai.api_key`, `models.providers.openai.base_url` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | A key or a base URL is set |
 | `googleai` | `models.providers.googleai.api_key` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | A key is set |
+| `vertexai` | `models.providers.vertexai.project`, `.location`, `.base_url` | `GOOGLE_CLOUD_PROJECT`; `GOOGLE_CLOUD_LOCATION`, then `GOOGLE_CLOUD_REGION` | A project and a location are set and Google Cloud credentials are found |
+| `azure` | `models.providers.azure.endpoint`, `.api_key` | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` | An endpoint is set |
+| `bedrock` | `models.providers.bedrock.region`, `.profile`, `.endpoint` | `AWS_REGION`, then `AWS_DEFAULT_REGION` | A region is set and the AWS configuration loads |
 | `openrouter` | `models.providers.openrouter.api_key` | `OPENROUTER_API_KEY` | A key is set |
 | `ollama` | `models.providers.ollama.url` (default `http://localhost:11434`) | none | Always |
 
-A value in `kojo.yaml` wins over the environment variable. With the compose install the keys come from `.env`; with the Helm chart they come from the Secret named by `secrets.existingSecret`. See [Deploy](/docs/deploy/).
+A value in `kojo.yaml` wins over the environment variable. With the compose install the keys come from `.env`; with the Helm chart they come from the Secret named by `secrets.existingSecret`. See [Deploy](/docs/deploy/). `vertexai`, `azure` without a key, and `bedrock` take their credentials from the cloud's usual sources instead; their sections below say which.
 
-In `kojo.yaml` the provider name of a tier must be one of the five above, or `mock` (see [the replay provider](/docs/models/#the-replay-provider)); the file is rejected otherwise. A tier changed at runtime is only checked for a non-empty `model`, so a wrong provider name there shows up at call time and in `kojo doctor`.
+In `kojo.yaml` the provider name of a tier must be one of the eight above, or `mock` (see [the replay provider](/docs/models/#the-replay-provider)); the file is rejected otherwise. A tier changed at runtime is only checked for a non-empty `model`, so a wrong provider name there shows up at call time and in `kojo doctor`.
 
-A missing key is not a startup error. A tier whose provider has no key is skipped at call time. When no model of the tier is usable, the call fails with `provider <name> has no API key configured`. Run `kojo doctor` after changing keys or tiers.
+A provider that is not set up is not a startup error, whether its key, a setting or its credentials are missing. A tier's model whose provider is not set up is skipped at call time. When no model of the tier is usable, the call fails with `provider <name>` and the reason, such as `has no API key configured` or `has no region configured`. Run `kojo doctor` after changing keys, credentials or tiers.
 
-The `openai` provider also serves any OpenAI-compatible server: set `base_url` to it. When a base URL is set and no key is, kōjō sends no `Authorization` header. Use this, or an external gateway, for Bedrock, Azure, vLLM and other providers that have no entry in the table.
+The `openai` provider also serves any OpenAI-compatible server: set `base_url` to it. When a base URL is set and no key is, kōjō sends no `Authorization` header. Use this, or an external gateway, for vLLM, LiteLLM and other providers that have no entry in the table.
+
+The `openai` and `azure` providers call the Chat Completions API and pass the tools there, so a tier's model must take function calls through it. OpenAI's model pages say which do not: `gpt-6-luna` takes them only with `reasoning_effort` set to `none`, which kōjō does not set, and `gpt-6.1-terra` takes tools through the Responses API only. `gpt-6.2-astra` and `gpt-6.2-sol` take them.
 
 ### One provider
 
@@ -210,14 +215,14 @@ models:
       requests_per_minute: 120
       fallbacks:
         - provider: openai
-          model: gpt-4o-mini
+          model: gpt-6.2-sol
     strong:
       provider: anthropic
       model: claude-opus-5-5
       requests_per_minute: 30
       fallbacks:
         - provider: openai
-          model: gpt-4o
+          model: gpt-6.2-astra
   budgets:
     per_session_usd: 10
     per_day_usd: 200
@@ -249,10 +254,10 @@ models:
   tiers:
     fast:
       provider: ollama
-      model: qwen2.5-coder:7b
+      model: nemotron-3.5-lightning:30b
     strong:
       provider: ollama
-      model: qwen2.5-coder:32b
+      model: qwen3.8:27b
   budgets:
     per_session_usd: 10
     per_day_usd: 200
@@ -266,6 +271,118 @@ Pull the models into Ollama first. Pick models that support tool calling: the or
 No API key is needed, and no provider is contacted outside your network. The tiers above have no price, so every call costs 0 USD and the budgets never trigger; see [prices and cost](/docs/models/#prices-and-cost).
 
 kōjō does not set the Genkit Ollama plugin's request timeout, so the plugin's default of 30 seconds per request applies.
+
+### Gemini on Vertex AI
+
+`vertexai` calls Gemini through Google Cloud's Vertex AI, with Google Cloud credentials instead of a Gemini API key. `googleai` stays the provider for an API key.
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    vertexai:
+      project: acme-models
+      location: global
+  tiers:
+    fast:
+      provider: vertexai
+      model: gemini-4-hydrogen
+    strong:
+      provider: vertexai
+      model: gemini-4-carbon
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+```
+
+This fragment goes inside a complete `kojo.yaml`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `project` | `GOOGLE_CLOUD_PROJECT` | The Google Cloud project ID. |
+| `location` | `GOOGLE_CLOUD_LOCATION`, then `GOOGLE_CLOUD_REGION` | A region such as `us-central1`, a multi-region (`us`, `eu`) or `global`. |
+| `base_url` | derived from the location | Another endpoint, such as a Private Service Connect endpoint. Requests keep the project and the location in their path. |
+
+kōjō calls the Vertex AI API at version `v1beta1`, the version Genkit's plugin is written against, whatever the genai SDK's default or `GOOGLE_GENAI_API_VERSION` says. A model is a Gemini model ID; the provider serves Google's own models, not the partner models of the Model Garden.
+
+The credentials are Google's Application Default Credentials, looked up when kōjō starts:
+
+- **One VM**: a service account key file named by `GOOGLE_APPLICATION_CREDENTIALS`, or `gcloud auth application-default login` for the user kōjō runs as. On a Compute Engine VM, the VM's service account through the metadata server.
+- **GKE**: Workload Identity Federation for GKE. Grant the Kubernetes service account of the kōjō pods a role that may call Vertex AI, such as `roles/aiplatform.user`, or link it to an IAM service account that has one with the annotation `iam.gke.io/gcp-service-account` (`serviceAccount.annotations` in the [Helm chart](/docs/deploy/helm/#model-provider-credentials)).
+
+Without credentials the provider is not set up, and its models fail with `found no Google Cloud credentials`.
+
+### Azure OpenAI and Microsoft Foundry
+
+`azure` calls an Azure OpenAI or Microsoft Foundry resource through its OpenAI-compatible v1 API, at `<endpoint>/openai/v1/`, with Genkit's OpenAI-compatible plugin. A tier's model is the name of a deployment, which you choose when you deploy a model, not the model's ID: kōjō sends it as the request's `model`. The v1 API needs no `api-version`.
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    azure:
+      endpoint: https://acme-ai.openai.azure.com
+      api_key: "${AZURE_OPENAI_API_KEY}"
+  tiers:
+    fast:
+      provider: azure
+      model: kojo-fast # your deployment of gpt-6.2-sol
+    strong:
+      provider: azure
+      model: kojo-strong # your deployment of gpt-6.2-astra
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+```
+
+This fragment goes inside a complete `kojo.yaml`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `endpoint` | `AZURE_OPENAI_ENDPOINT` | `https://<resource>.openai.azure.com` for Azure OpenAI, or `https://<resource>.services.ai.azure.com` for Microsoft Foundry. An endpoint that already ends in `/openai/v1` is used as it is. It must be `https`, except on a loopback host. |
+| `api_key` | `AZURE_OPENAI_API_KEY` | A key of the resource, sent in the `api-key` header. Without one, kōjō uses Microsoft Entra ID. |
+
+Without a key, kōjō gets a Microsoft Entra ID token for the scope `https://ai.azure.com/.default` and sends it as a bearer token, fetching a new one shortly before it expires. The token comes from the Azure SDK's `DefaultAzureCredential`, which tries in order: a service principal in the environment (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET` or a certificate), workload identity, a managed identity, and the Azure CLI, Azure Developer CLI and Azure PowerShell logins. The identity needs a role on the resource that may call its deployments, such as Cognitive Services OpenAI User.
+
+- **One VM**: the key in `.env`; or, on an Azure VM, its managed identity; or `az login` for the user kōjō runs as.
+- **AKS**: the key in the Secret named by `secrets.existingSecret`; or Microsoft Entra Workload ID, with the service account annotation `azure.workload.identity/client-id` and the pod label `azure.workload.identity/use: "true"` (see the [Helm chart](/docs/deploy/helm/#model-provider-credentials)).
+
+### Amazon Bedrock
+
+`bedrock` calls Amazon Bedrock's Converse API with the AWS SDK for Go, through the community Genkit plugin [genkit-aws-bedrock-go](https://github.com/xavidop/genkit-aws-bedrock-go). A model is a Bedrock model ID, an inference profile ID such as `us.anthropic.claude-opus-5-5`, or an inference profile ARN. Anthropic's models need an inference profile ID (a `global.`, `us.` or other regional prefix before the model ID): Bedrock refuses their bare model IDs for on-demand use in most regions.
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    bedrock:
+      region: us-east-1
+  tiers:
+    fast:
+      provider: bedrock
+      model: us.anthropic.claude-haiku-5-5
+    strong:
+      provider: bedrock
+      model: us.anthropic.claude-opus-5-5
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+```
+
+This fragment goes inside a complete `kojo.yaml`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `region` | `AWS_REGION`, then `AWS_DEFAULT_REGION` | The AWS region. |
+| `profile` | `AWS_PROFILE`, then the default profile | A profile of the shared AWS config files. |
+| `endpoint` | the region's Bedrock Runtime endpoint | Another endpoint, such as a VPC interface endpoint. |
+
+`kojo.yaml` holds no AWS key. The credentials come from the AWS SDK's default chain: the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), the shared config and credentials files (including SSO profiles), web identity (`AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`), the container credentials of ECS and EKS Pod Identity, and the EC2 instance role. They are fetched at the first call, not at start. A Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` is used instead of the chain; the SDK sends it over https only. The identity needs `bedrock:InvokeModel` on the models the tiers name.
+
+- **One VM**: on EC2, the instance role; elsewhere, a profile in `~/.aws/config` of the user kōjō runs as, or the variables above in `.env`.
+- **EKS**: IAM roles for service accounts, with the service account annotation `eks.amazonaws.com/role-arn`; or EKS Pod Identity, with an association between the role and the kōjō pods' service account, which needs no annotation (see the [Helm chart](/docs/deploy/helm/#model-provider-credentials)).
+
+Each Bedrock call times out after 10 minutes; kōjō sets this, because the plugin's default of 30 seconds is shorter than a long answer takes. kōjō sets no maximum on the answer's length, so the plugin asks Claude models for at most 4,096 output tokens (8,192 for some Claude 3.5 to 4 models it recognizes by name). Genkit's Anthropic plugin uses 4,096 for the `anthropic` provider as well.
 
 ## An external gateway
 
@@ -293,7 +410,7 @@ models:
     strong:
       model: claude-opus-5-5
       fallbacks:
-        - model: gpt-4o
+        - model: gpt-6.2-astra
   budgets:
     per_session_usd: 10
     per_day_usd: 200
@@ -384,11 +501,20 @@ See [Prometheus metrics](/docs/observability/metrics/) for the metrics and [Obse
 
 `models.embedder` names the embedding model of team memory, as a `provider` and a `model`. Without one, and whenever an embedding call fails, memory search uses Postgres full-text search. See [Skills](/docs/skills/) for memory.
 
+| Provider | Embedding models |
+|---|---|
+| `googleai`, `vertexai` | `gemini-embedding-2`; `gemini-embedding-001` |
+| `openai` | `text-embedding-3-large`, `text-embedding-3-small` |
+| `azure` | Your deployment of `text-embedding-3-large` or `text-embedding-3-small`, by its deployment name |
+| `bedrock` | Amazon Titan Text Embeddings V2 (`amazon.titan-embed-text-v2:0`) and Cohere Embed v3 (`cohere.embed-english-v3`, `cohere.embed-multilingual-v3`): the embedding models the Bedrock plugin supports |
+
+`openrouter` and `ollama` have no embedder in kōjō: their Genkit plugins register none by name, so an embedder on either fails and memory search uses full-text search.
+
 ```yaml
 models:
   embedder:
     provider: googleai
-    model: gemini-embedding-001
+    model: gemini-embedding-2
 ```
 
 This fragment goes inside the `models` block of `kojo.yaml`.
@@ -485,7 +611,7 @@ Both fragments go inside a complete `kojo.yaml`.
 
 | Variable | Effect |
 |---|---|
-| `KOJO_LIVE_MODELS=1` | Ignore `models.recordings` and call the configured gateway. Needs the providers' API keys. No effect with `mock` tiers |
+| `KOJO_LIVE_MODELS=1` | Ignore `models.recordings` and call the configured gateway. Needs the providers' keys or credentials. No effect with `mock` tiers |
 | `KOJO_RECORD=1` | With `KOJO_LIVE_MODELS=1` and `models.recordings` set: write every live answer as a recording |
 
 Recorded answers go to `<recordings>/recorded/`, one file per session and purpose, named `<session>_<purpose>.yaml` with `:` replaced by `-`. A file is rewritten after each turn. A recorded file has a `purpose` and `turns` and no `match`: add one before you keep it. The recordings directory is read recursively, so files left in `recorded/` are replayed on the next start without `KOJO_LIVE_MODELS=1`.
@@ -508,4 +634,9 @@ kojo config validate -f kojo.yaml
 kojo doctor -f kojo.yaml
 ```
 
-`kojo config validate` checks the structure: required tiers, provider names, the gateway URL, non-negative budgets. It does not contact a provider. `kojo doctor` sends one prompt to each tier, with a timeout of 60 seconds, and reports the budgets and any tier without a price. See the [CLI reference](/docs/cli/).
+`kojo config validate` checks the structure: required tiers, provider names, the gateway URL, the provider settings (a project ID, a location, a region, https endpoints), non-negative budgets. It does not contact a provider. `kojo doctor`, with the embedded gateway:
+
+- checks each provider that a tier, a fallback or the embedder uses, as `model provider <name>`: its credentials resolve, and the first model of it in tier order answers one prompt (the embedder, for a provider only the embedder uses). The detail says where the credentials came from, such as `AWS credentials from WebIdentityCredentials, region us-east-1`, never what they are. A provider that `kojo.yaml` configures and nothing uses gets the credential check only, and a failure there is a warning;
+- sends one prompt to each tier, with its fallbacks, as `model tier <name>`.
+
+Each check has a timeout of 60 seconds. Doctor also reports the budgets and any tier without a price. See the [CLI reference](/docs/cli/).

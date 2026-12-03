@@ -235,7 +235,7 @@ The **Audit log** is the append-only record of who did what: sign-ins, config ch
   <figcaption>The audit log.</figcaption>
 </figure>
 
-**Doctor** runs the checks of [`kojo doctor`](/docs/cli/#kojo-doctor) on the running server and shows the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets and the model tiers.
+**Doctor** runs the checks of [`kojo doctor`](/docs/cli/#kojo-doctor) on the running server and shows the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets, the model providers and the model tiers.
 
 <figure>
   <img src="/screenshots/dashboard-doctor.webp" alt="The Doctor screen: a list of checks, each marked ok, warning or failed, with a detail line." width="2000" height="1265" loading="lazy" />

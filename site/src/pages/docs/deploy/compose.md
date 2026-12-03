@@ -40,7 +40,7 @@ The service has a health check (`pg_isready` over TCP), restarts unless stopped,
 | `KOJO_PUBLIC_URL` | `kojo.yaml` | `server.public_url`. |
 | `KOJO_SESSION_SECRET` | `kojo.yaml` | Signs the dashboard's session cookie. |
 | `KOJO_ADMIN_TOKEN` | `kojo.yaml` | The admin API token. At least 16 characters. |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | the model gateway | Keys of the providers your tiers use. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY` | the model gateway | Keys of the providers your tiers use. Vertex AI and Bedrock take Google Cloud and AWS credentials instead; see [Models](/docs/models/#the-embedded-gateway). |
 | `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET` | `kojo.yaml` | From `kojo setup github`, once `forges.github` is uncommented. |
 | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | `kojo.yaml` | Once `chat.slack` is uncommented. |
 

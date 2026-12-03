@@ -66,7 +66,10 @@ func (s *scripted) Embed(context.Context, []string) ([][]float32, error) {
 	return nil, models.ErrNoEmbedder
 }
 func (s *scripted) Check(context.Context, config.ModelSettings, string) error { return nil }
-func (s *scripted) Mode() string                                              { return "test" }
+func (s *scripted) CheckProviders(context.Context, config.ModelSettings) []models.ProviderCheck {
+	return nil
+}
+func (s *scripted) Mode() string { return "test" }
 
 func (s *scripted) byPurpose(purpose string) []models.Request {
 	s.mu.Lock()

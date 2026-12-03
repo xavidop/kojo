@@ -153,6 +153,7 @@ CI runs the scenarios on every pull request, against the compose stack in the `d
 | Slack mock | `test/slackmock` | Serves the part of the Slack Web API the adapter calls under `/api/`, plays users, and has a control API under `/mock/`. |
 | Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address. |
 | Mock model provider | `internal/models` | Replays recordings. See below. |
+| Cloud model APIs | `internal/models/modelstest` | HTTP fakes of Azure OpenAI's v1 API, Bedrock's Converse and InvokeModel, and Vertex AI's generateContent with a token endpoint for a generated service account key, for the tests of the `azure`, `bedrock` and `vertexai` providers and their doctor checks. |
 
 The Slack mock's control API:
 

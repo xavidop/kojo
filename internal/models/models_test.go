@@ -148,7 +148,7 @@ func TestGoogleAIUsesV1beta(t *testing.T) {
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
 	t.Setenv("GOOGLE_GENAI_API_VERSION", "")
 
-	tiers := map[string]config.Tier{"fast": {Provider: "googleai", Model: "gemini-2.5-flash"}}
+	tiers := map[string]config.Tier{"fast": {Provider: "googleai", Model: "gemini-4-hydrogen"}}
 	gw, err := models.New(context.Background(), models.Options{
 		// The loader's default; nothing contacts it.
 		Config: config.Models{Tiers: tiers, Providers: config.Providers{Ollama: config.Ollama{URL: "http://localhost:11434"}}},
@@ -165,7 +165,7 @@ func TestGoogleAIUsesV1beta(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok", resp.Message.Text)
 	require.NotEmpty(t, paths)
-	assert.Equal(t, "/v1beta/models/gemini-2.5-flash:generateContent", <-paths)
+	assert.Equal(t, "/v1beta/models/gemini-4-hydrogen:generateContent", <-paths)
 }
 
 func TestCost(t *testing.T) {

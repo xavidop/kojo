@@ -251,6 +251,19 @@ Reading them back needs a cluster. `helm template` and tools that render without
 
 To rotate a generated value, delete its key from the Secret and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first.
 
+### Model provider credentials
+
+Keys of the model providers go in the Secret like the others (`ANTHROPIC_API_KEY`, `AZURE_OPENAI_API_KEY`, ...). Vertex AI, Bedrock, and Azure without a key take the cloud's workload identity instead, through the kōjō pods' ServiceAccount (`serviceAccount.annotations`) and labels (`podLabels`). See [Models](/docs/models/#the-embedded-gateway) for each provider's settings and the roles its identity needs.
+
+| Provider | Values |
+|---|---|
+| `vertexai` on GKE | `serviceAccount.annotations: {iam.gke.io/gcp-service-account: kojo@PROJECT.iam.gserviceaccount.com}` to act as an IAM service account; nothing when the Kubernetes service account is granted the role itself |
+| `bedrock` on EKS with IAM roles for service accounts | `serviceAccount.annotations: {eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/kojo-bedrock}` |
+| `bedrock` on EKS with Pod Identity | nothing: the association names the namespace and the ServiceAccount |
+| `azure` on AKS with Microsoft Entra Workload ID | `serviceAccount.annotations: {azure.workload.identity/client-id: CLIENT_ID}` and `podLabels: {azure.workload.identity/use: "true"}` |
+
+The ServiceAccount's name is the release's full name unless `serviceAccount.name` sets it; the identity's trust (the workload identity binding, the IAM role's trust policy, the federated credential) names it. `networkPolicy.egress`, when set, must also let the kōjō pods reach the provider and its token service.
+
 Mount the GitHub App's private key as a file:
 
 ```yaml

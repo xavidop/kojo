@@ -1,0 +1,23 @@
+# Amazon Bedrock through the Converse API. There is no AWS key here: credentials come from the AWS SDK's default chain (environment, shared config files, EKS IRSA or Pod Identity, the instance role). A model is a Bedrock inference profile ID: Anthropic's models need one, such as us.anthropic.claude-opus-5-5.
+
+models:
+  gateway: embedded
+  providers:
+    bedrock:
+      region: us-east-1
+  tiers:
+    fast:
+      provider: bedrock
+      model: us.anthropic.claude-haiku-5-5
+    strong:
+      provider: bedrock
+      model: us.anthropic.claude-opus-5-5
+      fallbacks:
+        - provider: bedrock
+          model: us.anthropic.claude-sonnet-5-5
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: bedrock
+    model: amazon.titan-embed-text-v2:0

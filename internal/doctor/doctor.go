@@ -268,6 +268,18 @@ func Run(ctx context.Context, d Deps) *Report {
 			if d.Models.Mode() == "replay" {
 				add("model gateway", Warn, "replaying recorded responses: no real model is called")
 			}
+			// Per provider: credentials resolve and one model answers. A
+			// provider only kojo.yaml mentions cannot fail the report.
+			for _, c := range d.Models.CheckProviders(ctx, snap.Models) {
+				switch {
+				case c.Err != nil && !c.Used:
+					add("model provider "+c.Provider, Warn, "%v (no tier and no embedder uses it)", c.Err)
+				case c.Err != nil:
+					add("model provider "+c.Provider, Fail, "%v", c.Err)
+				default:
+					add("model provider "+c.Provider, OK, "%s", c.Detail)
+				}
+			}
 			for _, tier := range sortedKeys(snap.Models.Tiers) {
 				cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 				err := d.Models.Check(cctx, snap.Models, tier)

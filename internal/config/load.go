@@ -44,7 +44,7 @@ const (
 var Roles = []string{RoleViewer, RoleSkillEdit, RoleOperator, RoleAdmin}
 
 // ModelProviders lists the model providers the embedded gateway can call.
-var ModelProviders = []string{"anthropic", "openai", "googleai", "openrouter", "ollama", "mock"}
+var ModelProviders = []string{"anthropic", "openai", "googleai", "vertexai", "azure", "bedrock", "openrouter", "ollama", "mock"}
 
 // Load reads kojo.yaml, expands ${VAR} references from the environment,
 // applies defaults and validates. Unknown keys are errors.
@@ -440,6 +440,9 @@ func (b *Boot) Validate() error {
 			bad("models.embedder: %w", err)
 		}
 	}
+	for _, err := range validateProviders(b.Models.Providers) {
+		bad("models.providers.%w", err)
+	}
 
 	switch b.Sandbox.Driver {
 	case DriverSBX, DriverK8s:
@@ -559,6 +562,81 @@ func validateModel(gateway, provider, model string) error {
 	return nil
 }
 
+var (
+	// awsRegionRE matches us-east-1, eu-central-2, us-gov-west-1, cn-north-1.
+	awsRegionRE = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+	// gcpLocationRE matches us-central1, europe-west4, us, eu and global.
+	gcpLocationRE = regexp.MustCompile(`^[a-z][a-z0-9-]*[a-z0-9]$`)
+	// gcpProjectRE matches project IDs, including the legacy domain-scoped
+	// ones (example.com:project).
+	gcpProjectRE = regexp.MustCompile(`^([a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+)
+
+// validateProviders checks the settings of the providers that have more
+// than a key. Values that are not set here may come from the environment,
+// so their absence is not an error: a tier that needs them fails at call
+// time and in kojo doctor.
+func validateProviders(p Providers) []error {
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	v := p.VertexAI
+	if v.Project != "" && !gcpProjectRE.MatchString(v.Project) {
+		bad("vertexai.project %q is not a Google Cloud project ID", v.Project)
+	}
+	if v.Location != "" && !gcpLocationRE.MatchString(v.Location) {
+		bad("vertexai.location %q is not a Google Cloud location such as us-central1, europe-west4, us, eu or global", v.Location)
+	}
+	if v.BaseURL != "" {
+		if err := ProviderURL(v.BaseURL); err != nil {
+			bad("vertexai.base_url: %w", err)
+		}
+	}
+
+	if e := p.Azure.Endpoint; e != "" {
+		if err := ProviderURL(e); err != nil {
+			bad("azure.endpoint: %w", err)
+		}
+	}
+
+	br := p.Bedrock
+	if br.Region != "" && !awsRegionRE.MatchString(br.Region) {
+		bad("bedrock.region %q is not an AWS region such as us-east-1", br.Region)
+	}
+	if br.Endpoint != "" {
+		if err := ProviderURL(br.Endpoint); err != nil {
+			bad("bedrock.endpoint: %w", err)
+		}
+	}
+	return errs
+}
+
+// ProviderURL checks a model provider's endpoint: an absolute URL with no
+// query or fragment. Requests to it carry a credential, so https is required
+// except on a loopback host (a local proxy or a test server). The model
+// gateway applies it to an endpoint that comes from the environment.
+func ProviderURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("%q is not an absolute http(s) URL", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%q has a query or a fragment", raw)
+	}
+	if u.Scheme == "http" && !loopbackHost(u.Hostname()) {
+		return fmt.Errorf("%q must use https: requests to it carry a credential (http is accepted on a loopback host only)", raw)
+	}
+	return nil
+}
+
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func anyMock(tiers map[string]Tier) bool {
 	for _, t := range tiers {
 		if t.Provider == "mock" {
@@ -660,6 +738,7 @@ func (b *Boot) Redacted() *Boot {
 	mask(&c.Models.Providers.Anthropic.APIKey)
 	mask(&c.Models.Providers.OpenAI.APIKey)
 	mask(&c.Models.Providers.GoogleAI.APIKey)
+	mask(&c.Models.Providers.Azure.APIKey)
 	mask(&c.Models.Providers.OpenRouter.APIKey)
 	mask(&c.Sandbox.E2B.APIKey)
 	mask(&c.Sandbox.Proxy.AdminToken)

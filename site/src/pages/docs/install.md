@@ -45,7 +45,7 @@ Each release publishes that image for linux/amd64 and linux/arm64 at its own ver
 
 ### A model provider
 
-`kojo.yaml` must define the model tiers `fast` and `strong`. With `models.gateway: embedded`, kōjō calls the provider itself and reads its key from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`); Ollama needs no key. `models.gateway` can instead be the URL of an OpenAI-compatible gateway. Set a budget (`models.budgets`): `kojo doctor` fails an install without a spend cap. kōjō ships no price table, so set a price per tier, or the budgets cannot bound that tier. See [Models](/docs/models/).
+`kojo.yaml` must define the model tiers `fast` and `strong`. With `models.gateway: embedded`, kōjō calls the provider itself and reads its key from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_API_KEY`); Vertex AI, Bedrock, and Azure without a key take the cloud's credentials instead; Ollama needs no key. `models.gateway` can instead be the URL of an OpenAI-compatible gateway. Set a budget (`models.budgets`): `kojo doctor` fails an install without a spend cap. kōjō ships no price table, so set a price per tier, or the budgets cannot bound that tier. See [Models](/docs/models/).
 
 ### A public URL and a sign-in method
 
@@ -430,6 +430,7 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `branch protection <repo>` | the default branch is protected, with its required checks and reviews |
 | `skill activation` | `an eval at N% is required`. Without a required eval it is a warning. |
 | `budgets` | `per session $X, per day $Y`. No spend cap fails; a tier without a price is a warning. |
+| `model provider <name>` | where the credentials came from, and `<model> answers`. One line per provider a tier, a fallback or the embedder uses. |
 | `model tier <tier>` | `<provider>/<model> answers` |
 | `chat <name>` | `tokens work` |
 | `dashboard sign-in` | `OIDC with <issuer>`. API tokens without OIDC are a warning. |

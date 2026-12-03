@@ -1,0 +1,21 @@
+# Azure OpenAI or Microsoft Foundry through the v1 API. A tier's model is the name you gave a deployment, here deployments of gpt-6.2-sol, gpt-6.2-astra and text-embedding-3-large. Leave out api_key to sign in with Microsoft Entra ID instead (a managed identity, AKS workload identity, a service principal).
+
+models:
+  gateway: embedded
+  providers:
+    azure:
+      endpoint: https://acme-ai.openai.azure.com
+      api_key: "${AZURE_OPENAI_API_KEY}"
+  tiers:
+    fast:
+      provider: azure
+      model: kojo-fast
+    strong:
+      provider: azure
+      model: kojo-strong
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: azure
+    model: kojo-embeddings

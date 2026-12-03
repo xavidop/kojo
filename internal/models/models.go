@@ -98,9 +98,25 @@ type Gateway interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 	// Check verifies a tier's model answers. It is what kojo doctor runs.
 	Check(ctx context.Context, settings config.ModelSettings, tier string) error
+	// CheckProviders verifies, for each provider that a tier, a fallback
+	// or the embedder uses, or that kojo.yaml configures, that its
+	// credentials resolve and that one of its models answers. Only the
+	// embedded gateway has providers: the others return nothing.
+	CheckProviders(ctx context.Context, settings config.ModelSettings) []ProviderCheck
 	// Mode describes the gateway for doctor: "embedded", "replay", or the
 	// external gateway's URL.
 	Mode() string
+}
+
+// ProviderCheck is the result of checking one provider.
+type ProviderCheck struct {
+	Provider string
+	// Used is false for a provider kojo.yaml configures and nothing uses.
+	Used bool
+	// Detail says where the credentials came from and which model
+	// answered. It never holds a credential.
+	Detail string
+	Err    error
 }
 
 // Cost prices a call with the tier's configured price. Without one it is 0.

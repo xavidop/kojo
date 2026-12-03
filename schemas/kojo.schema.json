@@ -61,6 +61,40 @@
       "type": "object",
       "description": "Auth configures who may use the dashboard and the API."
     },
+    "Azure": {
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "Endpoint is the resource's endpoint, such as\nhttps://acme.openai.azure.com (Azure OpenAI) or\nhttps://acme.services.ai.azure.com (Microsoft Foundry). Default\nAZURE_OPENAI_ENDPOINT."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "APIKey is a key of the resource. Default AZURE_OPENAI_API_KEY.\nWithout one, kōjō uses Entra ID."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Azure is Azure OpenAI or Microsoft Foundry, through their OpenAI-compatible v1 API (\u003cendpoint\u003e/openai/v1/)."
+    },
+    "Bedrock": {
+      "properties": {
+        "region": {
+          "type": "string",
+          "description": "Region is the AWS region, such as us-east-1. Default AWS_REGION, then\nAWS_DEFAULT_REGION."
+        },
+        "profile": {
+          "type": "string",
+          "description": "Profile names a profile of the shared AWS config files. Default\nAWS_PROFILE, then the default profile."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Endpoint replaces the region's Bedrock Runtime endpoint, such as a VPC\ninterface endpoint."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Bedrock is Amazon Bedrock, through its Converse API."
+    },
     "Boot": {
       "properties": {
         "dev": {
@@ -372,10 +406,11 @@
       "properties": {
         "provider": {
           "type": "string",
-          "description": "Provider is anthropic, openai, googleai, openrouter, ollama or mock.\nAnything else (Bedrock, Azure, vLLM) is reached through the openai\nprovider's base_url or an external gateway."
+          "description": "Provider is anthropic, openai, googleai, vertexai, azure, bedrock,\nopenrouter, ollama or mock. Anything else (vLLM, LiteLLM) is reached\nthrough the openai provider's base_url or an external gateway."
         },
         "model": {
-          "type": "string"
+          "type": "string",
+          "description": "Model is the provider's model ID. With azure it is the name of a\ndeployment, not of a model."
         }
       },
       "additionalProperties": false,
@@ -470,7 +505,7 @@
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "OpenAI is OpenAI or any OpenAI-compatible server (vLLM, Azure, LiteLLM)."
+      "description": "OpenAI is OpenAI or any OpenAI-compatible server (vLLM, LiteLLM)."
     },
     "Price": {
       "properties": {
@@ -504,7 +539,20 @@
           "$ref": "#/$defs/OpenAI"
         },
         "googleai": {
-          "$ref": "#/$defs/ProviderKey"
+          "$ref": "#/$defs/ProviderKey",
+          "description": "GoogleAI is Gemini through the Gemini API, with an API key."
+        },
+        "vertexai": {
+          "$ref": "#/$defs/VertexAI",
+          "description": "VertexAI is Gemini through Google Cloud's Vertex AI, with Google\nCloud credentials."
+        },
+        "azure": {
+          "$ref": "#/$defs/Azure",
+          "description": "Azure is Azure OpenAI or Microsoft Foundry."
+        },
+        "bedrock": {
+          "$ref": "#/$defs/Bedrock",
+          "description": "Bedrock is Amazon Bedrock."
         },
         "openrouter": {
           "$ref": "#/$defs/ProviderKey"
@@ -820,6 +868,25 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Tier is one model tier."
+    },
+    "VertexAI": {
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "Project is the Google Cloud project ID. Default GOOGLE_CLOUD_PROJECT."
+        },
+        "location": {
+          "type": "string",
+          "description": "Location is a region (us-central1), a multi-region (us, eu) or global.\nDefault GOOGLE_CLOUD_LOCATION, then GOOGLE_CLOUD_REGION."
+        },
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL replaces the endpoint derived from the location, such as a\nPrivate Service Connect endpoint. Requests keep the project and\nlocation in their path."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "VertexAI is Gemini on Vertex AI."
     }
   },
   "title": "kojo.yaml: the deployment config"

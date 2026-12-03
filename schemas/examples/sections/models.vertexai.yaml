@@ -1,0 +1,21 @@
+# Gemini on Vertex AI, with Application Default Credentials: a key file named by GOOGLE_APPLICATION_CREDENTIALS, a gcloud login, or GKE Workload Identity. No key is in this file.
+
+models:
+  gateway: embedded
+  providers:
+    vertexai:
+      project: acme-models
+      location: global
+  tiers:
+    fast:
+      provider: vertexai
+      model: gemini-4-hydrogen
+    strong:
+      provider: vertexai
+      model: gemini-4-carbon
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: vertexai
+    model: gemini-embedding-2

@@ -323,6 +323,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `skill activation` | | Skill changes can be activated without an eval |
 | `budgets` | No per-session and no per-day budget is set | A tier has no price, so its calls cost 0 and are not capped |
 | `model gateway` | | Recorded responses are replayed: no real model is called |
+| `model provider <name>` | A provider that a tier, a fallback or the embedder uses is not set up, its credentials do not resolve, or its first model does not answer within 60 seconds | A provider that `kojo.yaml` configures and nothing uses has credentials that do not resolve |
 | `model tier <name>` | The tier's model does not answer within 60 seconds | |
 | `chat <name>` | The chat tokens do not work | |
 | `dashboard sign-in` | Neither OIDC nor an API token is configured | OIDC is not configured; or `server.auth.session_secret` is not set |

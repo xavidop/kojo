@@ -68,7 +68,7 @@ The core holds the credentials and never runs a repository command. Everything a
 | **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea |
 | **Chat** | Slack, Mattermost, Discord, Microsoft Teams |
 | **Clients** | The `kojo` CLI, MCP for editors and coding agents, the HTTP API, the dashboard |
-| **Models** | Anthropic, OpenAI, Google, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
+| **Models** | Anthropic, OpenAI, Google Gemini (API key or Vertex AI), Azure OpenAI and Microsoft Foundry, Amazon Bedrock, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
 | **Sandboxes** | Docker Sandboxes (`sbx`) on one VM, Kubernetes Agent Sandbox with gVisor or Kata, E2B; plain Docker for development |
 | **Deploy** | A Helm chart, or docker compose plus the binary on one VM |
 

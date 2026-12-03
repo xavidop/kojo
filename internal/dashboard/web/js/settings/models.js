@@ -10,7 +10,7 @@ export const meta = {
   intro: 'Skills name a tier, not a model. Map each tier to a provider and model here, and cap what sessions may spend.',
 };
 
-const PROVIDERS = ['anthropic', 'openai', 'googleai', 'openrouter', 'ollama', 'mock'];
+const PROVIDERS = ['anthropic', 'openai', 'googleai', 'vertexai', 'azure', 'bedrock', 'openrouter', 'ollama', 'mock'];
 const REQUIRED = ['fast', 'strong'];
 
 export function form(content, { readOnly, changed }) {
@@ -61,7 +61,7 @@ export function form(content, { readOnly, changed }) {
       h('div', { class: 'fields' },
         field('Provider', selectInput(PROVIDERS, t.provider || '', { disabled: readOnly, onChange: (v) => { t.provider = v; changed(); } })),
         field('Model', textInput({ value: t.model || '', mono: true, readOnly, required: true, onChange: (v) => { t.model = v.trim(); changed(); } }),
-          { hint: 'The provider’s model id.' })),
+          { hint: 'The provider’s model id; with azure, the deployment name.' })),
       h('div', { class: 'fields fields--tight' },
         field('Input price', numberInput({ value: price.input_per_mtok || undefined, min: 0, step: 'any', readOnly, placeholder: '0', onChange: setPrice('input_per_mtok') }),
           { hint: 'USD per million tokens.' }),

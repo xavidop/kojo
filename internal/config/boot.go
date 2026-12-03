@@ -248,11 +248,13 @@ type Models struct {
 
 // ModelRef names a model on a provider.
 type ModelRef struct {
-	// Provider is anthropic, openai, googleai, openrouter, ollama or mock.
-	// Anything else (Bedrock, Azure, vLLM) is reached through the openai
-	// provider's base_url or an external gateway.
+	// Provider is anthropic, openai, googleai, vertexai, azure, bedrock,
+	// openrouter, ollama or mock. Anything else (vLLM, LiteLLM) is reached
+	// through the openai provider's base_url or an external gateway.
 	Provider string `yaml:"provider" json:"provider"`
-	Model    string `yaml:"model" json:"model"`
+	// Model is the provider's model ID. With azure it is the name of a
+	// deployment, not of a model.
+	Model string `yaml:"model" json:"model"`
 }
 
 // Tier is one model tier.
@@ -290,9 +292,17 @@ type Budgets struct {
 // Providers hold per-provider settings. API keys are read from here or from
 // the provider's usual environment variable (ANTHROPIC_API_KEY, ...).
 type Providers struct {
-	Anthropic  ProviderKey `yaml:"anthropic,omitempty" json:"anthropic,omitempty"`
-	OpenAI     OpenAI      `yaml:"openai,omitempty" json:"openai,omitempty"`
-	GoogleAI   ProviderKey `yaml:"googleai,omitempty" json:"googleai,omitempty"`
+	Anthropic ProviderKey `yaml:"anthropic,omitempty" json:"anthropic,omitempty"`
+	OpenAI    OpenAI      `yaml:"openai,omitempty" json:"openai,omitempty"`
+	// GoogleAI is Gemini through the Gemini API, with an API key.
+	GoogleAI ProviderKey `yaml:"googleai,omitempty" json:"googleai,omitempty"`
+	// VertexAI is Gemini through Google Cloud's Vertex AI, with Google
+	// Cloud credentials.
+	VertexAI VertexAI `yaml:"vertexai,omitempty" json:"vertexai,omitempty"`
+	// Azure is Azure OpenAI or Microsoft Foundry.
+	Azure Azure `yaml:"azure,omitempty" json:"azure,omitempty"`
+	// Bedrock is Amazon Bedrock.
+	Bedrock    Bedrock     `yaml:"bedrock,omitempty" json:"bedrock,omitempty"`
 	OpenRouter ProviderKey `yaml:"openrouter,omitempty" json:"openrouter,omitempty"`
 	Ollama     Ollama      `yaml:"ollama,omitempty" json:"ollama,omitempty"`
 }
@@ -302,7 +312,59 @@ type ProviderKey struct {
 	APIKey string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
 }
 
-// OpenAI is OpenAI or any OpenAI-compatible server (vLLM, Azure, LiteLLM).
+// VertexAI is Gemini on Vertex AI. It authenticates with Google's
+// Application Default Credentials: the key file GOOGLE_APPLICATION_CREDENTIALS
+// names, the gcloud login, or the metadata server (GKE Workload Identity, a
+// VM's service account). The provider is loaded when a project and a
+// location resolve.
+type VertexAI struct {
+	// Project is the Google Cloud project ID. Default GOOGLE_CLOUD_PROJECT.
+	Project string `yaml:"project,omitempty" json:"project,omitempty"`
+	// Location is a region (us-central1), a multi-region (us, eu) or global.
+	// Default GOOGLE_CLOUD_LOCATION, then GOOGLE_CLOUD_REGION.
+	Location string `yaml:"location,omitempty" json:"location,omitempty"`
+	// BaseURL replaces the endpoint derived from the location, such as a
+	// Private Service Connect endpoint. Requests keep the project and
+	// location in their path.
+	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+}
+
+// Azure is Azure OpenAI or Microsoft Foundry, through their
+// OpenAI-compatible v1 API (<endpoint>/openai/v1/). With an API key kōjō
+// sends it in the api-key header; without one it signs in with Microsoft
+// Entra ID (DefaultAzureCredential: a service principal in the environment,
+// AKS workload identity, a managed identity, or an Azure CLI login). A
+// tier's model is the name of a deployment. The provider is loaded when an
+// endpoint resolves.
+type Azure struct {
+	// Endpoint is the resource's endpoint, such as
+	// https://acme.openai.azure.com (Azure OpenAI) or
+	// https://acme.services.ai.azure.com (Microsoft Foundry). Default
+	// AZURE_OPENAI_ENDPOINT.
+	Endpoint string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	// APIKey is a key of the resource. Default AZURE_OPENAI_API_KEY.
+	// Without one, kōjō uses Entra ID.
+	APIKey string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+}
+
+// Bedrock is Amazon Bedrock, through its Converse API. Credentials come from
+// the AWS SDK's default chain: environment variables, the shared config and
+// credentials files, web identity (EKS IRSA), EKS Pod Identity and ECS task
+// roles, and the EC2 instance role. There is no key in this file. The
+// provider is loaded when a region resolves.
+type Bedrock struct {
+	// Region is the AWS region, such as us-east-1. Default AWS_REGION, then
+	// AWS_DEFAULT_REGION.
+	Region string `yaml:"region,omitempty" json:"region,omitempty"`
+	// Profile names a profile of the shared AWS config files. Default
+	// AWS_PROFILE, then the default profile.
+	Profile string `yaml:"profile,omitempty" json:"profile,omitempty"`
+	// Endpoint replaces the region's Bedrock Runtime endpoint, such as a VPC
+	// interface endpoint.
+	Endpoint string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+}
+
+// OpenAI is OpenAI or any OpenAI-compatible server (vLLM, LiteLLM).
 type OpenAI struct {
 	APIKey  string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
 	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`

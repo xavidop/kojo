@@ -137,7 +137,7 @@ Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a 
 kojo doctor --remote
 ```
 
-`--remote` asks the running server to run its checks and prints the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets and the model tiers. Without `--remote` the checks run from the local `kojo.yaml`.
+`--remote` asks the running server to run its checks and prints the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets, the model providers and the model tiers. Without `--remote` the checks run from the local `kojo.yaml`.
 
 ## What the CLI does not do
 

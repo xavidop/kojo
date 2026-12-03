@@ -70,7 +70,7 @@ The commands that load `kojo.yaml` (`serve`, `proxy`, `migrate`, `doctor`, `eval
 | Variable | Read by | Effect |
 |---|---|---|
 | any `${NAME}` in `kojo.yaml` | the config loader | Replaced by the variable's value. See [Deploy](/docs/deploy/#secrets). |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY` | the embedded model gateway | Used when `models.providers.*` in `kojo.yaml` does not set the value. `GEMINI_API_KEY` is tried before `GOOGLE_API_KEY`. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION` | the embedded model gateway | Used when `models.providers.*` in `kojo.yaml` does not set the value. `GEMINI_API_KEY` is tried before `GOOGLE_API_KEY`, `GOOGLE_CLOUD_LOCATION` before `GOOGLE_CLOUD_REGION`, `AWS_REGION` before `AWS_DEFAULT_REGION`. The Google Cloud, AWS and Azure SDKs read their own credential variables as well; see [Models](/docs/models/#the-embedded-gateway). |
 | `KOJO_LIVE_MODELS` | the model gateway | `1` ignores `models.recordings` and calls the real providers. |
 | `KOJO_RECORD` | the model gateway | `1`, with live models and `models.recordings` set, writes each answer under `<recordings>/recorded/`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `kojo serve` | Turns on trace export when `telemetry.otlp_endpoint` is not set. |
@@ -477,7 +477,7 @@ The server also serves MCP over HTTP at `/mcp`, with the same token as a Bearer 
 
 ## kojo doctor
 
-Checks that the deployment is safe and complete: the database and its migrations, the sandbox driver and its isolation level, that egress is blocked, each replica of a remote kojo-proxy, the forges, branch protection and readable user permissions on each enabled repository, the skill activation gate, budgets, each model tier, chat tokens and sign-in.
+Checks that the deployment is safe and complete: the database and its migrations, the sandbox driver and its isolation level, that egress is blocked, each replica of a remote kojo-proxy, the forges, branch protection and readable user permissions on each enabled repository, the skill activation gate, budgets, each model provider in use and each model tier, chat tokens and sign-in.
 
 ```text
 kojo doctor [flags]

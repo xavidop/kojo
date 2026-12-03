@@ -491,7 +491,7 @@ models:
       requests_per_minute: 120
       fallbacks:
         - provider: openai
-          model: gpt-4o-mini
+          model: gpt-6.2-sol
     strong:
       provider: anthropic
       model: claude-opus-5-5
@@ -503,13 +503,63 @@ models:
         - provider: anthropic
           model: claude-sonnet-5-5
         - provider: openai
-          model: gpt-4o
+          model: gpt-6.2-astra
   budgets:
     per_session_usd: 10
     per_day_usd: 200
   embedder:
     provider: googleai
-    model: gemini-embedding-001
+    model: gemini-embedding-2
+```
+
+Azure OpenAI or Microsoft Foundry through the v1 API. A tier's model is the name you gave a deployment, here deployments of gpt-6.2-sol, gpt-6.2-astra and text-embedding-3-large. Leave out api_key to sign in with Microsoft Entra ID instead (a managed identity, AKS workload identity, a service principal).
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    azure:
+      endpoint: https://acme-ai.openai.azure.com
+      api_key: "${AZURE_OPENAI_API_KEY}"
+  tiers:
+    fast:
+      provider: azure
+      model: kojo-fast
+    strong:
+      provider: azure
+      model: kojo-strong
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: azure
+    model: kojo-embeddings
+```
+
+Amazon Bedrock through the Converse API. There is no AWS key here: credentials come from the AWS SDK's default chain (environment, shared config files, EKS IRSA or Pod Identity, the instance role). A model is a Bedrock inference profile ID: Anthropic's models need one, such as us.anthropic.claude-opus-5-5.
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    bedrock:
+      region: us-east-1
+  tiers:
+    fast:
+      provider: bedrock
+      model: us.anthropic.claude-haiku-5-5
+    strong:
+      provider: bedrock
+      model: us.anthropic.claude-opus-5-5
+      fallbacks:
+        - provider: bedrock
+          model: us.anthropic.claude-sonnet-5-5
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: bedrock
+    model: amazon.titan-embed-text-v2:0
 ```
 
 An external OpenAI-compatible gateway. It routes on the model name alone, so a tier names no provider.
@@ -530,6 +580,30 @@ models:
     per_day_usd: 200
 ```
 
+Gemini on Vertex AI, with Application Default Credentials: a key file named by GOOGLE_APPLICATION_CREDENTIALS, a gcloud login, or GKE Workload Identity. No key is in this file.
+
+```yaml
+models:
+  gateway: embedded
+  providers:
+    vertexai:
+      project: acme-models
+      location: global
+  tiers:
+    fast:
+      provider: vertexai
+      model: gemini-4-hydrogen
+    strong:
+      provider: vertexai
+      model: gemini-4-carbon
+  budgets:
+    per_session_usd: 10
+    per_day_usd: 200
+  embedder:
+    provider: vertexai
+    model: gemini-embedding-2
+```
+
 #### `models.tiers`
 
 | Key | Type | Description |
@@ -544,8 +618,8 @@ models:
 
 | Key | Type | Description |
 |---|---|---|
-| `provider` | string | Provider is anthropic, openai, googleai, openrouter, ollama or mock. Anything else (Bedrock, Azure, vLLM) is reached through the openai provider's base_url or an external gateway. |
-| `model` | string |  |
+| `provider` | string | Provider is anthropic, openai, googleai, vertexai, azure, bedrock, openrouter, ollama or mock. Anything else (vLLM, LiteLLM) is reached through the openai provider's base_url or an external gateway. |
+| `model` | string | Model is the provider's model ID. With azure it is the name of a deployment, not of a model. |
 
 #### `models.tiers.price`
 
@@ -565,8 +639,8 @@ models:
 
 | Key | Type | Description |
 |---|---|---|
-| `provider` | string | Provider is anthropic, openai, googleai, openrouter, ollama or mock. Anything else (Bedrock, Azure, vLLM) is reached through the openai provider's base_url or an external gateway. |
-| `model` | string |  |
+| `provider` | string | Provider is anthropic, openai, googleai, vertexai, azure, bedrock, openrouter, ollama or mock. Anything else (vLLM, LiteLLM) is reached through the openai provider's base_url or an external gateway. |
+| `model` | string | Model is the provider's model ID. With azure it is the name of a deployment, not of a model. |
 
 #### `models.providers`
 
@@ -574,7 +648,10 @@ models:
 |---|---|---|
 | `anthropic` | object |  |
 | `openai` | object |  |
-| `googleai` | object |  |
+| `googleai` | object | GoogleAI is Gemini through the Gemini API, with an API key. |
+| `vertexai` | object | VertexAI is Gemini through Google Cloud's Vertex AI, with Google Cloud credentials. |
+| `azure` | object | Azure is Azure OpenAI or Microsoft Foundry. |
+| `bedrock` | object | Bedrock is Amazon Bedrock. |
 | `openrouter` | object |  |
 | `ollama` | object |  |
 
@@ -596,6 +673,29 @@ models:
 | Key | Type | Description |
 |---|---|---|
 | `api_key` | string |  |
+
+#### `models.providers.vertexai`
+
+| Key | Type | Description |
+|---|---|---|
+| `project` | string | Project is the Google Cloud project ID. Default GOOGLE_CLOUD_PROJECT. |
+| `location` | string | Location is a region (us-central1), a multi-region (us, eu) or global. Default GOOGLE_CLOUD_LOCATION, then GOOGLE_CLOUD_REGION. |
+| `base_url` | string | BaseURL replaces the endpoint derived from the location, such as a Private Service Connect endpoint. Requests keep the project and location in their path. |
+
+#### `models.providers.azure`
+
+| Key | Type | Description |
+|---|---|---|
+| `endpoint` | string | Endpoint is the resource's endpoint, such as https://acme.openai.azure.com (Azure OpenAI) or https://acme.services.ai.azure.com (Microsoft Foundry). Default AZURE_OPENAI_ENDPOINT. |
+| `api_key` | string | APIKey is a key of the resource. Default AZURE_OPENAI_API_KEY. Without one, kōjō uses Entra ID. |
+
+#### `models.providers.bedrock`
+
+| Key | Type | Description |
+|---|---|---|
+| `region` | string | Region is the AWS region, such as us-east-1. Default AWS_REGION, then AWS_DEFAULT_REGION. |
+| `profile` | string | Profile names a profile of the shared AWS config files. Default AWS_PROFILE, then the default profile. |
+| `endpoint` | string | Endpoint replaces the region's Bedrock Runtime endpoint, such as a VPC interface endpoint. |
 
 #### `models.providers.openrouter`
 
