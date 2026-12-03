@@ -19,7 +19,7 @@ Guidance for agents working in this repository.
 
 ## Build, test, run
 
-- `make all` is what CI runs, and every commit passes it.
+- `make all` is what CI runs, and every commit passes it. CI's `test` job also runs the tests with `-race` (and coverage), which `make all` does not: run `make race` before pushing. A data race in the mock model's replay (it rewrote the shared recording) passed `make all` and failed CI.
 - `make schema` regenerates `schemas/*.json` and `site/src/pages/docs/config-reference.md` from the Go structs; `make schema-check` fails when they are stale.
 - `make check-claims` fails when the README or the docs name a `kojo` command that does not exist, or leave one undocumented.
 - Examples in the reference pages are tests. `schemas/examples/` holds the `kojo.yaml` examples the generator puts into `config-reference.md`, each loaded with the real loader by `schemas/examples/examples_test.go`. `internal/config/docs_examples_test.go` decodes every YAML block of `manage/objects.md`. The MCP server (`internal/surfaces/mcp`) has one tool per API operation; `internal/dashboard/mcp_test.go` fails when the MCP docs page misses one.
