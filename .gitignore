@@ -10,7 +10,8 @@ coverage.txt
 coverage.out
 coverage.html
 /dist/
-bin/
+# Anchored: the eval fixtures have bin/ directories of their own.
+/bin/
 vendor/
 /completions/
 /cmd/kojo/kojo
