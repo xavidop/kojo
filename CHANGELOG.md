@@ -2,6 +2,13 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.2.0](https://github.com/xavidop/kojo/compare/v0.1.1...v0.2.0) (2026-12-03)
+
+
+### Features
+
+* **models:** Azure, AWS Bedrock and Gemini on Vertex AI ([9e398fe](https://github.com/xavidop/kojo/commit/9e398fe03baf010175eec0040728d0dd55462852))
+
 ## [0.1.1](https://github.com/xavidop/kojo/compare/v0.1.0...v0.1.1) (2026-12-03)
 
 
