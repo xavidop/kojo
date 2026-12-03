@@ -2,6 +2,13 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+## [0.1.1](https://github.com/xavidop/kojo/compare/v0.1.0...v0.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **models:** replay recordings without changing them ([5752523](https://github.com/xavidop/kojo/commit/575252313be94fe951652f909a0eaa63f54cfda2))
+
 # [0.1.0](https://github.com/xavidop/kojo/compare/v0.0.0...v0.1.0) (2026-12-03)
 
 
