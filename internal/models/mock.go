@@ -206,15 +206,18 @@ func reply(req *ai.ModelRequest, t Turn) (*ai.ModelResponse, error) {
 	}, nil
 }
 
-// normalizeYAML turns the map[any]any values YAML can produce into JSON's
-// map[string]any.
+// normalizeYAML returns a copy of v with the map[any]any values YAML can
+// produce turned into JSON's map[string]any. It never changes v: the
+// recordings are shared by every session replaying them at once, and the
+// copy is the caller's to change.
 func normalizeYAML(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
+		m := make(map[string]any, len(t))
 		for k, e := range t {
-			t[k] = normalizeYAML(e)
+			m[k] = normalizeYAML(e)
 		}
-		return t
+		return m
 	case map[any]any:
 		m := make(map[string]any, len(t))
 		for k, e := range t {
@@ -222,10 +225,11 @@ func normalizeYAML(v any) any {
 		}
 		return m
 	case []any:
+		s := make([]any, len(t))
 		for i, e := range t {
-			t[i] = normalizeYAML(e)
+			s[i] = normalizeYAML(e)
 		}
-		return t
+		return s
 	}
 	return v
 }
