@@ -1,4 +1,4 @@
-// Tests of action/skills-ci.cjs: node --test action/
+// Tests of action/skills-ci.cjs: node --test action/skills-ci.test.cjs
 // With SKILLS_CI_TEST_KOJO naming a kojo binary, the configs the action
 // writes are also loaded by `kojo config validate`.
 "use strict";

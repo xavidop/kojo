@@ -21,7 +21,7 @@ concurrency:
 # --factory --json`. The action does not comment here (comment: false): it
 # would add a comment about test data to every pull request, and a pull
 # request from a fork gets a read-only token. Its comment code is covered by
-# the script's unit tests (node --test action/).
+# the script's unit tests (node --test action/skills-ci.test.cjs).
 #
 # Actions are pinned by commit SHA (the comment names the release), as in
 # ci.yml; Dependabot moves both, in action.yml too.
@@ -42,7 +42,7 @@ jobs:
       - name: The script's unit tests
         env:
           SKILLS_CI_TEST_KOJO: ${{ runner.temp }}/kojo
-        run: node --test action/
+        run: node --test action/skills-ci.test.cjs
 
       - name: The action on a skill that passes
         id: valid
