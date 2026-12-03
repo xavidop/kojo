@@ -66,5 +66,5 @@ sandbox:
 - sbx fixes a sandbox's credential routes when it is created. kōjō therefore creates the sandbox with every credential the session's skills on that image declare. `ApplyPolicy` refreshes their values and changes the allowlist, but cannot add a credential later.
 - sbx's proxy sets a credential on every request to its host. It cannot limit a credential to requests that only read, which kojo-proxy does (see [Credential injection](/docs/sandboxes/proxy/#credential-injection)). With a GitLab or Forgejo repository, a sandbox on this driver can therefore use the configured token to write.
 - `*.example.com` matches one label in sbx, not any depth. A credential host cannot be a wildcard.
-- sbx has no disk size setting: a kit's `resources.disk` is ignored. CPU is rounded up to whole cores, and memory has a floor of 512 MiB.
+- sbx has no disk size setting: a kit's `resources.disk` is ignored. CPU is rounded up to whole cores, and memory has a floor of 512 MiB, after `sandbox.max_resources` has lowered them.
 - sbx has no TTL for local sandboxes. kōjō removes expired ones itself (see [Resources, timeouts and lifetime](/docs/sandboxes/#resources-timeouts-and-lifetime)).

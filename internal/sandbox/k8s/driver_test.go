@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -228,6 +229,136 @@ func TestIsolationRules(t *testing.T) {
 			require.NoError(t, e.d.Destroy(ctx, sb.ID()))
 		})
 	}
+}
+
+func TestMaxResourcesBoundTheTemplate(t *testing.T) {
+	var logs bytes.Buffer
+	e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+		o.MaxResources = sandbox.Resources{CPU: "1", Memory: "2Gi", Disk: "10Gi"}
+		o.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	}))
+	requests := func(name string) (map[string]any, any) {
+		tpl := e.object(t, templateGVR, name)
+		containers, _, _ := unstructured.NestedSlice(tpl.Object, "spec", "podTemplate", "spec", "containers")
+		vct, _, _ := unstructured.NestedSlice(tpl.Object, "spec", "volumeClaimTemplates")
+		storage, _, _ := unstructured.NestedFieldNoCopy(vct[0].(map[string]any), "spec", "resources", "requests", "storage")
+		res, _ := containers[0].(map[string]any)["resources"].(map[string]any)
+		return res, storage
+	}
+
+	// The kit asks for 4 CPUs, 8Gi and 40Gi; the template gets the cap, as
+	// requests and as limits.
+	name, err := e.d.EnsureTemplate(ctx, testSpec())
+	require.NoError(t, err)
+	res, storage := requests(name)
+	assert.Equal(t, map[string]any{
+		"requests": map[string]any{"cpu": "1", "memory": "2Gi"},
+		"limits":   map[string]any{"cpu": "1", "memory": "2Gi"},
+	}, res)
+	assert.Equal(t, "10Gi", storage)
+	assert.Contains(t, logs.String(), "sandbox resources lowered to sandbox.max_resources")
+	assert.Contains(t, logs.String(), "cpu 4 -> 1")
+	assert.Contains(t, logs.String(), "disk 40Gi -> 10Gi")
+
+	// A kit that asks for less keeps what it asked for, and one that asks
+	// for nothing gets no request.
+	logs.Reset()
+	spec := testSpec()
+	spec.Skill = "small"
+	spec.Resources = sandbox.Resources{CPU: "500m", Memory: "1Gi"}
+	spec.Workspace.Size = "5Gi"
+	name, err = e.d.EnsureTemplate(ctx, spec)
+	require.NoError(t, err)
+	res, storage = requests(name)
+	assert.Equal(t, map[string]any{
+		"requests": map[string]any{"cpu": "500m", "memory": "1Gi"},
+		"limits":   map[string]any{"cpu": "500m", "memory": "1Gi"},
+	}, res)
+	assert.Equal(t, "5Gi", storage)
+	assert.NotContains(t, logs.String(), "lowered")
+
+	spec = sandbox.SandboxSpec{Skill: "plain", Image: "alpine:3"}
+	name, err = e.d.EnsureTemplate(ctx, spec)
+	require.NoError(t, err)
+	res, storage = requests(name)
+	assert.Nil(t, res)
+	assert.Equal(t, "10Gi", storage, "the default workspace size is not above the cap")
+
+	e.d.maxResources.Disk = "5Gi"
+	spec.Skill = "plain-small-disk"
+	name, err = e.d.EnsureTemplate(ctx, spec)
+	require.NoError(t, err)
+	_, storage = requests(name)
+	assert.Equal(t, "5Gi", storage, "the default workspace size is bounded too")
+
+	// A cap that is not a quantity is refused when the driver is built.
+	_, err = New(Options{Proxy: &fakeProxy{}, Kube: e.kube, Dynamic: e.dyn, Exec: e.exec, MaxResources: sandbox.Resources{Memory: "lots"}})
+	require.ErrorContains(t, err, `max resources: memory "lots"`)
+	assert.Equal(t, DefaultUnschedulableTimeout, e.d.unschedulable)
+}
+
+func TestCreateFailsWhenThePodCannotBeScheduled(t *testing.T) {
+	t.Run("after the unschedulable timeout, with the scheduler's reason and the request", func(t *testing.T) {
+		e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+			o.UnschedulableTimeout = 150 * time.Millisecond
+		}))
+		e.bind = "unschedulable"
+		start := time.Now()
+		_, err := e.d.Create(ctx, testSpec())
+		require.Error(t, err)
+		assert.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond, "not before the timeout")
+		assert.Less(t, time.Since(start), 3*time.Second, "long before the 5s ready timeout")
+		assert.Contains(t, err.Error(), "cannot be scheduled: no node took its pod in")
+		assert.Contains(t, err.Error(), "the sandbox of skill fix-bug requests cpu 4, memory 8Gi")
+		assert.Contains(t, err.Error(), "The scheduler says: 0/1 nodes are available: 1 Insufficient cpu.")
+		assert.Contains(t, err.Error(), "set sandbox.max_resources")
+		assert.NotContains(t, err.Error(), "lowered")
+
+		list, err := e.dyn.Resource(claimGVR).Namespace(testNamespace).List(ctx, metav1.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, list.Items, "the claim of a sandbox that never started is removed")
+		assert.Empty(t, e.proxy.policies)
+	})
+
+	t.Run("a pod the claim does not name yet is found by its annotation", func(t *testing.T) {
+		e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+			o.UnschedulableTimeout = 50 * time.Millisecond
+		}))
+		e.bind = "unschedulable-unnamed"
+		_, err := e.d.Create(ctx, testSpec())
+		require.ErrorContains(t, err, "The scheduler says: 0/1 nodes are available: 1 Insufficient cpu.")
+	})
+
+	t.Run("a capped request says so", func(t *testing.T) {
+		e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+			o.UnschedulableTimeout = 50 * time.Millisecond
+			o.MaxResources = sandbox.Resources{CPU: "2"}
+		}))
+		e.bind = "unschedulable"
+		_, err := e.d.Create(ctx, testSpec())
+		require.ErrorContains(t, err, "requests cpu 2, memory 8Gi (its kit's resources lowered to sandbox.max_resources)")
+	})
+
+	t.Run("a pod the scheduler places within the timeout starts", func(t *testing.T) {
+		e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+			o.UnschedulableTimeout = 2 * time.Second
+		}))
+		e.bind = "unschedulable"
+		e.scheduleLater(t, 50*time.Millisecond)
+		e.bindLater(t, 100*time.Millisecond)
+		sb, err := e.d.Create(ctx, testSpec())
+		require.NoError(t, err)
+		assert.NotEmpty(t, sb.ID())
+	})
+
+	t.Run("without a timeout of its own the ready timeout still ends the wait", func(t *testing.T) {
+		e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
+			o.ReadyTimeout = 100 * time.Millisecond
+		}))
+		e.bind = "unschedulable"
+		_, err := e.d.Create(ctx, testSpec())
+		require.ErrorContains(t, err, "did not become ready: its pod cannot be scheduled: 0/1 nodes are available: 1 Insufficient cpu.")
+	})
 }
 
 func TestCreate(t *testing.T) {

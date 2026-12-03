@@ -73,13 +73,16 @@
     "Resources": {
       "properties": {
         "cpu": {
-          "type": "string"
+          "type": "string",
+          "description": "CPU in cores (\"4\", \"0.5\") or millicores (\"500m\")."
         },
         "memory": {
-          "type": "string"
+          "type": "string",
+          "description": "Memory in bytes with a binary or decimal suffix (\"8Gi\", \"512Mi\")."
         },
         "disk": {
-          "type": "string"
+          "type": "string",
+          "description": "Disk is the size of the workspace (\"40Gi\")."
         }
       },
       "additionalProperties": false,

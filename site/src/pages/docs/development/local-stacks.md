@@ -249,7 +249,7 @@ make dev-kind
 1. `test/kind/up.sh`: a one-node kind cluster with Cilium as the CNI, a node image with gVisor, the Agent Sandbox release pinned in `test/kind/versions.env`, and the RuntimeClasses `gvisor` and `runc`.
 2. Builds `ghcr.io/xavidop/kojo:dev`, adds `testdata/recordings` to it as `ghcr.io/xavidop/kojo:dev-kind`, builds the Slack mock and the sandbox toolchain image `ghcr.io/xavidop/kojo-toolchain:dev`, and loads them into the cluster.
 3. Runs Forgejo and the Slack mock in the namespace `kojo` and seeds Forgejo.
-4. Installs `charts/kojo` with `charts/kojo/ci/render/dev-kind-values.yaml`: the `k8s` driver on gVisor, kojo-proxy, the bundled Postgres, the NetworkPolicy and CiliumNetworkPolicy lock-down, and mock models.
+4. Installs `charts/kojo` with `charts/kojo/ci/render/dev-kind-values.yaml`: the `k8s` driver on gVisor, kojo-proxy, the bundled Postgres, the NetworkPolicy and CiliumNetworkPolicy lock-down, mock models, and `sandbox.max_resources` of 1 CPU and 2Gi. The cluster is one node with the Docker host's CPUs, 4 on a CI runner, and the built-in kits ask for up to 8; the cap lets a sandbox fit next to everything else on the node.
 5. Enables the demo repository in kōjō through a short-lived port-forward.
 
 The cluster has its own kubeconfig, `test/kind/.kubeconfig`; your `~/.kube/config` is not touched. Reach the services with port-forwards:

@@ -199,6 +199,23 @@ The driver maps a RuntimeClass to an isolation level by its handler: `kata*` is 
 
 A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so.
 
+## Sandbox sizes
+
+Each sandbox pod requests, and is limited to, the CPU and memory of its skill's kit; the built-in kits ask for up to 8 CPUs and 16Gi. On nodes smaller than that, or busy with other work, cap every kit with `sandbox.max_resources` under `config`:
+
+```yaml
+config:
+  sandbox:
+    max_resources:
+      cpu: "2"
+      memory: 4Gi
+      disk: 20Gi
+    k8s:
+      unschedulable_timeout: 3m
+```
+
+A kit that asks for more gets the cap; one that asks for less keeps its own. When no node has room for a sandbox pod, creating the sandbox fails after `sandbox.k8s.unschedulable_timeout` (default 2 minutes) with the scheduler's reason, instead of waiting out the 5 minutes a sandbox has to start; raise it when your cluster autoscaler takes longer to add a node. See [Scheduling](/docs/sandboxes/k8s/#scheduling). Neither key is owned by the chart.
+
 ## Agent Sandbox
 
 The chart is tested with Agent Sandbox v1.0.12 and vendors that release's manifest.

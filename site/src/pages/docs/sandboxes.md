@@ -88,9 +88,8 @@ Check a file without starting anything with `kojo config validate -f kojo.yaml`.
 | `sandbox.driver` | none, required | `sbx`, `k8s` or `e2b`; `docker` or `fake` with `dev: true`. |
 | `sandbox.image` | `ghcr.io/xavidop/kojo-toolchain:<version>`; `sandbox.e2b.template` on `e2b` | Image of a sandbox whose skill names none in its kit. On `e2b` it is a template. See [Sandbox images](/docs/sandboxes/#sandbox-images). |
 | `sandbox.ttl` | `4h` | How long a sandbox may live. A duration such as `90m` or `4h`. |
+| `sandbox.max_resources` | none | The most CPU, memory and disk any kit gets: `{cpu: "2", memory: 4Gi, disk: 20Gi}`. See [Resources, timeouts and lifetime](/docs/sandboxes/#resources-timeouts-and-lifetime). |
 | `sandbox.proxy.*` | see [kojo-proxy](/docs/sandboxes/proxy/) | kojo-proxy settings. Not used by `sbx` and `fake`. |
-
-There is no deployment-wide cap on resources: a kit's `resources` are passed to the driver as written.
 
 ## Docker inside a sandbox
 
@@ -151,7 +150,21 @@ A kit's `resources` use Kubernetes quantity syntax (`"4"`, `500m`, `8Gi`).
 |---|---|---|---|---|
 | `cpu` | Whole cores, rounded up | Request and limit | The template's | `--cpus` |
 | `memory` | Mebibytes, at least 512 | Request and limit | The template's | `--memory`, no swap on top |
-| `disk` | Ignored | Size of the workspace volume. `10Gi` when the kit names none. | The template's | Not enforced |
+| `disk` | Ignored | Size of the workspace volume. `10Gi` when the kit names none, or `max_resources.disk` when that is less. | The template's | Not enforced |
+
+The built-in kits ask for up to 8 CPUs and 16Gi of memory. To fit them to smaller machines, set `sandbox.max_resources` in `kojo.yaml`:
+
+```yaml
+sandbox:
+  max_resources:
+    cpu: "2"
+    memory: 4Gi
+    disk: 20Gi
+```
+
+A kit that asks for more than a quantity of `max_resources` gets that quantity instead, and the driver logs what it lowered. A kit that asks for less, or names no quantity, is unchanged: the cap never adds a request. A quantity `max_resources` leaves out is not capped. It applies to every kit, built-in or not, on `sbx`, `k8s` and `docker`; on `e2b` the template decides and a kit's resources are not sent. kōjō refuses to start when a quantity is not one.
+
+Besides `max_resources`, the `docker` driver lowers a request to the CPUs and memory the Docker daemon has, because Docker refuses a container with more CPUs than it has. On `k8s` a pod that no node has room for fails the sandbox after `sandbox.k8s.unschedulable_timeout`; see [Scheduling](/docs/sandboxes/k8s/#scheduling).
 
 Timeouts and caps:
 
@@ -163,6 +176,7 @@ Timeouts and caps:
 | A kit `setup` command, the clone | 10 minutes each |
 | Captured output of a command | 64 KiB each for stdout and stderr by default. Output beyond the cap is dropped from the middle. |
 | Sandbox creation | 15 minutes on `sbx`; 5 minutes on `k8s` and `docker`, image pull included; 3 minutes on `e2b` |
+| A sandbox pod no node has room for (`k8s`) | `sandbox.k8s.unschedulable_timeout`, default 2 minutes, within the 5 minutes of its creation |
 | Sandbox lifetime | `sandbox.ttl`, default 4 hours |
 
 A command that times out is killed inside the sandbox, with every process it started, and reported with exit code 124.

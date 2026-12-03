@@ -39,6 +39,8 @@ How sandboxes reach the proxy depends on where it runs:
 
 Containers run with `no-new-privileges`, without the `NET_RAW` capability, and with a limit of 4096 processes.
 
+A kit's `resources.cpu` and `resources.memory` become `--cpus` and `--memory`, in two steps. First `sandbox.max_resources`, when set, lowers what the kit asks for (see [Resources](/docs/sandboxes/#resources-timeouts-and-lifetime)). Then the driver lowers the result to what the Docker daemon has, which it reads once with `docker info` (`NCPU` and `MemTotal`) the first time a kit asks for CPU or memory. Docker refuses a container with more CPUs than the daemon has, so without this a kit that asks for 8 CPUs could not start on a 4-CPU machine. Each lowered value is logged with its reason. A kit that asks for less is unchanged, and one that names no CPU or memory gets no limit.
+
 ### Limits
 
 Sandboxes on the same network can connect to each other; `resources.disk` is not enforced; a sandbox with its own Docker daemon is refused, because that takes a privileged container; and the driver runs a few fixed shell snippets as root in the container (installing the CA bundle, killing a timed-out command).

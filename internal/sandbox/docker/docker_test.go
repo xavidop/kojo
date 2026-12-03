@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,6 +42,10 @@ func TestNewValidatesOptions(t *testing.T) {
 	require.ErrorContains(t, err, "Proxy is required")
 	_, err = New(Options{Proxy: &stubProxy{}, Network: "--privileged"})
 	require.ErrorContains(t, err, "invalid network name")
+	_, err = New(Options{Proxy: &stubProxy{}, MaxResources: sandbox.Resources{CPU: "lots"}})
+	require.ErrorContains(t, err, `max resources: cpu "lots"`)
+	_, err = New(Options{Proxy: &stubProxy{}, MaxResources: sandbox.Resources{Memory: "1Mi"}})
+	require.ErrorContains(t, err, "below Docker's 6Mi minimum")
 
 	d, err := New(Options{Proxy: &stubProxy{}})
 	require.NoError(t, err)
@@ -50,13 +56,14 @@ func TestNewValidatesOptions(t *testing.T) {
 }
 
 func TestResourceFlags(t *testing.T) {
-	flags, err := resourceFlags(sandbox.Resources{CPU: "500m", Memory: "2Gi", Disk: "20Gi"})
+	req, err := parseRequest(sandbox.Resources{CPU: "500m", Memory: "2Gi", Disk: "20Gi"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"--cpus", "0.500", "--memory", "2147483648", "--memory-swap", "2147483648"}, flags)
+	assert.Equal(t, []string{"--cpus", "0.500", "--memory", "2147483648", "--memory-swap", "2147483648"}, req.flags())
 
-	flags, err = resourceFlags(sandbox.Resources{})
+	req, err = parseRequest(sandbox.Resources{})
 	require.NoError(t, err)
-	assert.Empty(t, flags)
+	assert.True(t, req.empty())
+	assert.Empty(t, req.flags())
 
 	cpus := map[string]float64{"4": 4, "0.5": 0.5, "1500m": 1.5, " 2 ": 2}
 	for in, want := range cpus {
@@ -78,10 +85,127 @@ func TestResourceFlags(t *testing.T) {
 		_, err := parseCPU(bad)
 		assert.Error(t, err, "cpu %q", bad)
 	}
-	_, err = resourceFlags(sandbox.Resources{CPU: "lots"})
+	_, err = parseRequest(sandbox.Resources{CPU: "lots"})
 	require.ErrorContains(t, err, "resources.cpu")
-	_, err = resourceFlags(sandbox.Resources{Memory: "lots"})
+	_, err = parseRequest(sandbox.Resources{Memory: "lots"})
 	require.ErrorContains(t, err, "resources.memory")
+}
+
+func TestFitToTheDaemon(t *testing.T) {
+	daemon := capacity{cpus: 4, memory: 8 << 30}
+
+	// The failure this exists for: a kit that asks for 8 CPUs on a 4-CPU
+	// daemon, which docker run refuses.
+	got, lowered := request{cpus: 8, memory: 16 << 30}.fit(daemon)
+	assert.Equal(t, request{cpus: 4, memory: 8 << 30}, got)
+	assert.Equal(t, []string{
+		"cpu 8 -> 4 (the Docker daemon has 4 CPUs)",
+		"memory 16.0Gi -> 8.0Gi (the Docker daemon has 8.0Gi)",
+	}, lowered)
+
+	// What fits is unchanged, the daemon's whole capacity included.
+	for _, r := range []request{{cpus: 4, memory: 8 << 30}, {cpus: 0.5, memory: 512 << 20}, {}} {
+		got, lowered := r.fit(daemon)
+		assert.Equal(t, r, got)
+		assert.Empty(t, lowered)
+	}
+	got, lowered = request{cpus: 1.5}.fit(capacity{cpus: 1, memory: 1 << 30})
+	assert.Equal(t, request{cpus: 1}, got)
+	assert.Equal(t, []string{"cpu 1.5 -> 1 (the Docker daemon has 1 CPUs)"}, lowered)
+
+	c, err := parseCapacity("10 24104632320")
+	require.NoError(t, err)
+	assert.Equal(t, capacity{cpus: 10, memory: 24104632320}, c)
+	for _, bad := range []string{"", "4", "four 1024", "4 lots", "0 1024", "4 0", "4 1024 extra"} {
+		_, err := parseCapacity(bad)
+		assert.Error(t, err, bad)
+	}
+	assert.Equal(t, "512Mi", formatBytes(512<<20))
+	assert.Equal(t, "1.5Gi", formatBytes(3<<29))
+}
+
+// TestCreateFitsResources runs Create against a stand-in docker CLI that
+// reports a 4-CPU, 8Gi daemon and refuses to start the container, and reads
+// the docker run line it was given.
+func TestCreateFitsResources(t *testing.T) {
+	bin, log := fakeDocker(t, `case "$1" in
+info) echo "4 8589934592";;
+network) echo false;;
+run) exit 1;;
+esac
+exit 0`)
+	runLine := func(t *testing.T, max sandbox.Resources, kit sandbox.Resources) (string, string) {
+		t.Helper()
+		require.NoError(t, os.Remove(log))
+		var logs bytes.Buffer
+		d, err := New(Options{Proxy: &stubProxy{endpoint: proxy.Endpoint{URL: "http://kojo:3128"}}, Binary: bin, Network: "my-net",
+			MaxResources: max, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+		require.NoError(t, err)
+		_, err = d.Create(context.Background(), sandbox.SandboxSpec{SessionID: "s1", Skill: "flaky-test-hunt", Image: "alpine:3", Resources: kit})
+		require.ErrorContains(t, err, "start sandbox container")
+		raw, err := os.ReadFile(log)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if strings.HasPrefix(line, "run ") {
+				return line, logs.String()
+			}
+		}
+		t.Fatalf("no docker run in:\n%s", raw)
+		return "", ""
+	}
+	require.NoError(t, os.WriteFile(log, nil, 0o600))
+
+	t.Run("a kit that asks for more than the daemon has gets the daemon's", func(t *testing.T) {
+		run, logs := runLine(t, sandbox.Resources{}, sandbox.Resources{CPU: "8", Memory: "16Gi", Disk: "40Gi"})
+		assert.Contains(t, run, "--cpus 4.000 --memory 8589934592 --memory-swap 8589934592")
+		assert.Contains(t, logs, "docker sandbox resources lowered")
+		assert.Contains(t, logs, "cpu 8 -> 4 (the Docker daemon has 4 CPUs)")
+	})
+	t.Run("max resources come first", func(t *testing.T) {
+		run, logs := runLine(t, sandbox.Resources{CPU: "1", Memory: "2Gi"}, sandbox.Resources{CPU: "8", Memory: "16Gi"})
+		assert.Contains(t, run, "--cpus 1.000 --memory 2147483648 --memory-swap 2147483648")
+		assert.Contains(t, logs, "cpu 8 -> 1 (sandbox.max_resources)")
+		assert.NotContains(t, logs, "the Docker daemon has")
+	})
+	t.Run("a cap above the daemon is lowered to the daemon", func(t *testing.T) {
+		run, _ := runLine(t, sandbox.Resources{CPU: "6"}, sandbox.Resources{CPU: "8"})
+		assert.Contains(t, run, "--cpus 4.000")
+	})
+	t.Run("a kit that fits is unchanged and not logged", func(t *testing.T) {
+		run, logs := runLine(t, sandbox.Resources{CPU: "2", Memory: "4Gi"}, sandbox.Resources{CPU: "500m", Memory: "1Gi"})
+		assert.Contains(t, run, "--cpus 0.500 --memory 1073741824 --memory-swap 1073741824")
+		assert.NotContains(t, logs, "resources lowered")
+	})
+	t.Run("no request, no limit", func(t *testing.T) {
+		run, _ := runLine(t, sandbox.Resources{CPU: "1"}, sandbox.Resources{})
+		assert.NotContains(t, run, "--cpus")
+		assert.NotContains(t, run, "--memory")
+	})
+
+	// One driver asks the daemon once.
+	require.NoError(t, os.Remove(log))
+	d, err := New(Options{Proxy: &stubProxy{endpoint: proxy.Endpoint{URL: "http://kojo:3128"}}, Binary: bin, Network: "my-net"})
+	require.NoError(t, err)
+	for range 3 {
+		_, err = d.Create(context.Background(), sandbox.SandboxSpec{Image: "alpine:3", Resources: sandbox.Resources{CPU: "2"}})
+		require.ErrorContains(t, err, "start sandbox container")
+	}
+	raw, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(raw), "info --format"))
+}
+
+func TestCreateWhenTheDaemonCannotSayWhatItHas(t *testing.T) {
+	bin, _ := fakeDocker(t, `case "$1" in
+info) echo "permission denied" >&2; exit 1;;
+network) echo false;;
+esac
+exit 0`)
+	d, err := New(Options{Proxy: &stubProxy{endpoint: proxy.Endpoint{URL: "http://kojo:3128"}}, Binary: bin, Network: "my-net"})
+	require.NoError(t, err)
+	_, err = d.Create(context.Background(), sandbox.SandboxSpec{Image: "alpine:3", Resources: sandbox.Resources{CPU: "2"}})
+	require.ErrorContains(t, err, "read the daemon's CPUs and memory")
+	require.ErrorContains(t, err, "permission denied")
 }
 
 func TestCredentialVar(t *testing.T) {

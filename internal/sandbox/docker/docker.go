@@ -21,7 +21,9 @@
 //     not internal.
 //   - Containers run with no-new-privileges, without NET_RAW (no ARP
 //     spoofing of the proxy on the shared network), with a PID limit, and
-//     with the resource limits of the spec.
+//     with the CPU and memory limits of the spec, lowered to
+//     Options.MaxResources and to what the Docker daemon has (docker info,
+//     read once): Docker refuses more CPUs than the daemon has.
 //
 // Known limits, all acceptable for development and none for production:
 // sandboxes on the same network can open connections to each other; the
@@ -112,6 +114,11 @@ type Options struct {
 	// ReadyTimeout bounds Create's wait for the container, image pull
 	// included. Default DefaultReadyTimeout.
 	ReadyTimeout time.Duration
+	// MaxResources is the most CPU and memory a sandbox gets
+	// (sandbox.max_resources). A spec that asks for more gets this much.
+	// Independently of it, a request is lowered to the CPUs and memory the
+	// Docker daemon has. Disk is not enforced by this driver.
+	MaxResources sandbox.Resources
 }
 
 // Driver runs sandboxes as Docker containers. It is safe for concurrent use.
@@ -127,6 +134,10 @@ type Driver struct {
 	mu     sync.Mutex
 	topo   *topology
 	states map[string]*state
+
+	// capMu guards capacity, what the daemon has, read on first use.
+	capMu    sync.Mutex
+	capacity *capacity
 }
 
 var _ sandbox.Driver = (*Driver)(nil)
@@ -159,6 +170,21 @@ func New(opts Options) (*Driver, error) {
 	}
 	if opts.Network != "" && !namePattern.MatchString(opts.Network) {
 		return nil, fmt.Errorf("docker: invalid network name %q", opts.Network)
+	}
+	if err := opts.MaxResources.Validate(); err != nil {
+		return nil, fmt.Errorf("docker: max resources: %w", err)
+	}
+	// The cap becomes a request when a kit asks for more, so it must be one
+	// this driver can pass to docker run (Docker's minimum memory is 6Mi).
+	if m := opts.MaxResources; m.CPU != "" {
+		if _, err := parseCPU(m.CPU); err != nil {
+			return nil, fmt.Errorf("docker: max resources: %w", err)
+		}
+	}
+	if m := opts.MaxResources; m.Memory != "" {
+		if _, err := parseBytes(m.Memory); err != nil {
+			return nil, fmt.Errorf("docker: max resources: %w", err)
+		}
 	}
 	return &Driver{
 		opts:   opts,
@@ -227,7 +253,14 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 		return nil, fmt.Errorf("docker: invalid workspace path %q", workspace)
 	}
 	workspace = path.Clean(workspace)
-	limits, err := resourceFlags(spec.Resources)
+	resources, lowered, err := spec.Resources.Capped(d.opts.MaxResources)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	for i := range lowered {
+		lowered[i] += " (sandbox.max_resources)"
+	}
+	req, err := parseRequest(resources)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +273,19 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 	if err != nil {
 		return nil, err
 	}
+	if !req.empty() {
+		c, err := d.daemonCapacity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var fitted []string
+		req, fitted = req.fit(c)
+		lowered = append(lowered, fitted...)
+	}
+	if len(lowered) > 0 {
+		d.log.Info("docker sandbox resources lowered", "session", spec.SessionID, "skill", spec.Skill, "lowered", lowered)
+	}
+	limits := req.flags()
 	id, token, err := newID()
 	if err != nil {
 		return nil, err

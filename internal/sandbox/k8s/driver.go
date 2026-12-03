@@ -36,6 +36,12 @@ const DefaultControllerNamespace = "agent-sandbox-system"
 // release manifest.
 const controllerDeployment = "agent-sandbox-controller"
 
+// DefaultUnschedulableTimeout is how long a sandbox pod may stay
+// unschedulable before Create gives up: long enough for a cluster
+// autoscaler to add a node on most clouds, and well inside the five minutes
+// Create has in all.
+const DefaultUnschedulableTimeout = 2 * time.Minute
+
 // Options configure the driver.
 type Options struct {
 	// Namespace sandboxes run in. Default: the namespace kōjō runs in (in
@@ -67,6 +73,18 @@ type Options struct {
 	// ReadyTimeout bounds Create: scheduling, image pull, volume and pod
 	// start. Default 5 minutes.
 	ReadyTimeout time.Duration
+	// UnschedulableTimeout is how long a sandbox's pod may stay
+	// unschedulable (its PodScheduled condition False with reason
+	// Unschedulable: no node has room for its requests) before Create fails
+	// with the scheduler's message. It is the time a cluster autoscaler gets
+	// to add a node. Default DefaultUnschedulableTimeout; ReadyTimeout still
+	// bounds the whole wait.
+	UnschedulableTimeout time.Duration
+	// MaxResources is the most CPU, memory and disk a sandbox gets
+	// (sandbox.max_resources). A spec that asks for more is written into
+	// the SandboxTemplate's requests, limits and workspace size with this
+	// much instead. Its disk also bounds the default workspace size.
+	MaxResources sandbox.Resources
 	// ControllerNamespace is where the Agent Sandbox controller runs. Health
 	// reads its version there. Default "agent-sandbox-system".
 	ControllerNamespace string
@@ -100,6 +118,8 @@ type Driver struct {
 	creds               sandbox.CredentialSource
 	log                 *slog.Logger
 	readyTimeout        time.Duration
+	unschedulable       time.Duration
+	maxResources        sandbox.Resources
 	pollInterval        time.Duration
 	systemRoots         []byte
 	now                 func() time.Time
@@ -135,6 +155,8 @@ func New(opts Options) (*Driver, error) {
 		creds:               opts.Credentials,
 		log:                 opts.Logger,
 		readyTimeout:        opts.ReadyTimeout,
+		unschedulable:       opts.UnschedulableTimeout,
+		maxResources:        opts.MaxResources,
 		pollInterval:        opts.PollInterval,
 		systemRoots:         opts.SystemRootsPEM,
 		now:                 opts.Now,
@@ -150,6 +172,12 @@ func New(opts Options) (*Driver, error) {
 	}
 	if d.readyTimeout <= 0 {
 		d.readyTimeout = 5 * time.Minute
+	}
+	if d.unschedulable <= 0 {
+		d.unschedulable = DefaultUnschedulableTimeout
+	}
+	if err := d.maxResources.Validate(); err != nil {
+		return nil, fmt.Errorf("k8s: max resources: %w", err)
 	}
 	if d.pollInterval <= 0 {
 		d.pollInterval = time.Second
@@ -235,42 +263,53 @@ func (d *Driver) Namespace() string { return d.namespace }
 // is cheap to call before every Create, and the core may call it ahead of
 // time to fill a warm pool.
 func (d *Driver) EnsureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (string, error) {
-	name, _, err := d.ensureTemplate(ctx, spec)
-	return name, err
+	t, err := d.ensureTemplate(ctx, spec)
+	return t.name, err
 }
 
-func (d *Driver) ensureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (string, proxy.Endpoint, error) {
-	var endpoint proxy.Endpoint
+// ensured is what ensureTemplate wrote and Create needs.
+type ensured struct {
+	name     string
+	endpoint proxy.Endpoint
+	// resources are the template's CPU and memory requests and limits: the
+	// spec's, bounded by MaxResources.
+	resources sandbox.Resources
+	// capped reports whether MaxResources lowered the CPU or the memory.
+	capped bool
+}
+
+func (d *Driver) ensureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (ensured, error) {
+	var t ensured
 	iso, err := d.isolation(ctx)
 	if err != nil {
-		return "", endpoint, err
+		return t, err
 	}
 	if spec.NeedsDocker {
 		if err := checkDocker(iso, d.runtimeClass); err != nil {
-			return "", endpoint, err
+			return t, err
 		}
 	}
 	if spec.Image == "" {
-		return "", endpoint, errors.New("k8s: the sandbox spec has no image")
+		return t, errors.New("k8s: the sandbox spec has no image")
 	}
 	workspace, err := workspacePath(spec)
 	if err != nil {
-		return "", endpoint, err
+		return t, err
+	}
+	resources, size, lowered, err := d.bound(spec)
+	if err != nil {
+		return t, err
 	}
 
-	endpoint, err = d.proxy.Endpoint(ctx)
+	t.endpoint, err = d.proxy.Endpoint(ctx)
 	if err != nil {
-		return "", endpoint, fmt.Errorf("k8s: proxy endpoint: %w", err)
+		return t, fmt.Errorf("k8s: proxy endpoint: %w", err)
 	}
-	if err := d.ensureCAConfigMap(ctx, endpoint.CACertPEM); err != nil {
-		return "", endpoint, err
+	if err := d.ensureCAConfigMap(ctx, t.endpoint.CACertPEM); err != nil {
+		return t, err
 	}
 
 	name := templateName(spec.Skill)
-	size := spec.Workspace.Size
-	if size == "" {
-		size = spec.Resources.Disk
-	}
 	template, err := newTemplate(d.namespace, templateInput{
 		Name:         name,
 		Skill:        spec.Skill,
@@ -279,23 +318,57 @@ func (d *Driver) ensureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (
 		StorageClass: d.storageClass,
 		Workspace:    workspace,
 		Size:         size,
-		Resources:    spec.Resources,
+		Resources:    resources,
 		Privileged:   spec.NeedsDocker,
 	})
 	if err != nil {
-		return "", endpoint, err
+		return t, err
+	}
+	if len(lowered) > 0 {
+		d.log.Info("sandbox resources lowered to sandbox.max_resources", "skill", spec.Skill, "template", name, "lowered", lowered)
 	}
 	if err := d.apply(ctx, templateGVR, template); err != nil {
-		return "", endpoint, err
+		return t, err
 	}
 	pool, err := newWarmPool(d.namespace, name, spec.Skill, d.warmPoolSize)
 	if err != nil {
-		return "", endpoint, err
+		return t, err
 	}
 	if err := d.apply(ctx, warmPoolGVR, pool); err != nil {
-		return "", endpoint, err
+		return t, err
 	}
-	return name, endpoint, nil
+	t.name, t.resources = name, resources
+	t.capped = resources.CPU != spec.Resources.CPU || resources.Memory != spec.Resources.Memory
+	return t, nil
+}
+
+// bound returns the CPU and memory requests and the workspace size of spec,
+// each lowered to MaxResources when it asks for more, and what was lowered.
+func (d *Driver) bound(spec sandbox.SandboxSpec) (resources sandbox.Resources, size string, lowered []string, err error) {
+	// Disk is the workspace size, bounded below: the spec may give the size
+	// apart from its resources.
+	limit := d.maxResources
+	limit.Disk = ""
+	resources, lowered, err = spec.Resources.Capped(limit)
+	if err != nil {
+		return resources, "", nil, fmt.Errorf("k8s: %w", err)
+	}
+	size = spec.Workspace.Size
+	if size == "" {
+		size = spec.Resources.Disk
+	}
+	if size == "" && d.maxResources.Disk != "" {
+		// The driver's default is bounded too.
+		size = defaultWorkspaceSize
+	}
+	capped, low, err := sandbox.CapQuantity(size, d.maxResources.Disk)
+	if err != nil {
+		return resources, "", nil, fmt.Errorf("k8s: workspace size %w", err)
+	}
+	if low {
+		lowered = append(lowered, "disk "+size+" -> "+capped)
+	}
+	return resources, capped, lowered, nil
 }
 
 // apply creates obj, or replaces it when its spec hash differs from the one
@@ -341,10 +414,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 	if err := validEnv(spec.Env); err != nil {
 		return nil, err
 	}
-	template, endpoint, err := d.ensureTemplate(ctx, spec)
+	tpl, err := d.ensureTemplate(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
+	template, endpoint := tpl.name, tpl.endpoint
 	creds, err := d.resolve(ctx, spec.SessionID, spec.Policy.Credentials)
 	if err != nil {
 		return nil, err
@@ -392,11 +466,21 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 		return nil, fmt.Errorf("k8s: create SandboxClaim %s/%s: %w", d.namespace, id, d.unavailable(err))
 	}
 	sb := d.attach(meta, endpoint.URL)
-	if err := sb.waitReady(ctx); err != nil {
+	if err := sb.waitReady(ctx, requestOf(spec.Skill, tpl)); err != nil {
 		d.cleanup(id)
 		return nil, err
 	}
 	return sb, nil
+}
+
+// requestOf names what a sandbox's pod asks the scheduler for, for an error
+// that says why it does not fit.
+func requestOf(skill string, t ensured) string {
+	s := "the sandbox of skill " + skill + " requests " + t.resources.Describe()
+	if t.capped {
+		s += " (its kit's resources lowered to sandbox.max_resources)"
+	}
+	return s
 }
 
 // Get finds a sandbox by its claim. The claim may have been created by

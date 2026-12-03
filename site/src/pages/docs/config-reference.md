@@ -621,6 +621,7 @@ models:
 | `proxy` | object |  |
 | `ttl` | string | TTL is how long a sandbox may live. Default 4h. A question to open a pull request (merge policy ask) closes no later than 30 minutes before the sandbox that holds the change expires; without an answer the change becomes a draft. |
 | `image` | string | Image is the sandbox image of kits that name none. Default: the kojo-toolchain image of this release. |
+| `max_resources` | object | MaxResources is the most CPU, memory and disk any kit gets, in Kubernetes quantity syntax ({cpu: "2", memory: 4Gi, disk: 20Gi}). A kit that asks for more gets this much instead, and the driver logs it; a kit that asks for less, or names no quantity, is unchanged. It fits kits to smaller machines: the built-in kits ask for up to 8 CPUs and 16Gi. Empty: no cap. The docker driver also lowers a request to what the Docker daemon has; the e2b driver sends no kit resources. |
 
 Docker Sandboxes on a single VM. `driver: sbx` alone uses the `sbx` on the PATH and the default kits directory; the other keys override the defaults.
 
@@ -705,6 +706,7 @@ sandbox:
 | `proxy_image` | string | ProxyImage records the image of kojo-proxy. The binary does not read it: the Helm chart deploys the proxy and writes its image here so the rendered config says what runs. |
 | `kubeconfig` | string | Kubeconfig is used outside a cluster. Empty means in-cluster config. |
 | `storage_class` | string |  |
+| `unschedulable_timeout` | string | UnschedulableTimeout is how long a sandbox pod may stay unschedulable (no node has room for its requests) before creating the sandbox fails with the scheduler's reason. It is the time a cluster autoscaler gets to add a node. Default 2m. Starting a sandbox has 5 minutes in all, so a longer value waits at most that long. |
 
 #### `sandbox.e2b`
 
@@ -740,6 +742,14 @@ sandbox:
 | `ca_key_file` | string |  |
 | `allow_private` | boolean | AllowPrivate lets sandboxes reach allowlisted hosts on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services; turn it on for a forge on a private network. |
 | `upstream_ca_file` | string | UpstreamCAFile holds extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
+
+#### `sandbox.max_resources`
+
+| Key | Type | Description |
+|---|---|---|
+| `cpu` | string | CPU in cores ("4", "0.5") or millicores ("500m"). |
+| `memory` | string | Memory in bytes with a binary or decimal suffix ("8Gi", "512Mi"). |
+| `disk` | string | Disk is the size of the workspace ("40Gi"). |
 
 ### `defaults`
 

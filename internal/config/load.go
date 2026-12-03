@@ -468,6 +468,12 @@ func (b *Boot) Validate() error {
 	default:
 		bad("sandbox.driver %q is unknown (sbx, k8s, e2b; docker and fake with dev: true)", b.Sandbox.Driver)
 	}
+	if err := b.Sandbox.MaxResources.Validate(); err != nil {
+		bad("sandbox.max_resources: %w", err)
+	}
+	if b.Sandbox.K8s.UnschedulableTimeout < 0 {
+		bad("sandbox.k8s.unschedulable_timeout cannot be negative")
+	}
 	p := b.Sandbox.Proxy
 	switch p.Mode {
 	case "embedded":

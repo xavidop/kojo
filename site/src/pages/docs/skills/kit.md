@@ -13,9 +13,9 @@ Every [skill](/docs/skills/) runs in a sandbox, and its kit says what that sandb
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | string | the deployment's image | Container image of the sandbox. Empty uses `sandbox.image` from `kojo.yaml`, or the toolchain image published with the release. |
-| `resources.cpu` | string | none | CPU request, in Kubernetes quantity syntax: `"4"`. |
-| `resources.memory` | string | none | Memory request: `8Gi`. |
-| `resources.disk` | string | none | Size of the workspace: `40Gi`. |
+| `resources.cpu` | string | none | CPU request, in Kubernetes quantity syntax: `"4"`. At most the deployment's `sandbox.max_resources.cpu`. |
+| `resources.memory` | string | none | Memory request: `8Gi`. At most `sandbox.max_resources.memory`. |
+| `resources.disk` | string | none | Size of the workspace: `40Gi`. At most `sandbox.max_resources.disk`. |
 | `needs_docker` | boolean | false | The skill wants its own Docker daemon in the sandbox. |
 | `egress.allow` | list of strings | none | Hosts the sandbox may reach. Everything else is denied. |
 | `credentials` | list | none | Credentials the proxy injects, by name. |
@@ -29,6 +29,8 @@ There is no `env` or `secrets` key. A kit never carries a secret, only the name 
 **Egress.** An entry is a hostname or a `*.domain` pattern. A bare `*`, a port, a path or a name without a dot (other than `localhost`) is refused. You do not list the forge: kōjō adds the host the repository is cloned from, and the clone credential for it, to every sandbox of the session. kojo-proxy sets that credential only on requests that cannot write: `GET`, `HEAD`, `OPTIONS` and git's fetch. A push or a writing API call from a sandbox goes out without it, on every forge. On GitHub the credential is also short-lived and limited to the repository; on GitLab and Forgejo it is the configured token. The proxy of Docker Sandboxes cannot enforce the read-only rule, so with the `sbx` driver it does not hold; see [Security](/docs/security/). A repository or org kit must stay inside the scope's egress limits (`settings/egress`), which only an admin edits. A new install starts with the Go, npm, PyPI, crates.io, Maven Central and RubyGems registries, the vulnerability databases `vuln.go.dev` and `api.osv.dev`, and the configured forges' hosts: every host a built-in kit names. How the allowlist is enforced is on the [kojo-proxy](/docs/sandboxes/proxy/#egress-allowlists) page.
 
 **Credentials.** A credential name must be on the scope's `allowed_credentials` list. A name resolves only when it is the forge of the session's own repository (`github`, `gitlab` or `forgejo`), and then only to that repository's clone credentials. Any other name is an error when the sandbox is set up.
+
+**Resources.** What a driver does with each quantity is in [Resources, timeouts and lifetime](/docs/sandboxes/#resources-timeouts-and-lifetime). A deployment can cap every kit with `sandbox.max_resources` in `kojo.yaml`: a kit that asks for more gets the cap, and one that asks for less keeps its own. The `docker` driver also lowers CPU and memory to what the Docker daemon has. A kit is not refused for asking for more than the machines have; on Kubernetes its sandbox fails when no node can take its pod (see [Scheduling](/docs/sandboxes/k8s/#scheduling)).
 
 **Docker.** `needs_docker` is honoured where the sandbox driver can provide a Docker daemon. Where it cannot, the skill still runs, without Docker, and the subagent is told so in its instructions.
 

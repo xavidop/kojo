@@ -338,6 +338,11 @@
         },
         "storage_class": {
           "type": "string"
+        },
+        "unschedulable_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "UnschedulableTimeout is how long a sandbox pod may stay unschedulable\n(no node has room for its requests) before creating the sandbox fails\nwith the scheduler's reason. It is the time a cluster autoscaler gets\nto add a node. Default 2m. Starting a sandbox has 5 minutes in all, so\na longer value waits at most that long."
         }
       },
       "additionalProperties": false,
@@ -574,6 +579,25 @@
       "type": "object",
       "description": "ProxySettings configure kojo-proxy."
     },
+    "Resources": {
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "description": "CPU in cores (\"4\", \"0.5\") or millicores (\"500m\")."
+        },
+        "memory": {
+          "type": "string",
+          "description": "Memory in bytes with a binary or decimal suffix (\"8Gi\", \"512Mi\")."
+        },
+        "disk": {
+          "type": "string",
+          "description": "Disk is the size of the workspace (\"40Gi\")."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Resources are requests, in Kubernetes quantity syntax (\"4\", \"8Gi\")."
+    },
     "SBXDriver": {
       "properties": {
         "binary": {
@@ -618,6 +642,10 @@
         "image": {
           "type": "string",
           "description": "Image is the sandbox image of kits that name none. Default: the\nkojo-toolchain image of this release."
+        },
+        "max_resources": {
+          "$ref": "#/$defs/Resources",
+          "description": "MaxResources is the most CPU, memory and disk any kit gets, in\nKubernetes quantity syntax ({cpu: \"2\", memory: 4Gi, disk: 20Gi}). A\nkit that asks for more gets this much instead, and the driver logs\nit; a kit that asks for less, or names no quantity, is unchanged.\nIt fits kits to smaller machines: the built-in kits ask for up to 8\nCPUs and 16Gi. Empty: no cap. The docker driver also lowers a request\nto what the Docker daemon has; the e2b driver sends no kit resources."
         }
       },
       "additionalProperties": false,

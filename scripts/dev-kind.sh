@@ -17,7 +17,9 @@
 #      seeds Forgejo (scripts/dev-seed-forgejo.sh);
 #   4. installs charts/kojo with charts/kojo/ci/render/dev-kind-values.yaml:
 #      the k8s driver on gVisor, kojo-proxy, the bundled Postgres, the
-#      NetworkPolicy and CiliumNetworkPolicy lock-down, mock models;
+#      NetworkPolicy and CiliumNetworkPolicy lock-down, mock models, and
+#      sandboxes capped at 1 CPU and 2Gi (sandbox.max_resources), so that
+#      the built-in kits fit the one node of a 4-CPU CI runner;
 #   5. enables the demo repository in kōjō, and writes .kojo/e2e.env, which
 #      is what `make e2e` reads (it forwards the services to local ports
 #      while the tests run).

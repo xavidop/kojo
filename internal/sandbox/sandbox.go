@@ -114,9 +114,12 @@ type SandboxSpec struct {
 
 // Resources are requests, in Kubernetes quantity syntax ("4", "8Gi").
 type Resources struct {
-	CPU    string `json:"cpu,omitempty" yaml:"cpu,omitempty"`
+	// CPU in cores ("4", "0.5") or millicores ("500m").
+	CPU string `json:"cpu,omitempty" yaml:"cpu,omitempty"`
+	// Memory in bytes with a binary or decimal suffix ("8Gi", "512Mi").
 	Memory string `json:"memory,omitempty" yaml:"memory,omitempty"`
-	Disk   string `json:"disk,omitempty" yaml:"disk,omitempty"`
+	// Disk is the size of the workspace ("40Gi").
+	Disk string `json:"disk,omitempty" yaml:"disk,omitempty"`
 }
 
 // WorkspaceSpec describes the persistent workspace.

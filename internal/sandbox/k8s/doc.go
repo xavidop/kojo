@@ -14,7 +14,9 @@
 //   - SandboxTemplate "kojo-<skill>": image, resources, RuntimeClass, the
 //     workspace volume claim and the CA trust of the egress proxy. Create
 //     calls EnsureTemplate, which writes it again when the skill's kit
-//     changed.
+//     changed. The kit's CPU and memory are the container's requests and
+//     limits and its disk the volume's size, each lowered to
+//     Options.MaxResources when it asks for more.
 //   - SandboxWarmPool "kojo-<skill>": always there, because a claim binds to
 //     a template through its warm pool in this API version. WarmPoolSize is
 //     its replica count; zero keeps no pod warm.
@@ -41,6 +43,9 @@
 //     Exec, not in the pod spec, so a pod from a warm pool works unchanged.
 //   - A command that times out is killed in the pod, with every process it
 //     started, and reported with exit code 124.
+//   - A pod that stays unschedulable (PodScheduled False, reason
+//     Unschedulable) for Options.UnschedulableTimeout fails Create with the
+//     scheduler's message and the pod's request, and its claim is deleted.
 //   - Sandbox pods carry kojo.dev/sandbox=true, the label the Helm chart's
 //     network policies select. Their service account token is not mounted.
 //

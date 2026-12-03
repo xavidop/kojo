@@ -51,13 +51,31 @@ sandbox:
 | `sandbox.k8s.warm_pool_size` | `0` | Pre-warmed pods per skill. Zero keeps none: every sandbox starts cold. |
 | `sandbox.k8s.storage_class` | the cluster's default | StorageClass of the workspace volumes. |
 | `sandbox.k8s.kubeconfig` | in-cluster config | Kubeconfig file, for kōjō running outside the cluster. |
+| `sandbox.k8s.unschedulable_timeout` | `2m` | How long a sandbox pod may stay unschedulable before the sandbox fails. See [Scheduling](/docs/sandboxes/k8s/#scheduling). |
 | `sandbox.k8s.proxy_image` | none | Informational. The Helm chart deploys the proxy and writes its image here so the rendered config says what runs. The binary does not read it. |
 
 ## How it works
 
 - Per skill, kōjō writes a `SandboxTemplate` named `kojo-<skill>` (image, resources, RuntimeClass, the workspace volume claim, the proxy's CA) and a `SandboxWarmPool` of the same name. Skills are runtime configuration, so the templates are created at runtime and the chart ships none.
+- The kit's CPU and memory are the sandbox container's requests and its limits, and its disk is the size of the workspace volume claim (`10Gi` when it names none). When `sandbox.max_resources` is set, each is lowered to it first, the default size included, and the driver logs what it lowered.
 - Per sandbox, kōjō creates a `SandboxClaim` named `kojo-<random>`. The claim's name is the sandbox ID. It carries the labels `kojo.dev/session` and `kojo.dev/skill`.
 - The driver keeps no state outside the cluster, so any kōjō replica finds any sandbox.
+
+## Scheduling
+
+A sandbox pod asks the scheduler for its kit's CPU and memory, the built-in kits up to 8 CPUs and 16Gi. When no node has that much free, the pod stays `Pending`: its `PodScheduled` condition is `False` with the reason `Unschedulable`, and a message such as `0/1 nodes are available: 1 Insufficient cpu.`
+
+While it waits for a sandbox, the driver reads that condition. When the pod has been unschedulable for `sandbox.k8s.unschedulable_timeout` (default 2 minutes), the driver deletes the claim, and creating the sandbox fails with an error that names the sandbox's request and quotes the scheduler:
+
+```text
+k8s: sandbox kojo-5f0c… cannot be scheduled: no node took its pod in 2m0s (the sandbox of skill fix-bug requests cpu 4, memory 8Gi). The scheduler says: 0/1 nodes are available: 1 Insufficient cpu. …
+```
+
+The timeout is the time a cluster autoscaler gets to add a node; raise it when yours takes longer. Creating a sandbox has 5 minutes in all, so a value above that changes nothing. A pod that becomes schedulable within the timeout starts as usual.
+
+A sandbox that did not start is a transient failure for the session, which is [retried](/docs/concepts/#retries) twice, 30 and 60 seconds later, in case a node frees up. When it still does not fit, the session fails with this error, and the error is what kōjō answers where the request came from. A dry run (a skill test, an eval) fails at the first error.
+
+To fit the sandboxes to your nodes, lower the kits' resources (a repository's [kit.yaml](/docs/skills/kit/)) or set [`sandbox.max_resources`](/docs/sandboxes/#resources-timeouts-and-lifetime) to what a node has free after everything else it runs. The [kind stack](/docs/development/local-stacks/#the-kind-stack) sets it to 1 CPU and 2Gi, so that a sandbox fits its one 4-CPU node next to kōjō and its dependencies.
 
 ## Isolation
 

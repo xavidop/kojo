@@ -49,6 +49,16 @@ config:
     # The toolchain image of this working tree (deploy/toolchain), built and
     # loaded into the cluster by scripts/dev-kind.sh.
     image: ghcr.io/xavidop/kojo-toolchain:dev
+    # The built-in kits ask for up to 8 CPUs and 16Gi; a kind cluster is one
+    # node, 4 CPUs on a CI runner, that already runs the control plane,
+    # Cilium, Agent Sandbox, two kōjō and two kojo-proxy replicas, Postgres,
+    # Forgejo and the Slack mock. Of those, the control plane requests about
+    # 0.85 CPU and the pods of this file request none, so 1 CPU and 2Gi per
+    # sandbox leave room for a second sandbox. Disk is not capped: kind's
+    # local-path volumes do not enforce a size.
+    max_resources:
+      cpu: "1"
+      memory: 2Gi
 
 # The same fixed development values as deploy/compose/dev.env.
 secrets:

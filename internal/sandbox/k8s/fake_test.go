@@ -32,6 +32,9 @@ const (
 	testRoots     = "-----BEGIN CERTIFICATE-----\nSYSTEMROOT\n-----END CERTIFICATE-----\n"
 	// secretValue must never reach the cluster or a pod.
 	secretValue = "Bearer ghs_REAL_SECRET_VALUE"
+	// unschedulableMessage is the scheduler's message on a pod that no node
+	// of a one-node cluster has room for.
+	unschedulableMessage = "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod."
 )
 
 // fakeProxy is a proxy.Controller that records policies.
@@ -246,6 +249,41 @@ func (e *harness) controller(action k8stesting.Action) (bool, runtime.Object, er
 	bind := e.bind
 	e.mu.Unlock()
 
+	if bind == "unschedulable" || bind == "unschedulable-unnamed" {
+		// The controller made the Sandbox and its pod, and the scheduler
+		// finds no node with room for the pod. "unschedulable-unnamed"
+		// leaves the Sandbox out of the claim's status: the pod is then
+		// found by the annotation the claim asks for.
+		sb := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": coreGroupVersion, "kind": "Sandbox",
+			"metadata": map[string]any{"name": claim.GetName(), "namespace": claim.GetNamespace()},
+		}}
+		if err := e.dyn.Tracker().Create(sandboxGVR, sb, claim.GetNamespace()); err != nil {
+			return true, nil, err
+		}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: claim.GetName(), Namespace: claim.GetNamespace(),
+				Labels:      map[string]string{LabelSandbox: "true", LabelSkill: claim.GetLabels()[LabelSkill]},
+				Annotations: map[string]string{annPodSandboxID: claim.GetName()},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+				Message: unschedulableMessage,
+			}}},
+		}
+		if _, err := e.kube.CoreV1().Pods(claim.GetNamespace()).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+			return true, nil, err
+		}
+		_ = unstructured.SetNestedSlice(claim.Object, []any{map[string]any{
+			"type": "Ready", "status": "False", "reason": "SandboxNotReady", "message": "Sandbox is not ready",
+		}}, "status", "conditions")
+		if bind == "unschedulable" {
+			_ = unstructured.SetNestedField(claim.Object, claim.GetName(), "status", "sandbox", "name")
+		}
+		return false, nil, nil
+	}
+
 	if bind != "cold" && bind != "warm" {
 		_ = unstructured.SetNestedSlice(claim.Object, []any{map[string]any{
 			"type": "Ready", "status": "False", "reason": bind, "message": "simulated " + bind,
@@ -297,6 +335,22 @@ func (e *harness) bindLater(t *testing.T, after time.Duration) {
 		}}, "status", "conditions")
 		_ = unstructured.SetNestedField(claim.Object, claim.GetName(), "status", "sandbox", "name")
 		_, _ = claims.Update(context.Background(), claim, metav1.UpdateOptions{})
+	})
+}
+
+// scheduleLater marks the first pod scheduled, the way the scheduler does
+// once a node has room for it.
+func (e *harness) scheduleLater(t *testing.T, after time.Duration) {
+	t.Helper()
+	time.AfterFunc(after, func() {
+		pods := e.kube.CoreV1().Pods(testNamespace)
+		list, err := pods.List(context.Background(), metav1.ListOptions{})
+		if err != nil || len(list.Items) == 0 {
+			return
+		}
+		pod := &list.Items[0]
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}
+		_, _ = pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
 	})
 }
 

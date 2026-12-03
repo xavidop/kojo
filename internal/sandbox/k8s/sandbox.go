@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -309,10 +310,14 @@ var (
 )
 
 // waitReady waits until the claim is bound to a ready Sandbox and a command
-// runs in its pod.
-func (s *k8sSandbox) waitReady(ctx context.Context) error {
+// runs in its pod. request says what the pod asks the scheduler for: a pod
+// that no node has room for fails the wait after the driver's unschedulable
+// timeout, with the scheduler's reason and request, instead of at the end of
+// ctx.
+func (s *k8sSandbox) waitReady(ctx context.Context, request string) error {
 	last := "the claim has no status yet"
 	start := time.Now()
+	var unschedulableSince time.Time
 	for {
 		claim, err := s.d.dyn.Resource(claimGVR).Namespace(s.d.namespace).Get(ctx, s.id, metav1.GetOptions{})
 		switch {
@@ -330,12 +335,28 @@ func (s *k8sSandbox) waitReady(ctx context.Context) error {
 				} else {
 					last = err.Error()
 				}
-			} else if reason != "" {
+				break
+			}
+			if reason != "" {
 				last = reason + ": " + message
 				settled := time.Since(start) > s.d.settleGrace
 				if slices.Contains(terminalReasons, reason) || (settled && slices.Contains(settlingReasons, reason)) {
 					return fmt.Errorf("k8s: sandbox %s cannot start: %s", s.id, last)
 				}
+			}
+			why, unschedulable := s.unschedulable(ctx, claim)
+			if !unschedulable {
+				unschedulableSince = time.Time{}
+				break
+			}
+			if unschedulableSince.IsZero() {
+				unschedulableSince = time.Now()
+			}
+			last = "its pod cannot be scheduled: " + why
+			if waited := time.Since(unschedulableSince); waited >= s.d.unschedulable {
+				return fmt.Errorf("k8s: sandbox %s cannot be scheduled: no node took its pod in %s (%s). The scheduler says: %s "+
+					"Lower the kit's resources, or set sandbox.max_resources to what a node has room for",
+					s.id, waited.Round(time.Second), request, sentence(why))
 			}
 		}
 		select {
@@ -344,6 +365,59 @@ func (s *k8sSandbox) waitReady(ctx context.Context) error {
 		case <-time.After(s.d.pollInterval):
 		}
 	}
+}
+
+// unschedulable returns the scheduler's message when the claim's pod exists
+// and no node can take it: its PodScheduled condition is False with reason
+// Unschedulable ("0/1 nodes are available: 1 Insufficient cpu."). A pod that
+// is not there yet, or is scheduled, is not unschedulable.
+func (s *k8sSandbox) unschedulable(ctx context.Context, claim *unstructured.Unstructured) (string, bool) {
+	var pod *corev1.Pod
+	if name, err := s.podName(ctx, claim); err == nil {
+		if pod, err = s.d.kube.CoreV1().Pods(s.d.namespace).Get(ctx, name, metav1.GetOptions{}); err != nil {
+			return "", false
+		}
+	} else if pod = s.annotatedPod(ctx); pod == nil {
+		return "", false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+			if c.Message == "" {
+				return "no node can take the pod", true
+			}
+			return c.Message, true
+		}
+	}
+	return "", false
+}
+
+// annotatedPod finds the pod that carries this sandbox's ID in its
+// kojo.dev/sandbox-id annotation, which the claim asks the controller to
+// set. It is the way to a pod before the claim names its Sandbox. It returns
+// nil when there is none.
+func (s *k8sSandbox) annotatedPod(ctx context.Context) *corev1.Pod {
+	s.mu.Lock()
+	skill := s.meta.Skill
+	s.mu.Unlock()
+	list, err := s.d.kube.CoreV1().Pods(s.d.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelSandbox + "=true," + LabelSkill + "=" + labelValue(skill)})
+	if err != nil {
+		return nil
+	}
+	for i := range list.Items {
+		if list.Items[i].Annotations[annPodSandboxID] == s.id {
+			return &list.Items[i]
+		}
+	}
+	return nil
+}
+
+// sentence ends s with a period.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
 }
 
 // readyCondition returns the claim's Ready condition.
@@ -361,9 +435,7 @@ func readyCondition(claim *unstructured.Unstructured) (status, reason, message s
 	return status, reason, message
 }
 
-// target finds the sandbox container: the claim names its Sandbox, and the
-// Sandbox's pod has the Sandbox's name (or, for a Sandbox adopted from a warm
-// pool by an older controller, the name in its pod-name annotation).
+// target finds the sandbox container, in the pod podName finds.
 func (s *k8sSandbox) target(ctx context.Context) (ExecTarget, error) {
 	s.mu.Lock()
 	pod := s.pod
@@ -373,23 +445,32 @@ func (s *k8sSandbox) target(ctx context.Context) (ExecTarget, error) {
 		if err != nil {
 			return ExecTarget{}, err
 		}
-		name, _, _ := unstructured.NestedString(claim.Object, "status", "sandbox", "name")
-		if name == "" {
-			return ExecTarget{}, fmt.Errorf("k8s: sandbox %s is not bound to a pod yet", s.id)
-		}
-		sb, err := s.d.dyn.Resource(sandboxGVR).Namespace(s.d.namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return ExecTarget{}, fmt.Errorf("k8s: get Sandbox %s/%s: %w", s.d.namespace, name, err)
-		}
-		pod = sb.GetAnnotations()[annLegacyPodName]
-		if pod == "" {
-			pod = sb.GetName()
+		if pod, err = s.podName(ctx, claim); err != nil {
+			return ExecTarget{}, err
 		}
 		s.mu.Lock()
 		s.pod = pod
 		s.mu.Unlock()
 	}
 	return ExecTarget{Namespace: s.d.namespace, Pod: pod, Container: containerName}, nil
+}
+
+// podName finds the pod of a claim: the claim names its Sandbox, and the
+// Sandbox's pod has the Sandbox's name (or, for a Sandbox adopted from a warm
+// pool by an older controller, the name in its pod-name annotation).
+func (s *k8sSandbox) podName(ctx context.Context, claim *unstructured.Unstructured) (string, error) {
+	name, _, _ := unstructured.NestedString(claim.Object, "status", "sandbox", "name")
+	if name == "" {
+		return "", fmt.Errorf("k8s: sandbox %s is not bound to a pod yet", s.id)
+	}
+	sb, err := s.d.dyn.Resource(sandboxGVR).Namespace(s.d.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("k8s: get Sandbox %s/%s: %w", s.d.namespace, name, err)
+	}
+	if pod := sb.GetAnnotations()[annLegacyPodName]; pod != "" {
+		return pod, nil
+	}
+	return sb.GetName(), nil
 }
 
 // proxyEnv adds the proxy settings to env: the proxy URL carries the sandbox

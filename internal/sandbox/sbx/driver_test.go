@@ -83,6 +83,24 @@ func TestCreateIssuesTheDocumentedCommands(t *testing.T) {
 	assert.WithinDuration(t, time.Now().Add(time.Hour), st.ExpiresAt, time.Minute)
 }
 
+func TestCreateBoundsTheKitByMaxResources(t *testing.T) {
+	f := newFake()
+	d := newTestDriver(t, f)
+	d.maxResources = sandbox.Resources{CPU: "2", Memory: "4Gi"}
+	_, err := d.Create(context.Background(), testSpec())
+	require.NoError(t, err)
+
+	creates := f.commands("create")
+	require.Len(t, creates, 1)
+	kitDir := creates[0].Args[len(creates[0].Args)-1]
+	descriptor, err := os.ReadFile(filepath.Join(kitDir, filepath.Base(kitDir)+".yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(descriptor), "cpu: 2\n      memory: 4096m\n", "the kit asks for 4 CPUs and 8Gi; the sandbox gets the cap")
+
+	_, err = New(Options{KitsDir: t.TempDir(), BindingsFile: t.TempDir() + "/b.yaml", Runner: f, MaxResources: sandbox.Resources{CPU: "lots"}})
+	require.ErrorContains(t, err, `max resources: cpu "lots"`)
+}
+
 func TestCreateCleansUpWhenAStepFails(t *testing.T) {
 	for _, step := range []string{"create", "secret set"} {
 		t.Run(step, func(t *testing.T) {

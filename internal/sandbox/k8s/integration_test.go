@@ -80,7 +80,7 @@ func (p *recordingProxy) get(id string) (proxy.Policy, bool) {
 	return pol, ok
 }
 
-func newIntegrationDriver(t *testing.T) (*k8s.Driver, *recordingProxy) {
+func newIntegrationDriver(t *testing.T, with ...func(*k8s.Options)) (*k8s.Driver, *recordingProxy) {
 	t.Helper()
 	kubeconfig := os.Getenv("KOJO_K8S_KUBECONFIG")
 	if kubeconfig == "" {
@@ -98,7 +98,7 @@ func newIntegrationDriver(t *testing.T) (*k8s.Driver, *recordingProxy) {
 	}
 
 	p := &recordingProxy{}
-	d, err := k8s.New(k8s.Options{
+	opts := k8s.Options{
 		Namespace:    integrationNamespace,
 		RuntimeClass: runtimeClass,
 		Kubeconfig:   kubeconfig,
@@ -112,7 +112,11 @@ func newIntegrationDriver(t *testing.T) (*k8s.Driver, *recordingProxy) {
 			return out, nil
 		}),
 		ReadyTimeout: 4 * time.Minute,
-	})
+	}
+	for _, f := range with {
+		f(&opts)
+	}
+	d, err := k8s.New(opts)
 	require.NoError(t, err)
 
 	h, err := d.Health(context.Background())
@@ -354,6 +358,65 @@ func TestIntegrationWarmPool(t *testing.T) {
 	_, err = d.EnsureTemplate(ctx, spec)
 	require.NoError(t, err)
 
+	require.NoError(t, d.Destroy(ctx, sb.ID()))
+}
+
+// TestIntegrationUnschedulable asks for more CPUs than any node has and
+// expects Create to fail with the scheduler's reason once the unschedulable
+// timeout has passed, long before the ready timeout.
+func TestIntegrationUnschedulable(t *testing.T) {
+	d, p := newIntegrationDriver(t, func(o *k8s.Options) { o.UnschedulableTimeout = 10 * time.Second })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	spec := integrationSpec()
+	spec.Skill = "driver-it-huge"
+	spec.Resources.CPU = "1000"
+	start := time.Now()
+	_, err := d.Create(ctx, spec)
+	require.Error(t, err)
+	t.Logf("create failed after %s: %v", time.Since(start), err)
+	assert.Less(t, time.Since(start), 2*time.Minute)
+	assert.ErrorContains(t, err, "cannot be scheduled")
+	assert.ErrorContains(t, err, "requests cpu 1000, memory 128Mi")
+	assert.ErrorContains(t, err, "Insufficient cpu")
+
+	p.mu.Lock()
+	assert.Empty(t, p.policies, "the proxy forgets the sandbox")
+	p.mu.Unlock()
+}
+
+// TestIntegrationMaxResources asks for more CPUs than any node has under a
+// cap that fits, and expects a running sandbox whose pod requests the cap.
+func TestIntegrationMaxResources(t *testing.T) {
+	d, _ := newIntegrationDriver(t, func(o *k8s.Options) {
+		o.MaxResources = sandbox.Resources{CPU: "250m", Memory: "128Mi", Disk: "1Gi"}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+
+	spec := integrationSpec()
+	spec.Skill = "driver-it-capped"
+	spec.Resources = sandbox.Resources{CPU: "1000", Memory: "1Ti", Disk: "100Ti"}
+	spec.Workspace.Size = "100Ti"
+	sb, err := d.Create(ctx, spec)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), sb.ID()) })
+
+	config, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KOJO_K8S_KUBECONFIG"))
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+	pods, err := client.CoreV1().Pods(d.Namespace()).List(ctx, metav1.ListOptions{LabelSelector: k8s.LabelSkill + "=driver-it-capped"})
+	require.NoError(t, err)
+	require.NotEmpty(t, pods.Items)
+	for _, c := range pods.Items[0].Spec.Containers {
+		if c.Name != "sandbox" {
+			continue
+		}
+		assert.Equal(t, "250m", c.Resources.Requests.Cpu().String())
+		assert.Equal(t, "128Mi", c.Resources.Limits.Memory().String())
+	}
 	require.NoError(t, d.Destroy(ctx, sb.ID()))
 }
 

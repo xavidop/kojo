@@ -15,6 +15,10 @@ Every step converges, so `up.sh` can be run again on a cluster that exists.
 
 Kata is not here. kind nodes are containers and Kata needs to start VMs; it is covered by a scheduled CI job on nodes with nested virtualization.
 
+## Sandbox sizes
+
+The cluster is one node with the CPUs and memory of the Docker host: 4 CPUs on a GitHub-hosted CI runner. The built-in kits ask for up to 8 CPUs and 16Gi, and the node also runs the control plane, Cilium, Agent Sandbox and, after `make dev-kind`, kōjō with everything around it. A sandbox pod that asks for more than the node has left stays unschedulable, so the dev stack caps every sandbox at 1 CPU and 2Gi with `sandbox.max_resources` (`charts/kojo/ci/render/dev-kind-values.yaml`). The driver's own integration tests ask for 200m and 128Mi. A sandbox whose pod does not fit anyway fails to start after `sandbox.k8s.unschedulable_timeout` (2 minutes), with the scheduler's reason.
+
 ## Versions
 
 `versions.env` pins the kind node image, Cilium, Agent Sandbox and gVisor. The Helm chart, the Makefile and CI read the same file. Change one value at a time, then run `./up.sh` and `make conformance DRIVER=k8s`.

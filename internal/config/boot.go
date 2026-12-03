@@ -11,6 +11,8 @@ package config
 
 import (
 	"time"
+
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 // Boot is kojo.yaml.
@@ -330,6 +332,14 @@ type Sandbox struct {
 	// Image is the sandbox image of kits that name none. Default: the
 	// kojo-toolchain image of this release.
 	Image string `yaml:"image,omitempty" json:"image,omitempty"`
+	// MaxResources is the most CPU, memory and disk any kit gets, in
+	// Kubernetes quantity syntax ({cpu: "2", memory: 4Gi, disk: 20Gi}). A
+	// kit that asks for more gets this much instead, and the driver logs
+	// it; a kit that asks for less, or names no quantity, is unchanged.
+	// It fits kits to smaller machines: the built-in kits ask for up to 8
+	// CPUs and 16Gi. Empty: no cap. The docker driver also lowers a request
+	// to what the Docker daemon has; the e2b driver sends no kit resources.
+	MaxResources sandbox.Resources `yaml:"max_resources,omitempty" json:"max_resources,omitempty"`
 }
 
 // SBXDriver is Docker Sandboxes: one microVM per session.
@@ -355,6 +365,12 @@ type K8sDriver struct {
 	// Kubeconfig is used outside a cluster. Empty means in-cluster config.
 	Kubeconfig   string `yaml:"kubeconfig,omitempty" json:"kubeconfig,omitempty"`
 	StorageClass string `yaml:"storage_class,omitempty" json:"storage_class,omitempty"`
+	// UnschedulableTimeout is how long a sandbox pod may stay unschedulable
+	// (no node has room for its requests) before creating the sandbox fails
+	// with the scheduler's reason. It is the time a cluster autoscaler gets
+	// to add a node. Default 2m. Starting a sandbox has 5 minutes in all, so
+	// a longer value waits at most that long.
+	UnschedulableTimeout Duration `yaml:"unschedulable_timeout,omitempty" json:"unschedulable_timeout,omitempty"`
 }
 
 // E2BDriver runs sandboxes on an E2B-compatible service: E2B Cloud, a

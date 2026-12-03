@@ -57,6 +57,10 @@ type Options struct {
 	// a Create which has written its kit but not yet its state keeps it,
 	// and that a skill used every day is not rebuilt every day.
 	KitRetention time.Duration
+	// MaxResources is the most CPU and memory a sandbox gets
+	// (sandbox.max_resources). A spec that asks for more gets a kit with
+	// this much. sbx has no disk setting.
+	MaxResources sandbox.Resources
 }
 
 // Driver creates sandboxes with Docker Sandboxes. It is safe for concurrent
@@ -72,6 +76,7 @@ type Driver struct {
 	virt         func() error
 	now          func() time.Time
 	kitRetention time.Duration
+	maxResources sandbox.Resources
 	states       stateStore
 	// killGrace is how long a killed command's CLI gets to exit before it is
 	// killed too.
@@ -99,6 +104,10 @@ func New(opts Options) (*Driver, error) {
 		virt:         opts.Virtualization,
 		now:          opts.Now,
 		kitRetention: opts.KitRetention,
+		maxResources: opts.MaxResources,
+	}
+	if err := d.maxResources.Validate(); err != nil {
+		return nil, fmt.Errorf("sbx: max resources: %w", err)
 	}
 	if d.kitRetention <= 0 {
 		d.kitRetention = 24 * time.Hour
@@ -152,6 +161,14 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 	ctx, cancel := context.WithTimeout(ctx, d.readyTimeout)
 	defer cancel()
 
+	resources, lowered, err := spec.Resources.Capped(d.maxResources)
+	if err != nil {
+		return nil, fmt.Errorf("sbx: %w", err)
+	}
+	if len(lowered) > 0 {
+		d.log.Info("sandbox resources lowered to sandbox.max_resources", "session", spec.SessionID, "skill", spec.Skill, "lowered", lowered)
+	}
+	spec.Resources = resources
 	creds, err := d.resolve(ctx, spec.SessionID, spec.Policy.Credentials)
 	if err != nil {
 		return nil, err

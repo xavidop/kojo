@@ -312,7 +312,8 @@ func (a *App) buildDriver() error {
 	case config.DriverSBX:
 		// Docker Sandboxes has its own host-side proxy and credential
 		// injection: kojo-proxy is not involved.
-		d, err := sbx.New(sbx.Options{Binary: sb.SBX.Binary, KitsDir: sb.SBX.KitsDir, Credentials: creds, Logger: a.Log})
+		d, err := sbx.New(sbx.Options{Binary: sb.SBX.Binary, KitsDir: sb.SBX.KitsDir, Credentials: creds, Logger: a.Log,
+			MaxResources: sb.MaxResources})
 		if err != nil {
 			return fmt.Errorf("sandbox.sbx: %w", err)
 		}
@@ -326,14 +327,16 @@ func (a *App) buildDriver() error {
 	}
 	switch sb.Driver {
 	case config.DriverDocker:
-		d, err := docker.New(docker.Options{Binary: sb.Docker.Binary, Network: sb.Docker.Network, Proxy: ctl, Credentials: creds, Logger: a.Log})
+		d, err := docker.New(docker.Options{Binary: sb.Docker.Binary, Network: sb.Docker.Network, Proxy: ctl, Credentials: creds, Logger: a.Log,
+			MaxResources: sb.MaxResources})
 		if err != nil {
 			return fmt.Errorf("sandbox.docker: %w", err)
 		}
 		a.Driver, a.Engine.Reap = d, reapFunc(d, a.Log)
 	case config.DriverK8s:
 		d, err := k8s.New(k8s.Options{Namespace: sb.K8s.Namespace, RuntimeClass: sb.K8s.RuntimeClass, WarmPoolSize: sb.K8s.WarmPoolSize,
-			StorageClass: sb.K8s.StorageClass, Kubeconfig: sb.K8s.Kubeconfig, Proxy: ctl, Credentials: creds, Dev: a.Boot.Dev, Logger: a.Log})
+			StorageClass: sb.K8s.StorageClass, Kubeconfig: sb.K8s.Kubeconfig, Proxy: ctl, Credentials: creds, Dev: a.Boot.Dev, Logger: a.Log,
+			MaxResources: sb.MaxResources, UnschedulableTimeout: sb.K8s.UnschedulableTimeout.D()})
 		if err != nil {
 			return fmt.Errorf("sandbox.k8s: %w", err)
 		}
