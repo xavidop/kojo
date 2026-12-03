@@ -5,118 +5,199 @@
   </picture>
 </p>
 
-<p align="center">
-  <b>A software factory you run yourself. Any model. One binary plus Postgres. "Done" defined as code.</b>
-</p>
+<h3 align="center">A software factory you run yourself.</h3>
 
 <p align="center">
-  <a href="https://xavidop.github.io/kojo/">Docs</a> ·
-  <a href="https://xavidop.github.io/kojo/docs/quickstart/">Quick start</a> ·
-  <a href="https://xavidop.github.io/kojo/docs/skills/">Skills</a> ·
-  <a href="https://xavidop.github.io/kojo/docs/security/">Security model</a> ·
-  <a href="https://xavidop.github.io/kojo/docs/config-reference/">kojo.yaml reference</a>
+  Agents that triage issues, fix bugs, build features, review pull requests and audit security,<br>
+  each in a sandbox, checked against what your repository says "done" means, published as a pull request.
 </p>
 
 <p align="center">
   <a href="https://github.com/xavidop/kojo/actions/workflows/ci.yml"><img src="https://github.com/xavidop/kojo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
+  <a href="https://github.com/xavidop/kojo/releases/latest"><img src="https://img.shields.io/github/v/release/xavidop/kojo?label=release" alt="Latest release"></a>
+  <a href="https://xavidop.github.io/kojo/"><img src="https://img.shields.io/badge/docs-xavidop.github.io%2Fkojo-blue" alt="Docs"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/xavidop/kojo" alt="Go version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
----
+<p align="center">
+  <a href="https://xavidop.github.io/kojo/docs/quickstart/"><b>Quick start</b></a> ·
+  <a href="https://xavidop.github.io/kojo/docs/concepts/">Concepts</a> ·
+  <a href="https://xavidop.github.io/kojo/docs/skills/">Skills</a> ·
+  <a href="https://xavidop.github.io/kojo/docs/security/">Security model</a> ·
+  <a href="https://xavidop.github.io/kojo/docs/deploy/">Deploy</a> ·
+  <a href="https://xavidop.github.io/kojo/docs/config-reference/">kojo.yaml</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/public/illustrations/factory-line-dark.webp">
+    <img src="site/public/illustrations/factory-line-light.webp" alt="A factory line: an intake hopper, a glass booth where a robot arm works on a parcel, an orange inspection arch, and a control desk where the finished parcel leaves." width="100%">
+  </picture>
+</p>
 
 > **工場 (kōjō)**: a factory. Work comes in, goes through stations that each do one thing, is inspected against a standard, and leaves with a record of how it was made.
 
-kōjō is an open-source, self-hostable software factory: autonomous agents that build features, fix bugs, review pull requests, audit security and keep codebases healthy on a schedule. It runs in your own infrastructure as a single Go binary plus Postgres, works with any LLM, and lets a team define what "done" means as code in its repositories.
+kōjō runs in your own infrastructure as one Go binary plus Postgres, works with any model, and keeps the definition of "done" as code in your repositories. A mention on an issue, a message in chat or a schedule starts a session. An orchestrator hands the work to skills, each run by a subagent in its own sandbox. A goal critic checks the result against the skill's goals, and a merge policy decides how far it goes: a draft pull request by default.
 
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph requests [Requests]
+    forge["GitHub · GitLab · Forgejo"]
+    chat["Slack · Mattermost · Discord · Teams"]
+    cli["CLI · MCP · schedules"]
+  end
+  subgraph core [kōjō]
+    orch[Orchestrator]
+    sub["Skill subagents<br/>(fresh context each)"]
+    critic[Goal critic]
+    policy[Merge policy]
+    orch --> sub --> critic --> policy
+    critic -. "rejected: try again" .-> sub
+  end
+  sandbox[("Sandbox<br/>deny-all egress")]
+  proxy[kojo-proxy]
+  pr["Pull request<br/>(draft by default)"]
+  requests --> orch
+  sub <-->|every command| sandbox
+  sandbox -->|allowlisted hosts| proxy
+  policy --> pr
 ```
- GitHub · GitLab · Forgejo ─┐                          ┌─ Postgres   queue · sessions · memory · audit · config revisions
- Slack · Teams · Discord    ├─▶  kōjō core  ───────────┼─ sandbox    Docker Sandboxes (sbx) · Kubernetes Agent Sandbox · E2B
- Mattermost · CLI · MCP    ─┘    holds credentials     ├─ models     embedded gateway, or any OpenAI-compatible one
-                                 never runs repo code  └─ skills     .factory/ in your repos · org · built-in
 
- request ▸ orchestrator ▸ skill subagents (fresh context, in a sandbox) ▸ goal critic ▸ merge policy ▸ draft pull request
-```
+The core holds the credentials and never runs a repository command. Everything a repository or a model wants to run happens in the sandbox, which reaches the network only through kojo-proxy: it allows the hosts a skill names and adds credentials on the way out, so no secret is ever inside. Pushes are made by the core, through the forge's API, to `kojo/*` branches.
 
-- **Runs where your code is.** `docker compose` on one VM, or a Helm chart on any Kubernetes cluster. Postgres is the only hard dependency: the queue, sessions, team memory, the audit log and the configuration all live there.
-- **Any model.** Tiers (`fast`, `strong`) map to models on Anthropic, OpenAI, Google, OpenRouter or a local Ollama, or to an OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku). Fully air-gapped installs work with local models.
-- **Credentials never enter a sandbox.** The core holds the forge tokens and never executes a repository command. Untrusted code (the repository's, and whatever a model writes) runs in a microVM or gVisor sandbox with deny-all egress. A proxy injects short-lived read-only credentials on allowlisted hosts; the sandbox only ever sees placeholders. Pushes are made by the core, through the forge's API, to `kojo/*` branches.
-- **"Done" is code, and it is enforced.** A skill is three files in `.factory/skills/<name>/`: instructions and tool limits (`SKILL.md`), acceptance criteria (`goals.yaml`: commands that must exit 0, limits on the diff, a rubric), and the sandbox (`kit.yaml`). A goal critic checks every result against them and sends rejected work back, up to `max_attempts`. Work that still falls short is published as a draft with the report, never dropped and never dressed up.
-- **Draft pull requests by default.** A merge policy decides what happens to a change. Asking a human in chat, and merging low-risk changes once required checks are green, are opt-in per repository.
-- **Products in several repositories.** Link the repositories of one product (an API, its web client, its SDKs): a session changes them together and opens one pull request per repository that changed. kōjō never merges such a change.
-- **Deploy once, operate from the dashboard.** Skills, repositories, schedules, model tiers, budgets, the merge policy and access are changed live, each change a versioned revision with one-click rollback. No redeploy. Skills go through draft → test → eval → activate. `.factory/` files in git stay supported, and `kojo config export` / `kojo config apply` keep GitOps possible.
-- **Every session is traced, replayable and costed.** Each orchestrator turn, subagent, tool call, sandbox command and critic verdict is a recorded step. OpenTelemetry traces, Prometheus metrics, an append-only audit log, and per-session and per-day spend caps.
+<p align="center">
+  <img src="site/public/screenshots/dashboard-session.webp" alt="The dashboard's session page: the request, the critic's report, the risk assessment, the pull requests and the step-by-step replay." width="100%">
+  <br><sub>Every session is recorded step by step: what was asked, what each subagent ran, what the critic decided, and what it cost.</sub>
+</p>
 
-## Built-in skills
+## What it does
 
-All shipped skills live in this repository, under [`skills/`](skills/), in the same format a repository uses for its own.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-| Skill | What it does |
+**"Done" is code.** A skill is three files in `.factory/skills/<name>/`: instructions and tool limits (`SKILL.md`), what has to be true at the end (`goals.yaml`: commands that must pass, limits on the diff, a rubric), and the sandbox (`kit.yaml`). Rejected work goes back to the subagent; work that still falls short is published as a draft with the report.
+
+</td>
+<td width="50%" valign="top">
+
+**Isolated by default.** Untrusted code runs in a microVM or gVisor sandbox with deny-all egress. Credentials stay outside and are added on the way out, only for the hosts a skill names. A request from someone without the repository's trigger permission (write, by default) never changes code.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Any model.** Two tiers, `fast` and `strong`, map to Anthropic, OpenAI, Google, OpenRouter or a local Ollama, with fallbacks, rate limits and budgets, or to any OpenAI-compatible gateway. Air-gapped installs work with local models.
+
+</td>
+<td valign="top">
+
+**Merge policy.** Draft pull requests by default. A repository can opt into asking a person in chat first, or merging low-risk changes once required checks are green. A merge is pinned to the commit whose checks were read.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Talk to it while it works.** A mention on the issue, or a reply in the chat thread, reaches the running session at its next step. On its own pull requests, a mention (or a failed check, if the repository opts in) adds commits to the same branch.
+
+</td>
+<td valign="top">
+
+**Every line traced.** Each changed block in a pull request links to the step that wrote it. Sessions have OpenTelemetry traces, Prometheus metrics, an append-only audit log, and per-session and per-day spend caps.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Measured before it goes live.** Skills move from draft to test to eval to active. Evals run on fixture repositories, or on issues your repository already fixed, judged by the tests each fix added.
+
+</td>
+<td valign="top">
+
+**Operated from the dashboard.** Skills, repositories, schedules, models, budgets, the merge policy and access change live, each change a versioned revision with rollback. `kojo config export` and `apply` keep GitOps possible.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**It learns.** Team and personal memory, and lessons from maintainers' reviews of its pull requests. Optionally it proposes changes to its own skills, measured by evals and approved by a person.
+
+</td>
+<td valign="top">
+
+**Products in several repositories.** Link the repositories of one product, such as an API, its web client and its SDKs: one session changes them together and opens one pull request per repository.
+
+</td>
+</tr>
+</table>
+
+## Works with
+
+| | |
 |---|---|
-| `triage` | Classifies a new issue, checks for duplicates and missing information, replies with a triage note |
-| `reproduce-bug` | Turns a bug report into a failing test, without fixing anything |
-| `fix-bug` | Writes a minimal, tested fix for a reproduced bug |
-| `build-feature` | Builds a feature end to end: acceptance criteria, plan, implementation, tests, docs, verification |
-| `review-pr` | Reviews a pull request for correctness, security and missing tests |
-| `security-audit` | Finds vulnerabilities with evidence, severity and a specific fix; its report stays out of public places |
-| `dependency-review` | Applies safe dependency upgrades and reports the ones that need a decision |
-| `daily-digest` | Summarises a repository's last day |
-| `stale-issue-triage` | Checks old issues against the current code |
-| `flaky-test-hunt` | Runs the suite repeatedly and reports tests that fail intermittently |
-| `release-watch` | Reports upstream releases worth acting on |
-| `port-sdk` | Ports a change from one language's SDK to another, idiomatically, with its tests; it reads the source repository next to the workspace |
+| **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea |
+| **Chat** | Slack, Mattermost, Discord, Microsoft Teams |
+| **Clients** | The `kojo` CLI, MCP for editors and coding agents, the HTTP API, the dashboard |
+| **Models** | Anthropic, OpenAI, Google, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
+| **Sandboxes** | Docker Sandboxes (`sbx`) on one VM, Kubernetes Agent Sandbox with gVisor or Kata, E2B; plain Docker for development |
+| **Deploy** | A Helm chart, or docker compose plus the binary on one VM |
 
-A repository overrides any of them by adding a skill of the same name to its `.factory/skills/`; the org's skills sit in between.
+## Quick start
 
-## Install
-
-**Kubernetes** (sandboxes through [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) with Kata or gVisor):
+**Kubernetes**, with sandboxes through [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox):
 
 ```sh
 helm install kojo oci://ghcr.io/xavidop/charts/kojo -f values.yaml
 ```
 
-**One VM** (sandboxes through Docker Sandboxes, `sbx`): Postgres runs in docker compose, kōjō runs on the host next to `sbx`, which is driven through its CLI. [`deploy/systemd/kojo.service`](deploy/systemd/kojo.service) runs it as a service.
+**One VM**, with sandboxes through Docker Sandboxes:
 
 ```sh
-curl -fsSL https://xavidop.github.io/kojo/install.sh | sh    # installs the kojo binary and checks its checksum
+curl -fsSL https://xavidop.github.io/kojo/install.sh | sh    # the kojo binary, checksum checked
 docker compose -f deploy/compose/docker-compose.yml up -d    # Postgres with pgvector
-kojo setup github --public-url https://kojo.example.com      # registers the GitHub App, writes its key to ./secrets
-kojo setup slack                                             # prints the Slack app manifest
+kojo setup github --public-url https://kojo.example.com      # registers the GitHub App
 kojo serve -f kojo.yaml
-kojo doctor --remote                                         # checks isolation, egress, permissions, branch protection
+kojo doctor --remote                                         # isolation, egress, permissions, branch protection
 ```
 
-The [install guide](https://xavidop.github.io/kojo/docs/install/) has the prerequisites of each path and a sample `kojo.yaml`; `kojo config validate` checks yours without starting anything.
+Then mention the bot on an issue: `@kojo fix this`. The [quick start](https://xavidop.github.io/kojo/docs/quickstart/) goes from the binary to a first draft pull request, and the [install guide](https://xavidop.github.io/kojo/docs/install/) covers both paths with a sample `kojo.yaml`.
 
-The [quick start](https://xavidop.github.io/kojo/docs/quickstart/) walks through the one-VM path, from the binary to a first draft pull request.
+<details>
+<summary><b>Try it from a checkout, with no cloud account and no model key</b></summary>
 
-## Run it locally
-
-A checkout runs the whole factory locally with replayed model responses: no cloud account, no model key.
+<br>
 
 ```sh
 git clone https://github.com/xavidop/kojo && cd kojo
 make build
-make eval          # every skill with fixtures, in real sandboxes, on recorded model responses
+make eval          # every skill against its fixtures, in real sandboxes, on recorded model responses
 make dev-sbx       # Postgres, a throwaway Forgejo, a Slack mock and kōjō on http://localhost:8080
 make e2e           # issue → draft pull request, Slack mention → reply, live config change → rollback
 ```
 
-`make dev-sbx` uses Docker Sandboxes when `sbx` is installed and plain containers otherwise (`scripts/dev-sbx.sh --docker`; fine to develop with, not an isolation boundary). `make dev-kind` brings up the Kubernetes stack on kind, with gVisor and Cilium, through the Helm chart.
-
-Then ask for something: comment `@kojo-bot fix this` on the demo repository's issue in Forgejo (http://localhost:3000), mention kōjō in Slack, or use a terminal:
+Then comment `@kojo-bot fix this` on the demo repository's issue in Forgejo (http://localhost:3000), or use the CLI:
 
 ```sh
 export KOJO_SERVER=http://localhost:8080 KOJO_TOKEN=dev-admin-token-not-a-secret
 kojo run --repo forgejo/kojo-dev/demo --issue 1 "fix this"
 kojo sessions list
-kojo sessions logs <session>
 ```
 
-A skill in a repository looks like this (`.factory/skills/fix-bug/`):
+`make dev-kind` brings up the Kubernetes stack on kind instead, with gVisor and Cilium. See [Development](https://xavidop.github.io/kojo/docs/development/).
+
+</details>
+
+## A skill
 
 ```yaml
-# goals.yaml: what "done" means for this skill
+# .factory/skills/fix-bug/goals.yaml: what "done" means for this skill
 max_attempts: 3
 checks:
   - name: reproduction passes
@@ -132,9 +213,21 @@ judge:
     - No unrelated refactors.
 ```
 
-`kojo skills validate .factory/skills` checks skill files in CI, and `kojo eval fix-bug` measures a skill against fixture repositories before it is allowed to go live. `kojo eval fix-bug --history github/acme/api` measures it on issues that repository already fixed, judged by the tests each fix added.
+`kojo skills validate .factory/skills` checks skill files in CI. `kojo eval fix-bug` measures a skill on fixture repositories, and `kojo eval fix-bug --history github/acme/api` on issues that repository already fixed.
 
-## Commands
+Twelve skills are built in, in [`skills/`](skills/), in the same format. A repository overrides one by adding a skill of the same name; the org's skills sit in between.
+
+| Changing code | Reviews and audits | On a schedule |
+|---|---|---|
+| `fix-bug`: a minimal, tested fix | `triage`: category, duplicates, missing information | `daily-digest`: the repository's last day |
+| `reproduce-bug`: a failing test, nothing fixed | `review-pr`: correctness, security, missing tests | `stale-issue-triage`: old issues against the current code |
+| `build-feature`: plan, code, tests, docs | `security-audit`: findings with evidence and a fix | `flaky-test-hunt`: tests that fail intermittently |
+| `port-sdk`: a change carried to another SDK | `dependency-review`: safe upgrades applied | `release-watch`: upstream releases worth acting on |
+
+<details>
+<summary><b>Commands</b></summary>
+
+<br>
 
 | Command | What it does |
 |---|---|
@@ -152,37 +245,27 @@ judge:
 | `kojo schema` | Prints the JSON Schemas of `kojo.yaml` and the `.factory/` files |
 | `kojo version` | Prints the version |
 
-Exit codes: `0` ok, `1` the thing asked for failed (a session, an eval, a doctor check), `2` usage or configuration, `3` infrastructure.
+Exit codes: `0` ok, `1` the thing asked for failed (a session, an eval, a doctor check), `2` usage or configuration, `3` infrastructure. The [CLI reference](https://xavidop.github.io/kojo/docs/cli/) has every flag.
 
-## Status
-
-What this version covers:
-
-| | |
-|---|---|
-| Surfaces | GitHub (App), GitLab, Forgejo/Gitea, Slack, Mattermost, Discord, Microsoft Teams, CLI, MCP |
-| Sandbox drivers | `k8s` (passes the driver conformance suite on kind with gVisor; Kata and in-sandbox Docker are not verified yet), `sbx` (passes the conformance suite and the end-to-end scenarios against sbx v0.55.0 on macOS; Linux with KVM is not verified yet), `e2b` (E2B Cloud, a self-hosted E2B or CubeSandbox; the sandboxes reach the network only through kojo-proxy), `docker` (plain containers, development only) |
-| Memory | Team memory, per-person memory, and lessons learned from maintainers' reviews of kōjō's pull requests |
-| Self-improvement | Proposals for changing a skill's instructions and goals, built from its evidence, measured by evals and approved by a person; off by default |
-| Several repositories | Linked repositories of one product, changed in one session, one pull request each |
-| Not in this version | ACP |
-
-The [design document](docs/design.md) explains the reasoning; [CLAUDE.md](CLAUDE.md) records where the build departs from it.
+</details>
 
 ## Documentation
 
-- [Concepts](https://xavidop.github.io/kojo/docs/concepts/): requests, sessions, the orchestrator, subagents, the goal critic, the merge policy
-- [Skills](https://xavidop.github.io/kojo/docs/skills/) and the [built-in skills](https://xavidop.github.io/kojo/docs/built-in-skills/)
-- [Managing kōjō](https://xavidop.github.io/kojo/docs/manage/): revisions, rollback and roles, with a page each for the [dashboard](https://xavidop.github.io/kojo/docs/manage/dashboard/), the CLI, git, MCP and the HTTP API
-- [Sandboxes](https://xavidop.github.io/kojo/docs/sandboxes/) and the [security model](https://xavidop.github.io/kojo/docs/security/)
-- [Models](https://xavidop.github.io/kojo/docs/models/), [surfaces](https://xavidop.github.io/kojo/docs/surfaces/), [linked repositories](https://xavidop.github.io/kojo/docs/multi-repo/), [schedules](https://xavidop.github.io/kojo/docs/schedules/), [memory](https://xavidop.github.io/kojo/docs/memory/), [self-improvement](https://xavidop.github.io/kojo/docs/self-improvement/)
-- [Deploy](https://xavidop.github.io/kojo/docs/deploy/), [observability](https://xavidop.github.io/kojo/docs/observability/), [evals](https://xavidop.github.io/kojo/docs/evals/)
-- [CLI reference](https://xavidop.github.io/kojo/docs/cli/) and the [`kojo.yaml` reference](https://xavidop.github.io/kojo/docs/config-reference/)
+| Start | Build | Run |
+|---|---|---|
+| [Quick start](https://xavidop.github.io/kojo/docs/quickstart/) | [Skills](https://xavidop.github.io/kojo/docs/skills/) | [Deploy](https://xavidop.github.io/kojo/docs/deploy/) |
+| [Concepts](https://xavidop.github.io/kojo/docs/concepts/) | [Built-in skills](https://xavidop.github.io/kojo/docs/built-in-skills/) | [Managing kōjō](https://xavidop.github.io/kojo/docs/manage/) |
+| [Install](https://xavidop.github.io/kojo/docs/install/) | [Evals](https://xavidop.github.io/kojo/docs/evals/) | [Observability](https://xavidop.github.io/kojo/docs/observability/) |
+| [Security model](https://xavidop.github.io/kojo/docs/security/) | [Merge policy](https://xavidop.github.io/kojo/docs/merge-policy/) | [Sandboxes](https://xavidop.github.io/kojo/docs/sandboxes/) |
+| [Surfaces](https://xavidop.github.io/kojo/docs/surfaces/) | [Memory](https://xavidop.github.io/kojo/docs/memory/) | [CLI reference](https://xavidop.github.io/kojo/docs/cli/) |
+| [Models](https://xavidop.github.io/kojo/docs/models/) | [Linked repositories](https://xavidop.github.io/kojo/docs/multi-repo/) | [`kojo.yaml` reference](https://xavidop.github.io/kojo/docs/config-reference/) |
+
+The [design document](docs/design.md) explains the reasoning behind kōjō; [CLAUDE.md](CLAUDE.md) records where the build departs from it.
 
 ## Contributing
 
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Commits are signed off (DCO); there is no CLA. Security reports go through [SECURITY.md](SECURITY.md).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Commits follow Conventional Commits and are signed off (DCO); there is no CLA. Report security issues through [SECURITY.md](SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE)
