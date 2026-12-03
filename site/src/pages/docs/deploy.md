@@ -128,9 +128,9 @@ Do not write these values into `kojo.yaml`, a values file or a ConfigMap. Refere
 - `models.gateway_api_key`, `models.providers.*.api_key`
 - `sandbox.proxy.admin_token`
 
-Runtime configuration never holds a secret either: skills and settings name credentials (`github`, `gitlab`, `forgejo`), and the dashboard has no field to enter one. Rotating a secret is a change to `.env` or to a Kubernetes Secret, followed by a restart.
+Runtime configuration never holds a secret either: skills and settings name credentials (`github`, `gitlab`, `forgejo`, `bitbucket`), and the dashboard has no field to enter one. Rotating a secret is a change to `.env` or to a Kubernetes Secret, followed by a restart.
 
-GitHub clone credentials for sandboxes are short-lived installation tokens. GitLab and Forgejo clone credentials are the configured token itself, which is not short-lived and not scoped. kojo-proxy treats every forge clone credential as read-only: it sets it on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch, and a push or a writing API call goes out without it. Docker Sandboxes' own proxy cannot enforce that, so with the `sbx` driver a GitLab or Forgejo token in a sandbox's route can write. See [Security](/docs/security/).
+GitHub clone credentials for sandboxes are short-lived installation tokens. GitLab, Forgejo and Bitbucket clone credentials are the configured token itself, which is not short-lived and not scoped. kojo-proxy treats every forge clone credential as read-only: it sets it on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch, and a push or a writing API call goes out without it. Docker Sandboxes' own proxy cannot enforce that, so with the `sbx` driver a GitLab, Forgejo or Bitbucket token in a sandbox's route can write. See [Security](/docs/security/).
 
 ## Sizing
 

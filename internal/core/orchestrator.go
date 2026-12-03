@@ -65,7 +65,7 @@ func (r *run) orchestratorTools() []models.ToolDef {
 
 func (r *run) canReply() bool {
 	req := r.ses.Request
-	return !req.DryRun && (req.Thread != nil || (req.Repo != "" && req.Number > 0))
+	return !req.DryRun && (req.Thread != nil || req.Ticket != nil || (req.Repo != "" && req.Number > 0))
 }
 
 func (r *run) orchestratorSystem() string {
@@ -151,6 +151,11 @@ func (r *run) orchestrate(ctx context.Context) error {
 			r.st.Summary = strings.TrimSpace(last.Text)
 			return nil
 		}
+		// A skill that changes code may need a person's go-ahead on a
+		// plan before any call of the turn runs (plan.go).
+		if err := r.planBefore(ctx, last.ToolCalls); err != nil {
+			return err
+		}
 		results := make([]models.ToolResult, 0, len(last.ToolCalls))
 		for _, call := range last.ToolCalls {
 			out, err := r.orchestratorTool(ctx, call)
@@ -189,7 +194,7 @@ func (r *run) orchestratorTool(ctx context.Context, call models.ToolCall) (any, 
 		if strings.TrimSpace(in.Task) == "" {
 			return nil, errors.New("task is required")
 		}
-		res, err := r.delegate(ctx, "", sk, in.Task, nil)
+		res, err := r.delegate(ctx, "", sk, r.withPlan(sk, in.Task), nil)
 		if err != nil {
 			return nil, err
 		}

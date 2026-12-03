@@ -383,6 +383,10 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 		add("r.body->'thread'->>'channel' = ?", f.Thread.Channel)
 		add("coalesce(r.body->'thread'->>'thread_id', '') = ?", f.Thread.ThreadID)
 	}
+	if f.Ticket != nil {
+		add("r.body->'ticket'->>'tracker' = ?", f.Ticket.Tracker)
+		add("r.body->'ticket'->>'id' = ?", f.Ticket.ID)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50

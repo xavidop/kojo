@@ -1,0 +1,254 @@
+package storetest
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/store"
+)
+
+func reqIn(repo, kind, text string) store.Request {
+	r := req(text)
+	r.Repo, r.Kind = repo, kind
+	return r
+}
+
+func enqueue(t *testing.T, s store.Store, r store.Request) *store.Session {
+	t.Helper()
+	ses, err := s.Enqueue(context.Background(), r)
+	require.NoError(t, err)
+	return ses
+}
+
+func claimWithin(t *testing.T, s store.Store, worker string, caps store.Caps) *store.Session {
+	t.Helper()
+	ses, err := s.ClaimWithin(context.Background(), worker, time.Minute, caps)
+	require.NoError(t, err)
+	return ses
+}
+
+// testCaps: a queued session over a cap stays queued, in its place, and runs
+// once a slot frees; other repositories, teams and triggers are not held.
+func testCaps(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	const api, web, docs = "forgejo/acme/api", "forgejo/acme/web", "forgejo/acme/docs"
+
+	t.Run("repository", func(t *testing.T) {
+		caps := store.Caps{Repos: map[string]int{api: 1}}
+		a1 := enqueue(t, s, reqIn(api, store.KindManual, "api one"))
+		a2 := enqueue(t, s, reqIn(api, store.KindManual, "api two"))
+		w1 := enqueue(t, s, reqIn(web, store.KindManual, "web one"))
+
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a1.ID, got.ID)
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, w1.ID, got.ID, "api is at its cap: its second session is passed over, not another repository's")
+		assert.Nil(t, claimWithin(t, s, "w3", caps), "nothing else may start")
+		held, err := s.GetSession(ctx, a2.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.SessionQueued, held.Status, "a held session stays queued")
+
+		require.NoError(t, s.Release(ctx, a1.ID, "w1", store.SessionSucceeded, time.Time{}))
+		got = claimWithin(t, s, "w3", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a2.ID, got.ID, "the held session runs once a slot frees")
+		require.NoError(t, s.Release(ctx, a2.ID, "w3", store.SessionSucceeded, time.Time{}))
+		require.NoError(t, s.Release(ctx, w1.ID, "w2", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("team", func(t *testing.T) {
+		caps := store.Caps{Teams: map[string]int{"platform": 1}, TeamOf: map[string]string{api: "platform", web: "platform"}}
+		a := enqueue(t, s, reqIn(api, store.KindManual, "team api"))
+		w := enqueue(t, s, reqIn(web, store.KindManual, "team web"))
+		d := enqueue(t, s, reqIn(docs, store.KindManual, "no team"))
+
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a.ID, got.ID)
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, d.ID, got.ID, "the team is at its cap; a repository of no team is not held")
+		assert.Nil(t, claimWithin(t, s, "w3", caps))
+
+		// A waiting session whose time came is held the same way.
+		require.NoError(t, s.Release(ctx, d.ID, "w2", store.SessionSucceeded, time.Time{}))
+		require.NoError(t, s.Release(ctx, a.ID, "w1", store.SessionWaiting, time.Now().Add(-time.Second)))
+		got = claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a.ID, got.ID, "the waiting session is older than the queued one")
+		assert.Nil(t, claimWithin(t, s, "w2", caps), "the team is full again")
+		require.NoError(t, s.Release(ctx, a.ID, "w1", store.SessionSucceeded, time.Time{}))
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, w.ID, got.ID)
+		require.NoError(t, s.Release(ctx, w.ID, "w2", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("trigger", func(t *testing.T) {
+		caps := store.Caps{Triggers: map[string]int{store.KindEval: 1}}
+		e1 := enqueue(t, s, reqIn("", store.KindEval, "eval one"))
+		e2 := enqueue(t, s, reqIn("", store.KindEval, "eval two"))
+		m := enqueue(t, s, reqIn(api, store.KindManual, "manual"))
+
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, e1.ID, got.ID)
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, m.ID, got.ID, "evals are at their cap; a manual session is not held")
+		assert.Nil(t, claimWithin(t, s, "w3", caps))
+		for id, w := range map[string]string{e1.ID: "w1", m.ID: "w2"} {
+			require.NoError(t, s.Release(ctx, id, w, store.SessionSucceeded, time.Time{}))
+		}
+		got = claimWithin(t, s, "w3", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, e2.ID, got.ID)
+		require.NoError(t, s.Release(ctx, e2.ID, "w3", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("a lost lock is taken back", func(t *testing.T) {
+		caps := store.Caps{Repos: map[string]int{api: 1}}
+		a := enqueue(t, s, reqIn(api, store.KindManual, "worker dies"))
+		dead, err := s.ClaimWithin(ctx, "w-dead", 10*time.Millisecond, caps)
+		require.NoError(t, err)
+		require.NotNil(t, dead)
+		require.Equal(t, a.ID, dead.ID)
+		time.Sleep(60 * time.Millisecond)
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got, "the session already counts as running: the cap does not keep it from being resumed")
+		assert.Equal(t, a.ID, got.ID)
+		assert.Equal(t, 2, got.Attempts)
+		require.NoError(t, s.Release(ctx, a.ID, "w1", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("no caps", func(t *testing.T) {
+		a := enqueue(t, s, reqIn(api, store.KindManual, "free one"))
+		b := enqueue(t, s, reqIn(api, store.KindManual, "free two"))
+		for _, want := range []string{a.ID, b.ID} {
+			got := claimWithin(t, s, "w1", store.Caps{Repos: map[string]int{api: 0}})
+			require.NotNil(t, got)
+			assert.Equal(t, want, got.ID, "a cap of 0 is no cap")
+			require.NoError(t, s.Release(ctx, got.ID, "w1", store.SessionSucceeded, time.Time{}))
+		}
+	})
+}
+
+// testCapsRace: workers that claim at the same moment never start more
+// sessions than a cap allows. Two workers and a cap of 1, round after round;
+// then six workers on a team of two repositories with a cap of 2.
+func testCapsRace(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	const api, web = "forgejo/acme/api", "forgejo/acme/web"
+
+	race := func(workers int, caps store.Caps) []*store.Session {
+		t.Helper()
+		var (
+			wg    sync.WaitGroup
+			mu    sync.Mutex
+			got   []*store.Session
+			start = make(chan struct{})
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				ses, err := s.ClaimWithin(ctx, "w"+string(rune('a'+i)), time.Minute, caps)
+				assert.NoError(t, err)
+				if ses != nil {
+					mu.Lock()
+					got = append(got, ses)
+					mu.Unlock()
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		return got
+	}
+
+	// finish ends what the race started and what it left queued, so the
+	// next round starts from an empty queue.
+	finish := func(got []*store.Session) {
+		t.Helper()
+		for _, ses := range got {
+			require.NoError(t, s.Release(ctx, ses.ID, ses.LockedBy, store.SessionSucceeded, time.Time{}))
+		}
+		for {
+			ses := claimWithin(t, s, "w-drain", store.Caps{})
+			if ses == nil {
+				return
+			}
+			require.NoError(t, s.Release(ctx, ses.ID, "w-drain", store.SessionSucceeded, time.Time{}))
+		}
+	}
+
+	for round := 0; round < 25; round++ {
+		enqueue(t, s, reqIn(api, store.KindManual, "one"))
+		enqueue(t, s, reqIn(api, store.KindManual, "two"))
+		got := race(2, store.Caps{Repos: map[string]int{api: 1}})
+		require.Len(t, got, 1, "round %d: two workers, a cap of 1: exactly one session starts", round)
+		finish(got)
+	}
+
+	team := store.Caps{Teams: map[string]int{"platform": 2}, TeamOf: map[string]string{api: "platform", web: "platform"}}
+	for round := 0; round < 10; round++ {
+		for i := 0; i < 3; i++ {
+			enqueue(t, s, reqIn(api, store.KindManual, "api"))
+			enqueue(t, s, reqIn(web, store.KindManual, "web"))
+		}
+		got := race(6, team)
+		require.Len(t, got, 2, "round %d: six workers, a team cap of 2: exactly two sessions start", round)
+		running, err := s.ListSessions(ctx, store.SessionFilter{Status: store.SessionRunning, Limit: 100})
+		require.NoError(t, err)
+		require.Len(t, running, 2)
+		finish(got)
+	}
+}
+
+// testSpendByRepo: model cost is summed per repository of the session, over
+// the window the step started in.
+func testSpendByRepo(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	api := enqueue(t, s, reqIn("forgejo/acme/api", store.KindManual, "api"))
+	web := enqueue(t, s, reqIn("forgejo/acme/web", store.KindManual, "web"))
+	chat := enqueue(t, s, reqIn("", store.KindChat, "no repository"))
+	step := func(ses *store.Session, at time.Time, cost float64) {
+		t.Helper()
+		st := &store.Step{SessionID: ses.ID, Kind: store.StepModel, Name: "m", Status: "running", StartedAt: at}
+		require.NoError(t, s.AppendStep(ctx, st))
+		st.Status, st.CostUSD, st.EndedAt = "ok", cost, at.Add(time.Second)
+		require.NoError(t, s.UpdateStep(ctx, st))
+	}
+	step(api, now.Add(-2*time.Hour), 1.5)
+	step(api, now.Add(-30*time.Hour), 4)
+	step(web, now.Add(-time.Hour), 0.25)
+	step(web, now.Add(-time.Minute), 0) // unpriced
+	step(chat, now.Add(-time.Minute), 2)
+
+	day, err := s.SpendByRepo(ctx, now.Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDelta(t, 1.5, day["forgejo/acme/api"], 1e-9)
+	assert.InDelta(t, 0.25, day["forgejo/acme/web"], 1e-9)
+	assert.InDelta(t, 2, day[""], 1e-9, "a session without a repository is summed under \"\"")
+
+	older, err := s.SpendByRepo(ctx, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"forgejo/acme/api": 4}, older, "to is exclusive, from inclusive")
+
+	total, err := s.SpendSince(ctx, now.Add(-48*time.Hour))
+	require.NoError(t, err)
+	assert.InDelta(t, 7.75, total, 1e-9, "the same steps SpendSince sums")
+
+	none, err := s.SpendByRepo(ctx, now.Add(time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, none)
+}

@@ -7,6 +7,7 @@ import { app, topRole } from '../state.js';
 const SETTINGS_PAGES = [
   ['repos', 'Repositories'],
   ['models', 'Models & budgets'],
+  ['limits', 'Limits'],
   ['merge-policy', 'Merge policy'],
   ['egress', 'Egress & credentials'],
   ['activation', 'Activation'],
@@ -14,6 +15,8 @@ const SETTINGS_PAGES = [
   ['access', 'Access'],
   ['memory', 'Memory'],
   ['self-improvement', 'Self-improvement'],
+  ['plan', 'Plan first'],
+  ['reports', 'Reports'],
   ['config', 'Export & apply'],
 ];
 

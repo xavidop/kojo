@@ -85,7 +85,7 @@ judge:
 
 **Kit.** 4 CPUs, 8Gi memory, 40Gi disk. No Docker. Egress: the package registries, plus `vuln.go.dev` and `api.osv.dev` for the vulnerability databases the scanners query.
 
-**Outputs.** `FINDINGS`, `HIGHEST_SEVERITY` and the report. Because the skill is `confidential`, when the session is about an issue or pull request of a repository that is not private, the comment only points to the session in the dashboard. A report sent to a chat thread, for example by a schedule with `notify`, is posted in full; choose that channel accordingly.
+**Outputs.** `FINDINGS`, `HIGHEST_SEVERITY` and the report. Because the skill is `confidential`, when the session is about an issue or pull request of a repository that is not private, the comment only points to the session in the dashboard, and no session that runs the skill gets a [shareable report](/docs/observability/reports/). A report sent to a chat thread, for example by a schedule with `notify`, is posted in full; choose that channel accordingly.
 
 **Override.** Copy to `.factory/skills/security-audit/`. Narrow the classes in step 3 to your stack, or name the scanners your image has. Keep `confidential: true` and `no_changes: true`.
 

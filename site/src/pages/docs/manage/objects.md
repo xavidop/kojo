@@ -1,7 +1,7 @@
 ---
 layout: ../../../layouts/DocsLayout.astro
 title: Runtime config objects
-description: "Every runtime config object, its scope, the role that may change it, its keys, defaults and validation, with an example of each: models, merge policy, egress, activation, skills source, repositories, RBAC, schedules, memory, self-improvement and skills."
+description: "Every runtime config object, its scope, the role that may change it, its keys, defaults and validation, with an example of each: models, limits, merge policy, egress, activation, skills source, repositories, RBAC, schedules, memory, self-improvement, plans, reports and skills."
 ---
 
 # Runtime config objects
@@ -14,6 +14,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | Object | Holds | Role to change | Read per repository |
 |---|---|---|---|
 | `settings/models` | Tier to model mapping, budgets | `operator` | No, org only |
+| `settings/limits` | Spend limits and caps on running sessions per team, repository and trigger | `admin` | No, org only |
 | `settings/merge_policy` | Merge policy and risk rules | `admin` | Yes, a repository's value replaces the org's |
 | `settings/egress` | The hosts and credentials a skill's kit may ask for | `admin` | Yes, a repository's value replaces the org's |
 | `settings/activation` | The gate on activating a skill draft | `admin` | No, org only |
@@ -23,6 +24,8 @@ The runtime config is a set of objects. Each object lives in a scope:
 | `schedules` | Recurring jobs | `operator` | The org's schedules and each repository's own all run |
 | `settings/memory` | Learning from reviews, per-person memory, identity links | `admin` | Only `learn_from_reviews`: a repository's value overrides the org's |
 | `settings/improvement` | Whether kōjō proposes changes to its own skills | `admin` | Yes, each scope has its own: a repository does not inherit the org's |
+| `settings/plan` | When a session writes a plan and waits for the go-ahead before it changes code | `admin` | Yes, a repository's value replaces the org's |
+| `settings/reports` | Which sessions may have a shareable report, and how long a link works | `admin` | Yes, a repository's keys override the org's |
 | `skill/<name>` | The files of one dashboard-managed skill | Through drafts only | Yes, a repository's skill shadows the org's |
 
 Every object is decoded strictly: an unknown key is an error. An object is always written as a whole.
@@ -117,6 +120,46 @@ objects:
         per_day_usd: 200
 ```
 
+## settings/limits
+
+Seeded empty: no team, repository or trigger has a limit. Only an `admin` changes it, so an operator in a team cannot raise the limits that bind the team. It is read from the org's scope only. [Limits per team and repository](/docs/models/#limits-per-team-and-repository) explains what each limit does.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `teams.<name>.per_day_usd` | `0` (no limit) | Spend of the team's repositories over the last 24 hours, in USD. `<name>` is a team of [`rbac`](#rbac); its repositories are that team's `repos`. |
+| `teams.<name>.per_month_usd` | `0` (no limit) | Spend of the team's repositories since the first of the calendar month, 00:00 UTC, in USD |
+| `teams.<name>.max_running` | `0` (no cap) | How many sessions of the team's repositories run at once |
+| `repos.<id>.per_day_usd` | `0` (no limit) | Spend of one repository over the last 24 hours, in USD. `<id>` is `forge/owner/name`. |
+| `repos.<id>.per_month_usd` | `0` (no limit) | Spend of one repository since the first of the calendar month, in USD |
+| `repos.<id>.max_running` | `0` (no cap) | How many sessions of one repository run at once |
+| `triggers.<kind>.max_running` | None | How many sessions of one trigger run at once. Required for each trigger listed. |
+
+A session counts against its repository, the repository's team and the install. A session without a repository counts against the install only, and against its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
+
+Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` or `improve`) with a `max_running` of at least 1. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before.
+
+This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. Evals run at most two at a time, so they never take every worker.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/limits
+    content:
+      teams:
+        platform:
+          per_day_usd: 50
+          per_month_usd: 800
+          max_running: 3
+      repos:
+        github/acme/api:
+          per_month_usd: 300
+          max_running: 2
+      triggers:
+        eval:
+          max_running: 2
+```
+
 ## settings/merge_policy
 
 Seeded with the mode from `defaults.merge_policy`. Keys: `inherit`, `mode`, `trigger_permission`, `merge_method`, `approval_timeout` and `risk` (`max_changed_lines`, `sensitive_paths`, `low_below`, `high_above`, `classifier`). They are documented with their defaults and validation in [Merge policy](/docs/merge-policy/).
@@ -159,7 +202,7 @@ The outer limit of what any skill may reach. A skill whose kit asks for more is 
 | Key | Default | Meaning |
 |---|---|---|
 | `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. |
-| `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo` |
+| `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo`, `bitbucket` |
 
 The seeded `allowed_hosts` are `proxy.golang.org`, `sum.golang.org`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `repo.maven.apache.org`, `rubygems.org`, `vuln.go.dev` and `api.osv.dev`, plus the hosts of the configured forges. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the list.
 
@@ -252,14 +295,17 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 | `repos.<id>.linked` | None | [Linked repositories](/docs/multi-repo/): the other repositories of the same product, as `forge/owner/name`. Every session on this repository clones them at `.kojo/linked/<name>`, may change the ones the requester may change, and opens one pull request per repository that changed. |
 | `repos.<id>.follow_up.checks` | `false` | A failed check on an open pull request kōjō opened here starts a [follow-up](/docs/surfaces/triggers/#follow-ups) that commits to it, with the trust of whoever asked for the pull request while they still have it. A mention on such a pull request starts one whatever this says. |
 | `repos.<id>.follow_up.max_rounds` | `3` | How many follow-ups one pull request gets, counted across sessions. `0` or unset means 3. |
+| `repos.<id>.tickets` | None | [Issue trackers](/docs/surfaces/#issue-trackers): the Linear teams or projects, Jira projects and Asana projects whose tickets are work on this repository. Each entry has a `tracker` (`linear`, `jira` or `asana`), a `team` (Linear only: the team's key), a `project` (a Linear project's name or ID, a Jira project's key, an Asana project's ID) and an optional `label` that narrows it to the tickets with that label (on Asana, that tag). |
 
 The events of `auto` are `issue_opened`, `pr_opened`, `pr_updated` and `check_failed`. An automatic run may change code only when the author of the event has the repository's `trigger_permission`.
 
 Validation: every key of `repos` must have the form `forge/owner/name`, and every key of `auto` must be one of the four events and name a skill. `follow_up.max_rounds` is 0 to 20, and `follow_up` takes no other key. Every `on_merge` entry names a skill and at least one other repository as `forge/owner/name`; a follow-up runs only on repositories that are enabled. A `linked` list has at most eight entries, each a `forge/owner/name` other than the repository itself and listed once, and no two whose last path segments are the same (they would be cloned into one directory); a linked repository that is not enabled is left out of sessions, and `kojo doctor` reports it.
 
+A `tickets` entry for Linear names a `team` or a `project` or both, one for Jira a `project` and no `team`, one for Asana a `project` that is the project's numeric ID and no `team`. A ticket belongs to the entries whose tracker, team, project and label all match it, names compared without case. A ticket that belongs to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket: two repositories that share a team or a project tell their tickets apart with `label`.
+
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, and is linked to its web client, so a fix can change both. `github/acme/web` may use every skill and the `auto_merge` merge policy, and a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request.
+This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web` and the tasks of one Asana project.
 
 ```yaml
 version: 1
@@ -275,12 +321,18 @@ objects:
             issue_opened: triage
             pr_opened: review-pr
           linked: [github/acme/web]
+          tickets:
+            - { tracker: linear, team: ENG, label: api }
+            - { tracker: jira, project: PAY }
         github/acme/web:
           enabled: true
           allow_auto_merge: true
           follow_up:
             checks: true
             max_rounds: 2
+          tickets:
+            - { tracker: linear, team: ENG, label: web }
+            - { tracker: asana, project: "1209876543210" }
 ```
 
 ## rbac
@@ -292,10 +344,11 @@ Seeded with the emails of `server.auth.admins`, each with the `admin` role.
 | `users.<email>` | The list of roles of that email |
 | `teams.<name>.members` | The emails in the team |
 | `teams.<name>.roles` | The roles every member gets |
+| `teams.<name>.repos` | The repositories the team owns, as `forge/owner/name`. Their sessions count against the team's limits in [`settings/limits`](#settingslimits). They do not narrow the team's roles, which hold on every repository. |
 
-Validation: user keys must be email addresses, and every role must be `viewer`, `skill:edit`, `operator` or `admin`. A change to the org's `rbac` that would leave no admin is refused. An API token with the `admin` role in `kojo.yaml` counts as an admin; tokens with other roles do not.
+Validation: user keys must be email addresses, and every role must be `viewer`, `skill:edit`, `operator` or `admin`. Every entry of a team's `repos` is `forge/owner/name`, and a repository belongs to one team at most. A change to the org's `rbac` that would leave no admin is refused. An API token with the `admin` role in `kojo.yaml` counts as an admin; tokens with other roles do not.
 
-In this example Ana is an admin, Ben is an operator, and the two members of the team `skill-authors` may edit skill drafts.
+In this example Ana is an admin, Ben is an operator, the two members of the team `skill-authors` may edit skill drafts, and the team `platform` operates kōjō and owns the repositories `github/acme/api` and `github/acme/web`.
 
 ```yaml
 version: 1
@@ -310,6 +363,10 @@ objects:
         skill-authors:
           members: [cy@example.com, dee@example.com]
           roles: ["skill:edit"]
+        platform:
+          members: [eve@example.com, finn@example.com]
+          roles: [operator]
+          repos: [github/acme/api, github/acme/web]
 ```
 
 ## schedules
@@ -366,7 +423,7 @@ Seeded empty, which means the defaults: kōjō learns from reviews, and people h
 | `learn_from_reviews` | `true` | Learn lessons from what maintainers write in reviews of pull requests kōjō opened. In a repository's scope it overrides the org's value for that repository; leave it out there to follow the org. |
 | `personal` | `true` | Per-person memory. With `false`, sessions neither read nor save personal memories. The ones already stored stay until their owners or an admin delete them. Read from the org's object only. |
 | `identities[].email` | Required | The email of one person |
-| `identities[].logins` | Required | That person's accounts as `surface:id`: `github:ana`, `gitlab:ana`, `forgejo:ana`, `slack:U02ABCDEF`, or `token:<name>` for an API token of `server.auth.tokens`. Read from the org's object only. |
+| `identities[].logins` | Required | That person's accounts as `surface:id`: `github:ana`, `gitlab:ana`, `forgejo:ana`, `bitbucket:<Atlassian account ID>`, `slack:U02ABCDEF`, or `token:<name>` for an API token of `server.auth.tokens`. Read from the org's object only. |
 
 Validation: every identity needs an email address and at least one login, a login is written `surface:id`, and one login cannot belong to two emails. Logins and emails compare without case.
 
@@ -435,6 +492,68 @@ objects:
     object: settings/improvement
     content:
       enabled: true
+```
+
+## settings/plan
+
+Seeded with `mode: off`. It decides when a session writes a plan and waits for a person's go-ahead before it runs a skill that changes code; [Plan first](/docs/plan-first/) has the whole flow. Whatever the mode, a request that asks for a plan gets one: `kojo run --plan`, `plan` in the API and MCP, or the label on its issue or pull request. A repository's object replaces the org's: the keys it leaves out take their defaults, not the org's values.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `off` | `off`: only requests that ask for a plan get one. `skills`: also every session about to run one of `skills`. `always`: also every session about to run any skill that changes code. |
+| `skills` | None | The skills that need a plan in mode `skills` |
+| `label` | `kojo:plan` | An issue or pull request with this label gets a plan, whatever the mode. Labels are compared without regard to case. |
+| `max_revisions` | `3` | How many revised plans one session writes when asked; one more request declines the plan |
+
+Validation: `mode` is `off`, `skills` or `always`; `skills` is given in mode `skills` only, with at least one skill, each listed once; `max_revisions` is 0 (the default) to 10; `label` is one line of at most 100 characters.
+
+In this example the org plans before `build-feature`. `github/acme/api` plans before every skill that changes code, reads its own label, and allows one revision.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/plan
+    content:
+      mode: skills
+      skills: [build-feature]
+  - scope: repo:github/acme/api
+    object: settings/plan
+    content:
+      mode: always
+      label: needs-plan
+      max_revisions: 1
+```
+
+## settings/reports
+
+Seeded empty, which means the defaults. It decides which sessions may have a [shareable report](/docs/observability/reports/): a read-only, redacted page of the session that anyone with its link can open without signing in, which pull request descriptions link and operators share. A repository's object overrides the org's key by key: a key it leaves out keeps the org's value. It is read live, not pinned to a session's revisions: a change applies to links made before it, the next time they are opened.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `public_repos` | `public_repos`: sessions on a repository that was public when the session ran. `all`: sessions on any repository; a report of a private repository is as private as its link. `off`: none, and links made earlier stop working. |
+| `ttl` | `720h` | How long a new link works. A link keeps the expiry it was made with. |
+
+Validation: `mode` is `off`, `public_repos` or `all`; `ttl` is a duration from `1h` to `8760h`. Whatever the mode, a confidential session never has a report: see [which sessions may have a report](/docs/observability/reports/#which-sessions-may-have-a-report).
+
+In this example the org keeps the default, reports for public repositories, with links that work for a week. `github/acme/web` has reports whether it is public or private, and `github/acme/api` has none.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/reports
+    content:
+      mode: public_repos
+      ttl: 168h
+  - scope: repo:github/acme/web
+    object: settings/reports
+    content:
+      mode: all
+  - scope: repo:github/acme/api
+    object: settings/reports
+    content:
+      mode: "off"
 ```
 
 ## Skill objects

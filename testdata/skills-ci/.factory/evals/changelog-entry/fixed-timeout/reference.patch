@@ -1,0 +1,12 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6170e6b..e019d4a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,7 @@ Every change a user notices, one line each, with its pull request.
+ ### Fixed
+ 
+ - `list` no longer prints archived items twice. (#208)
++- `fetch` gives up after 30 seconds, with an error, when the server sends nothing. (#212)
+ 
+ ## 1.4.0 - 2026-11-20
+ 

@@ -240,15 +240,9 @@ func (r *run) learn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Like any session, it waits while the day's budget is spent.
-	if b := r.snap.Models.Budgets; b.PerDayUSD > 0 {
-		spent, err := r.e.Store.SpendSince(ctx, time.Now().Add(-24*time.Hour))
-		if err != nil {
-			return err
-		}
-		if spent >= b.PerDayUSD {
-			return &waitError{status: store.SessionQueued, runAfter: time.Now().Add(10 * time.Minute)}
-		}
+	// Like any session, it waits while a budget it counts against is spent.
+	if err := r.budgetWait(ctx); err != nil {
+		return err
 	}
 
 	known, err := r.e.Store.ListMemory(ctx, store.MemoryFilter{Repo: req.Repo, Source: store.SourceReview, Limit: knownLessons})

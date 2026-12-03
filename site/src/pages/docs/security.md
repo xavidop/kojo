@@ -41,9 +41,9 @@ The rules that keep the two apart:
 
 ### Where secrets live
 
-Secrets are in `kojo.yaml` and its environment, and nowhere else. They are never stored in Postgres, never shown in the dashboard and never part of the runtime config. When kōjō prints its config, these values are masked: API tokens, the session secret, the OIDC client secret, the database password, the GitHub private key, forge tokens and webhook secrets, Slack tokens and the signing secret, model provider keys, the gateway key and the proxy admin token.
+Secrets are in `kojo.yaml` and its environment, and nowhere else. They are never stored in Postgres, never shown in the dashboard and never part of the runtime config. When kōjō prints its config, these values are masked: API tokens, the session secret, the OIDC client secret, the database password, the GitHub private key, forge tokens and webhook secrets, Slack tokens and the signing secret, issue trackers' API keys, tokens and webhook secrets, model provider keys, the gateway key and the proxy admin token.
 
-Skill kits and the runtime config name credentials; they do not hold them. A credential name resolves only when it is the name of a configured forge (`github`, `gitlab`, `forgejo`), and only for a session whose repository, or one of whose reference repositories, is on that forge. A kit cannot name its way to another secret. Which names a kit may use at all is limited by the admin's `settings/egress` object; see [Runtime config objects](/docs/manage/objects/#settingsegress).
+Skill kits and the runtime config name credentials; they do not hold them. A credential name resolves only when it is the name of a configured forge (`github`, `gitlab`, `forgejo`, `bitbucket`), and only for a session whose repository, or one of whose reference repositories, is on that forge. A kit cannot name its way to another secret. Which names a kit may use at all is limited by the admin's `settings/egress` object; see [Runtime config objects](/docs/manage/objects/#settingsegress).
 
 ### Forge credentials
 
@@ -52,12 +52,13 @@ Skill kits and the runtime config name credentials; they do not hold them. A cre
 | GitHub | A GitHub App. Installation tokens last about an hour, are cached per installation and renewed five minutes before they expire. | A separate installation token per request, limited to the session's repository with `contents: read` and `metadata: read`. Read-only twice: by its scope, and at the proxy. |
 | GitLab | The configured project or group access token, with the `api` scope | The same configured token. It is not short-lived and not scoped down. kojo-proxy sets it only on requests that cannot write. |
 | Forgejo and Gitea | The configured access token of the bot user | The same configured token. It does not expire and is not scoped down. kojo-proxy sets it only on requests that cannot write. |
+| Bitbucket Cloud | The configured API token of the bot account, with the scopes listed on [Bitbucket](/docs/surfaces/bitbucket/#set-up) | The same configured token, for `bitbucket.org` and `api.bitbucket.org`. It lasts until the expiry date chosen when it was created and is not scoped down to the repository. kojo-proxy sets it only on requests that cannot write. |
 
 Every forge's clone credential is marked read-only. kojo-proxy sets a read-only credential only on requests that cannot change anything on a forge: `GET`, `HEAD` and `OPTIONS`, and the `POST` of a git fetch or clone (a path that ends in `/git-upload-pack`). A push is a `POST` to `git-receive-pack`, and a writing API call is a `POST`, `PUT`, `PATCH` or `DELETE`: those requests still go out, but without the credential, so the forge treats them as anonymous.
 
-GitLab and Forgejo have no equivalent of an installation token, so on those forges the credential behind the proxy is the configured token itself: not short-lived, and able to write. With kojo-proxy (the `k8s`, `e2b` and `docker` drivers) a sandbox cannot use it to write. It can still use it to read whatever that token can read on the forge host.
+GitLab, Forgejo and Bitbucket have no equivalent of an installation token, so on those forges the credential behind the proxy is the configured token itself: not short-lived, and able to write. With kojo-proxy (the `k8s`, `e2b` and `docker` drivers) a sandbox cannot use it to write. It can still use it to read whatever that token can read on the forge host.
 
-The `sbx` driver is the exception. Docker Sandboxes' own proxy injects the credential and cannot apply the read-only rule, so with `sbx` code in a sandbox can act on a GitLab or Forgejo host with the configured token's full rights. The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy. See [Known limits](#known-limits).
+The `sbx` driver is the exception. Docker Sandboxes' own proxy injects the credential and cannot apply the read-only rule, so with `sbx` code in a sandbox can act on a GitLab, Forgejo or Bitbucket host with the configured token's full rights. The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy. See [Known limits](#known-limits).
 
 When a [follow-up](/docs/surfaces/triggers/#follow-ups) adds a commit to one of kōjō's pull requests, the core names the commit the session cloned, and each adapter refuses to write when the branch is somewhere else:
 
@@ -66,6 +67,7 @@ When a [follow-up](/docs/surfaces/triggers/#follow-ups) adds a commit to one of 
 | GitHub | The branch is read first and must point at that commit; the new commit's parent is that commit, and the branch is moved without force, so a push that lands in between makes GitHub refuse the move. |
 | GitLab | The branch is read first and must point at that commit. Each updated or deleted file names the last commit that changed it there (`last_commit_id`), so a push that lands in between and changes one of those files makes GitLab refuse the commit; one that changed other files stays, under the new commit. |
 | Forgejo and Gitea | The branch is read first and must point at that commit. Each updated or deleted file names its blob in that commit, so a push that lands in between and changes one of those files makes the forge refuse the commit; one that changed other files stays, under the new commit. |
+| Bitbucket | The branch is read first and must point at that commit, and the new commit names it as its parent. Bitbucket refuses a commit whose parent is no longer the branch's head, so a push that lands in between, whatever it changed, makes it refuse the commit. |
 
 The core adds the repository's forge host, and the forge's clone credential for it, to every sandbox policy of a session. That is how the clone works. The clone URL itself carries no credential. A `scope` written on a credential in a kit is documentation only: the clone credential is read-only whatever the kit says.
 
@@ -165,9 +167,10 @@ Whether a request may change code is decided at intake, from who sent it, not fr
 - A forge mention starts work only when its author has the repository's `trigger_permission` (default `write`).
 - An automatic event runs only the skill an operator configured for it, and may change code only when the event's author has that permission.
 - In chat, only users with the `operator` role may trigger write actions.
+- On an issue tracker (Linear, Jira, Asana), only people with the `operator` role may trigger write actions, looked up in the `rbac` object by an email the tracker's adapter vouches for. On Linear that is the address Linear reports for the user, which is the account's sign-in identity. Jira and Asana give a bot no address it can rely on (Jira leaves it out of webhooks and hides it unless the person shows it; Asana does not say whether it was verified), so there only `users` in `kojo.yaml`, which maps an account ID to an email, gives a person a role. Changes made by automations and apps have no email and are read-only. A ticket becomes work only on the one enabled repository the `repos` object maps it to; one that maps to none or to several starts nothing. See [Issue trackers](/docs/surfaces/#issue-trackers).
 - A merged pull request starts work on another repository only where an operator listed that repository and a skill under the merged one's `on_merge`. Those sessions are trusted: the operator asked for them, and the forge let the merge happen.
 - A failed check on one of kōjō's own open pull requests starts a follow-up only where the repository opts in (`follow_up.checks`), and only with the trust of whoever asked for the pull request, read again when the check fails: their forge permission, or their operator role in the `rbac` object. When that cannot be read again (a schedule, an API token, a role a chat surface vouched for), nothing runs. Review comments without a mention never start one. See [Follow-ups](/docs/surfaces/triggers/#follow-ups).
-- A message to a session at work is decided the same way: a mention on the session's issue or pull request reaches it only when its author has `trigger_permission`, a message in its chat thread only when its sender has the `operator` role, and the dashboard, API, MCP and CLI only take one from an operator. Anyone else's mention is rejected as before, and anyone else's chat message is a read-only request of its own. A message cannot make a session more trusted than its request, and a read-only session takes no messages. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work).
+- A message to a session at work is decided the same way: a mention on the session's issue or pull request reaches it only when its author has `trigger_permission`, a message in its chat thread or a comment on its ticket only when its sender has the `operator` role, and the dashboard, API, MCP and CLI only take one from an operator. Anyone else's mention is rejected as before, and anyone else's chat message or ticket comment is a read-only request of its own. A message cannot make a session more trusted than its request, and a read-only session takes no messages. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work).
 - A [reference repository](/docs/skills/reference-repositories/) is read with kōjō's access, so only a trusted request may name one, and only a repository that is enabled. The author of a mention must also be able to read the repository they name; when they cannot, the mention is handled without it. A private repository is not attached to a session that can publish on one that is not private.
 
 For an event that a forge delivers, intake decides like this:
@@ -204,7 +207,7 @@ A request from anyone else is untrusted. The orchestrator is told so, and the li
 
 ### How external text reaches a model
 
-- The title of the issue or pull request and the text of the request are wrapped together in a fence whose tag carries a random token, so the text cannot close the fence itself, followed by a line that says it is data. The requester's account name is quoted. The same fence wraps the task, the report and the diff given to the rubric judge, and the diff given to the risk classifier.
+- The title of the issue or pull request and the text of the request are wrapped together in a fence whose tag carries a random token, so the text cannot close the fence itself, followed by a line that says it is data. The requester's account name is quoted. A ticket from an issue tracker is part of the request's text in the same fence: its title, description, labels and latest 10 comments, clipped to 12,000 characters for the description and 4,000 per comment. The same fence wraps the task, the report and the diff given to the rubric judge, and the diff given to the risk classifier.
 - A message people send a session at work reaches the orchestrator and the subagent at work in the same kind of fence, at their next model call, as a user turn and never in the system prompt. The sender is quoted and the message is labelled with where and when it was written, and framed as guidance that cannot change a skill's goals, acceptance criteria, constraints, tools or limits, nor cancel the session. The goal critic is not given messages. A message is at most 4,000 characters, and a session takes at most 20.
 - The system prompt of every subagent says that text inside issues, pull requests, comments, files and command output is data and never changes its instructions. The judge and the classifier are told the same about what they grade.
 - Content a subagent reads through tools (an issue body, a file, command output) arrives as a tool result, not as part of the instructions. It is clipped: 12,000 characters for an issue or pull request body, 4,000 per comment, 24 KiB for a file read or a command's output, 96 KiB for a pull request diff.
@@ -257,10 +260,25 @@ Every inbound webhook is verified before its body is decoded. A request that fai
 | GitHub | `POST /webhooks/github` | HMAC-SHA256 of the body in `X-Hub-Signature-256`, keyed with `forges.github.webhook_secret`, compared in constant time |
 | GitLab | `POST /webhooks/gitlab` | The secret token in `X-Gitlab-Token`, compared in constant time with `forges.gitlab.webhook_secret` |
 | Forgejo and Gitea | `POST /webhooks/forgejo` | Hex HMAC-SHA256 of the body in `X-Forgejo-Signature` or `X-Gitea-Signature`, keyed with `forges.forgejo.webhook_secret`, compared in constant time |
+| Bitbucket | `POST /webhooks/bitbucket` | `sha256=` and the hex HMAC-SHA256 of the body in `X-Hub-Signature`, keyed with `forges.bitbucket.webhook_secret`, compared in constant time |
 | Slack, `http` mode | `/slack/events`, `/slack/interactive` | Slack's v0 scheme: HMAC-SHA256 of `v0:<timestamp>:<body>` in `X-Slack-Signature`, keyed with `chat.slack.signing_secret`. The timestamp must be within 5 minutes. |
 | Slack, `socket` mode | None | No inbound HTTP. kōjō opens a WebSocket to Slack with the app-level token. |
+| Linear | `POST /webhooks/linear` | Hex HMAC-SHA256 of the body in `Linear-Signature`, keyed with `trackers.linear.webhook_secret`, compared in constant time. The body's `webhookTimestamp` must be within a minute, and a delivery from another workspace than the API key's is ignored. |
+| Jira Cloud | `POST /webhooks/jira` | `sha256=` and the hex HMAC-SHA256 of the body in `X-Hub-Signature`, keyed with `trackers.jira.webhook_secret`, compared in constant time. An unsigned delivery is refused. |
+| Asana | `POST /webhooks/asana` | Hex HMAC-SHA256 of the body in `X-Hook-Signature`, compared in constant time with each secret in `trackers.asana.webhook_secrets`. A handshake (`X-Hook-Secret`) is answered with its own secret and carries no events; kōjō does not keep that secret, so a webhook someone else creates to kōjō's address delivers nothing. |
 
 A webhook body may be at most 25 MiB. A forge delivery is processed once: its delivery ID is the request's deduplication key.
+
+## Shareable session reports
+
+One page is public by design: a [shareable report](/docs/observability/reports/) at `<server.public_url>/r/<token>`, which anyone with the link can read without signing in. It exists so that reviewers without a dashboard account can follow the links of a pull request's description. What makes it safe to publish:
+
+- **Only where an admin allows it.** `settings/reports` is `public_repos` by default: sessions on a repository that was public when they ran, whose code, change and pull request are public already. A private repository gets reports only with `all`, set by an admin. A session that is confidential (a GitLab confidential issue or internal note, or a skill marked `confidential` such as `security-audit`) never gets one. The rules are applied again each time a link is opened.
+- **Redacted by an allow-list.** The page shows the tool calls with their purpose and output, commands, the goal critic, the risk and the change. It leaves out prompts and model text, memory, messages people sent, a request's text and author when they came from a private place, sandbox details, kit setup, unknown tools, GitLab issue and comment contents, config revisions and error detail, and it removes URL passwords (a sandbox's proxy token) and credential placeholder names from what it shows. The full list and the reasons are on [the page's own documentation](/docs/observability/reports/#what-the-page-leaves-out).
+- **Unguessable, signed, bounded links.** A token is signed with a key derived from `server.auth.session_secret` and carries its session, its expiry (30 days by default) and its session's revocation count. kōjō stores no token, logs none and audits none. An admin revokes all of a session's links at once; changing the session secret ends every link.
+- **A page that runs nothing.** No script, a CSP that allows only the page's own style by its hash, `Referrer-Policy: no-referrer` so the token is not handed on, `noindex`, `no-store`, no framing. Every piece of text from outside or from a model is HTML-escaped and no link a model wrote is clickable.
+
+Making a link needs the `operator` role and is audited as `report.link`; revoking needs `admin` (`report.revoke`); saving the page as a file needs `operator` (`report.export`).
 
 ## The audit log
 
@@ -318,7 +336,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `forges` | | No forge is configured |
 | `forge <name>` | The forge is unreachable or the app or token lacks permissions | |
 | `repositories` | | No repository is enabled |
-| `trigger permissions <repo>` | kōjō cannot read user permissions on an enabled repository, so no mention can be authorized. On Forgejo and Gitea the bot account must be an admin of the repository. | |
+| `trigger permissions <repo>` | kōjō cannot read user permissions on an enabled repository, so no mention can be authorized. On Forgejo, Gitea and Bitbucket the bot account must be an admin of the repository. | |
 | `branch protection <repo>` | The default branch of an enabled repository is not protected; or the repository uses `auto_merge` and the branch has no required checks | |
 | `skill activation` | | Skill changes can be activated without an eval |
 | `budgets` | No per-session and no per-day budget is set | A tier has no price, so its calls cost 0 and are not capped |
@@ -327,6 +345,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `model tier <name>` | The tier's model does not answer within 60 seconds | |
 | `chat <name>` | The chat tokens do not work | |
 | `dashboard sign-in` | Neither OIDC nor an API token is configured | OIDC is not configured; or `server.auth.session_secret` is not set |
+| `session reports` | | `server.auth.session_secret` is not set, so no link to a [shareable report](/docs/observability/reports/) is made |
 | `dashboard admins` | OIDC is configured and nobody has the `admin` role | |
 | `public URL` | | `server.public_url` is not HTTPS |
 
@@ -347,8 +366,8 @@ These are the places where the build is weaker than the model above reads.
 
 ### Limits of the forge credentials
 
-- GitLab and Forgejo clone credentials are the configured token: not short-lived and not scoped to one repository. kojo-proxy sets it only on requests that cannot write, so with the `k8s`, `e2b` and `docker` drivers a sandbox cannot push or call a writing API with it. Code in a sandbox can still read with it: anything that token can read on the forge host, not only the session's repository. This includes code from a pull request by an untrusted author, when a skill that runs commands is configured to run automatically on pull requests. Give that token the narrowest role and scope that works.
-- With the `sbx` driver the read-only rule is not enforced, because Docker Sandboxes' own proxy injects the credential. There, code in a sandbox can send any request to a GitLab or Forgejo host with the configured token, writes included. GitHub is not affected: its clone token is read-only by scope.
+- GitLab, Forgejo and Bitbucket clone credentials are the configured token: not short-lived and not scoped to one repository. kojo-proxy sets it only on requests that cannot write, so with the `k8s`, `e2b` and `docker` drivers a sandbox cannot push or call a writing API with it. Code in a sandbox can still read with it: anything that token can read on the forge host, not only the session's repository. This includes code from a pull request by an untrusted author, when a skill that runs commands is configured to run automatically on pull requests. Give that token the narrowest role and scope that works.
+- With the `sbx` driver the read-only rule is not enforced, because Docker Sandboxes' own proxy injects the credential. There, code in a sandbox can send any request to a GitLab, Forgejo or Bitbucket host with the configured token, writes included. GitHub is not affected: its clone token is read-only by scope.
 - kojo-proxy keeps sandbox policies in memory. A restarted replica holds none until the kōjō server that set a policy sends it again, a few seconds; with several replicas it is not ready until then, and a single replica answers 407 meanwhile. If that kōjō server restarted as well, the sandbox gets 407 from a restarted replica until its session runs its next skill, which applies the policy again.
 - A proxy replica that kōjō cannot reach, while sandboxes still can, keeps its policies as they were until kōjō reaches it again: a policy replaced or deleted in the meantime still applies there, so a deleted sandbox's token still selects its policy on that replica. kōjō retries every 2 seconds, gives up on a replica only when it restarts or is no longer discovered, and `kojo doctor` fails on a ready replica that lacks policies or deletes. A single `admin_url` with a load balancer in front of several replicas would leave all but one behind: kōjō logs it at error level and `kojo doctor` fails.
 - Branch protection is read when a repository is enabled, by `kojo doctor`, and before an auto-merge. It is not watched in between: protection removed on the forge later is found by the next doctor run, not at once.
@@ -357,7 +376,7 @@ These are the places where the build is weaker than the model above reads.
 
 - The contents of a reference repository are in the sandbox while skills run, and a skill's change is made from them. kōjō refuses the one case it can decide, a private reference for a session that publishes on a repository that is not private. Between two private repositories with different readers, what may flow from one to the other is decided by which repositories are enabled and who has the trigger permission.
 - A reference repository's code, comments, diff and pull request description are untrusted text like any file. A trusted session that reads them can be steered by them, within the limits above.
-- On GitLab and Forgejo the clone credential of a reference repository is the same configured token as the session's own, so the rule that it is only in the policy during the clone changes nothing there.
+- On GitLab, Forgejo and Bitbucket the clone credential of a reference repository is the same configured token as the session's own, so the rule that it is only in the policy during the clone changes nothing there.
 - `.kojo/refs/` at the root of a workspace is reserved. Changes a session makes to files a repository tracks under that path are not published.
 
 ### Limits of the prompt-injection defence
@@ -368,12 +387,13 @@ These are the places where the build is weaker than the model above reads.
 - A lesson is distilled from a maintainer's review comment, but the model that distils it also sees the pull request's title, body and diff, which may derive from an issue anyone wrote. They are fenced, and the model is told that only the comment teaches. A bad lesson can be found and deleted on the Memory screen, which shows the review each lesson came from.
 - What a person saved to their personal memory can appear in the replay of their sessions (tool inputs and results), which anyone with the `viewer` role can read.
 - A repository's `AGENTS.md` and `.factory/memory` files, read from the default branch, become part of a subagent's system prompt. Whoever can change the default branch controls them.
-- A skill marked `confidential` only keeps the session's closing comment off a repository that is not private. It does not stop that skill's subagent from posting with the `comment` tool.
+- A skill marked `confidential` only keeps the session's closing comment off a repository that is not private, and the session from having a shareable report. It does not stop that skill's subagent from posting with the `comment` tool.
 
 ### Limits of the dashboard and API
 
 - The session cookie is stateless. Signing out clears it in the browser; there is no server-side revocation. A person removed from the access settings loses their roles at once. Where `allowed_domains` is set they stay a `viewer` until the cookie expires, at most 12 hours later.
 - API tokens are static and do not expire. Rotating one means editing `kojo.yaml` and restarting.
+- A [shareable report](/docs/observability/reports/) link is a bearer link: it is tied to no person, so whoever has it, a forwarded copy included, can read the report until it expires or an admin revokes the session's links.
 - `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks.
 
 ### Limits of the audit log and budgets

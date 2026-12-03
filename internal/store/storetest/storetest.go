@@ -37,6 +37,9 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"messages":  testSessionMessages,
 		"open":      testOpenSessions,
 		"misc":      testMisc,
+		"caps":      testCaps,
+		"caps race": testCapsRace,
+		"spend":     testSpendByRepo,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
@@ -921,6 +924,10 @@ func testOpenSessions(t *testing.T, s store.Store) {
 	inChat.Thread = &store.ThreadRef{Surface: "slack", Channel: "C1", ThreadID: "100.1"}
 	chat, err := s.Enqueue(ctx, inChat)
 	require.NoError(t, err)
+	onTicket := req("a ticket")
+	onTicket.Ticket = &store.TicketRef{Tracker: "linear", ID: "9f1c", Key: "ENG-7", URL: "https://linear.app/acme/issue/ENG-7"}
+	ticket, err := s.Enqueue(ctx, onTicket)
+	require.NoError(t, err)
 
 	ids := func(f store.SessionFilter) []string {
 		t.Helper()
@@ -938,6 +945,13 @@ func testOpenSessions(t *testing.T, s store.Store) {
 	assert.Empty(t, ids(store.SessionFilter{Repo: onIssue.Repo, Number: 8, Open: true}))
 	assert.Equal(t, []string{chat.ID}, ids(store.SessionFilter{Thread: inChat.Thread, Open: true}))
 	assert.Empty(t, ids(store.SessionFilter{Thread: &store.ThreadRef{Surface: "slack", Channel: "C1", ThreadID: "200.1"}}))
+	// A ticket is found by its tracker and ID; key and URL do not matter.
+	assert.Equal(t, []string{ticket.ID}, ids(store.SessionFilter{Ticket: &store.TicketRef{Tracker: "linear", ID: "9f1c"}, Open: true}))
+	assert.Empty(t, ids(store.SessionFilter{Ticket: &store.TicketRef{Tracker: "jira", ID: "9f1c"}}))
+	assert.Empty(t, ids(store.SessionFilter{Ticket: &store.TicketRef{Tracker: "linear", ID: "9f1d"}}))
+	got, err := s.GetSession(ctx, ticket.ID)
+	require.NoError(t, err)
+	assert.Equal(t, onTicket.Ticket, got.Request.Ticket, "the ticket is kept with the request")
 
 	require.NoError(t, s.RequestCancel(ctx, issue.ID))
 	assert.Empty(t, ids(store.SessionFilter{Repo: onIssue.Repo, Number: 7, Open: true}), "a session that is over is not open")

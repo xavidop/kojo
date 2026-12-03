@@ -8,10 +8,11 @@ description: "Traces, logs, health endpoints, session replay and cost accounting
 
 These pages list what a running kōjō exposes about itself: OpenTelemetry traces, Prometheus metrics, logs, health endpoints, session replay, cost per session and the audit log. They are for operators who monitor a deployment and for anyone who needs to find out what a session did.
 
-This page covers the endpoints, traces, logs, health and readiness, session replay and cost accounting. Two pages cover the rest:
+This page covers the endpoints, traces, logs, health and readiness, session replay and cost accounting. Three pages cover the rest:
 
 - [Prometheus metrics](/docs/observability/metrics/): every metric on `/metrics` with its labels and buckets, the merge and human-edit rates, and example queries and alerts.
 - [Audit log](/docs/observability/audit-log/): what an entry holds, every action recorded, how the table stays append-only, and how to read and export it.
+- [Shareable reports](/docs/observability/reports/): a read-only, redacted page of one session that anyone with its link can open without signing in, which pull request descriptions link.
 
 ## Endpoints at a glance
 
@@ -205,7 +206,7 @@ kojo sessions logs ses_01jexample --json
 | `kojo sessions show` | Status, cost and tokens, then the summary, the critic's report, the risk, the pull request URL and the diff. `--json` prints the whole session record. |
 | `kojo sessions logs` | One line per step: skills, commands, tool calls, critic verdicts, sandbox, merge and surface steps. Model turns are not printed. `--follow` polls every 2 seconds until the session ends or waits for an approval. `--json` prints every step with its input and output. The two cannot be combined: `--follow --json` is a usage error. |
 
-In the dashboard, open **Sessions** and select a session. The page shows status, outcome, cost, tokens, duration and step count, the summary and the critic's report, the request, the revisions the session ran with, the replay, and the diff. The replay is the steps as a tree with a timing waterfall, filters by kind and text, and a detail panel per step that shows commands with their output. A step that wrote lines of the change is marked with how many, and its detail lists the files and line ranges. In the diff, each block of changed lines links to the step that wrote it. `/sessions/<id>?step=<step id>` opens the page at that step, unfolded and open: the links of a pull request's description point there. The page refreshes every 3 seconds while the session is active. The dashboard itself is described in [The dashboard](/docs/manage/dashboard/).
+In the dashboard, open **Sessions** and select a session. The page shows status, outcome, cost, tokens, duration and step count, the summary and the critic's report, the request, the revisions the session ran with, the replay, and the diff. The replay is the steps as a tree with a timing waterfall, filters by kind and text, and a detail panel per step that shows commands with their output. A step that wrote lines of the change is marked with how many, and its detail lists the files and line ranges. In the diff, each block of changed lines links to the step that wrote it. `/sessions/<id>?step=<step id>` opens the page at that step, unfolded and open: the links of a pull request's description point there when the session has no [shareable report](/docs/observability/reports/). **Share** makes a link to the session's report for people without a dashboard account. The page refreshes every 3 seconds while the session is active. The dashboard itself is described in [The dashboard](/docs/manage/dashboard/).
 
 <figure>
   <img src="/screenshots/dashboard-replay.webp" alt="The replay of a session in the dashboard: filters by step kind and text, a tree of steps with the orchestrator, a subagent, sandbox creation, model turns, tool calls, commands and the goal critic, each with a duration bar, and one tool call open with the file and lines it wrote that are in the session's change." width="2000" height="1265" loading="lazy" />

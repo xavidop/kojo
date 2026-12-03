@@ -9,7 +9,7 @@ checks:
     timeout: 30m
 constraints:
   max_changed_lines: 300
-  forbidden_paths: ["${REPRO_TEST}", ".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: ["${REPRO_TEST}", ".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - The fix addresses the root cause described in the analysis, not a symptom.

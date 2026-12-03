@@ -447,29 +447,71 @@ With an external gateway:
 
 ## Budgets
 
-Two spend caps exist, both in USD. A value of `0` or no value turns that cap off.
+`settings/models` holds two spend caps for the whole install, both in USD. A value of `0` or no value turns that cap off.
 
 | Key | Scope | Checked |
 |---|---|---|
 | `budgets.per_session_usd` | One session | Before every model call of the session, against the session's cost so far |
 | `budgets.per_day_usd` | The whole install | Before every model call of every session, against the cost of all model calls started in the last 24 hours |
 
-There is no budget per repository, per skill or per user.
+Teams and repositories have limits of their own in `settings/limits`: daily and monthly spend, and how many of their sessions run at once. See [Limits per team and repository](#limits-per-team-and-repository). There is no budget per skill or per user.
 
-Both caps are checked before a call, so a session can pass its cap by the cost of one call. The daily cap is a rolling 24-hour window, not a calendar day, and it counts every session, including evals run on the server.
+The caps are checked before a call, so a session can pass a cap by the cost of one call. The daily cap is a rolling 24-hour window, not a calendar day, and it counts every session, including evals run on the server.
 
-When a running session reaches a cap:
+When a running session reaches a cap, or a limit of its team or repository:
 
 1. The model call is refused with `budget reached` and the amounts.
 2. The session stops working. It is not retried.
 3. kōjō still delivers what exists, with a report that says the budget was reached. A change that was already made goes through the merge policy as a result that did not pass.
 4. The session ends with status `failed`, and its error is the budget message.
 
-A session that has not started waits while the daily cap is spent. It stays `queued` and is looked at again 10 minutes later, until the spend of the last 24 hours is back under the cap. A session that is already running stops at its next model call, as above. The per-session cap never makes a session wait.
+A session that has not started waits while the daily cap, or a limit of its team or repository, is spent. It stays `queued` and is looked at again 10 minutes later, until the spend is back under every limit it counts against. A session that is already running stops at its next model call, as above. The per-session cap never makes a session wait.
 
 Budgets only bound what has a price. `kojo doctor` fails its `budgets` check when neither cap is set, and warns when a tier has no price.
 
 The Helm chart's default config sets `per_session_usd: 10` and `per_day_usd: 200`, with two tiers that have no price. On a default chart install the caps therefore bound nothing, and `kojo doctor` warns about it, until you set a price on each tier.
+
+## Limits per team and repository
+
+On an install that several teams share, the install-wide caps let one team or one repository spend the whole daily budget, and take every worker. The `settings/limits` object bounds each team and each repository on its own. Only an `admin` changes it; its keys, validation and an example are in [Runtime config objects](/docs/manage/objects/#settingslimits).
+
+| Limit | Key | What it bounds |
+|---|---|---|
+| Daily spend | `per_day_usd` | The cost of the model calls started in the last 24 hours, a rolling window like the install's daily cap |
+| Monthly spend | `per_month_usd` | The cost of the model calls started since the first of the calendar month, 00:00 UTC |
+| Running sessions | `max_running` | How many sessions run at once |
+
+Each of them can be set under `teams.<name>` and under `repos.<forge/owner/name>`. `triggers.<kind>.max_running` caps the running sessions of one trigger, the kind of request that started them: `eval`, `schedule`, `mention` and so on. A trigger has no spend limit.
+
+### Teams
+
+A team is a team of the [`rbac` object](/docs/manage/objects/#rbac). Its `repos` key lists the repositories the team owns, and a repository belongs to one team at most. Owning a repository does not narrow the team's roles: roles hold on every repository.
+
+A session counts against its repository, that repository's team, and the install. A team's spend is the spend of the repositories `rbac` lists for it now, so a repository moved to another team takes its spend of the window with it. A session with no repository, such as a chat request that names none, counts against the install only.
+
+- **Evals.** A fixture eval (`kojo eval <skill>`, trigger `eval`) has no repository: it counts against the install and the `eval` trigger's cap. An [eval from a repository's history](/docs/evals/#evals-from-your-own-history) runs its sessions on that repository, so they count against it and its team. A skill test started from the dashboard counts against the repository it was given, if any.
+- **Schedules.** Each session a schedule starts runs on one repository and counts against it and its team, like any other session. `triggers.schedule.max_running` caps scheduled sessions together.
+
+### Spend limits
+
+A spend limit works as the install's daily cap does. Before every model call, the cost of the window is summed from the cost recorded on each model step, by the repository of the step's session. When a limit the session counts against is spent, the call is refused with `budget reached` and a message that names the limit, for example `team platform spent $50.10 in the last 24h, its daily limit is $50.00`, and the session stops as described under [Budgets](#budgets). A session that has not started waits in the queue instead, and is looked at again every 10 minutes.
+
+The install's daily cap is checked first, then the team's limits, then the repository's.
+
+### Running sessions
+
+`max_running` is applied when a worker takes a session from the queue. A queued session whose repository, team or trigger already has as many running sessions as its cap is passed over: it stays `queued`, keeps its place, and starts when one of those sessions ends or waits. A waiting session whose approval was answered, or whose pull request's checks are due a look, is held the same way. A session whose worker died is resumed whatever the caps say, because it already counts as running. Sessions waiting for an approval or for checks do not count: they hold no worker.
+
+With several replicas, workers take sessions from the queue one at a time while a cap is set, so a cap holds across every replica. A cap at or above the number of workers holds nothing back on one replica; `kojo doctor` says so.
+
+### Changes and visibility
+
+Limits, and the teams of `rbac`, are read when they are checked. A session does not keep the limits it started with: a lower limit stops a running session at its next model call.
+
+- The dashboard's Overview shows each team and repository with its spend over 24 hours and over the month, its running sessions, and its limits. A queued session that a limit holds back says which limit in the session list and on its page.
+- `GET /api/v1/limits` and the MCP tool `kojo_limits` return the same. `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` add `held` to a session a limit holds back. See the [HTTP API](/docs/manage/api/#limits).
+- `kojo doctor` warns about limits that can never hold anything back: limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below this replica's workers, and a limit that a tighter one is always reached before.
+- Prometheus counts sessions put back in the queue by a spent budget (`kojo_budget_waits_total`) and model calls refused by one (`kojo_budget_stops_total`).
 
 ## Prices and cost
 
@@ -490,7 +532,7 @@ Where cost shows up:
 | Each model step of a session | Model that answered, tokens in, tokens out, cost |
 | The session | Total cost and tokens, in `kojo sessions list`, `kojo sessions show` and the dashboard |
 | `kojo run` | Cost and tokens on the last line, when the cost is above 0 |
-| Dashboard overview | Cost of the last 24 hours against the daily budget, and of the last 7 days |
+| Dashboard overview | Cost of the last 24 hours against the daily budget, and of the last 7 days; each team's and repository's cost over 24 hours and over the month against its limits |
 | `kojo eval` report | Cost per case and per run |
 | Audit log | `cost_usd` in the `session.end` entry |
 | Prometheus | `kojo_model_cost_usd_total` (labels `tier`, `model`) and `kojo_model_tokens_total` (labels `tier`, `model`, `direction`) |

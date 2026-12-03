@@ -1,0 +1,19 @@
+{
+  "events": [
+    {
+      "user": {"gid": "12345","resource_type": "user","name": "Greg Sanchez"},
+      "resource": {"gid": "12345","resource_type": "task","name": "Bug Task"},
+      "type": "task",
+      "action": "changed",
+      "parent": {"gid": "12345","resource_type": "task","name": "Bug Task"},
+      "created_at": "2012-02-22T02:06:58.147Z",
+      "change": {
+        "field": "assignee",
+        "action": "changed",
+        "new_value": {"gid": "12345","resource_type": "user"},
+        "added_value": {"gid": "12345","resource_type": "user"},
+        "removed_value": {"gid": "12345","resource_type": "user"}
+      }
+    }
+  ]
+}

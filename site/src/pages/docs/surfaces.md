@@ -1,18 +1,19 @@
 ---
 layout: ../../layouts/DocsLayout.astro
 title: Surfaces
-description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo), chat platforms (Slack, Mattermost, Discord, Microsoft Teams) and tools (the CLI, MCP), compared kind by kind."
+description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo, Bitbucket), chat platforms (Slack, Mattermost, Discord, Microsoft Teams), issue trackers (Linear, Jira, Asana) and tools (the CLI, MCP), compared kind by kind."
 ---
 
 # Surfaces
 
-A surface is a place where a request reaches kōjō and where the answer goes back. There are three kinds:
+A surface is a place where a request reaches kōjō and where the answer goes back. There are four kinds:
 
-- **Code platforms**: GitHub, GitLab, and Forgejo or Gitea, where the code and the issues live. A webhook brings kōjō the mentions in issues and pull requests, and the events (a new issue, a new or updated pull request, a failed check) that can run a configured skill without a mention. kōjō answers in comments and opens pull requests there.
+- **Code platforms**: GitHub, GitLab, Forgejo or Gitea, and Bitbucket Cloud, where the code lives and, except on Bitbucket, the issues. A webhook brings kōjō the mentions in issues and pull requests, and the events (a new issue, a new or updated pull request, a failed check) that can run a configured skill without a mention. kōjō answers in comments and opens pull requests there.
 - **Chat platforms**: Slack, Mattermost, Discord and Microsoft Teams. People ask in a direct message or with a mention, kōjō answers in the conversation, and asks there for approvals.
+- **Issue trackers**: Linear, Jira Cloud and Asana. A ticket assigned to kōjō's account, labelled for it, or a comment that mentions it starts work on the repository the ticket maps to. kōjō answers in comments on the ticket, and the pull request it opens names the ticket.
 - **Tools**: the CLI and MCP. They call kōjō's API with an API token, can name the skill to run and make a dry run, and can follow, message and cancel a session.
 
-This page compares the surfaces of each kind and covers the CLI and MCP. Each code and chat platform has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
+This page compares the surfaces of each kind and covers the CLI and MCP. Each code platform, chat platform and issue tracker has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
 
 <figure class="art">
   <img class="only-light" src="/illustrations/surfaces-light.webp" alt="Square chutes carrying parcels and round tubes carrying envelopes all feed one orange intake hopper on a conveyor." width="1584" height="672" />
@@ -22,7 +23,7 @@ This page compares the surfaces of each kind and covers the CLI and MCP. Each co
 
 ## From a request to a session
 
-Every surface ends in the same intake: a request is checked, queued as a session, and picked up by a worker. The surface a session came from is recorded on it as `github`, `gitlab`, `forgejo`, `slack`, `mattermost`, `discord`, `teams`, `cli`, `mcp`, `dashboard` or `schedule`.
+Every surface ends in the same intake: a request is checked, queued as a session, and picked up by a worker. The surface a session came from is recorded on it as `github`, `gitlab`, `forgejo`, `bitbucket`, `slack`, `mattermost`, `discord`, `teams`, `linear`, `jira`, `asana`, `cli`, `mcp`, `dashboard` or `schedule`.
 
 What each kind of request passes on the way to the queue:
 
@@ -31,10 +32,15 @@ flowchart LR
     W["Forge webhook"] --> V["Signature or token verified"]
     V --> T["Trigger rules: permission, automatic skill"]
     SL["Chat DM or mention"] --> RO["Sender's role in kōjō looked up"]
+    TK["Tracker webhook"] --> TV["Signature verified"]
+    TV --> TR["Person's role in kōjō looked up"]
+    TR --> TM{"Ticket maps to one repository?"}
+    TM -- no --> NT["Said on the ticket, nothing queued"]
     API["CLI, dashboard, MCP"] --> OP["API: operator role required"]
     SC["Schedule that is due"] --> SUB
     T --> SUB{"Repository of the request enabled?"}
     RO --> SUB
+    TM -- yes --> SUB
     OP --> SUB
     SUB -- no --> RJ["Rejected"]
     SUB -- "yes, or no repository" --> Q["Request stored, session queued"]
@@ -59,28 +65,29 @@ A code platform reaches kōjō with a webhook, and kōjō answers on the issue o
 | [GitHub](/docs/surfaces/github/) | `POST /webhooks/github` | HMAC-SHA256 of the body (`X-Hub-Signature-256`) | Comment on the issue or pull request |
 | [GitLab](/docs/surfaces/gitlab/) | `POST /webhooks/gitlab` | Secret token (`X-Gitlab-Token`) | Comment on the issue or merge request |
 | [Forgejo, Gitea](/docs/surfaces/forgejo/) | `POST /webhooks/forgejo` | HMAC-SHA256 of the body (`X-Forgejo-Signature` or `X-Gitea-Signature`) | Comment on the issue or pull request |
+| [Bitbucket](/docs/surfaces/bitbucket/) | `POST /webhooks/bitbucket` | HMAC-SHA256 of the body (`X-Hub-Signature`) | Comment on the pull request |
 
 The webhook paths are below `server.public_url`. A forge's webhook route exists only when that forge is configured under `forges` in `kojo.yaml`. All keys are listed in the [kojo.yaml reference](/docs/config-reference/).
 
-| Feature | GitHub | GitLab | Forgejo |
-|---|---|---|---|
-| Start a session with free text | Mention | Mention | Mention |
-| Automatic triggers (new issue, new or updated PR, failed check) | Yes | Yes | Yes |
-| Name the exact skill to run | Automatic triggers only | Automatic triggers only | Automatic triggers only |
-| Dry run (nothing pushed or posted) | No | No | No |
-| Interim replies while working | Comment | Comment | Comment |
-| Approval buttons | No | No | No |
-| Create a schedule in conversation | No | No | No |
-| Reload `.factory/` on push to the default branch | Yes | Yes | Yes |
-| Follow steps live | No | No | No |
-| Cancel a session | No | No | No |
-| Short-lived clone credentials, scoped to one repository | Yes | No | No |
-| Clone credentials a sandbox cannot write with | Yes | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver |
-| Needs inbound access from the internet | Yes | Yes (from the GitLab instance) | Yes (from the Forgejo instance) |
+| Feature | GitHub | GitLab | Forgejo | Bitbucket |
+|---|---|---|---|---|
+| Start a session with free text | Mention | Mention | Mention | Mention, in a pull request |
+| Automatic triggers (new issue, new or updated PR, failed check) | Yes | Yes | Yes | New or updated PR, failed build (no issues) |
+| Name the exact skill to run | Automatic triggers only | Automatic triggers only | Automatic triggers only | Automatic triggers only |
+| Dry run (nothing pushed or posted) | No | No | No | No |
+| Interim replies while working | Comment | Comment | Comment | Comment |
+| Approval buttons | No | No | No | No |
+| Create a schedule in conversation | No | No | No | No |
+| Reload `.factory/` on push to the default branch | Yes | Yes | Yes | Yes |
+| Follow steps live | No | No | No | No |
+| Cancel a session | No | No | No | No |
+| Short-lived clone credentials, scoped to one repository | Yes | No | No | No |
+| Clone credentials a sandbox cannot write with | Yes | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver |
+| Needs inbound access from the internet | Yes | Yes (from the GitLab instance) | Yes (from the Forgejo instance) | Yes (from Bitbucket Cloud) |
 
 ### Webhook responses
 
-The same responses apply to all three forges:
+The same responses apply to every forge:
 
 | Status | Meaning |
 |---|---|
@@ -120,6 +127,36 @@ The Slack, Mattermost and Teams paths are below `server.public_url`. The Slack r
 
 Approvals need a chat thread to ask in. A session that has none falls back to the more conservative outcome. The [merge policy](/docs/merge-policy/) page has the rules.
 
+## Issue trackers
+
+Teams that track work in an issue tracker hand it to kōjō there: by assigning a ticket to kōjō's account, by adding a label `kojo.yaml` names, or with a comment that mentions kōjō. The ticket becomes a request on the repository the `repos` object maps it to, and kōjō answers on the ticket.
+
+| Surface | Inbound | Authentication of the caller | Answer goes to |
+|---|---|---|---|
+| [Linear](/docs/surfaces/linear/) | `POST /webhooks/linear` | Hex HMAC-SHA256 of the body (`Linear-Signature`), and a `webhookTimestamp` within a minute | Comment on the issue |
+| [Jira Cloud](/docs/surfaces/jira/) | `POST /webhooks/jira` | `sha256=` and the hex HMAC-SHA256 of the body (`X-Hub-Signature`) | Comment on the issue |
+| [Asana](/docs/surfaces/asana/) | `POST /webhooks/asana` | Hex HMAC-SHA256 of the body (`X-Hook-Signature`), keyed with a secret from the webhook's handshake | Comment on the task |
+
+The paths are below `server.public_url`. A tracker's route exists only when it is configured under `trackers` in `kojo.yaml`. All keys are listed in the [kojo.yaml reference](/docs/config-reference/).
+
+| Feature | Linear | Jira | Asana |
+|---|---|---|---|
+| Start a session | Assign the issue to kōjō, add a configured label, or mention kōjō in a comment | Assign the issue to kōjō, add a configured label, or mention kōjō in a comment | Assign the task to kōjō, or mention kōjō in a comment |
+| Which repository | `repos.<id>.tickets`: the team's key or a project, and optionally a label | `repos.<id>.tickets`: the project's key, and optionally a label | `repos.<id>.tickets`: the project's ID, and optionally a tag |
+| How a person gets a role | The email Linear reports, or `users` | `users`: account ID to email | `users`: user ID to email |
+| The pull request names the ticket | Key in the title, `Fixes` or `Refs` with the key, and a link | Key in the title, and a link | The task's URL in the description |
+| Move the ticket as the session goes | `status`: a workflow state of the team | `status`: the transition to a status | `status`: a section of the project |
+| Interim replies while working | Comment | Comment | Comment |
+| Message a session at work | Comment that mentions kōjō | Comment that mentions kōjō | Comment that mentions kōjō |
+| Name the exact skill to run | No | No | No |
+| Dry run (nothing pushed or posted) | No | No | No |
+| Approval buttons | No | No | No |
+| Needs inbound access from the internet | Yes | Yes | Yes |
+
+A ticket that maps to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket. A ticket that already has a session at work does not start another when it is assigned or labelled again; a comment that mentions kōjō from someone with the operator role goes to that session as a message. A ticket's session has no chat thread, so an approval the [merge policy](/docs/merge-policy/) would ask for in chat takes the more careful outcome. A ticket's text is not known to be public, so its session gets no [shareable report](/docs/observability/reports/), and the report of a confidential skill is never posted on a ticket.
+
+kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB, and `500` when it could not handle it, which each of them retries. The same change delivered twice is handled once.
+
 ## Tools
 
 The CLI and MCP call kōjō's API with an API token.
@@ -134,6 +171,7 @@ The CLI and MCP call kōjō's API with an API token.
 | Start a session with free text | `kojo run` | `kojo_run` |
 | Name the exact skill to run | `--skill` | `skill` |
 | Dry run (nothing pushed or posted) | `--dry-run` | `dry_run` |
+| [Plan first](/docs/plan-first/), and answer the plan | `--plan`, `kojo sessions approve`, `decline` | `plan`, `kojo_plan_approve`, `kojo_plan_decline` |
 | Interim replies while working | With `--issue` or `--pr`: comment | With `number`: comment |
 | Approval buttons | No | No |
 | Create a schedule in conversation | No | `kojo_schedule_propose`, then `kojo_config_put` |
@@ -207,6 +245,7 @@ Code platforms:
 - [GitHub](/docs/surfaces/github/): the GitHub App, its permissions and webhook events, and clone tokens.
 - [GitLab](/docs/surfaces/gitlab/): gitlab.com and self-managed GitLab, with an access token and a webhook.
 - [Forgejo and Gitea](/docs/surfaces/forgejo/): a bot user that administers each repository, its token and a webhook.
+- [Bitbucket](/docs/surfaces/bitbucket/): Bitbucket Cloud, with a bot account that administers each repository, its API token and a webhook.
 
 Chat platforms:
 
@@ -214,6 +253,12 @@ Chat platforms:
 - [Mattermost](/docs/surfaces/mattermost/): a bot account over the server's WebSocket, and signed approval buttons.
 - [Discord](/docs/surfaces/discord/): a bot on the gateway for one server, with kōjō roles mapped from the server's roles.
 - [Microsoft Teams](/docs/surfaces/teams/): an Azure Bot registration, the Teams app package, and other clouds.
+
+Issue trackers:
+
+- [Linear](/docs/surfaces/linear/): a Linear user with an API key, a signed webhook, and teams or projects mapped to repositories.
+- [Jira](/docs/surfaces/jira/): an Atlassian account with an API token, a webhook with a secret, and projects mapped to repositories.
+- [Asana](/docs/surfaces/asana/): a user or service account with a token, webhooks per project with their handshake, and projects mapped to repositories.
 
 For every kind:
 

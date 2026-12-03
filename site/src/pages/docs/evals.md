@@ -30,8 +30,10 @@ kojo eval fix-bug
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--all` | false | Evaluate every skill that has fixtures. |
+| `--all` | false | Evaluate every skill that has fixtures. With `--factory`, every skill that has cases in that directory's `evals/`. |
 | `--local` | false | Run in this process from `kojo.yaml`, with an in-memory store. |
+| `--factory` | | With `--local`: also read skills and eval cases from a repository's `.factory` directory. See [A repository's own skills](#a-repositorys-own-skills). |
+| `--json` | false | Print one JSON document when the command ends, instead of text. See [Output](#output). Not with `--history`. |
 | `--min-pass-rate` | the activation policy's minimum | Fail below this pass rate, from 0 to 1. Without the flag, the command reads `min_eval_pass_rate` from the server's [activation policy](#the-activation-gate). With `--local` it takes `seed.activation.min_eval_pass_rate` from the file. Both are 0 unless someone set them. |
 
 The global flags (`--server`, `--token`, `-f`) are in the [CLI reference](/docs/cli/).
@@ -57,9 +59,21 @@ kojo eval --all --local -f evals/kojo.eval.yaml
 
 This is what `make eval` and CI run; see [Replaying the evals](#replaying-the-evals).
 
+### A repository's own skills
+
+With `--local`, `--factory` names a repository's `.factory` directory, and the command reads two things from it. Its `skills/<name>/` are loaded as the server loads a repository's skills, and come before the built-in skill of the same name. Its `evals/<skill>/<case>/` are cases in the layout of [Fixtures](#fixtures): a skill with a directory there is evaluated on those cases alone, and every other skill keeps its built-in fixtures. With `--all` the command evaluates the skills that have cases in `evals/`.
+
+```sh
+kojo eval changelog-entry --local -f kojo.ci.yaml --factory .factory
+```
+
+A skill of `skills/` that does not load, or that the server would drop because its kit asks for more than the egress limits of `settings/egress` allow, stops the command with exit 1 and the reason, instead of the built-in skill of its name running in its place. Files are read from disk, with their executable bit, and a symbolic link that leads out of the directory is not followed.
+
+The [Skills CI](/docs/skills/ci/) GitHub Action runs this on each pull request that changes a skill, and comments the pass rate, cost and cases on it.
+
 ### Which version of the skill runs
 
-An eval session has no repository, so the skill is resolved from the org layer and the built-in layer only: the org's version when the org overrides the skill, otherwise the built-in one. A repository's own `.factory/skills/` override is not what `kojo eval` runs. To evaluate an unpublished change, run the eval from its draft in the Skills studio; see [the activation gate](#the-activation-gate).
+An eval session has no repository, so the skill is resolved from the org layer and the built-in layer only: the org's version when the org overrides the skill, otherwise the built-in one. A repository's own `.factory/skills/` override is not what the server's eval runs. To evaluate an unpublished change on the server, run the eval from its draft in the Skills studio; see [the activation gate](#the-activation-gate). With `--local --factory`, the repository's own skills come first; see [A repository's own skills](#a-repositorys-own-skills).
 
 ### Output
 
@@ -101,6 +115,41 @@ triage: 100% passed (1 case(s), $0.00)
 | similarity | Diff similarity to the reference fix, or `-` when the fixture has none. |
 | detail | For a failed case: the session's error or the critic's report, cut at 100 characters. |
 
+With `--json` the command prints no text: when it ends, it prints one JSON document to standard output, also when it fails. The logs of `--local` stay on standard error.
+
+```json
+{
+  "min_pass_rate": 1,
+  "passed": true,
+  "runs": [
+    {
+      "id": "evl_01m8yf9ffvhjqfpmpj0t7vt8je",
+      "skill": "changelog-entry",
+      "models": "fast=mock/replay strong=mock/replay",
+      "cases": [
+        { "name": "fixed-timeout", "passed": true, "attempts": 1, "cost_usd": 0, "session_id": "ses_01m8yf9ffvhjqfpmpj0xxrgxss", "similarity": 1 },
+        { "name": "new-feature", "passed": true, "attempts": 1, "cost_usd": 0, "session_id": "ses_01m8yf9j5vteeb70kc8fj8bsst", "similarity": -1 }
+      ],
+      "pass_rate": 1,
+      "cost_usd": 0,
+      "status": "done",
+      "author": "cli",
+      "started_at": "2026-12-03T17:30:02.107567Z",
+      "ended_at": "2026-12-03T17:30:06.610613Z"
+    }
+  ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `min_pass_rate` | The pass rate each skill was held to. |
+| `passed` | `true` when every run finished at or above it. The exit code says the same. |
+| `runs` | One eval run per skill evaluated, as the API returns it: its cases with `passed`, `attempts`, `cost_usd`, `similarity` (-1 without a reference fix), `detail` for a failed case and `session_id`; `pass_rate`, `cost_usd`, `models` and `status`. |
+| `error` | Why the command failed, when it did: a skill below the bar, or an eval that could not start or finish. The runs that finished are still listed. |
+
+A usage error in the flags prints no JSON, only the message on standard error, with exit code 2. Everything after that, a `kojo.yaml` that does not load included, is in `error`, with the exit code of [Exit codes](#exit-codes).
+
 ### Exit codes
 
 | Code | When |
@@ -114,7 +163,7 @@ When the minimum is 0, which it is until the activation policy or the seed sets 
 
 ## Fixtures
 
-Fixtures are compiled into the binary from [evals/fixtures](https://github.com/xavidop/kojo/blob/main/evals/embed.go). A server evaluates against the fixtures of the version it runs; adding a case means rebuilding.
+Fixtures are compiled into the binary from [evals/fixtures](https://github.com/xavidop/kojo/blob/main/evals/embed.go). A server evaluates against the fixtures of the version it runs; adding a case means rebuilding. A repository's own cases, in the same layout, are read from disk by `kojo eval --local --factory`; see [A repository's own skills](#a-repositorys-own-skills).
 
 ```text
 evals/fixtures/

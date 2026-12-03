@@ -189,9 +189,9 @@ Every forge credential is read-only at kojo-proxy, whatever the token behind it 
 | `POST` to `/git-receive-pack` (git push) | no |
 | Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no |
 
-A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab and Forgejo the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
+A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 
-> **Not on sbx.** Docker Sandboxes' own proxy cannot enforce this. With the `sbx` driver a credential is set on every request to its host, so a GitLab or Forgejo token can be used from the sandbox to write. GitHub's token is read-only by its own permissions on every driver.
+> **Not on sbx.** Docker Sandboxes' own proxy cannot enforce this. With the `sbx` driver a credential is set on every request to its host, so a GitLab, Forgejo or Bitbucket token can be used from the sandbox to write. GitHub's token is read-only by its own permissions on every driver.
 
 A credential's `scope` key in a kit is documentation only. Nothing enforces it.
 

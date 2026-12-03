@@ -52,8 +52,8 @@ Roles form a ladder. Each one includes everything below it.
 |---|---|
 | `viewer` | Read sessions and their replay, skills, drafts, config objects, revisions, schedules, the audit log, evals and team memory. Validate skill files. Add, read and delete their own [personal memories](/docs/memory/). |
 | `skill:edit` | Create, edit and delete skill drafts. Test a draft. Start evals. |
-| `operator` | Start and cancel sessions. Activate drafts and delete dashboard-managed skills. Ask for, reject and approve [skill proposals](/docs/self-improvement/); approving one needs a person signed in, not an API token. Change `settings/models`, `repos` and `schedules`. Roll back those objects and skills. Add and delete team memory. Export the audit log. Run doctor. |
-| `admin` | Change `settings/merge_policy`, `settings/egress`, `settings/activation`, `settings/skills_source`, `settings/memory`, `settings/improvement` and `rbac`. List and delete another person's memories, which is audited. Turn on `allow_auto_merge`. Export and apply the whole config. List users. |
+| `operator` | Start and cancel sessions. Make links to a session's [shareable report](/docs/observability/reports/), and save it as a file. Activate drafts and delete dashboard-managed skills. Ask for, reject and approve [skill proposals](/docs/self-improvement/); approving one needs a person signed in, not an API token. Change `settings/models`, `repos` and `schedules`. Roll back those objects and skills. Add and delete team memory. Export the audit log. Run doctor. |
+| `admin` | Change `settings/merge_policy`, `settings/egress`, `settings/limits`, `settings/activation`, `settings/skills_source`, `settings/memory`, `settings/improvement`, `settings/reports` and `rbac`. Revoke the links to a session's report. List and delete another person's memories, which is audited. Turn on `allow_auto_merge`. Export and apply the whole config. List users. |
 
 The roles are the same in every tool. They also decide what a person may do from Slack: the `operator` role is needed to trigger write actions and to decide approvals. See [Merge policy](/docs/merge-policy/).
 

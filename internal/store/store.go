@@ -57,6 +57,31 @@ type ThreadRef struct {
 	ThreadID string `json:"thread_id,omitempty"`
 }
 
+// TicketRef is the ticket of an issue tracker (Linear, Jira, Asana) a
+// request came from: where its result is posted and where people talk to
+// its session.
+type TicketRef struct {
+	// Tracker is linear, jira or asana.
+	Tracker string `json:"tracker"`
+	// ID is the tracker's own ID of the ticket.
+	ID string `json:"id"`
+	// Key is the ticket's key, such as ENG-123 or PAY-7. Asana tasks have
+	// none.
+	Key string `json:"key,omitempty"`
+	URL string `json:"url,omitempty"`
+}
+
+// Name is how a person refers to the ticket: its key, or its URL.
+func (t *TicketRef) Name() string {
+	if t.Key != "" {
+		return t.Key
+	}
+	if t.URL != "" {
+		return t.URL
+	}
+	return t.Tracker + " ticket " + t.ID
+}
+
 // Request kinds.
 const (
 	KindMention     = "mention"
@@ -67,8 +92,11 @@ const (
 	KindSchedule    = "schedule"
 	KindManual      = "manual"
 	KindChat        = "chat"
-	KindSkillTest   = "skill_test"
-	KindEval        = "eval"
+	// KindTicket is a ticket of an issue tracker assigned to kōjō, labelled
+	// for it, or a comment on one that mentions it (Request.Ticket).
+	KindTicket    = "ticket"
+	KindSkillTest = "skill_test"
+	KindEval      = "eval"
 	// KindFeedback is a maintainer's review or comment on a pull request
 	// kōjō opened. Its session runs no skill: it distils lessons from the
 	// comment and saves them as team memory.
@@ -101,7 +129,10 @@ type Request struct {
 	// Skill asks for one skill directly (schedules, `kojo run --skill`).
 	Skill string `json:"skill,omitempty"`
 	// Thread is the chat thread, when the request came from chat.
-	Thread    *ThreadRef `json:"thread,omitempty"`
+	Thread *ThreadRef `json:"thread,omitempty"`
+	// Ticket is the issue tracker's ticket, when the request came from
+	// one (Linear, Jira, Asana).
+	Ticket    *TicketRef `json:"ticket,omitempty"`
 	CommentID string     `json:"comment_id,omitempty"`
 	Ref       string     `json:"ref,omitempty"`
 	SHA       string     `json:"sha,omitempty"`
@@ -125,6 +156,13 @@ type Request struct {
 	// branch and adds commits to it instead of opening another pull
 	// request.
 	FollowUp *FollowUp `json:"follow_up,omitempty"`
+	// Confidential marks a request whose text the surface keeps from
+	// people outside the project (a GitLab confidential issue or internal
+	// note). Its session never gets a shareable report.
+	Confidential bool `json:"confidential,omitempty"`
+	// Plan asks the session to write a plan and wait for a person's
+	// go-ahead before a skill that changes code runs (kojo run --plan).
+	Plan bool `json:"plan,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -281,6 +319,73 @@ type SessionResult struct {
 	// request's branch.
 	Round  int    `json:"round,omitempty"`
 	Commit string `json:"commit,omitempty"`
+	// Plan is the plan the session wrote before it changed code, and what
+	// became of it. It is set while the session waits for the go-ahead.
+	Plan *Plan `json:"plan,omitempty"`
+}
+
+// Statuses of a Plan.
+const (
+	PlanPending  = "pending"
+	PlanRevising = "revising"
+	PlanApproved = "approved"
+	PlanDeclined = "declined"
+	PlanExpired  = "expired"
+)
+
+// Plan is what a session means to do before it changes code: written by
+// one model call that read the repository, posted where the request came
+// from, and approved by a person before any skill that changes the
+// workspace runs. Its text was written by a model from data that came from
+// outside: it is shown as data, never followed as instructions.
+type Plan struct {
+	// Skill is the skill the work was about to run, and Task what it was
+	// asked to do.
+	Skill string `json:"skill"`
+	Task  string `json:"task,omitempty"`
+	// Why says what asked for a plan: the request, the label on the issue
+	// or pull request, or settings/plan.
+	Why string `json:"why"`
+	// Approach is how the work will go; Files the files likely to change;
+	// Risks what could go wrong; Tests the tests it will add or run;
+	// NotDoing what it will leave alone.
+	Approach string   `json:"approach"`
+	Files    []string `json:"files,omitempty"`
+	Risks    []string `json:"risks,omitempty"`
+	Tests    []string `json:"tests,omitempty"`
+	NotDoing []string `json:"not_doing,omitempty"`
+	// Estimate is a rough cost of the work, when one could be had.
+	Estimate *PlanEstimate `json:"estimate,omitempty"`
+	// Revision counts the revised plans: 0 for the first one.
+	Revision     int `json:"revision"`
+	MaxRevisions int `json:"max_revisions"`
+	// CostUSD is what writing the plans cost, revisions included. It is
+	// part of the session's cost.
+	CostUSD float64 `json:"cost_usd"`
+	// Status is pending, revising, approved, declined or expired.
+	Status string `json:"status"`
+	// ApprovalID is the approval the plan waits on; Deadline when it closes
+	// without an answer; URL the comment or thread it was posted to.
+	ApprovalID string    `json:"approval_id,omitempty"`
+	Deadline   time.Time `json:"deadline,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	// DecidedBy is who approved or declined it, kojo when it expired or
+	// ran out of revisions; Reason says why it ended without approval.
+	DecidedBy string    `json:"decided_by,omitempty"`
+	DecidedAt time.Time `json:"decided_at,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// PlanEstimate is a rough cost of a plan's work: what recent sessions of
+// the same skill cost, and the session's budget.
+type PlanEstimate struct {
+	// TypicalUSD is the median cost of Samples recent sessions that ran
+	// the skill; zero when there were none.
+	TypicalUSD float64 `json:"typical_usd,omitempty"`
+	Samples    int     `json:"samples,omitempty"`
+	// CapUSD is the per-session budget: the session stops there.
+	CapUSD float64 `json:"cap_usd,omitempty"`
 }
 
 // PullRequestLink is one pull request a session opened.
@@ -322,10 +427,13 @@ type SessionFilter struct {
 	IsPR   bool
 	// Thread lists the sessions whose request came from one chat thread.
 	Thread *ThreadRef
+	// Ticket lists the sessions whose request came from one ticket of an
+	// issue tracker (its Tracker and ID).
+	Ticket *TicketRef
 }
 
-// Match reports whether a session passes the filter's Open, Number and
-// Thread conditions: the part of the filter both stores read from the
+// Match reports whether a session passes the filter's Open, Number, Thread
+// and Ticket conditions: the part of the filter both stores read from the
 // request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
@@ -334,6 +442,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Number > 0 && (s.Request.Number != f.Number || s.Request.IsPR != f.IsPR):
 		return false
 	case f.Thread != nil && (s.Request.Thread == nil || *s.Request.Thread != *f.Thread):
+		return false
+	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
 		return false
 	}
 	return true
@@ -354,6 +464,7 @@ const (
 	StepSurface      StepKind = "surface"      // a comment, message or PR
 	StepSandbox      StepKind = "sandbox"      // sandbox created or destroyed
 	StepMessage      StepKind = "message"      // a person's message read by a model of the session
+	StepPlan         StepKind = "plan"         // the plan written before code changes
 )
 
 // Step is one recorded action of a session. Steps are append-only and form
@@ -835,12 +946,13 @@ type User struct {
 type Approval struct {
 	ID        string `json:"id"`
 	SessionID string `json:"session_id"`
-	// Kind is open_pr, merge or schedule.
+	// Kind is open_pr, merge, push, schedule or plan.
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
 	Text  string `json:"text,omitempty"`
 	// Status is pending, approved, denied, or expired: nobody decided
-	// before the deadline.
+	// before the deadline. A plan's approval can also end in revise: a
+	// person asked for a revised plan instead.
 	Status string `json:"status"`
 	// DecidedBy is who clicked, or kojo for an approval that expired.
 	DecidedBy string     `json:"decided_by,omitempty"`
@@ -874,18 +986,21 @@ type SessionMessage struct {
 	// Seq orders a session's messages, from 1.
 	Seq int `json:"seq"`
 	// Surface is where it was written: github, gitlab, forgejo, slack,
-	// mattermost, discord, teams, dashboard, cli or mcp.
+	// mattermost, discord, teams, linear, jira, asana, dashboard, cli or
+	// mcp.
 	Surface string `json:"surface"`
 	Author  Actor  `json:"author"`
 	Text    string `json:"text"`
 	// Number and IsPR are the issue or pull request a forge comment was
 	// written on, CommentID and URL the comment itself; Thread is the chat
-	// thread a chat message was written in.
+	// thread a chat message was written in; Ticket is the tracker's ticket
+	// a comment was written on.
 	Number    int        `json:"number,omitempty"`
 	IsPR      bool       `json:"is_pr,omitempty"`
 	CommentID string     `json:"comment_id,omitempty"`
 	URL       string     `json:"url,omitempty"`
 	Thread    *ThreadRef `json:"thread,omitempty"`
+	Ticket    *TicketRef `json:"ticket,omitempty"`
 	// Status is pending, delivered or unread.
 	Status string `json:"status"`
 	// DeliveredTo is the model call that read it first: orchestrator, or
@@ -924,6 +1039,13 @@ type Store interface {
 	// one whose lock expired (its worker died). It returns nil when there is
 	// none.
 	Claim(ctx context.Context, worker string, lease time.Duration) (*Session, error)
+	// ClaimWithin is Claim with caps on running sessions: it skips a queued
+	// or waiting session whose repository, team or trigger is at its cap,
+	// which keeps its place in the queue. A running session whose lock
+	// expired is taken back whatever the caps say: it already counts as
+	// running. Claims by any number of workers and replicas at once never
+	// start more sessions than a cap allows.
+	ClaimWithin(ctx context.Context, worker string, lease time.Duration, caps Caps) (*Session, error)
 	// Heartbeat extends a worker's lock. It returns ErrConflict when the
 	// worker no longer holds it.
 	Heartbeat(ctx context.Context, sessionID, worker string, lease time.Duration) error
@@ -942,6 +1064,10 @@ type Store interface {
 	RequestCancel(ctx context.Context, id string) error
 	// SpendSince sums the model cost of every step started since t.
 	SpendSince(ctx context.Context, t time.Time) (float64, error)
+	// SpendByRepo sums the model cost of the steps started in [from, to) by
+	// the repository of their session, "" for sessions without one. A zero
+	// to means up to now.
+	SpendByRepo(ctx context.Context, from, to time.Time) (map[string]float64, error)
 
 	// AppendStep stores a step and assigns its Seq.
 	AppendStep(ctx context.Context, st *Step) error

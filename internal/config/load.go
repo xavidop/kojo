@@ -306,6 +306,13 @@ func (b *Boot) Validate() error {
 	if f := b.Forges.Forgejo; f != nil && (f.BaseURL == "" || f.Token == "" || f.WebhookSecret == "") {
 		bad("forges.forgejo needs base_url, token and webhook_secret")
 	}
+	if f := b.Forges.Bitbucket; f != nil {
+		if f.Workspace == "" || f.Token == "" || f.WebhookSecret == "" {
+			bad("forges.bitbucket needs workspace, token and webhook_secret")
+		} else if !workspaceRE.MatchString(f.Workspace) {
+			bad("forges.bitbucket.workspace %q is not a workspace ID (the slug in bitbucket.org/<workspace>)", f.Workspace)
+		}
+	}
 	if s := b.Chat.Slack; s != nil {
 		switch s.Mode {
 		case "socket":
@@ -405,6 +412,7 @@ func (b *Boot) Validate() error {
 			bad("chat.mattermost.action_secret is shorter than 16 characters: use a random value, such as the output of `openssl rand -hex 32`")
 		}
 	}
+	errs = append(errs, b.validateTrackers()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -669,8 +677,14 @@ func (b *Boot) ForgeNames() []string {
 	if b.Forges.Forgejo != nil {
 		out = append(out, "forgejo")
 	}
+	if b.Forges.Bitbucket != nil {
+		out = append(out, "bitbucket")
+	}
 	return out
 }
+
+// workspaceRE matches a Bitbucket workspace ID.
+var workspaceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // Redacted returns a copy with every secret replaced, safe to print.
 func (b *Boot) Redacted() *Boot {
@@ -711,6 +725,12 @@ func (b *Boot) Redacted() *Boot {
 		mask(&f.WebhookSecret)
 		c.Forges.Forgejo = &f
 	}
+	if b.Forges.Bitbucket != nil {
+		f := *b.Forges.Bitbucket
+		mask(&f.Token)
+		mask(&f.WebhookSecret)
+		c.Forges.Bitbucket = &f
+	}
 	if b.Chat.Slack != nil {
 		s := *b.Chat.Slack
 		mask(&s.BotToken)
@@ -734,6 +754,7 @@ func (b *Boot) Redacted() *Boot {
 		mask(&m.ActionSecret)
 		c.Chat.Mattermost = &m
 	}
+	c.Trackers = b.Trackers.redacted(mask)
 	mask(&c.Models.GatewayAPIKey)
 	mask(&c.Models.Providers.Anthropic.APIKey)
 	mask(&c.Models.Providers.OpenAI.APIKey)

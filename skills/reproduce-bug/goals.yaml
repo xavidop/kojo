@@ -7,7 +7,7 @@ checks:
 constraints:
   max_changed_lines: 200
   required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**"]
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - The new test targets the behaviour described in the bug report.

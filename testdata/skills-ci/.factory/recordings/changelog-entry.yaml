@@ -1,0 +1,48 @@
+# Replayed by `kojo eval changelog-entry --local --factory .factory` on the
+# mock provider: one recording per case, told apart by the pull request number
+# in its task.
+- purpose: subagent:changelog-entry
+  match: "#212"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: CHANGELOG.md } }
+    - text: "A fix: it goes under the Fixed subsection of Unreleased, after the entry that is there."
+      tool_calls:
+        - name: edit_file
+          input:
+            path: CHANGELOG.md
+            old_string: "- `list` no longer prints archived items twice. (#208)\n"
+            new_string: "- `list` no longer prints archived items twice. (#208)\n- `fetch` gives up after 30 seconds, with an error, when the server sends nothing. (#212)\n"
+    - tool_calls:
+        - { name: exec, input: { command: "sh scripts/check-changelog.sh" } }
+    - text: |
+        Added under Unreleased, Fixed:
+
+        - `fetch` gives up after 30 seconds, with an error, when the server sends nothing. (#212)
+- purpose: judge:changelog-entry
+  match: "#212"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
+
+- purpose: subagent:changelog-entry
+  match: "#215"
+  turns:
+    - tool_calls:
+        - { name: read_file, input: { path: CHANGELOG.md } }
+    - text: "A new option: it needs an Added subsection, which Unreleased does not have yet. Added comes before Fixed."
+      tool_calls:
+        - name: edit_file
+          input:
+            path: CHANGELOG.md
+            old_string: "## Unreleased\n\n### Fixed\n"
+            new_string: "## Unreleased\n\n### Added\n\n- `export --format csv` writes the items as CSV instead of JSON. (#215)\n\n### Fixed\n"
+    - tool_calls:
+        - { name: exec, input: { command: "sh scripts/check-changelog.sh" } }
+    - text: |
+        Added a new Added subsection under Unreleased, above Fixed, with:
+
+        - `export --format csv` writes the items as CSV instead of JSON. (#215)
+- purpose: judge:changelog-entry
+  match: "#215"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

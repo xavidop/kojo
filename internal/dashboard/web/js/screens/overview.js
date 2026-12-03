@@ -3,7 +3,7 @@
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { onLeave } from '../router.js';
-import { cssToken, meter, page, panel, section, SESSION_STATUSES, statusText, table } from '../components/bits.js';
+import { cssToken, meter, page, panel, section, SESSION_STATUSES, statusText, table, tag } from '../components/bits.js';
 import { emptyState, loader } from '../components/states.js';
 import { sessionsTable, sessionTitle } from '../components/sessiontable.js';
 import { money, percent, time } from '../format.js';
@@ -16,20 +16,22 @@ export default function overview() {
   const since = new Date(Date.now() - 7 * DAY).toISOString();
   const body = loader(
     async () => {
-      const [stats, week, latest] = await Promise.all([
+      const [stats, week, latest, limits] = await Promise.all([
         api.get('/stats'),
         api.get('/sessions', { since, limit: 200 }),
         api.get('/sessions', { limit: 8 }),
+        api.get('/limits').catch(() => null),
       ]);
-      return { stats, week: week.sessions || [], latest: latest.sessions || [] };
+      return { stats, week: week.sessions || [], latest: latest.sessions || [], limits };
     },
-    ({ stats, week, latest }) => h('div', null,
+    ({ stats, week, latest, limits }) => h('div', null,
       h('div', { class: 'overview' },
         panel('Sessions, last 7 days', { meta: `${stats.sessions} in total` }, lineChart(stats, week)),
         h('div', null,
           panel('Spend', null, spend(stats)),
           panel('Pull requests opened', { meta: 'last 7 days' },
             h('p', { class: 'spend__amount' }, String(stats.pull_requests ?? 0))))),
+      limits && limitsSection(limits),
       section('Critic pass rate by skill', { meta: 'share of runs the goal critic accepted, last 7 days' },
         rates((stats.skills || []).filter((s) => s.runs > 0))),
       section('Pull requests by skill', {
@@ -118,6 +120,54 @@ function spend(stats) {
     h('p', { class: 'faint' },
       budgets.per_session_usd > 0 ? `Each session stops at ${money(budgets.per_session_usd)}. ` : 'Sessions have no spend cap. ',
       h('a', { href: '/settings/models' }, 'Change budgets')));
+}
+
+// Each team and each repository with limits, against them: spend over the
+// last 24 hours and this month, running sessions, and the queued ones a
+// limit holds back (GET /limits).
+function limitsSection(rep) {
+  const teams = rep.teams || [];
+  const repos = (rep.repos || []).filter((r) => r.per_day_usd || r.per_month_usd || r.max_running);
+  const triggers = rep.triggers || [];
+  const meta = 'spend and running sessions of each team and repository against its limits';
+  const edit = h('a', { class: 'btn btn--small', href: '/settings/limits' }, 'Limits');
+  if (!teams.length && !repos.length && !triggers.length) {
+    return section('Limits', { meta, actions: edit }, emptyState('No team or repository has limits',
+      'Only the install-wide budgets apply. An admin sets limits per team and repository under Settings, Limits.'));
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const rows = [...teams.map((t) => ({ ...t, kind: 'team' })), ...repos.map((r) => ({ ...r, kind: 'repo' }))];
+  return section('Limits', { meta, actions: edit },
+    rows.length > 0 && table([
+      {
+        label: 'Team or repository', class: 'table__main',
+        cell: (r) => [
+          h('span', { class: r.kind === 'repo' ? 'table__title mono' : 'table__title' }, r.name),
+          h('span', { class: 'table__sub' }, r.kind === 'team'
+            ? `team, ${r.repos?.length ? plural(r.repos.length, 'repository', 'repositories') : 'owns no repository'}`
+            : `repository, ${r.team ? `team ${r.team}` : 'no team'}`),
+        ],
+      },
+      { label: 'Last 24 hours', cell: (r) => use(r.spent_day_usd, r.per_day_usd, money, 'daily limit') },
+      { label: 'This month', cell: (r) => use(r.spent_month_usd, r.per_month_usd, money, 'monthly limit') },
+      // A full cap is the cap at work, not a fault: amber, not red.
+      { label: 'Running', cell: (r) => use(r.running, r.max_running, String, 'cap on running sessions', 'warn') },
+      {
+        label: 'Queued', class: 'num',
+        cell: (r) => [String(r.queued || 0), r.held > 0 && [' ', tag(`${r.held} held`, 'warn')]],
+      },
+    ], rows, { caption: 'Limits per team and repository' }),
+    triggers.length > 0 && h('p', { class: 'faint' }, 'Caps per trigger: ', triggers.map((t, i) => [i ? '; ' : '',
+      h('span', { class: 'mono' }, t.name), ` ${t.running} of ${t.max_running} running${t.held ? `, ${t.held} held` : ''}`]), '.'));
+}
+
+// One figure against its limit: a meter once there is a limit.
+function use(value, limit, fmt, what, full = 'fail') {
+  if (!limit) return h('span', { class: 'limit__n' }, fmt(value || 0), h('span', { class: 'faint' }, ', no limit'));
+  const f = (value || 0) / limit;
+  return h('div', { class: 'limit' },
+    h('span', { class: 'limit__n' }, `${fmt(value || 0)} of ${fmt(limit)}`),
+    meter(f, f >= 1 ? full : f >= 0.8 ? 'warn' : '', `${percent(Math.min(f, 1))} of the ${what}`));
 }
 
 function rates(skills) {

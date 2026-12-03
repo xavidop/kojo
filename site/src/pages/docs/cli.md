@@ -19,7 +19,7 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo migrate` | locally | `kojo.yaml`, Postgres |
 | `kojo run` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo sessions list`, `show`, `logs` | against a server | `--server`, `--token` (role `viewer`) |
-| `kojo sessions cancel` | against a server | `--server`, `--token` (role `operator`) |
+| `kojo sessions cancel`, `message`, `approve`, `decline`, `report` | against a server | `--server`, `--token` (role `operator`; `admin` for `report --revoke`) |
 | `kojo eval` | against a server | `--server`, `--token` (role `skill:edit`) |
 | `kojo eval --local` | locally | `kojo.yaml`; no Postgres, no forge |
 | `kojo config export`, `apply` | against a server | `--server`, `--token` (role `admin`) |
@@ -35,6 +35,8 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo setup slack` | locally | nothing |
 | `kojo setup discord` | locally | the Discord application's ID |
 | `kojo setup teams` | locally | the bot's Microsoft App ID |
+| `kojo setup linear`, `jira` | locally | nothing |
+| `kojo setup asana` | locally | with `--project`: `ASANA_TOKEN`, access to Asana, and kōjō serving at its public URL |
 | `kojo schema`, `kojo version`, `kojo completion` | locally | nothing |
 
 The client commands send the token as a `Bearer` token to the server's API under `/api/v1`. Tokens and their roles are set in `server.auth.tokens` of `kojo.yaml`; see the [kojo.yaml reference](/docs/config-reference/) and [Managing kōjō](/docs/manage/) for roles.
@@ -158,6 +160,7 @@ kojo run [flags] <what to do>
 | `--issue` | `0` | The issue the request is about. |
 | `--pr` | `0` | The pull request the request is about. |
 | `--dry-run` | `false` | Do the work but push and post nothing; the diff is printed. |
+| `--plan` | `false` | Write a [plan](/docs/plan-first/) first and wait for the go-ahead before changing code. Cannot be combined with `--dry-run`. |
 | `-d`, `--detach` | `false` | Print the session ID and return without following it. |
 | `--input` | none | A named value for the skills, as `name=value`. Repeatable. |
 | `--reference` | none | A repository to read next to the workspace, as `[name=]forge/owner/name[#pr\|@ref\|@base..head]`. Without a name it is `source`. Repeatable. |
@@ -169,11 +172,12 @@ Give the request as text, name a `--skill`, or both; with neither the command ex
 
 `--with` adds a [linked repository](/docs/multi-repo/) to the ones the repository's entry in the `repos` object already links: kōjō clones it at its default branch into `.kojo/linked/<name>` of the workspace, where `<name>` is its last path segment, and opens a pull request of its own on it when the session changed it. It travels as the input `linked.<name>`. The repository must be enabled, and two linked repositories with the same last segment are refused. With linked repositories, every pull request the session opened is printed.
 
-`run` exits 0 when the session succeeded, and also when it stopped to wait for an approval in chat. It exits 1 when the session failed or was cancelled.
+`run` exits 0 when the session succeeded, and also when it stopped to wait for an approval in chat or for the go-ahead on its plan; for a plan it prints the plan and the commands that answer it. It exits 1 when the session failed or was cancelled.
 
 ```sh
 kojo run --repo github/acme/api --issue 412 "fix this"
 kojo run --repo github/acme/api --skill build-feature --issue 415
+kojo run --repo github/acme/api --plan --issue 416 "add CSV export"
 kojo run --repo github/acme/api --skill security-audit --dry-run "audit the auth package"
 kojo run --repo github/acme/api --pr 418 --skill review-pr
 kojo run --repo github/acme/sdk-go --skill port-sdk --reference github/acme/sdk-python#412
@@ -182,7 +186,7 @@ kojo run --repo github/acme/api --with github/acme/web --issue 420 "add the endp
 
 ## kojo sessions
 
-Lists, shows, follows, messages and cancels sessions on a server.
+Lists, shows, follows, messages, approves, cancels and shares sessions on a server.
 
 ### kojo sessions list
 
@@ -270,7 +274,58 @@ kojo sessions message <session> <text>... [flags]
 kojo sessions message "$SESSION" keep the old endpoint working until the next release
 ```
 
-[Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) has the rules.
+[Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) has the rules. A message to a session that waits on its [plan](/docs/plan-first/) asks for a revised plan, and the message `go` approves the plan.
+
+### kojo sessions approve
+
+Gives the go-ahead on the [plan](/docs/plan-first/) a session wrote before changing code: the work starts. `kojo sessions show` prints the plan. The token needs the operator role.
+
+```text
+kojo sessions approve <session> [flags]
+```
+
+`approve` has no flags of its own. A session that waits on no plan, a plan already decided, or one whose deadline passed is refused with the reason and exit code 1.
+
+```sh
+kojo sessions approve "$SESSION"
+```
+
+### kojo sessions decline
+
+Declines the plan a session waits on: the session ends and nothing is changed. The token needs the operator role.
+
+```text
+kojo sessions decline <session> [flags]
+```
+
+`decline` has no flags of its own, and is refused as `approve` is.
+
+```sh
+kojo sessions decline "$SESSION"
+```
+
+### kojo sessions report
+
+Prints a link to a [shareable report](/docs/observability/reports/) of a session: a read-only, redacted page that anyone with the link can open without signing in. It shows the session's tool calls and commands, the goal critic's verdict, the risk assessment and the change with the step that wrote each block. `settings/reports` decides which sessions may have one, by default those on public repositories; a confidential session never has one, and the refusal says why. The token needs the operator role; `--revoke` needs the admin role.
+
+```text
+kojo sessions report <session> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--html` | none | Write the report page to this file instead of making a link; `-` writes it to standard output. The page follows the same rules as a link, holds no link and does not expire. The file is created readable by its owner only. |
+| `--ttl` | `settings/reports.ttl` | How long the link works, for example `72h`: at least `1h`, and no longer than the setting allows. |
+| `--revoke` | `false` | Revoke every link to the session's report made so far, the ones in pull request descriptions included. |
+
+The link alone goes to standard output, and when it expires to standard error. `--revoke` cannot be combined with `--html` or `--ttl`, and `--ttl` cannot be combined with `--html`: usage errors, exit code 2.
+
+```sh
+kojo sessions report "$SESSION"
+kojo sessions report "$SESSION" --ttl 72h
+kojo sessions report "$SESSION" --html report.html
+kojo sessions report "$SESSION" --revoke
+```
 
 ## kojo eval
 
@@ -282,8 +337,10 @@ kojo eval [skill] [flags]
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--all` | `false` | Evaluate every skill that has fixtures. |
+| `--all` | `false` | Evaluate every skill that has fixtures. With `--factory`, every skill that has cases in that directory's `evals/`. |
 | `--local` | `false` | Run in this process from `kojo.yaml`, with an in-memory store. |
+| `--factory` | | With `--local`: also read skills from this `.factory` directory's `skills/<name>/`, before the built-in ones, and eval cases from its `evals/<skill>/<case>/`, instead of the built-in fixtures of those skills. |
+| `--json` | `false` | Print one JSON document when the command ends: the runs, the pass-rate bar, whether everything passed, and the error if any. Not with `--history`. |
 | `--min-pass-rate` | the activation policy's minimum | Fail below this pass rate, 0 to 1. Without the flag, a server-side eval uses `min_eval_pass_rate` of the server's activation policy, and `--local` uses `seed.activation.min_eval_pass_rate` of `kojo.yaml`. With `--history` there is no default bar. |
 | `--history` | | Evaluate on issues this repository (`forge/owner/name`) fixed: merged pull requests replayed at the commit before the fix. |
 | `--test-cmd` | | With `--history`, required: the shell command that runs the repository's tests. The fix's test files are in `KOJO_HIDDEN_TESTS`, one per line. |
@@ -292,7 +349,7 @@ kojo eval [skill] [flags]
 | `--validate-only` | `false` | With `--history`: mine and check the cases, report the cost bound, run no model. |
 | `--yes`, `-y` | `false` | With `--history`: run the valid cases without asking. |
 
-Name one skill or pass `--all`, not both. By default the eval runs on the server named by `--server`. With `--local` it runs in the CLI's own process, with the sandbox driver and the models of `kojo.yaml`, no database and no forge; a case that needs issues or pull requests seeds its own in-memory one.
+Name one skill or pass `--all`, not both. By default the eval runs on the server named by `--server`. With `--local` it runs in the CLI's own process, with the sandbox driver and the models of `kojo.yaml`, no database and no forge; a case that needs issues or pull requests seeds its own in-memory one. `--factory .factory` evaluates a repository's own skills on its own cases: [A repository's own skills](/docs/evals/#a-repositorys-own-skills) has the rules, and [Skills CI](/docs/skills/ci/) a GitHub Action that runs it on pull requests.
 
 `eval` exits 1 when a skill's pass rate is below `--min-pass-rate` or its run did not finish.
 
@@ -500,7 +557,7 @@ kojo doctor --remote --json
 
 ## kojo setup
 
-Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, or prints the Discord invite link. [Install](/docs/install/#create-the-github-app) walks through both.
+Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear and Jira, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
 
 ### kojo setup github
 
@@ -590,6 +647,60 @@ A wrong flag value exits with code 2 and writes nothing. The same flags give the
 kojo setup teams --app-id 6f9619ff-8b86-4d11-b42d-00c04fc964ff --public-url https://kojo.example.com
 kojo setup teams --app-id 6f9619ff-8b86-4d11-b42d-00c04fc964ff --public-url https://kojo.example.com \
   --name "kōjō staging" --app-version 1.1.0 -o kojo-staging.zip
+```
+
+### kojo setup linear
+
+Prints the steps that connect kōjō to a Linear workspace: the Linear user kōjō acts as and its API key, the webhook's address and events, the `trackers.linear` block for `kojo.yaml`, and how a team or project maps to a repository. Nothing is sent anywhere. [Linear](/docs/surfaces/linear/) walks through them.
+
+```text
+kojo setup linear [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Linear sends webhooks to `/webhooks/linear` under it. Must be `https`. Required. |
+
+```sh
+kojo setup linear --public-url https://kojo.example.com
+```
+
+### kojo setup jira
+
+Prints the steps that connect kōjō to a Jira Cloud site: the Atlassian account kōjō acts as and its API token, the webhook's address, secret and events, the `trackers.jira` block for `kojo.yaml`, how a project maps to a repository, and how people get a role. Nothing is sent anywhere. [Jira](/docs/surfaces/jira/) walks through them.
+
+```text
+kojo setup jira [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Jira sends webhooks to `/webhooks/jira` under it. Must be `https`. Required. |
+| `--site` | empty | The Jira Cloud site, such as `https://acme.atlassian.net`. It fills in the link to the site's webhooks page and `base_url`. |
+
+```sh
+kojo setup jira --public-url https://kojo.example.com --site https://acme.atlassian.net
+```
+
+### kojo setup asana
+
+Without `--project`, prints the steps that connect kōjō to an Asana workspace. With `--project`, creates a webhook on each project that delivers to `/webhooks/asana` under the public URL, with the token in `ASANA_TOKEN`: the token kōjō acts with, since a webhook belongs to the token that created it. Asana sends a handshake to that address while it creates a webhook, so kōjō must already be serving there with `trackers.asana` configured. Asana returns each webhook's secret once, in its answer; the command writes the secrets to `asana-webhooks.env` in the `--out` directory, with mode `0600`, and prints the `webhook_secrets` line that reads them. No secret is printed. [Asana](/docs/surfaces/asana/) walks through the setup.
+
+```text
+kojo setup asana [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Must be `https`. Required. |
+| `--project` | none | An Asana project's ID, the number in its address. Repeat it for several projects. |
+| `--out` | `secrets` | Directory the secrets file is written to. |
+
+A project ID that is not a number, or a missing `ASANA_TOKEN`, exits with code 2. When Asana refuses a webhook the command stops there, writes the secrets of the webhooks it created before, and exits with code 1.
+
+```sh
+kojo setup asana --public-url https://kojo.example.com
+ASANA_TOKEN=... kojo setup asana --public-url https://kojo.example.com --project 1209876543210
 ```
 
 ## kojo schema

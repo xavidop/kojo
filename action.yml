@@ -1,0 +1,103 @@
+# The kojo skills CI action: on a pull request, validate the skills a
+# repository keeps under .factory/skills/, run their evals with
+# `kojo eval --local`, and report pass rate, cost and cases in one comment.
+# Docs: https://xavidop.github.io/kojo/docs/skills/ci/
+name: kojo skills CI
+description: Validate the kōjō skills a pull request changes, run their evals, and report pass rate, cost and cases on the pull request.
+author: xavidop
+branding:
+  icon: check-circle
+  color: orange
+
+inputs:
+  version:
+    description: The kōjō release to install, such as v0.3.0, or latest. The archive's SHA-256 is checked against the release's checksums.txt.
+    default: latest
+  kojo-path:
+    description: A kojo binary to use instead of installing a release, such as one built in an earlier step.
+    default: ""
+  working-directory:
+    description: The directory that holds .factory/, relative to the workspace. kojo runs there, and config and recordings are relative to it.
+    default: "."
+  skills:
+    description: "Which skills to check: changed (on a pull request, the skills whose files, cases or recordings it changes; on any other event, all), all, or skill names separated by spaces, commas or new lines."
+    default: changed
+  config:
+    description: A kojo.yaml for the evals. Without it, the action writes one from recordings or from provider, api-key and the models.
+    default: ""
+  recordings:
+    description: A directory of recorded model answers. The config the action writes then replays them with the mock provider, and no model key is needed.
+    default: ""
+  provider:
+    description: "The model provider of the config the action writes: anthropic, openai, googleai or openrouter."
+    default: anthropic
+  api-key:
+    description: The provider's API key, from a secret. Without it, kojo reads the provider's usual environment variable.
+    default: ""
+  fast-model:
+    description: The model of the fast tier of the config the action writes. Default for anthropic, claude-haiku-5-5; required for the other providers.
+    default: ""
+  strong-model:
+    description: The model of the strong tier of the config the action writes. Default for anthropic, claude-opus-5-5; required for the other providers.
+    default: ""
+  sandbox-image:
+    description: The image of a sandbox whose kit names none, in the config the action writes.
+    default: alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7
+  min-pass-rate:
+    description: "Fail when a skill's pass rate is below this, 0 to 1. Default: the config's seed.activation.min_eval_pass_rate; the config the action writes sets 1 with recordings and 0.7 with a live model."
+    default: ""
+  comment:
+    description: Post the report on the pull request and update that comment on later pushes (true or false).
+    default: "true"
+  github-token:
+    description: The token that lists the pull request's files and writes the comment. It needs pull-requests write and contents read.
+    default: ${{ github.token }}
+
+outputs:
+  passed:
+    description: true when every skill checked passed, false otherwise.
+    value: ${{ steps.check.outputs.passed }}
+  skills:
+    description: The skills checked, separated by spaces.
+    value: ${{ steps.check.outputs.skills }}
+  report:
+    description: The path of the report in Markdown, the body of the comment.
+    value: ${{ steps.check.outputs.report }}
+  results:
+    description: The path of the results in JSON, with each skill's validation and eval run.
+    value: ${{ steps.check.outputs.results }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install kojo
+      id: install
+      shell: bash
+      env:
+        SKILLS_CI_VERSION: ${{ inputs.version }}
+        SKILLS_CI_KOJO_PATH: ${{ inputs.kojo-path }}
+        SKILLS_CI_ACTION_PATH: ${{ github.action_path }}
+      run: bash "$SKILLS_CI_ACTION_PATH/action/install.sh"
+
+    - name: Check the skills
+      id: check
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        SKILLS_CI_ACTION_PATH: ${{ github.action_path }}
+        SKILLS_CI_BIN: ${{ steps.install.outputs.path }}
+        SKILLS_CI_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        SKILLS_CI_SKILLS: ${{ inputs.skills }}
+        SKILLS_CI_CONFIG: ${{ inputs.config }}
+        SKILLS_CI_RECORDINGS: ${{ inputs.recordings }}
+        SKILLS_CI_PROVIDER: ${{ inputs.provider }}
+        SKILLS_CI_API_KEY: ${{ inputs.api-key }}
+        SKILLS_CI_FAST_MODEL: ${{ inputs.fast-model }}
+        SKILLS_CI_STRONG_MODEL: ${{ inputs.strong-model }}
+        SKILLS_CI_SANDBOX_IMAGE: ${{ inputs.sandbox-image }}
+        SKILLS_CI_MIN_PASS_RATE: ${{ inputs.min-pass-rate }}
+        SKILLS_CI_COMMENT: ${{ inputs.comment }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const ci = require(process.env.SKILLS_CI_ACTION_PATH + "/action/skills-ci.cjs");
+          await ci.main({ github, context, core, exec });

@@ -13,3 +13,7 @@ forges:
     base_url: https://git.example.com
     token: "${FORGEJO_TOKEN}"
     webhook_secret: "${FORGEJO_WEBHOOK_SECRET}"
+  bitbucket:
+    workspace: acme
+    token: "${BITBUCKET_TOKEN}"
+    webhook_secret: "${BITBUCKET_WEBHOOK_SECRET}"

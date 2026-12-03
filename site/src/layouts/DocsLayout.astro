@@ -51,6 +51,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { slug: "skills/kit", title: "kit.yaml", sub: true },
       { slug: "skills/reference-repositories", title: "Reference repositories", sub: true },
       { slug: "skills/example", title: "Example: fix-bug", sub: true },
+      { slug: "skills/ci", title: "Skills CI", sub: true },
       { slug: "built-in-skills", title: "Built-in skills" },
       { slug: "built-in-skills/changing-code", title: "Changing code", sub: true },
       { slug: "built-in-skills/reviews-and-audits", title: "Reviews and audits", sub: true },
@@ -69,6 +70,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { slug: "surfaces", title: "Surfaces" },
       { slug: "surfaces/triggers", title: "Who may trigger what", sub: true },
       { slug: "merge-policy", title: "Merge policy" },
+      { slug: "plan-first", title: "Plan first" },
       { slug: "multi-repo", title: "Linked repositories" },
     ],
   },
@@ -89,6 +91,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { slug: "surfaces/github", title: "GitHub" },
       { slug: "surfaces/gitlab", title: "GitLab" },
       { slug: "surfaces/forgejo", title: "Forgejo and Gitea" },
+      { slug: "surfaces/bitbucket", title: "Bitbucket" },
     ],
   },
   {
@@ -98,6 +101,14 @@ const groups: { label: string; items: NavItem[] }[] = [
       { slug: "surfaces/mattermost", title: "Mattermost" },
       { slug: "surfaces/discord", title: "Discord" },
       { slug: "surfaces/teams", title: "Microsoft Teams" },
+    ],
+  },
+  {
+    label: "Issue trackers",
+    items: [
+      { slug: "surfaces/linear", title: "Linear" },
+      { slug: "surfaces/jira", title: "Jira" },
+      { slug: "surfaces/asana", title: "Asana" },
     ],
   },
   {
@@ -122,6 +133,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { slug: "observability", title: "Observability" },
       { slug: "observability/metrics", title: "Metrics", sub: true },
       { slug: "observability/audit-log", title: "Audit log", sub: true },
+      { slug: "observability/reports", title: "Shareable reports", sub: true },
       { slug: "security", title: "Security" },
     ],
   },

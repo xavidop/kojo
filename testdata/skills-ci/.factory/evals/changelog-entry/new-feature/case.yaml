@@ -1,0 +1,5 @@
+# A feature, and Unreleased has no "### Added" yet: the entry needs one,
+# above "### Fixed".
+task: |
+  Add a changelog entry for pull request #215, which is merged: the new
+  option `export --format csv` writes the items as CSV instead of JSON.

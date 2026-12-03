@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,6 +25,7 @@ import (
 	"github.com/xavidop/kojo/internal/eval"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/proxy"
+	"github.com/xavidop/kojo/internal/report"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/sandbox/docker"
 	"github.com/xavidop/kojo/internal/sandbox/e2b"
@@ -34,6 +36,7 @@ import (
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
 	"github.com/xavidop/kojo/internal/store/postgres"
+	"github.com/xavidop/kojo/internal/surfaces/bitbucket"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/discord"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
@@ -43,6 +46,7 @@ import (
 	"github.com/xavidop/kojo/internal/surfaces/mattermost"
 	"github.com/xavidop/kojo/internal/surfaces/slack"
 	"github.com/xavidop/kojo/internal/surfaces/teams"
+	"github.com/xavidop/kojo/internal/surfaces/tracker"
 	"github.com/xavidop/kojo/internal/version"
 	builtin "github.com/xavidop/kojo/skills"
 )
@@ -71,6 +75,10 @@ type Options struct {
 	// NoSeed leaves an empty database's day-2 config unwritten (kojo
 	// doctor, which only inspects).
 	NoSeed bool
+	// Fixtures replaces the built-in eval fixtures (kojo eval --local
+	// --factory: a repository's own laid over them). Nil means the built-in
+	// ones.
+	Fixtures fs.FS
 }
 
 // App is a built kōjō.
@@ -85,6 +93,7 @@ type App struct {
 	Proxy    *proxy.Server // nil when the proxy is remote or unused
 	Forges   map[string]forge.Forge
 	Chats    map[string]chat.Adapter
+	Trackers map[string]tracker.Tracker
 	Engine   *core.Engine
 	Eval     *eval.Runner
 	Registry *prometheus.Registry
@@ -111,7 +120,8 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 	if log == nil {
 		log = slog.Default()
 	}
-	a := &App{Boot: boot, Log: log, Registry: prometheus.NewRegistry(), Forges: map[string]forge.Forge{}, Chats: map[string]chat.Adapter{}}
+	a := &App{Boot: boot, Log: log, Registry: prometheus.NewRegistry(), Forges: map[string]forge.Forge{}, Chats: map[string]chat.Adapter{},
+		Trackers: map[string]tracker.Tracker{}}
 	a.Registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	defer func() {
 		if err != nil {
@@ -181,9 +191,13 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 	if a.Image == "" {
 		a.Image = DefaultImage()
 	}
+	fixtures := o.Fixtures
+	if fixtures == nil {
+		fixtures = evals.FS
+	}
 	a.Engine = &core.Engine{
-		Store: a.Store, Config: a.Config, Skills: a.Skills, Models: a.Models, Forges: a.Forges, Chats: a.Chats,
-		Fixtures: eval.Fixture(evals.FS), FixtureForge: eval.FixtureForge(evals.FS), DefaultImage: a.Image, SandboxTTL: boot.Sandbox.TTL.D(),
+		Store: a.Store, Config: a.Config, Skills: a.Skills, Models: a.Models, Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers,
+		Fixtures: eval.Fixture(fixtures), FixtureForge: eval.FixtureForge(fixtures), DefaultImage: a.Image, SandboxTTL: boot.Sandbox.TTL.D(),
 		PublicURL: boot.Server.PublicURL, Workers: boot.Server.Workers, Log: log, Metrics: core.NewMetrics(a.Registry),
 	}
 	// The drivers resolve credentials through the engine, which holds the
@@ -197,9 +211,14 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 	for name, t := range boot.Models.Tiers {
 		tiers = append(tiers, name+"="+t.Provider+"/"+t.Model)
 	}
-	a.Eval = &eval.Runner{Engine: a.Engine, Store: a.Store, FS: evals.FS, Log: log, Models: strings.Join(tiers, " ")}
+	slices.Sort(tiers) // the same text on every run
+	a.Eval = &eval.Runner{Engine: a.Engine, Store: a.Store, FS: fixtures, Log: log, Models: strings.Join(tiers, " ")}
 	// Self-improvement measures its proposals with the same evals.
 	a.Engine.Evals = a.Eval
+	// Pull request descriptions link a session's shareable report where
+	// settings/reports allows; the dashboard serves it (internal/report).
+	a.Engine.Reports = report.New(report.Options{Secret: boot.Server.Auth.SessionSecret, PublicURL: boot.Server.PublicURL,
+		Store: a.Store, Config: a.Config, Public: core.PublicSession, ConfidentialSkill: a.Skills.BuiltinConfidential, Log: log})
 	return a, nil
 }
 
@@ -253,6 +272,14 @@ func (a *App) buildSurfaces() ([]string, error) {
 		a.Forges["forgejo"] = f
 		host(c.BaseURL, "")
 	}
+	if c := b.Forges.Bitbucket; c != nil {
+		f, err := bitbucket.New(*c, bitbucket.WithLogger(a.Log))
+		if err != nil {
+			return nil, fmt.Errorf("forges.bitbucket: %w", err)
+		}
+		a.Forges[bitbucket.Name] = f
+		hosts = append(hosts, "bitbucket.org", "api.bitbucket.org")
+	}
 	if c := b.Chat.Slack; c != nil {
 		ad, err := slack.New(*c, slack.WithLogger(a.Log))
 		if err != nil {
@@ -284,6 +311,9 @@ func (a *App) buildSurfaces() ([]string, error) {
 	}
 	// chat adapters: one block per surface, in the form of the Slack block
 	// above (teams, discord, mattermost).
+	if err := a.buildTrackers(); err != nil { // trackers.go
+		return nil, err
+	}
 	return hosts, nil
 }
 
@@ -438,7 +468,7 @@ func (a *App) Doctor(ctx context.Context, skipProbe bool) *doctor.Report {
 		replicas = a.ProxyClient
 	}
 	return doctor.Run(ctx, doctor.Deps{Boot: a.Boot, Store: a.Store, Config: a.Config, Models: a.Models, Driver: a.Driver,
-		Forges: a.Forges, Chats: a.Chats, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe})
+		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe})
 }
 
 // FixturesFS exposes the embedded eval fixtures.

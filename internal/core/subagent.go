@@ -89,8 +89,13 @@ type agent struct {
 func (r *run) delegate(ctx context.Context, parent string, sk *skills.Skill, task string, inputs map[string]string) (*SkillResult, error) {
 	ctx, span := r.e.tracer.Start(ctx, "subagent "+sk.Name, trace.WithAttributes(attribute.String("kojo.skill", sk.Name)))
 	defer span.End()
-	st, done := r.step(ctx, parent, store.StepSubagent, sk.Name, map[string]any{
-		"task": task, "layer": sk.Layer, "revision": sk.Revision, "sha": sk.SHA, "tier": sk.Tier(), "tools": sk.Tools})
+	in := map[string]any{"task": task, "layer": sk.Layer, "revision": sk.Revision, "sha": sk.SHA, "tier": sk.Tier(), "tools": sk.Tools}
+	if sk.Confidential {
+		// Recorded before the skill runs, so a session that stops in it
+		// still never gets a shareable report (report.go).
+		in["confidential"] = true
+	}
+	st, done := r.step(ctx, parent, store.StepSubagent, sk.Name, in)
 	res, err := r.runSkill(ctx, st.ID, sk, task, inputs)
 	if err != nil {
 		done(nil, err)

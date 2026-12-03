@@ -28,9 +28,10 @@ kojo run --repo github/acme/api --skill build-feature --issue 415
 kojo run --repo github/acme/api --issue 412 "fix this"
 kojo run --repo github/acme/api --pr 418 --skill review-pr
 kojo run --repo github/acme/api --skill security-audit --dry-run "audit the auth package"
+kojo run --repo github/acme/api --plan --issue 416 "add CSV export"
 ```
 
-Without `--skill` the orchestrator chooses the skill. `--dry-run` does the work but pushes and posts nothing, and prints the diff. `--detach` prints the session ID and returns.
+Without `--skill` the orchestrator chooses the skill. `--dry-run` does the work but pushes and posts nothing, and prints the diff. `--plan` has the session write a [plan](/docs/plan-first/) and wait for the go-ahead before it changes code; the command prints the plan and stops there. `--detach` prints the session ID and returns.
 
 Look at sessions afterwards:
 
@@ -40,9 +41,13 @@ kojo sessions show <session>
 kojo sessions logs <session> --follow
 kojo sessions message <session> use the v2 client, not v1
 kojo sessions cancel <session>
+kojo sessions approve <session>
+kojo sessions decline <session>
 ```
 
-`kojo sessions message` corrects a session at work without cancelling it: its next model step reads the message as guidance. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work).
+`kojo sessions message` corrects a session at work without cancelling it: its next model step reads the message as guidance. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work). `kojo sessions approve` and `decline` answer the plan a session waits on; a message to it asks for a revised plan.
+
+`kojo sessions report <session>` prints a link to the session's [shareable report](/docs/observability/reports/), a read-only page for people without a dashboard account; `--html report.html` writes the page to a file instead.
 
 `kojo sessions logs` prints the same replay the dashboard shows: orchestrator turns, subagents, tool calls, sandbox commands and the goal critic's verdicts.
 

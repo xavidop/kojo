@@ -65,8 +65,9 @@ The core holds the credentials and never runs a repository command. Everything a
 
 | | |
 |---|---|
-| **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea |
+| **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea, Bitbucket Cloud |
 | **Chat** | Slack, Mattermost, Discord, Microsoft Teams |
+| **Trackers** | Linear, Jira Cloud, Asana: a ticket assigned to kōjō, labelled for it or mentioning it starts work on the repository the ticket maps to, and the result comes back to the ticket |
 | **Clients** | The `kojo` CLI, MCP for editors and coding agents, the HTTP API, the dashboard |
 | **Models** | Anthropic, OpenAI, Google Gemini (API key or Vertex AI), Azure OpenAI and Microsoft Foundry, Amazon Bedrock, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
 | **Sandboxes** | Docker Sandboxes (`sbx`) on one VM, Kubernetes Agent Sandbox with gVisor or Kata, E2B; plain Docker for development |
@@ -91,6 +92,8 @@ kojo doctor --remote                                         # isolation, egress
 ```
 
 Then mention the bot on an issue: `@kojo fix this`. The [quick start](https://xavidop.github.io/kojo/docs/quickstart/) goes from the binary to a first draft pull request, and the [install guide](https://xavidop.github.io/kojo/docs/install/) covers both paths with a sample `kojo.yaml`.
+
+To check your own skills on every pull request that changes them, add the GitHub Action `uses: xavidop/kojo@v0`: it validates them, runs their evals and comments the pass rate ([Skills CI](https://xavidop.github.io/kojo/docs/skills/ci/)).
 
 <details>
 <summary><b>Try it from a checkout, with no cloud account and no model key</b></summary>

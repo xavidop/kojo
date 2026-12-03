@@ -76,6 +76,9 @@ Written by the dashboard and the API:
 | `memory.delete` | Memory ID | `scope`, `repo`, `topic`, `source`, and for a personal memory `person`, with `by_admin` when an admin deleted someone else's |
 | `memory.read` | Person | An admin listed another person's memories |
 | `memory.erase` | Person | `deleted` (how many), `by_admin`. Every memory of one person was deleted. |
+| `report.link` | Session ID | `expires_at`. A person made a link to the session's [shareable report](/docs/observability/reports/); the link itself is not recorded. Links kōjō puts in pull request descriptions are not audited. |
+| `report.revoke` | Session ID | none. An admin revoked every link to the session's report made so far. The number of these entries is the revocation count every link carries. |
+| `report.export` | Session ID | none. An operator saved the session's report page as a file. |
 
 A session is marked over last. When it ends, its sandboxes are destroyed (`sandbox.destroy`) and `session.end` is written before the terminal status is stored. Once a session shows `succeeded` or `failed`, its `session.end` entry exists and nothing of it is still running.
 

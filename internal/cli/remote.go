@@ -35,6 +35,7 @@ Without --skill the orchestrator decides which skills to run. Code changes
 come back as a draft pull request, as the repository's merge policy allows.`,
 		Example: `  kojo run --repo github/acme/api --issue 412 "fix this"
   kojo run --repo github/acme/api --skill build-feature --issue 415
+  kojo run --repo github/acme/api --plan --issue 416 "add CSV export"
   kojo run --repo github/acme/api --skill security-audit --dry-run "audit the auth package"
   kojo run --repo github/acme/api --pr 418 --skill review-pr
   kojo run --repo github/acme/sdk-go --skill port-sdk --reference github/acme/sdk-python#412
@@ -51,6 +52,9 @@ come back as a draft pull request, as the repository's merge policy allows.`,
 			}
 			if in.Text == "" && in.Skill == "" {
 				return usage("say what to do, or name a --skill")
+			}
+			if in.Plan && in.DryRun {
+				return usage("give --plan or --dry-run, not both: a dry run publishes nothing, so it does not wait for a plan")
 			}
 			var err error
 			if in.Inputs, err = runInputs(inputs, references); err != nil {
@@ -85,6 +89,7 @@ come back as a draft pull request, as the repository's merge policy allows.`,
 	f.IntVar(&issue, "issue", 0, "the issue the request is about")
 	f.IntVar(&pr, "pr", 0, "the pull request the request is about")
 	f.BoolVar(&in.DryRun, "dry-run", false, "do the work but push and post nothing; the diff is printed")
+	f.BoolVar(&in.Plan, "plan", false, "write a plan first and wait for the go-ahead (kojo sessions approve) before changing code")
 	f.BoolVarP(&detach, "detach", "d", false, "print the session ID and return without following it")
 	f.StringArrayVar(&inputs, "input", nil, "a named value for the skills, as name=value (repeatable)")
 	f.StringArrayVar(&references, "reference", nil, "a repository to read next to the workspace, as [name=]forge/owner/name[#pr|@ref|@base..head]; the name defaults to source (repeatable)")
@@ -212,19 +217,53 @@ func printOutcome(g *globals, s *store.Session) error {
 		if r.Diff != "" {
 			g.printf("\n%s\n", r.Diff)
 		}
+		if r.Plan != nil {
+			printPlan(g, r.Plan)
+		}
 	}
 	switch s.Status {
 	case store.SessionSucceeded:
 		return nil
 	case store.SessionWaiting:
+		if p := s.Result; p != nil && p.Plan != nil && p.Plan.Status == store.PlanPending {
+			g.eprintf("waiting for the go-ahead on the plan: kojo sessions approve %s, or kojo sessions decline %s\n", s.ID, s.ID)
+			return nil
+		}
 		g.eprintln("waiting for an approval in chat")
 		return nil
 	}
 	return failed("session %s: %s", s.Status, firstNonEmpty(s.Error, "see the report"))
 }
 
+// printPlan prints the plan a session wrote before changing code.
+func printPlan(g *globals, p *store.Plan) {
+	g.printf("\nplan for %s, %s", p.Skill, p.Status)
+	if p.DecidedBy != "" {
+		g.printf(" by %s", p.DecidedBy)
+	}
+	if p.Revision > 0 {
+		g.printf(", revision %d of at most %d", p.Revision, p.MaxRevisions)
+	}
+	g.printf(" (%s)\n\n%s\n", p.Why, strings.TrimSpace(p.Approach))
+	for _, sec := range []struct {
+		title string
+		items []string
+	}{{"files likely to change", p.Files}, {"risks", p.Risks}, {"tests", p.Tests}, {"not part of this work", p.NotDoing}} {
+		if len(sec.items) == 0 {
+			continue
+		}
+		g.printf("\n%s:\n", sec.title)
+		for _, it := range sec.items {
+			g.printf("  - %s\n", it)
+		}
+	}
+	if e := p.Estimate; e != nil && e.Samples > 0 {
+		g.printf("\nrecent %s sessions cost $%.2f (the median of %d)\n", p.Skill, e.TypicalUSD, e.Samples)
+	}
+}
+
 func sessionsCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "sessions", GroupID: "use", Short: "List, show, follow, message and cancel sessions"}
+	cmd := &cobra.Command{Use: "sessions", GroupID: "use", Short: "List, show, follow, message, approve and cancel sessions"}
 	var status, repo string
 	var limit int
 	var asJSON bool
@@ -346,12 +385,49 @@ func sessionsCmd(g *globals) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(list, show, logs, cancel, message)
+	// The plan a session waits on (kojo run --plan, settings/plan).
+	decide := func(use, short, long, done string, call func(*client.Client, context.Context, string) (*store.Session, error)) *cobra.Command {
+		return &cobra.Command{
+			Use: use + " <session>", Args: cobra.ExactArgs(1), Short: short, Long: long,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				c, err := g.client()
+				if err != nil {
+					return err
+				}
+				if _, err := call(c, cmd.Context(), args[0]); err != nil {
+					return remoteErr(err)
+				}
+				g.printf("%s %s\n", done, args[0])
+				return nil
+			},
+		}
+	}
+	approve := decide("approve", "Give the go-ahead on the plan a session waits on",
+		"Approve the plan a session wrote before changing code: the work starts. Needs the operator role. "+
+			"kojo sessions show prints the plan.", "plan approved: the work starts in",
+		(*client.Client).ApprovePlan)
+	decline := decide("decline", "Decline the plan a session waits on: it ends without changing anything",
+		"Decline the plan a session wrote before changing code: the session ends, and nothing is changed. Needs the operator role.",
+		"plan declined: nothing was changed by", (*client.Client).DeclinePlan)
+	cmd.AddCommand(list, show, logs, cancel, message, approve, decline, sessionReportCmd(g))
 	return cmd
 }
 
+// evalReport is what kojo eval --json prints when it ends.
+type evalReport struct {
+	// MinPassRate is the bar each skill was held to.
+	MinPassRate float64 `json:"min_pass_rate"`
+	// Passed is true when every run finished at or above the bar.
+	Passed bool             `json:"passed"`
+	Runs   []*store.EvalRun `json:"runs"`
+	// Error says why the command failed: a run below the bar, or an eval
+	// that could not start or finish.
+	Error string `json:"error,omitempty"`
+}
+
 func evalCmd(g *globals) *cobra.Command {
-	var local, all bool
+	var local, all, asJSON bool
+	var factoryDir string
 	var minRate float64
 	var hist historyFlags
 	cmd := &cobra.Command{
@@ -367,7 +443,14 @@ By default the eval runs on the server (--server). With --local it runs in
 this process from kojo.yaml, with an in-memory store and no forge: that is
 what CI uses, with the mock model provider and recorded responses.
 
-Exits 1 when the pass rate is below --min-pass-rate.
+With --local and --factory, the skills and fixtures are also read from a
+repository's .factory directory: its skills/<name>/ come before the built-in
+skill of the same name, and a skill with cases under evals/<skill>/<case>/
+(the layout of evals/fixtures) is evaluated on those instead of the built-in
+ones. That is how a repository's own skills are evaluated in its CI.
+
+Exits 1 when the pass rate is below --min-pass-rate. --json prints one JSON
+document when the command ends: the runs, the bar, and the error if any.
 
 With --history the skill runs on issues the repository already fixed: merged
 pull requests that close one issue and change tests and code. Each case is
@@ -379,12 +462,13 @@ whether the case passes. Needs --test-cmd and --limit, and runs on the
 server only.`,
 		Example: `  kojo eval fix-bug
   kojo eval --all --local -f evals/kojo.eval.yaml
+  kojo eval changelog-entry --local -f kojo.yaml --factory .factory --json
   kojo eval fix-bug --history github/acme/api --test-cmd 'go test ./...' --limit 10 --validate-only
   kojo eval fix-bug --history github/acme/api --test-cmd 'go test ./...' --limit 10 --since 2026-06-01 --yes`,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			if hist.repo != "" {
-				if local || all || len(args) != 1 {
-					return usage("--history evaluates one named skill on the server: drop --local and --all")
+				if local || all || len(args) != 1 || factoryDir != "" || asJSON {
+					return usage("--history evaluates one named skill on the server and prints text: drop --local, --all, --factory and --json")
 				}
 				if !cmd.Flags().Changed("min-pass-rate") {
 					minRate = -1
@@ -394,14 +478,54 @@ server only.`,
 			if hist.testCmd != "" || hist.limit != 0 || hist.since != "" || hist.validateOnly || hist.yes {
 				return usage("--test-cmd, --limit, --since, --validate-only and --yes go with --history")
 			}
+			if factoryDir != "" && !local {
+				return usage("--factory reads a directory on this machine: it goes with --local")
+			}
+			fixtures := app.FixturesFS()
+			var factory *eval.Factory
+			if factoryDir != "" {
+				if factory, err = eval.LoadFactory(factoryDir, fixtures); err != nil {
+					return usage("--factory: %v", err)
+				}
+				defer func() { _ = factory.Close() }()
+				fixtures = factory.Fixtures
+			}
 			var names []string
 			switch {
+			case all && len(args) == 0 && factory != nil:
+				names = factory.Evaluated
 			case all && len(args) == 0:
-				names = eval.Skills(app.FixturesFS())
+				names = eval.Skills(fixtures)
 			case len(args) == 1 && !all:
 				names = args
 			default:
 				return usage("name one skill, or pass --all")
+			}
+			summary := evalReport{Runs: []*store.EvalRun{}}
+			if asJSON {
+				defer func() {
+					summary.MinPassRate, summary.Passed = minRate, err == nil
+					if err != nil {
+						summary.Error = err.Error()
+					}
+					enc := json.NewEncoder(g.out)
+					enc.SetIndent("", "  ")
+					if werr := enc.Encode(summary); werr != nil && err == nil {
+						err = werr
+					}
+				}()
+			}
+			if factory != nil {
+				if len(names) == 0 {
+					return failed("no skill has cases in %s/evals", factoryDir)
+				}
+				// Without this, a repository's skill that does not load would
+				// quietly be replaced by the built-in skill of its name.
+				for _, name := range names {
+					if p, ok := factory.Problems[name]; ok {
+						return failed("eval %s: %s/skills/%s does not load: %s", name, factoryDir, name, p)
+					}
+				}
 			}
 			var run func(ctx context.Context, skill string) (*store.EvalRun, error)
 			if local {
@@ -409,11 +533,28 @@ server only.`,
 				if err != nil {
 					return err
 				}
-				a, err := app.Build(cmd.Context(), boot, app.Options{Logger: g.logger(), MemoryStore: true, NoSurfaces: true})
+				if !cmd.Flags().Changed("min-pass-rate") {
+					minRate = boot.Seed.Activation.MinEvalPassRate
+				}
+				a, err := app.Build(cmd.Context(), boot, app.Options{Logger: g.logger(), MemoryStore: true, NoSurfaces: true, Fixtures: fixtures})
 				if err != nil {
 					return infra(err)
 				}
 				defer a.Close()
+				if factory != nil {
+					if err := factory.Install(cmd.Context(), a.Config, "cli"); err != nil {
+						return infra(err)
+					}
+					set, err := a.Skills.Resolve(cmd.Context(), "", a.Config.Snapshot(""))
+					if err != nil {
+						return infra(err)
+					}
+					for _, name := range names {
+						if p := factory.Dropped(set, name); p != "" {
+							return failed("eval %s: %s/skills/%s cannot run: %s", name, factoryDir, name, p)
+						}
+					}
+				}
 				ctx, stop := context.WithCancel(cmd.Context())
 				defer stop()
 				go func() { _ = a.Engine.Run(ctx) }()
@@ -422,9 +563,6 @@ server only.`,
 				}
 				if a.ProxyClient != nil {
 					go func() { _ = a.ProxyClient.Run(ctx) }()
-				}
-				if !cmd.Flags().Changed("min-pass-rate") {
-					minRate = boot.Seed.Activation.MinEvalPassRate
 				}
 				run = func(ctx context.Context, skill string) (*store.EvalRun, error) {
 					return a.Eval.Run(ctx, skill, "", "cli")
@@ -470,7 +608,11 @@ server only.`,
 					}
 					return remoteErr(err)
 				}
-				printEval(g, r)
+				if asJSON {
+					summary.Runs = append(summary.Runs, r)
+				} else {
+					printEval(g, r)
+				}
 				if r.PassRate < minRate || r.Status != "done" {
 					below++
 				}
@@ -482,8 +624,10 @@ server only.`,
 		},
 	}
 	cmd.Flags().BoolVar(&local, "local", false, "run in this process from kojo.yaml, with an in-memory store")
-	cmd.Flags().BoolVar(&all, "all", false, "evaluate every skill that has fixtures")
+	cmd.Flags().BoolVar(&all, "all", false, "evaluate every skill that has fixtures (with --factory, every skill that has cases in its evals/)")
 	cmd.Flags().Float64Var(&minRate, "min-pass-rate", 0, "fail below this pass rate, 0 to 1 (default: the activation policy's minimum; with --local, seed.activation.min_eval_pass_rate; with --history, none)")
+	cmd.Flags().StringVar(&factoryDir, "factory", "", "with --local: also read skills and eval cases from this .factory directory (skills/<name>/, evals/<skill>/<case>/)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print one JSON document when the command ends: the runs, the pass-rate bar and the error, if any (not with --history)")
 	hist.register(cmd)
 	return cmd
 }

@@ -13,12 +13,12 @@ import { duration, money, offset, time, tokens, dateTime } from '../format.js';
 
 const KIND_LABEL = {
   orchestrator: 'orch', subagent: 'agent', model: 'model', tool: 'tool', exec: 'exec',
-  critic: 'critic', merge: 'merge', surface: 'surface', sandbox: 'sandbox', message: 'message',
+  critic: 'critic', merge: 'merge', surface: 'surface', sandbox: 'sandbox', message: 'message', plan: 'plan',
 };
 const KIND_NAME = {
   orchestrator: 'Orchestrator turns', subagent: 'Subagents', model: 'Model turns', tool: 'Tool calls', exec: 'Sandbox commands',
   critic: 'Critic verdicts', merge: 'Merge decisions', surface: 'Surface actions', sandbox: 'Sandbox lifecycle',
-  message: 'Messages people sent',
+  message: 'Messages people sent', plan: 'Plans written before code changed',
 };
 // Above this many steps a fresh trace opens with passing subagents folded.
 const FOLD_ABOVE = 250;
@@ -457,6 +457,11 @@ function preview(s) {
     }
     case 'surface':
       text = out.url || compact(s.input);
+      break;
+    case 'plan':
+      // The plan written before a skill that changes code (plan.go).
+      text = firstLine(out.approach || inp.why);
+      if (inp.revision > 0) flags.push(tag(`revision ${inp.revision}`, 'line'));
       break;
     case 'message':
       // A person's message, read by the model call that follows.

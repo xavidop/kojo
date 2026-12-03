@@ -16,7 +16,7 @@ To look at kōjō without an account or a model key, use the [local development 
 
 - **A machine with Docker and Docker Sandboxes.** macOS on Apple silicon, or Linux with KVM. Docker runs Postgres. Docker Sandboxes (`sbx`, 0.48.0 or newer) runs every session in its own microVM; [Docker's documentation](https://docs.docker.com/ai/sandboxes/install/) has the install steps.
 - **A model provider key.** The steps below use Anthropic. OpenAI, Google AI, OpenRouter, Ollama and OpenAI-compatible gateways are on the [Models](/docs/models/) page.
-- **A GitHub repository** you administer, with a protected default branch. kōjō refuses to enable a repository whose default branch is not protected. For GitLab or Forgejo, follow [GitLab](/docs/surfaces/gitlab/) or [Forgejo](/docs/surfaces/forgejo/) at step 3.
+- **A GitHub repository** you administer, with a protected default branch. kōjō refuses to enable a repository whose default branch is not protected. For GitLab, Forgejo or Bitbucket, follow [GitLab](/docs/surfaces/gitlab/), [Forgejo](/docs/surfaces/forgejo/) or [Bitbucket](/docs/surfaces/bitbucket/) at step 3.
 - **An address for kōjō**, such as `https://kojo.example.com`. GitHub delivers mentions in issues and pull requests to it as webhooks, and step 3 registers it with the GitHub App. Nothing has to answer there yet: `kojo run` needs no inbound connection, so everything on this page except the mention works before the address does. [Single VM with Compose](/docs/deploy/compose/#tls) shows a reverse proxy for it.
 
 ## 1. Install the binary

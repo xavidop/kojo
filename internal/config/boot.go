@@ -25,6 +25,9 @@ type Boot struct {
 	Database Database `yaml:"database" json:"database"`
 	Forges   Forges   `yaml:"forges,omitempty" json:"forges,omitempty"`
 	Chat     Chat     `yaml:"chat,omitempty" json:"chat,omitempty"`
+	// Trackers are the issue trackers kōjō takes work from: Linear, Jira
+	// Cloud and Asana.
+	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	Models   Models   `yaml:"models" json:"models"`
 	Sandbox  Sandbox  `yaml:"sandbox" json:"sandbox"`
 	// Defaults are initial values only: after install they are managed in
@@ -92,9 +95,10 @@ type Database struct {
 
 // Forges are the code forges kōjō is connected to.
 type Forges struct {
-	GitHub  *GitHub  `yaml:"github,omitempty" json:"github,omitempty"`
-	GitLab  *GitLab  `yaml:"gitlab,omitempty" json:"gitlab,omitempty"`
-	Forgejo *Forgejo `yaml:"forgejo,omitempty" json:"forgejo,omitempty"`
+	GitHub    *GitHub    `yaml:"github,omitempty" json:"github,omitempty"`
+	GitLab    *GitLab    `yaml:"gitlab,omitempty" json:"gitlab,omitempty"`
+	Forgejo   *Forgejo   `yaml:"forgejo,omitempty" json:"forgejo,omitempty"`
+	Bitbucket *Bitbucket `yaml:"bitbucket,omitempty" json:"bitbucket,omitempty"`
 }
 
 // GitHub is a GitHub App (github.com or Enterprise Server).
@@ -123,6 +127,18 @@ type GitLab struct {
 type Forgejo struct {
 	BaseURL       string `yaml:"base_url" json:"base_url"`
 	Token         string `yaml:"token" json:"token"`
+	WebhookSecret string `yaml:"webhook_secret" json:"webhook_secret"`
+}
+
+// Bitbucket is Bitbucket Cloud reached with an API token of the account
+// kōjō acts as.
+type Bitbucket struct {
+	// Workspace is the workspace ID (slug) whose repositories kōjō lists.
+	Workspace string `yaml:"workspace" json:"workspace"`
+	// Token is an API token with scopes of the bot's Atlassian account.
+	Token string `yaml:"token" json:"token"`
+	// WebhookSecret is the secret of the repositories' webhooks
+	// (X-Hub-Signature).
 	WebhookSecret string `yaml:"webhook_secret" json:"webhook_secret"`
 }
 

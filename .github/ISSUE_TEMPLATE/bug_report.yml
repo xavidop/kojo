@@ -57,6 +57,7 @@ body:
         - GitHub
         - GitLab
         - Forgejo / Gitea
+        - Bitbucket
         - Slack
         - CLI or MCP
         - Dashboard (sessions, replay, skills studio, settings)

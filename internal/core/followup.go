@@ -714,6 +714,7 @@ func (r *run) describeFollowUp(ctx context.Context, dec decision) {
 
 // followUpBody is the description of a pull request after a follow-up.
 func (r *run) followUpBody(ctx context.Context, dec decision) string {
+	r.prepareReport(ctx)
 	fu, req := r.st.FollowUp, r.ses.Request
 	opener, _ := r.e.Store.GetSession(ctx, req.FollowUp.Session)
 	var b strings.Builder
@@ -762,7 +763,7 @@ func (r *run) followUpBody(ctx context.Context, dec decision) string {
 		}
 		b.WriteString(". ")
 	}
-	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLink(), footer(r.ses.ID))
+	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
 	return fitBody(head, b.String())
 }
 

@@ -67,14 +67,15 @@ func (r *run) sandboxExpiry() time.Time {
 // closes without an answer: after the merge policy's approval_timeout. The
 // question to open a pull request, or to push a follow-up, also closes
 // sandboxMargin before the sandbox expires, because the change is published
-// from there; capped says the sandbox set the deadline.
+// from there, and so does a plan whose session kept its sandbox (plan.go);
+// capped says the sandbox set the deadline.
 func (r *run) approvalDeadline(kind string, asked time.Time) (deadline time.Time, capped bool) {
 	timeout := r.snap.MergePolicy.ApprovalTimeout.D()
 	if timeout <= 0 {
 		timeout = config.DefaultApprovalTimeout
 	}
 	deadline = asked.Add(timeout)
-	if kind != approvalOpenPR && kind != approvalPush {
+	if kind != approvalOpenPR && kind != approvalPush && kind != approvalPlan {
 		return deadline, false
 	}
 	if exp := r.sandboxExpiry(); !exp.IsZero() && exp.Add(-sandboxMargin).Before(deadline) {
@@ -91,6 +92,8 @@ func untilLine(kind string, deadline time.Time) string {
 		return fmt.Sprintf("Without an answer by %s, it is not merged and stays open for review.", deadlineText(deadline))
 	case approvalPush:
 		return fmt.Sprintf("Without an answer by %s, it is pushed only if the pull request is still a draft.", deadlineText(deadline))
+	case approvalPlan:
+		return fmt.Sprintf("Without an answer by %s, nothing is changed and the session ends.", deadlineText(deadline))
 	}
 	return fmt.Sprintf("Without an answer by %s, it is opened as a draft pull request.", deadlineText(deadline))
 }
@@ -166,6 +169,8 @@ func (e *Engine) answerLate(ctx context.Context, ad chat.Adapter, a chat.Action,
 		instead = "the pull request stays open for review and is not merged"
 	case approvalPush:
 		instead = "the change was pushed only if the pull request was still a draft"
+	case approvalPlan:
+		instead = "the session ended without changing anything"
 	}
 	text := fmt.Sprintf("Too late, %s: this question closed at %s without an answer, and %s. The click changed nothing.",
 		firstNonEmpty(a.UserName, who), deadlineText(closedAt(ap)), instead)

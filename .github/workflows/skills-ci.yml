@@ -1,0 +1,84 @@
+name: Skills CI action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Same as ci.yml: a new push to a pull request cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The GitHub Action at the root of the repository (action.yml), run from the
+# working copy (uses: ./) on testdata/skills-ci: a repository with a skill of
+# its own, its eval cases and recorded model answers, so it needs no secret.
+# kojo is built from this commit, since the action needs `kojo eval
+# --factory --json`. The action does not comment here (comment: false): it
+# would add a comment about test data to every pull request, and a pull
+# request from a fork gets a read-only token. Its comment code is covered by
+# the script's unit tests (node --test action/).
+#
+# Actions are pinned by commit SHA (the comment names the release), as in
+# ci.yml; Dependabot moves both, in action.yml too.
+jobs:
+  action:
+    name: The action on a repository's own skills (recorded models)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build kojo
+        run: go build -o "$RUNNER_TEMP/kojo" ./cmd/kojo
+      - name: The script's unit tests
+        env:
+          SKILLS_CI_TEST_KOJO: ${{ runner.temp }}/kojo
+        run: node --test action/
+
+      - name: The action on a skill that passes
+        id: valid
+        uses: ./
+        with:
+          kojo-path: ${{ runner.temp }}/kojo
+          working-directory: testdata/skills-ci
+          skills: changelog-entry
+          recordings: .factory/recordings
+          comment: "false"
+      - name: It passed, with both cases
+        env:
+          PASSED: ${{ steps.valid.outputs.passed }}
+          RESULTS: ${{ steps.valid.outputs.results }}
+          REPORT: ${{ steps.valid.outputs.report }}
+        run: |
+          test "$PASSED" = true
+          jq -e '.skills[0].run.pass_rate == 1 and (.skills[0].run.cases | length) == 2' "$RESULTS"
+          grep -qF '100% (2 of 2)' "$REPORT"
+
+      - name: The action on a skill that does not validate
+        id: invalid
+        continue-on-error: true
+        uses: ./
+        with:
+          kojo-path: ${{ runner.temp }}/kojo
+          working-directory: testdata/skills-ci
+          skills: invalid-example
+          recordings: .factory/recordings
+          comment: "false"
+      - name: It failed, and the report says why
+        env:
+          OUTCOME: ${{ steps.invalid.outcome }}
+          PASSED: ${{ steps.invalid.outputs.passed }}
+          REPORT: ${{ steps.invalid.outputs.report }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$PASSED" = false
+          grep -qF 'description is required' "$REPORT"

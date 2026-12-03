@@ -21,6 +21,7 @@ Each file, and what goes with it, has its own reference page:
 - [kit.yaml](/docs/skills/kit/): the sandbox's image, resources, egress allowlist, credentials and setup commands.
 - [Reference repositories](/docs/skills/reference-repositories/): other repositories a request names for the skills to read next to the session's own.
 - [Worked example: fix-bug](/docs/skills/example/): the three files of a built-in skill and how they work together.
+- [Skills CI](/docs/skills/ci/): a GitHub Action that validates and evaluates the skills a pull request changes, and reports on the pull request.
 
 ## The .factory directory
 
@@ -53,6 +54,8 @@ AGENTS.md                   # optional, at the repository root
 | `AGENTS.md` | The repository's own instructions for agents. |
 
 The result is cached by commit: when the default branch has not moved, resolving a repository's skills costs one forge API call.
+
+A repository can also keep eval cases for its skills under `.factory/evals/<skill>/<case>/`, and recorded model answers for them. The server does not read them; `kojo eval --local --factory .factory` and the [Skills CI](/docs/skills/ci/) action do.
 
 ### In an org-level repository
 
@@ -177,7 +180,7 @@ ok    fix-bug (10 tool(s), 2 check(s))
 FAIL  triage: unknown tool "bash"
 ```
 
-It parses the three files exactly as the server does and exits 1 when a skill does not validate or a directory holds no `SKILL.md`. Run it in CI on changes to `.factory/`. It does not know the admin's egress limits: a kit that asks for more than they allow validates here and is skipped by the server.
+It parses the three files exactly as the server does and exits 1 when a skill does not validate or a directory holds no `SKILL.md`. Run it in CI on changes to `.factory/`; the [Skills CI](/docs/skills/ci/) action runs it, and the skills' evals, on every pull request that changes them. It does not know the admin's egress limits: a kit that asks for more than they allow validates here and is skipped by the server.
 
 ## JSON Schemas
 

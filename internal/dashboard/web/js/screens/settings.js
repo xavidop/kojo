@@ -17,6 +17,7 @@ import notFound from './notfound.js';
 const PAGES = {
   repos: () => import('../settings/repos.js'),
   models: () => import('../settings/models.js'),
+  limits: () => import('../settings/limits.js'),
   'merge-policy': () => import('../settings/mergepolicy.js'),
   egress: () => import('../settings/egress.js'),
   activation: () => import('../settings/activation.js'),
@@ -24,6 +25,8 @@ const PAGES = {
   access: () => import('../settings/access.js'),
   memory: () => import('../settings/memory.js'),
   'self-improvement': () => import('../settings/improvement.js'),
+  plan: () => import('../settings/plan.js'),
+  reports: () => import('../settings/reports.js'),
 };
 
 export default function settings({ params, query }) {

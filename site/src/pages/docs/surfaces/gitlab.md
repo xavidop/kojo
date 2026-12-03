@@ -23,7 +23,7 @@ See [Surfaces](/docs/surfaces/#code-platforms) for how GitLab compares with GitH
        webhook_secret: ${GITLAB_WEBHOOK_SECRET}
    ```
 
-3. In the project or group, add a webhook with the URL `<public_url>/webhooks/gitlab` and the secret token set to the value of `webhook_secret`. Enable comments, issues events, merge request events, pipeline events and push events. Enable the confidential variants of comments and issues if kōjō should see them.
+3. In the project or group, add a webhook with the URL `<public_url>/webhooks/gitlab` and the secret token set to the value of `webhook_secret`. Enable comments, issues events, merge request events, pipeline events and push events. Enable the confidential variants of comments and issues if kōjō should see them. A session a confidential issue or an internal note starts never gets a [shareable report](/docs/observability/reports/).
 4. Enable the repositories in the dashboard. The ID is `gitlab/` followed by the project's full path.
 5. Run `kojo doctor`. It checks that GitLab answers, that the token is active and not expired, and that it has the `api` scope. GitLab before 15.5 cannot describe a token, so there the scope check is skipped.
 

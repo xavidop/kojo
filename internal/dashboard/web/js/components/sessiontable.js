@@ -14,6 +14,8 @@ export function outcomeKind(s) {
   if (s.status === 'failed' || s.result?.outcome?.startsWith('failed')) return 'fail';
   // A follow-up that pushed nothing: the branch moved, or the rounds ran out.
   if (s.result?.outcome === 'branch_moved' || s.result?.outcome === 'round_limit') return 'warn';
+  // A plan nobody approved: nothing was done.
+  if (s.result?.outcome === 'plan_declined' || s.result?.outcome === 'plan_expired') return 'line';
   return s.result?.passed ? 'ok' : '';
 }
 
@@ -27,6 +29,8 @@ export function sessionsTable(sessions, { caption = 'Sessions' } = {}) {
         h('span', { class: 'table__sub' }, s.id,
           s.request?.dry_run && [' ', tag('dry run', 'line')],
           s.result?.outcome && [' ', tag(words(s.result.outcome), outcomeKind(s))]),
+        // A limit keeps it from starting (settings/limits).
+        s.held && h('span', { class: 'table__held' }, tag('held', 'warn'), ' ', s.held.reason),
       ],
     },
     { label: 'Repository', cell: (s) => h('span', { class: 'mono' }, s.repo || '—') },

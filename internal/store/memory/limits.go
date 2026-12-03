@@ -1,0 +1,65 @@
+package memory
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// ClaimWithin implements store.Store. The store's one mutex makes the count
+// of running sessions and the claim one step.
+func (s *Store) ClaimWithin(_ context.Context, worker string, lease time.Duration, caps store.Caps) (*store.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var blockedRepos, blockedTriggers []string
+	if !caps.None() {
+		var running []store.Session
+		for _, ses := range s.sessions {
+			if ses.Status == store.SessionRunning {
+				running = append(running, *ses)
+			}
+		}
+		blockedRepos, blockedTriggers = caps.Blocked(store.CountRunning(running))
+	}
+	for _, id := range s.order {
+		ses := s.sessions[id]
+		startable := (ses.Status == store.SessionQueued || ses.Status == store.SessionWaiting) && !ses.RunAfter.After(now) &&
+			!slices.Contains(blockedRepos, ses.Repo) && !slices.Contains(blockedTriggers, ses.Trigger)
+		lost := ses.Status == store.SessionRunning && ses.LockedUntil.Before(now)
+		if !startable && !lost {
+			continue
+		}
+		ses.Status = store.SessionRunning
+		ses.LockedBy = worker
+		ses.LockedUntil = now.Add(lease)
+		ses.Attempts++
+		if ses.StartedAt.IsZero() {
+			ses.StartedAt = now
+		}
+		ses.UpdatedAt = now
+		return cloneSession(ses), nil
+	}
+	return nil, nil
+}
+
+// SpendByRepo implements store.Store.
+func (s *Store) SpendByRepo(_ context.Context, from, to time.Time) (map[string]float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]float64{}
+	for id, steps := range s.steps {
+		ses, ok := s.sessions[id]
+		if !ok {
+			continue
+		}
+		for _, st := range steps {
+			if st.CostUSD > 0 && !st.StartedAt.Before(from) && (to.IsZero() || st.StartedAt.Before(to)) {
+				out[ses.Repo] += st.CostUSD
+			}
+		}
+	}
+	return out, nil
+}

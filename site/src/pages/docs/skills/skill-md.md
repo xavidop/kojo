@@ -25,7 +25,7 @@ description: The front matter and instructions of a skill, the tool catalog, ski
 
 Unknown fields are rejected.
 
-`confidential: true` matters when a session's result is posted as a comment on an issue or pull request of a repository that is not private: the comment then only says that the report is confidential and links to the session in the dashboard. That is the only place the flag acts: a report delivered to a chat thread, the description of a pull request the session opens, and comments a skill posts itself with the `comment` tool are not withheld.
+`confidential: true` matters when a session's result is posted as a comment on an issue or pull request of a repository that is not private: the comment then only says that the report is confidential and links to the session in the dashboard. The flag also means the session never gets a [shareable report](/docs/observability/reports/), whatever `settings/reports` says. Those are the only two places it acts: a report delivered to a chat thread, the description of a pull request the session opens, and comments a skill posts itself with the `comment` tool are not withheld.
 
 ## Body
 

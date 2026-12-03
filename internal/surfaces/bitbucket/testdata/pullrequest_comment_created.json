@@ -1,0 +1,102 @@
+{
+  "actor": {
+    "display_name": "Alice Example",
+    "links": {
+      "self": { "href": "https://api.bitbucket.org/2.0/users/%7B4a1f2c6e-3d5b-4c8a-9e7f-0b1c2d3e4f50%7D" },
+      "avatar": { "href": "https://bitbucket.org/account/alice/avatar/32" },
+      "html": { "href": "https://bitbucket.org/%7B4a1f2c6e-3d5b-4c8a-9e7f-0b1c2d3e4f50%7D/" }
+    },
+    "type": "user",
+    "uuid": "{4a1f2c6e-3d5b-4c8a-9e7f-0b1c2d3e4f50}",
+    "account_id": "557058:ba8948b2-49da-43a9-9e8b-e7249b8e324a",
+    "nickname": "alice"
+  },
+  "repository": {
+    "type": "repository",
+    "links": {
+      "self": { "href": "https://api.bitbucket.org/2.0/repositories/acme/widgets" },
+      "html": { "href": "https://bitbucket.org/acme/widgets" },
+      "avatar": { "href": "https://bytebucket.org/ravatar/%7B673a6070-3421-46c9-9d48-90745f7bfe8e%7D?ts=default" }
+    },
+    "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}",
+    "project": {
+      "type": "project",
+      "key": "WID",
+      "uuid": "{3b7898dc-6891-4225-ae60-24613bb83080}",
+      "name": "Widgets",
+      "links": { "html": { "href": "https://bitbucket.org/acme/workspace/projects/WID" } }
+    },
+    "full_name": "acme/widgets",
+    "workspace": {
+      "type": "workspace",
+      "uuid": "{1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d}",
+      "name": "Acme",
+      "slug": "acme",
+      "links": { "html": { "href": "https://bitbucket.org/acme/" } }
+    },
+    "name": "widgets",
+    "website": null,
+    "scm": "git",
+    "is_private": true
+  },
+  "pullrequest": {
+    "id": 12,
+    "title": "Fix the flaky widget test",
+    "description": "The widget test fails one run in ten.",
+    "state": "OPEN",
+    "draft": false,
+    "author": {
+      "display_name": "Alice Example",
+      "type": "user",
+      "uuid": "{4a1f2c6e-3d5b-4c8a-9e7f-0b1c2d3e4f50}",
+      "account_id": "557058:ba8948b2-49da-43a9-9e8b-e7249b8e324a",
+      "nickname": "alice"
+    },
+    "source": {
+      "branch": { "name": "fix-flaky-widget" },
+      "commit": { "hash": "d3022fc0ca3d" },
+      "repository": { "type": "repository", "full_name": "acme/widgets", "name": "widgets", "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}" }
+    },
+    "destination": {
+      "branch": { "name": "main" },
+      "commit": { "hash": "ce5965ddd289" },
+      "repository": { "type": "repository", "full_name": "acme/widgets", "name": "widgets", "uuid": "{673a6070-3421-46c9-9d48-90745f7bfe8e}" }
+    },
+    "merge_commit": null,
+    "participants": [],
+    "reviewers": [],
+    "close_source_branch": false,
+    "closed_by": null,
+    "reason": "",
+    "created_on": "2026-12-01T09:12:44.318255+00:00",
+    "updated_on": "2026-12-01T10:02:13.508903+00:00",
+    "links": {
+      "self": { "href": "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/12" },
+      "html": { "href": "https://bitbucket.org/acme/widgets/pull-requests/12" }
+    }
+  },
+  "comment": {
+    "id": 498765123,
+    "parent": null,
+    "content": {
+      "raw": "@{557058:c0b72ad0-1cb5-4018-9cdc-0cde8492c443} please make the test deterministic",
+      "html": "<p><span class=\"ap-mention\">@kōjō</span> please make the test deterministic</p>",
+      "markup": "markdown"
+    },
+    "user": {
+      "display_name": "Alice Example",
+      "type": "user",
+      "uuid": "{4a1f2c6e-3d5b-4c8a-9e7f-0b1c2d3e4f50}",
+      "account_id": "557058:ba8948b2-49da-43a9-9e8b-e7249b8e324a",
+      "nickname": "alice"
+    },
+    "deleted": false,
+    "pending": false,
+    "created_on": "2026-12-01T10:02:13.473062+00:00",
+    "updated_on": "2026-12-01T10:02:13.474913+00:00",
+    "links": {
+      "self": { "href": "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/12/comments/498765123" },
+      "html": { "href": "https://bitbucket.org/acme/widgets/pull-requests/12/_/diff#comment-498765123" }
+    }
+  }
+}

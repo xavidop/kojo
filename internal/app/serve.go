@@ -71,6 +71,9 @@ func (a *App) Handler(ctx context.Context) (http.Handler, error) {
 	for name, f := range a.Forges {
 		mux.HandleFunc("POST /webhooks/"+name, a.webhook(f))
 	}
+	for name, t := range a.Trackers {
+		mux.HandleFunc("POST /webhooks/"+name, a.trackerWebhook(t))
+	}
 	for _, ad := range a.Chats {
 		for path, h := range ad.Routes(a.Engine) {
 			mux.Handle(path, h)

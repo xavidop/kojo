@@ -21,6 +21,7 @@ import (
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/surfaces/tracker"
 )
 
 // Statuses of a check.
@@ -60,6 +61,8 @@ type Deps struct {
 	Driver sandbox.Driver
 	Forges map[string]forge.Forge
 	Chats  map[string]chat.Adapter
+	// Trackers are the issue trackers (trackers.go).
+	Trackers map[string]tracker.Tracker
 	// Proxy is the client of a remote kojo-proxy; nil when the proxy is
 	// embedded or not used.
 	Proxy ProxyReplicas
@@ -187,11 +190,12 @@ func Run(ctx context.Context, d Deps) *Report {
 				continue
 			}
 			// Deciding who may trigger work needs to read other users'
-			// permissions on the repository. On Forgejo and Gitea only a
-			// repository admin may; without it every mention fails.
+			// permissions on the repository. On Forgejo, Gitea and
+			// Bitbucket only a repository admin may; without it every
+			// mention fails.
 			if bot, berr := f.BotLogin(ctx); berr == nil {
 				if _, perr := f.Permission(ctx, repo, bot); perr != nil {
-					add("trigger permissions "+id, Fail, "kōjō cannot read user permissions on this repository, so no mention can be authorized: %v (on Forgejo and Gitea the bot account must be an admin of the repository)", perr)
+					add("trigger permissions "+id, Fail, "kōjō cannot read user permissions on this repository, so no mention can be authorized: %v (on Forgejo, Gitea and Bitbucket the bot account must be an admin of the repository)", perr)
 				} else {
 					add("trigger permissions "+id, OK, "user permissions are readable")
 				}
@@ -263,6 +267,14 @@ func Run(ctx context.Context, d Deps) *Report {
 			}
 		}
 
+		// Limits per team, repository and trigger (settings/limits).
+		workers := 0
+		if d.Boot != nil {
+			workers = d.Boot.Server.Workers
+		}
+		lstatus, ldetail := checkLimits(d.Config.Limits(), d.Config.RBAC(), snap, workers)
+		add("limits", lstatus, "%s", ldetail)
+
 		// Model gateway, per tier.
 		if d.Models != nil {
 			if d.Models.Mode() == "replay" {
@@ -303,6 +315,9 @@ func Run(ctx context.Context, d Deps) *Report {
 		}
 	}
 
+	// Issue trackers.
+	checkTrackers(ctx, d, add)
+
 	// Sign-in.
 	if d.Boot != nil {
 		a := d.Boot.Server.Auth
@@ -315,6 +330,13 @@ func Run(ctx context.Context, d Deps) *Report {
 			add("dashboard sign-in", Warn, "server.auth.session_secret is not set: sign-ins do not survive a restart and more than one replica will not work")
 		default:
 			add("dashboard sign-in", OK, "OIDC with %s", a.OIDC.Issuer)
+		}
+		// Links to shareable session reports are signed with a key
+		// derived from the session secret (internal/report).
+		if a.SessionSecret == "" {
+			add("session reports", Warn, "server.auth.session_secret is not set: no link to a session's report is made, and pull request descriptions link the dashboard only")
+		} else {
+			add("session reports", OK, "links are signed with a key derived from server.auth.session_secret; settings/reports decides which sessions get one")
 		}
 		if a.OIDC != nil && len(a.Admins) == 0 && d.Config != nil && !hasAdmin(d.Config.Snapshot("").RBAC) {
 			add("dashboard admins", Fail, "nobody has the admin role: set server.auth.admins")

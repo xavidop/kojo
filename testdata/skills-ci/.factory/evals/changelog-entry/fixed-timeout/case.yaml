@@ -1,0 +1,5 @@
+# A fix: the entry goes under the existing "### Fixed" of Unreleased.
+task: |
+  Add a changelog entry for pull request #212, which is merged: `fetch` used
+  to hang forever when the server accepted the connection and then sent
+  nothing. It now gives up after 30 seconds with an error.

@@ -33,6 +33,39 @@
       "type": "object",
       "description": "Activation gates a skill going live."
     },
+    "Asana": {
+      "properties": {
+        "token": {
+          "type": "string",
+          "description": "Token is a personal access token of kōjō's Asana user, or a service\naccount's token."
+        },
+        "webhook_secrets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "WebhookSecrets are the secrets of kōjō's webhooks, one per project\n(Asana gives each webhook its own, once, when it is created; kojo\nsetup asana writes them to a file). A delivery signed with none of\nthem is refused."
+        },
+        "status": {
+          "$ref": "#/$defs/TrackerStatus",
+          "description": "Status moves a task to the section of that name in its project."
+        },
+        "users": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Users maps an Asana user ID (gid) to the email of that person's entry\nin the rbac object. Asana does not say whether the address it reports\nwas verified, so this is how a person gets a role; anyone else's\nrequests are read-only."
+        },
+        "api_url": {
+          "type": "string",
+          "description": "APIURL overrides https://app.asana.com/api/1.0 (a mock in tests)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Asana is an Asana workspace, reached with the token of the Asana user or service account kōjō acts as."
+    },
     "Auth": {
       "properties": {
         "oidc": {
@@ -95,6 +128,25 @@
       "type": "object",
       "description": "Bedrock is Amazon Bedrock, through its Converse API."
     },
+    "Bitbucket": {
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "Workspace is the workspace ID (slug) whose repositories kōjō lists."
+        },
+        "token": {
+          "type": "string",
+          "description": "Token is an API token with scopes of the bot's Atlassian account."
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is the secret of the repositories' webhooks\n(X-Hub-Signature)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Bitbucket is Bitbucket Cloud reached with an API token of the account kōjō acts as."
+    },
     "Boot": {
       "properties": {
         "dev": {
@@ -112,6 +164,10 @@
         },
         "chat": {
           "$ref": "#/$defs/Chat"
+        },
+        "trackers": {
+          "$ref": "#/$defs/Trackers",
+          "description": "Trackers are the issue trackers kōjō takes work from: Linear, Jira\nCloud and Asana."
         },
         "models": {
           "$ref": "#/$defs/Models"
@@ -300,6 +356,9 @@
         },
         "forgejo": {
           "$ref": "#/$defs/Forgejo"
+        },
+        "bitbucket": {
+          "$ref": "#/$defs/Bitbucket"
         }
       },
       "additionalProperties": false,
@@ -348,6 +407,47 @@
       "type": "object",
       "description": "GitLab is a GitLab instance reached with a project or group access token."
     },
+    "Jira": {
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL is the site's address, such as https://acme.atlassian.net."
+        },
+        "email": {
+          "type": "string",
+          "description": "Email is the address of kōjō's Atlassian account, which signs in\nwith APIToken."
+        },
+        "api_token": {
+          "type": "string",
+          "description": "APIToken is an API token of that account (without scopes: a scoped\ntoken only works through api.atlassian.com)."
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is the secret of the webhook (Jira settings, System,\nWebHooks). Jira signs each delivery with it (X-Hub-Signature);\ndeliveries that are not signed with it are refused."
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Labels start work when added to an issue, or when an issue is\ncreated with one."
+        },
+        "status": {
+          "$ref": "#/$defs/TrackerStatus",
+          "description": "Status moves an issue through its workflow: the transition to the\nstatus of that name is made."
+        },
+        "users": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Users maps an Atlassian account ID to the email of that person's\nentry in the rbac object. Jira gives a bot no email it can rely on,\nso this is how a person gets a role; anyone else's requests are\nread-only."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Jira is a Jira Cloud site, reached with the API token of the Atlassian account kōjō acts as."
+    },
     "K8sDriver": {
       "properties": {
         "namespace": {
@@ -382,6 +482,43 @@
       "additionalProperties": false,
       "type": "object",
       "description": "K8sDriver is Kubernetes Agent Sandbox."
+    },
+    "Linear": {
+      "properties": {
+        "api_key": {
+          "type": "string",
+          "description": "APIKey is a personal API key of kōjō's Linear user (Settings,\nSecurity \u0026 access). Tickets are assigned to and mentions name that\nuser."
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is the signing secret Linear shows on the webhook's\npage. Deliveries whose Linear-Signature does not verify are refused."
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Labels start work when added to an issue, or when an issue is\ncreated with one."
+        },
+        "status": {
+          "$ref": "#/$defs/TrackerStatus",
+          "description": "Status moves an issue through its team's workflow states, by name."
+        },
+        "users": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Users maps a Linear user ID to the email of that person's entry in\nthe rbac object, for a person whose Linear address is not that one.\nEveryone else is known by the email Linear reports."
+        },
+        "api_url": {
+          "type": "string",
+          "description": "APIURL overrides https://api.linear.app/graphql (a mock in tests)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Linear is a Linear workspace, reached with the API key of the Linear user kōjō acts as."
     },
     "Mattermost": {
       "properties": {
@@ -868,6 +1005,37 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Tier is one model tier."
+    },
+    "TrackerStatus": {
+      "properties": {
+        "started": {
+          "type": "string",
+          "description": "Started is the status a ticket moves to when a session that may\nchange code is queued for it (\"In Progress\")."
+        },
+        "review": {
+          "type": "string",
+          "description": "Review is the status a ticket moves to when its session opens a pull\nrequest (\"In Review\")."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "TrackerStatus names the statuses a ticket is moved to as its session goes on."
+    },
+    "Trackers": {
+      "properties": {
+        "linear": {
+          "$ref": "#/$defs/Linear"
+        },
+        "jira": {
+          "$ref": "#/$defs/Jira"
+        },
+        "asana": {
+          "$ref": "#/$defs/Asana"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Trackers are the issue trackers kōjō takes work from: a ticket assigned to kōjō's account, a comment that mentions it, or a label added to a ticket starts a session on the repository the ticket maps to (the repos object's tickets), and the result is posted on the ticket."
     },
     "VertexAI": {
       "properties": {

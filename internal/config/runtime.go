@@ -41,6 +41,10 @@ const (
 	// to the skills of a scope. Each scope has its own; a repository does
 	// not inherit the org's.
 	ObjImprovement = "settings/improvement"
+	// ObjPlan is PlanSettings: when a session writes a plan and waits for a
+	// person's go-ahead before it changes code. A repository's object
+	// replaces the org's.
+	ObjPlan = "settings/plan"
 	// ObjSkillPrefix prefixes a skill's object name: skill/fix-bug holds a
 	// SkillFiles.
 	ObjSkillPrefix = "skill/"
@@ -109,7 +113,8 @@ type RiskPolicy struct {
 type EgressLimits struct {
 	// AllowedHosts are hostnames ("*.example.com" matches subdomains).
 	AllowedHosts []string `json:"allowed_hosts" yaml:"allowed_hosts"`
-	// AllowedCredentials are credential names: github, gitlab, forgejo.
+	// AllowedCredentials are credential names: github, gitlab, forgejo,
+	// bitbucket.
 	AllowedCredentials []string `json:"allowed_credentials" yaml:"allowed_credentials"`
 }
 
@@ -172,6 +177,11 @@ type RepoEntry struct {
 	// request, a failed check on one can too, and both stop after a number
 	// of rounds.
 	FollowUp *PRFollowUp `json:"follow_up,omitempty" yaml:"follow_up,omitempty"`
+	// Tickets are the issue trackers' teams and projects whose tickets are
+	// work on this repository (trackers.go). A ticket that matches the
+	// sources of no repository, or of several, starts nothing: kōjō says
+	// so on the ticket.
+	Tickets []TicketSource `json:"tickets,omitempty" yaml:"tickets,omitempty"`
 }
 
 // FollowUps is the repository's follow-up setting, the defaults when it has
@@ -276,6 +286,11 @@ type RBAC struct {
 type Team struct {
 	Members []string `json:"members" yaml:"members"`
 	Roles   []string `json:"roles" yaml:"roles"`
+	// Repos are the repositories the team owns, as forge/owner/name: their
+	// sessions count against the team's limits in settings/limits. They do
+	// not narrow the team's roles, which hold everywhere. A repository
+	// belongs to one team at most.
+	Repos []string `json:"repos,omitempty" yaml:"repos,omitempty"`
 }
 
 // MemorySettings controls what kōjō remembers on its own and whose memory a
@@ -302,8 +317,8 @@ type MemorySettings struct {
 type Identity struct {
 	Email string `json:"email" yaml:"email"`
 	// Logins are accounts as surface:id: github:alice, gitlab:alice,
-	// forgejo:alice, slack:U02ABCDEF, token:alice-laptop (an API token's
-	// name).
+	// forgejo:alice, bitbucket:<Atlassian account ID>, slack:U02ABCDEF,
+	// token:alice-laptop (an API token's name).
 	Logins []string `json:"logins" yaml:"logins"`
 }
 
@@ -451,6 +466,107 @@ func (i ImprovementSettings) Validate() error {
 	return errors.Join(errs...)
 }
 
+// Plan modes.
+const (
+	// PlanOff: only a request that asks for a plan (the request's plan
+	// flag, or the label on its issue or pull request) gets one.
+	PlanOff = "off"
+	// PlanSkills: also every session about to run one of the listed
+	// skills.
+	PlanSkills = "skills"
+	// PlanAlways: also every session about to run a skill that changes
+	// code.
+	PlanAlways = "always"
+)
+
+// Defaults of PlanSettings.
+const (
+	DefaultPlanLabel        = "kojo:plan"
+	DefaultPlanMaxRevisions = 3
+	// MaxPlanRevisions bounds max_revisions.
+	MaxPlanRevisions = 10
+)
+
+// PlanSettings decides when a session writes a plan before it changes code
+// and waits for a person's go-ahead. Whatever the mode, a request that asks
+// for a plan gets one. Only a skill that can change the workspace is ever
+// held back: a read-only session never waits.
+type PlanSettings struct {
+	// Mode is off (default), skills or always.
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	// Skills are the skills that need a plan in mode skills.
+	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
+	// Label on an issue or pull request asks for a plan whatever the mode.
+	// Default kojo:plan.
+	Label string `json:"label,omitempty" yaml:"label,omitempty"`
+	// MaxRevisions bounds the revised plans one session writes on request.
+	// Default 3; 0 means the default, and at most 10.
+	MaxRevisions int `json:"max_revisions,omitempty" yaml:"max_revisions,omitempty"`
+}
+
+// LabelName is the label that asks for a plan.
+func (p PlanSettings) LabelName() string {
+	if p.Label == "" {
+		return DefaultPlanLabel
+	}
+	return p.Label
+}
+
+// Revisions is how many revised plans a session may write.
+func (p PlanSettings) Revisions() int {
+	if p.MaxRevisions <= 0 {
+		return DefaultPlanMaxRevisions
+	}
+	return p.MaxRevisions
+}
+
+// Covers reports whether the mode asks for a plan before a skill that
+// changes code.
+func (p PlanSettings) Covers(skill string) bool {
+	switch p.Mode {
+	case PlanAlways:
+		return true
+	case PlanSkills:
+		return slices.Contains(p.Skills, skill)
+	}
+	return false
+}
+
+// Validate checks the mode, the skill names, the label and the bound.
+func (p PlanSettings) Validate() error {
+	var errs []error
+	switch p.Mode {
+	case "", PlanOff, PlanAlways:
+		if len(p.Skills) > 0 {
+			errs = append(errs, fmt.Errorf("skills are only read in mode %s", PlanSkills))
+		}
+	case PlanSkills:
+		if len(p.Skills) == 0 {
+			errs = append(errs, fmt.Errorf("mode %s needs at least one skill", PlanSkills))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("mode %q is not %s, %s or %s", p.Mode, PlanOff, PlanSkills, PlanAlways))
+	}
+	seen := map[string]bool{}
+	for _, name := range p.Skills {
+		switch {
+		case name == "" || strings.ContainsAny(name, " \t/"):
+			errs = append(errs, fmt.Errorf("skills: %q is not a skill name", name))
+		case seen[name]:
+			errs = append(errs, fmt.Errorf("skills: %s is listed twice", name))
+		}
+		seen[name] = true
+	}
+	if strings.ContainsAny(p.Label, "\n\r") || len(p.Label) > 100 {
+		errs = append(errs, fmt.Errorf("label: %q is not a label name", p.Label))
+	}
+	if p.MaxRevisions < 0 || p.MaxRevisions > MaxPlanRevisions {
+		errs = append(errs, fmt.Errorf("max_revisions is %d; it is 1 to %d, or 0 for the default of %d",
+			p.MaxRevisions, MaxPlanRevisions, DefaultPlanMaxRevisions))
+	}
+	return errors.Join(errs...)
+}
+
 // AutoEvents are the forge events a repository can run a skill on without
 // being mentioned.
 var AutoEvents = []string{"issue_opened", "pr_opened", "pr_updated", "check_failed"}
@@ -564,7 +680,7 @@ func (m *MergePolicy) ApplyDefaults() {
 // DefaultSensitivePaths are the globs that make a change high risk.
 func DefaultSensitivePaths() []string {
 	return []string{
-		".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**",
+		".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**",
 		"**/Dockerfile", "**/*.tf", "deploy/**", "charts/**", "k8s/**",
 		"**/migrations/**", "**/auth/**", "**/security/**", "**/*secret*",
 		"go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml",
@@ -676,6 +792,9 @@ func DecodeObject(object string, content []byte) (any, error) {
 			if err := validateLinked(id, e.Linked); err != nil {
 				return nil, err
 			}
+			if err := validateTickets(id, e.Tickets); err != nil {
+				return nil, err
+			}
 			if r := e.FollowUps().MaxRounds; r < 0 || r > MaxFollowUpRounds {
 				return nil, fmt.Errorf("repository %s: follow_up.max_rounds is %d; it is 1 to %d, or 0 for the default of %d",
 					id, r, MaxFollowUpRounds, DefaultMaxRounds)
@@ -702,6 +821,24 @@ func DecodeObject(object string, content []byte) (any, error) {
 		return v, v.Validate()
 	case object == ObjImprovement:
 		var v ImprovementSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
+	case object == ObjReports:
+		var v ReportSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
+	case object == ObjPlan:
+		var v PlanSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
+	case object == ObjLimits:
+		var v Limits
 		if err := strict(&v); err != nil {
 			return nil, err
 		}
@@ -816,6 +953,9 @@ func (r RBAC) Validate() error {
 	}
 	for name, t := range r.Teams {
 		checkRoles("team "+name, t.Roles)
+	}
+	if err := r.validateTeamRepos(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

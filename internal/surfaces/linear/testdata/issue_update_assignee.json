@@ -1,0 +1,33 @@
+{
+  "action": "update",
+  "actor": {
+    "id": "b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba",
+    "type": "user",
+    "name": "Linear Orbit",
+    "email": "orbit@linear.app",
+    "url": "https://linear.app/company/profiles/orbit"
+  },
+  "data": {
+    "id": "539068e2-ae88-4d09-bd75-22eb4a59612f",
+    "identifier": "LIN-1778",
+    "number": 1778,
+    "title": "Foo bar",
+    "description": "The foo does not bar.",
+    "url": "https://linear.app/company/issue/LIN-1778/foo-bar",
+    "teamId": "72b2a2dc-6f4f-4423-9d34-24b5bd10634a",
+    "team": { "id": "72b2a2dc-6f4f-4423-9d34-24b5bd10634a", "key": "LIN", "name": "Linear" },
+    "stateId": "9b5c5a5e-3c0f-4b56-9b7b-6f3c2c3a6c11",
+    "assigneeId": "4bd5a2b1-5d7a-4c38-8a5e-0b0a4f4f2a10",
+    "labelIds": [],
+    "labels": [],
+    "createdAt": "2020-01-23T12:50:00.000Z",
+    "updatedAt": "2020-01-23T12:53:18.084Z"
+  },
+  "updatedFrom": { "assigneeId": null, "updatedAt": "2020-01-23T12:52:00.000Z" },
+  "type": "Issue",
+  "url": "https://linear.app/company/issue/LIN-1778/foo-bar",
+  "createdAt": "2020-01-23T12:53:18.084Z",
+  "organizationId": "dc844923-f9a4-40a3-825c-dea7747e57d6",
+  "webhookTimestamp": 1676056940508,
+  "webhookId": "000042e3-d123-4980-b49f-8e140eef9329"
+}

@@ -53,7 +53,7 @@ constraints:
   max_changed_lines: 1500
   # A feature without a test is not done.
   required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**", "**/__tests__/**"]
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - Every acceptance criterion recorded in ACCEPTANCE is implemented, and the report says where.
@@ -97,7 +97,7 @@ checks:
 constraints:
   max_changed_lines: 200
   required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**"]
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - The new test targets the behaviour described in the bug report.
@@ -141,7 +141,7 @@ checks:
     timeout: 30m
 constraints:
   max_changed_lines: 300
-  forbidden_paths: ["${REPRO_TEST}", ".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: ["${REPRO_TEST}", ".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - The fix addresses the root cause described in the analysis, not a symptom.
@@ -221,7 +221,7 @@ checks:
       [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Eiq 'test|spec'
 constraints:
   max_changed_lines: 1500
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - Every item of SOURCE_CHANGE (public API, behaviour, defaults, errors) is implemented in the diff, or is listed in DIFFERENCES with a reason. If SOURCE_CHANGE says there is nothing to port, the diff is empty and the report says why.

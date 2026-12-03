@@ -1,0 +1,15 @@
+max_attempts: 2
+checks:
+  - name: the changelog is well formed
+    run: sh scripts/check-changelog.sh
+    timeout: 1m
+constraints:
+  max_changed_lines: 6
+  required_paths: [CHANGELOG.md]
+  forbidden_paths: ["scripts/**", ".factory/**"]
+judge:
+  model_tier: fast
+  rubric: |
+    - The new entry describes the change the task gives, for a user of the program.
+    - It ends with the pull request number of the task.
+    - It is in the subsection that fits the change.

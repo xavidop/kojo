@@ -284,6 +284,12 @@ type SessionMessageInput struct {
 	Text string `json:"text" jsonschema:"the message, at most 4000 characters: a correction or a detail the session should take into account from its next step"`
 }
 
+// ReportLinkInput asks for a link to a session's report.
+type ReportLinkInput struct {
+	ID  string `json:"id" jsonschema:"session ID (ses_...)"`
+	TTL string `json:"ttl,omitempty" jsonschema:"how long the link works, for example 72h; at most what settings/reports allows (720h by default), at least 1h"`
+}
+
 // addAPITools registers one tool per API operation.
 func addAPITools(s *sdk.Server, c *client.Client) {
 	// Talking to a session at work.
@@ -293,12 +299,34 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in SessionMessageInput) call {
 			return call{method: "POST", path: "/sessions/" + seg(in.ID) + "/messages", body: map[string]any{"text": in.Text}}
 		})
+	// Shareable reports of a session, read by link without signing in.
+	add(s, c, "kojo_session_report_link", "Share a session's report", "Make a link to a read-only, redacted report of a kōjō session that anyone with the link can open without signing in: its tool calls and commands, the goal critic's verdict, the risk assessment and the change with the step that wrote each block. settings/reports decides which sessions may have one (by default those on public repositories); a confidential session never has one. Returns the link and when it expires. Needs the operator role.", adds,
+		func(in ReportLinkInput) call {
+			body := map[string]any{}
+			if in.TTL != "" {
+				body["ttl"] = in.TTL
+			}
+			return call{method: "POST", path: "/sessions/" + seg(in.ID) + "/report", body: body}
+		})
+	add(s, c, "kojo_session_report_revoke", "Revoke a session's report links", "End every link to a kōjō session's report made so far, the ones in pull request descriptions included. A link made afterwards works. Needs the admin role.", changes,
+		func(in SessionInput) call { return call{method: "DELETE", path: "/sessions/" + seg(in.ID) + "/report"} })
+	// The plan a session waits on before it changes code.
+	add(s, c, "kojo_plan_approve", "Approve a session's plan", "Give the go-ahead on the plan a kōjō session wrote before changing code (the plan is in the session's result, see kojo_session): the work starts. To ask for a revised plan instead, send the session a message with kojo_session_message. Needs the operator role.", changes,
+		func(in SessionInput) call {
+			return call{method: "POST", path: "/sessions/" + seg(in.ID) + "/plan/approve"}
+		})
+	add(s, c, "kojo_plan_decline", "Decline a session's plan", "Decline the plan a kōjō session wrote before changing code: the session ends and nothing is changed. Needs the operator role.", changes,
+		func(in SessionInput) call {
+			return call{method: "POST", path: "/sessions/" + seg(in.ID) + "/plan/decline"}
+		})
 
 	// Who and how it is going.
 	add(s, c, "kojo_whoami", "Who am I", "Show the identity and roles of the token in use, the kōjō version, the configured forges and the sandbox driver.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/me"} })
 	add(s, c, "kojo_stats", "Factory stats", "Show the last seven days: sessions by status, spend, and the goal critic's pass rate per skill.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/stats"} })
+	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. The install is shown against the budgets of settings/models.", reads,
+		func(NoInput) call { return call{method: "GET", path: "/limits"} })
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,

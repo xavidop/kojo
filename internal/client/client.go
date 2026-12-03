@@ -149,6 +149,8 @@ type NewSession struct {
 	DryRun  bool              `json:"dry_run,omitempty"`
 	DraftID string            `json:"draft_id,omitempty"`
 	Inputs  map[string]string `json:"inputs,omitempty"`
+	// Plan asks for a plan and a person's go-ahead before code changes.
+	Plan bool `json:"plan,omitempty"`
 }
 
 // Run starts a session.
@@ -198,6 +200,19 @@ func (c *Client) Cancel(ctx context.Context, id string) error {
 func (c *Client) SendMessage(ctx context.Context, id, text string) (*store.SessionMessage, error) {
 	var m store.SessionMessage
 	return &m, c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/messages", map[string]string{"text": text}, &m)
+}
+
+// ApprovePlan gives the go-ahead on the plan a session waits on.
+func (c *Client) ApprovePlan(ctx context.Context, id string) (*store.Session, error) {
+	var s store.Session
+	return &s, c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/plan/approve", nil, &s)
+}
+
+// DeclinePlan declines the plan a session waits on: it ends without
+// changing anything.
+func (c *Client) DeclinePlan(ctx context.Context, id string) (*store.Session, error) {
+	var s store.Session
+	return &s, c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/plan/decline", nil, &s)
 }
 
 // Wait polls a session until it ends or waits for a human, calling onStep

@@ -32,7 +32,8 @@ const (
 // kojo/* branches.
 //
 // The confidential variants of the issue and note hooks are handled like
-// the public ones: GitLab only sends them to a webhook that asked for them.
+// the public ones (GitLab only sends them to a webhook that asked for them),
+// and the event is marked Confidential.
 func (f *Forge) ParseWebhook(r *http.Request, body []byte) (*forge.Event, error) {
 	if err := verifyToken(f.secret, r.Header.Get(tokenHeader)); err != nil {
 		return nil, err
@@ -61,6 +62,9 @@ func (f *Forge) ParseWebhook(r *http.Request, body []byte) (*forge.Event, error)
 		Repo:       forge.Repo{Forge: Name, Path: p.Project.PathWithNamespace},
 		Actor:      actor,
 		DeliveryID: r.Header.Get(idempotencyHeader),
+		// A confidential issue, or an internal note, is only for the
+		// project's members even on a public project.
+		Confidential: strings.HasPrefix(hook, "Confidential "),
 	}
 	if ev.DeliveryID == "" {
 		ev.DeliveryID = r.Header.Get(eventUUIDHeader)

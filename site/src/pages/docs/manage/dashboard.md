@@ -9,7 +9,7 @@ description: "A tour of the kōjō dashboard with screenshots. Sign-in, the over
 The dashboard is the web UI of a running kōjō. It is where a team watches what the factory is doing, replays a session step by step, edits and tests skills, and changes settings with a form instead of a YAML file. `kojo serve` serves it on the same port as the API and the webhooks (`server.listen`, default `:8080`): open `server.public_url` in a browser.
 
 <figure>
-  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, the goal critic's pass rate per skill, pull requests by skill, and the latest sessions." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, each team and repository against its limits with two queued sessions held, the goal critic's pass rate per skill, pull requests by skill, and the latest sessions." width="2000" height="1265" loading="lazy" />
   <figcaption>The Overview. The screenshots on this page come from the demo data of <code>go run ./test/dashdev</code>, so the repositories, people and amounts are made up.</figcaption>
 </figure>
 
@@ -40,10 +40,10 @@ Other ways in:
 
 ## Sessions
 
-The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. **Sessions** is the full list, filtered by repository, status and surface. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
+The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. Its **Limits** section lists each team and each repository that has [limits](/docs/models/#limits-per-team-and-repository), with its spend over the last 24 hours and this month and its running sessions against them, and how many of its queued sessions a limit holds back; caps per trigger are listed below it. **Sessions** is the full list, filtered by repository, status and surface. A session that a limit keeps from starting is marked **held**, with the limit, for example `team platform has 2 of its 2 running sessions`. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
 
 <figure>
-  <img src="/screenshots/dashboard-sessions.webp" alt="The Sessions screen: a table of sessions with status, repository, trigger, cost, tokens and duration, and filters above it." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-sessions.webp" alt="The Sessions screen: a table of sessions with status, repository, trigger, cost, tokens and duration, and filters above it; two queued sessions are marked held, one by its team's cap and one by its repository's." width="2000" height="1265" loading="lazy" />
   <figcaption>Sessions, with what triggered each one, what it cost and how it ended.</figcaption>
 </figure>
 
@@ -58,7 +58,7 @@ The Overview shows the last seven days: sessions per day by status, spend agains
 
 ### One session
 
-A session's page shows what was asked, the result, the goal critic's report check by check, the risk assessment the merge policy made, and the config revisions and skill versions the session ran with. A change across [linked repositories](/docs/multi-repo/) lists its pull requests, one per repository. A running session can be cancelled from here. At the bottom is the diff of the session's change.
+A session's page shows what was asked, the result, the goal critic's report check by check, the risk assessment the merge policy made, and the config revisions and skill versions the session ran with. A change across [linked repositories](/docs/multi-repo/) lists its pull requests, one per repository. A running session can be cancelled from here. A session that a limit keeps from starting says which, and whether it waits for a slot or for the spend to fall back under the limit. At the bottom is the diff of the session's change.
 
 When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`.
 
@@ -72,6 +72,13 @@ When kōjō continued one of the session's pull requests, **Follow-ups on #N** l
   <figcaption>A finished session: the summary, the critic's report, the follow-ups on its pull request, the risk score and the revisions it ran with.</figcaption>
 </figure>
 
+A session that wrote a [plan](/docs/plan-first/) before changing code shows it under **Plan**: what asked for it, the approach, the files likely to change, the risks, the tests, what the work leaves alone, the rough cost, the revision, and what writing it cost. While the plan waits, a banner says so, the panel shows the deadline, and an operator can **Approve plan** or **Decline** it there; a message from **Messages** asks for a revised plan instead. Once decided, the panel says who decided and when.
+
+<figure>
+  <img src="/screenshots/dashboard-session-plan.webp" alt="The Plan panel of a session waiting for the go-ahead on its first revision: what asked for the plan, the deadline, the approach, the files likely to change, the risks, the tests, what the work leaves alone, the rough cost, and Approve plan and Decline buttons." width="2000" height="1265" loading="lazy" />
+  <figcaption>A plan waiting for the go-ahead, revised once at a maintainer's request.</figcaption>
+</figure>
+
 While a session is queued or running, **Messages**, between the summary and the replay, lets an operator tell it something without cancelling it: a correction or a detail, up to 4000 characters. Its next model step reads the message as guidance, which cannot change a skill's goals, constraints or limits; a message does not stop the session, the Cancel button does. The section lists every message the session was given, from the dashboard and from mentions and chat threads, with who sent it, from where and when, and whether it is waiting for the next step, was read (by the orchestrator, or by which subagent), or was not read because the work ended first. [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) has the rules.
 
 <figure>
@@ -79,9 +86,11 @@ While a session is queued or running, **Messages**, between the summary and the 
   <figcaption>A running session with the messages people sent it, and the box to send another.</figcaption>
 </figure>
 
+An operator can **Share** a session: kōjō makes a link to a [shareable report](/docs/observability/reports/) of it, a read-only, redacted page that anyone with the link can open without signing in, and shows the link with its expiry and a **Copy link** button. Each Share makes a new link. When `settings/reports` does not allow the session one, or the session is confidential, the dialog says why. An admin sees **Revoke all links** in the same dialog, which ends every link to the session's report made so far, the ones in pull request descriptions included.
+
 ### Replay
 
-Below that is the replay: every recorded step as a tree, one row per step with a waterfall of durations. It covers orchestrator turns, subagents, model turns, tool calls, sandbox commands, critic verdicts, merge decisions, surface actions, the sandbox lifecycle, and the messages people sent, at the moment a model read them. Filter by kind and text, jump between failures, and open a step to see its input and output. Commands are shown as a terminal would show them. A tool call that wrote lines of the session's change is marked with how many (`+18 in the change`), and its detail lists each file with the line ranges it wrote (`+`) and removed (`−`). `/sessions/<id>?step=<step id>` opens the page with that step unfolded, open and in view.
+Below that is the replay: every recorded step as a tree, one row per step with a waterfall of durations. It covers orchestrator turns, subagents, model turns, tool calls, sandbox commands, critic verdicts, merge decisions, surface actions, the sandbox lifecycle, the plans written before code changed, and the messages people sent, at the moment a model read them. Filter by kind and text, jump between failures, and open a step to see its input and output. Commands are shown as a terminal would show them. A tool call that wrote lines of the session's change is marked with how many (`+18 in the change`), and its detail lists each file with the line ranges it wrote (`+`) and removed (`−`). `/sessions/<id>?step=<step id>` opens the page with that step unfolded, open and in view.
 
 <figure>
   <img src="/screenshots/dashboard-replay.webp" alt="The replay of a session: a tree of steps with the orchestrator, a subagent, sandbox creation, model turns, tool calls, commands and the goal critic, each with a duration bar, and one tool call open with the file and lines it wrote that are in the session's change." width="2000" height="1265" loading="lazy" />
@@ -210,9 +219,9 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 
 ## Settings
 
-There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, merge policy, egress and credentials, activation, skills source, access, memory and self-improvement. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
+There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, limits, merge policy, egress and credentials, activation, skills source, access, memory, self-improvement, plan first and reports. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
 
-Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory and self-improvement pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
+Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
 
 <figure>
   <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
@@ -235,7 +244,7 @@ The **Audit log** is the append-only record of who did what: sign-ins, config ch
   <figcaption>The audit log.</figcaption>
 </figure>
 
-**Doctor** runs the checks of [`kojo doctor`](/docs/cli/#kojo-doctor) on the running server and shows the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets, the model providers and the model tiers.
+**Doctor** runs the checks of [`kojo doctor`](/docs/cli/#kojo-doctor) on the running server and shows the report: the database, the sandbox driver and its isolation, egress, the forges, branch protection on every enabled repository, the activation policy, budgets, limits, the model providers and the model tiers.
 
 <figure>
   <img src="/screenshots/dashboard-doctor.webp" alt="The Doctor screen: a list of checks, each marked ok, warning or failed, with a detail line." width="2000" height="1265" loading="lazy" />
@@ -248,9 +257,9 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 
 | Path | Screen |
 |---|---|
-| `/` | Overview: the last seven days of sessions, one column per day, with spend and the goal critic's pass rate per skill, and the latest sessions |
+| `/` | Overview: the last seven days of sessions, one column per day, with spend, each team and repository against its limits, the goal critic's pass rate per skill, and the latest sessions |
 | `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
-| `/sessions/<id>` | One session: what was asked, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, and cancel. `?step=<step id>` opens that step of the replay |
+| `/sessions/<id>` | One session: what was asked, its plan with approve and decline, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, cancel, and Share for a link to its read-only report. `?step=<step id>` opens that step of the replay |
 | `/schedules` | Every schedule with its last and next run; add, edit, disable and delete; the history of the org's schedule list |
 | `/skills` | The skills the org or one repository resolves to, with the layer each comes from and the layers it overrides, the proposals kōjō made, and the drafts in progress |
 | `/skills/drafts/<id>` | The Skills studio for one draft |
@@ -259,13 +268,16 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
 | `/settings/repos` | Repositories |
 | `/settings/models` | Models and budgets |
+| `/settings/limits` | Spend limits and caps on running sessions per team, repository and trigger |
 | `/settings/merge-policy` | Merge policy, for the org or one repository |
 | `/settings/egress` | Egress and credential limits, for the org or one repository |
 | `/settings/activation` | The activation policy |
 | `/settings/skills-source` | The skills source |
 | `/settings/memory` | Learning from reviews, per-person memory, and links between a person's logins |
 | `/settings/self-improvement` | Whether kōjō proposes changes to the skills of the org or one repository |
-| `/settings/access` | Users, teams and roles |
+| `/settings/plan` | When sessions write a plan and wait for the go-ahead before changing code, for the org or one repository |
+| `/settings/reports` | Which sessions may have a shareable report, and how long a link works, for the org or one repository |
+| `/settings/access` | Users, teams, the repositories each team owns, and roles |
 | `/settings/config` | Export the whole config as YAML, and apply a document, with a dry run |
 | `/audit` | The audit log, filtered by actor, action, session and time, and its export |
 | `/doctor` | Run the doctor checks of the running server |
@@ -274,5 +286,5 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 
 - Skills have no history or rollback screen. Their revisions are in the API (`/api/v1/revisions` with `object=skill/<name>`).
 - The form view of the studio rewrites a YAML file without its comments. It warns before it touches a file that has any; the raw editor keeps them.
-- Approvals cannot be decided in the dashboard. They happen in chat.
+- The merge policy's approvals cannot be decided in the dashboard: they happen in chat. A session's plan can be.
 - There is no sign-in with an API token. The web UI needs OIDC, or development mode.

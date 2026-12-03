@@ -6,7 +6,7 @@ description: "Which requests kōjō trusts on each kind of surface, what an untr
 
 # Who may trigger what
 
-kōjō decides who may trigger what before anything is queued. Every request is marked trusted or untrusted, and that mark follows the session to its end. The rules apply to every kind of [surface](/docs/surfaces/): code platforms, chat platforms and tools.
+kōjō decides who may trigger what before anything is queued. Every request is marked trusted or untrusted, and that mark follows the session to its end. The rules apply to every kind of [surface](/docs/surfaces/): code platforms, chat platforms, issue trackers and tools.
 
 ## Rules per trigger
 
@@ -17,13 +17,14 @@ kōjō decides who may trigger what before anything is queued. Every request is 
 | Automatic trigger (`issue_opened`, `pr_opened`, `pr_updated`, `check_failed`) | The user who caused the event has at least `trigger_permission`. | The configured skill still runs, as an untrusted session. |
 | Push to the default branch | Not applicable. It starts no session. | Pushes to other branches are ignored. |
 | Chat DM or mention (Slack, Mattermost, Discord, Microsoft Teams) | The sender has the operator or admin role in kōjō. | The session runs untrusted. |
+| Ticket assigned to kōjō, labelled for it, or a comment that mentions it (Linear, Jira, Asana) | The person has the operator or admin role in kōjō, looked up by an email the tracker's adapter vouches for: on Linear the address Linear reports for the user, on Jira and Asana only the one `users` in `kojo.yaml` maps the account to. A ticket must also map to exactly one enabled repository. | The session runs untrusted. A ticket that maps to no repository or to several starts nothing, and kōjō says so on the ticket. |
 | Approval button in chat | The user has the operator or admin role. | The click changes nothing and is written to the audit log. |
 | `kojo run`, `kojo_run`, dashboard | Always. The API only lets a token or user with the operator role or higher start a session. | A lower role gets `403`. |
 | Schedule | Always. Schedules are created by operators, or by maintainers in git. | Not applicable. |
 
 `trigger_permission` is part of the [merge policy](/docs/merge-policy/). It is `read`, `triage`, `write`, `maintain` or `admin`, and defaults to `write`. A repository's `.factory/factory.yaml` cannot change it: a value there is ignored and the organization's applies.
 
-On Forgejo and Gitea, kōjō can only read a user's permission when the bot is an administrator of the repository. Without that, the lookup fails and no mention on that repository can be authorized. `kojo doctor` reports it per enabled repository as `trigger permissions <repo>`.
+On Forgejo, Gitea and Bitbucket, kōjō can only read a user's permission when the bot is an administrator of the repository. Without that, the lookup fails and no mention on that repository can be authorized. `kojo doctor` reports it per enabled repository as `trigger permissions <repo>`.
 
 ## What an untrusted session may do
 
@@ -44,17 +45,18 @@ While a session is queued or running, people can correct its course without canc
 | Where it is written | Goes to the session when |
 |---|---|
 | A mention of kōjō on a forge | It is on the issue or pull request the session is about, and its author has the repository's `trigger_permission`. |
+| A comment that mentions kōjō on an issue tracker | It is on the ticket the session came from, and its author has the operator or admin role, looked up as for a ticket. |
 | A message to kōjō in chat | It is in the session's thread, and its sender has the operator or admin role. In a channel the message mentions kōjō, as every message to kōjō does. On Discord, which has no threads, the session's thread is a reply to the message that started it, or to one of kōjō's messages that answer it. A Teams personal or group chat has no threads, so there every message is a request of its own. |
 | The dashboard, [`kojo sessions message`](/docs/cli/#kojo-sessions-message), `POST /api/v1/sessions/{id}/messages`, `kojo_session_message` | Always. These need the operator role. |
 
 A session takes messages while it is queued or running and still has model steps ahead of it, and when it was asked for by someone trusted. It takes none, and a mention or a chat message is a request of its own as before, when:
 
-- It is waiting for an approval or for a pull request's checks, or is publishing its result. Its work is done, so no model would read the message, and an approval may wait for days: a new request is not held up behind it.
+- It is waiting for an approval or for a pull request's checks, or is publishing its result. Its work is done, so no model would read the message, and an approval may wait for days: a new request is not held up behind it. A session waiting for the go-ahead on its plan is the exception: see [Answering a plan](#answering-a-plan).
 - It is read-only, because it answers someone who may not change code. A maintainer who writes there usually wants something that session cannot do, so the maintainer's request starts a session of its own.
 - It is a dry run (a skill test or an eval), a feedback session or a skill proposal: these measure or learn, and nobody steers them.
 - It is over, or being cancelled.
 
-Anyone else who writes there gets what they got before: an outsider's mention is rejected, with nothing posted and a `request.reject` entry in the audit log; a chat message from someone without the operator role is a read-only request of its own. Neither reaches the session.
+Anyone else who writes there gets what they got before: an outsider's mention is rejected, with nothing posted and a `request.reject` entry in the audit log; a chat message or a ticket comment from someone without the operator role is a read-only request of its own. None of them reaches the session.
 
 ### What the session does with a message
 
@@ -74,9 +76,15 @@ A message that no model read before the session's work ended is marked unread, a
 
 A message has at most 4000 characters, and a session takes at most 20 messages, read or not. A longer message, an empty one, or one past the twentieth is not passed on: its author is told why where they wrote it, or gets `400` from the API, and the refusal is audited as `request.reject`. To change course further than that, cancel the session and start a new one.
 
+### Answering a plan
+
+A session that waits for the go-ahead on its [plan](/docs/plan-first/) takes messages from the same people, in the same places. A message whose whole text, besides mentions of the bot, is the word `go` (for example `@kojo go`) approves the plan and the work starts. Any other message asks for a revised plan: it is stored as a message, the session writes and posts a revised plan, and the message is guidance for the work afterwards. After `settings/plan.max_revisions` revisions (default 3), one more request declines the plan, and the session ends without changing anything. Chat also has Approve and Deny buttons; the dashboard, `kojo sessions approve` and `kojo sessions decline` decide too.
+
+An outsider's `@kojo go` is rejected like any mention of theirs: it approves nothing, and the plan keeps waiting.
+
 ### Cancelling
 
-A message never stops a session, whatever it says: kōjō does not take "stop" or "cancel" in a message as a request to cancel. Cancel a session explicitly: with the Cancel button on its page in the dashboard, `kojo sessions cancel <session>`, `POST /api/v1/sessions/{id}/cancel` or `kojo_cancel`. The worker stops at its next step.
+A message never stops a session, whatever it says: kōjō does not take "stop" or "cancel" in a message as a request to cancel. The only word kōjō acts on is `go`, alone, to a session waiting on its plan. Cancel a session explicitly: with the Cancel button on its page in the dashboard, `kojo sessions cancel <session>`, `POST /api/v1/sessions/{id}/cancel` or `kojo_cancel`. The worker stops at its next step.
 
 ## Follow-ups
 
@@ -159,14 +167,14 @@ Two more keys on a repository narrow what it may do: `skills` limits the reposit
 
 kōjō asks the forge for the author's access level and maps it onto one scale, weakest first: `none`, `read`, `triage`, `write`, `maintain`, `admin`.
 
-| Level | GitHub | GitLab | Forgejo, Gitea |
-|---|---|---|---|
-| `admin` | Admin | Owner (50) | Owner, admin |
-| `maintain` | Maintain | Maintainer (40) | n/a |
-| `write` | Write | Developer (30) | Write |
-| `triage` | Triage | Access level 15 to 29 | n/a |
-| `read` | Read | Guest (10), or anyone on a public project | Read |
-| `none` | Not a collaborator | Not a member of a private project, or an inactive member | Not a collaborator |
+| Level | GitHub | GitLab | Forgejo, Gitea | Bitbucket |
+|---|---|---|---|---|
+| `admin` | Admin | Owner (50) | Owner, admin | Admin |
+| `maintain` | Maintain | Maintainer (40) | n/a | n/a |
+| `write` | Write | Developer (30) | Write | Write |
+| `triage` | Triage | Access level 15 to 29 | n/a | n/a |
+| `read` | Read | Guest (10), or anyone on a public project | Read | Read |
+| `none` | Not a collaborator | Not a member of a private project, or an inactive member | Not a collaborator | No permission of their own or through a group |
 
 On GitHub a custom repository role falls back to the base permission GitHub reports for it.
 

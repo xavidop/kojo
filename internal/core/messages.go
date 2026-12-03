@@ -51,7 +51,7 @@ func MessagesClosed(s *store.Session) string {
 		return "the session is over"
 	case s.CancelRequested:
 		return "the session is being cancelled"
-	case s.Status == store.SessionWaiting:
+	case s.Status == store.SessionWaiting && !waitsOnPlan(s):
 		return "the session finished its work and is waiting for an approval or for checks; no model reads messages any more"
 	case req.DryRun:
 		return "the session is a dry run (a skill test or an eval), which measures a skill as it is"
@@ -67,7 +67,9 @@ func MessagesClosed(s *store.Session) string {
 	if len(s.Checkpoint) > 0 {
 		_ = json.Unmarshal(s.Checkpoint, &cp)
 	}
-	if (cp.Phase != "" && cp.Phase != phaseWork) || cp.WorkDone {
+	// A session waiting on its plan takes a message as a request for a
+	// revised plan, or the go-ahead (plan.go).
+	if (cp.Phase != "" && cp.Phase != phaseWork && cp.Phase != phasePlan) || cp.WorkDone {
 		return "the session finished its work and is publishing the result; no model reads messages any more"
 	}
 	return ""
@@ -104,7 +106,12 @@ func (e *Engine) mentionToSession(ctx context.Context, f forge.Forge, ev *forge.
 	}
 	ses, err := e.listener(ctx, store.SessionFilter{Repo: ev.Repo.String(), Number: ev.Number, IsPR: ev.IsPR})
 	if err != nil || ses == nil {
-		return false, err
+		// A go that came after the plan it answers closed (plan.go).
+		late := err == nil && e.lateGo(ctx, store.SessionFilter{Repo: ev.Repo.String(), Number: ev.Number, IsPR: ev.IsPR}, ev.Text,
+			func(id, text string) {
+				_, _ = f.Comment(forge.WithPullRequest(ctx, ev.IsPR), ev.Repo, ev.Number, text+"\n\n"+footer(id))
+			})
+		return late, err
 	}
 	m := &store.SessionMessage{Surface: f.Name(), Author: store.Actor{ID: ev.Actor, Trusted: true}, Text: ev.Text,
 		Number: ev.Number, IsPR: ev.IsPR, CommentID: ev.CommentID, URL: ev.HTMLURL}
@@ -149,7 +156,14 @@ func (e *Engine) chatToSession(ctx context.Context, m chat.Incoming, trusted boo
 		}
 	}
 	if err != nil || ses == nil {
-		return false, err
+		// A go that came after the plan it answers closed (plan.go).
+		th := &store.ThreadRef{Surface: m.Thread.Surface, Channel: m.Thread.Channel, ThreadID: firstNonEmpty(m.Thread.ThreadID, m.MessageID)}
+		late := err == nil && e.lateGo(ctx, store.SessionFilter{Thread: th}, m.Text, func(_, text string) {
+			if ad, ok := e.Chats[m.Thread.Surface]; ok {
+				_, _ = ad.Post(ctx, m.Thread, chat.Outgoing{Text: text})
+			}
+		})
+		return late, err
 	}
 	msg := &store.SessionMessage{Surface: m.Thread.Surface, Text: m.Text,
 		Author: store.Actor{ID: firstNonEmpty(m.UserEmail, m.UserID), Name: m.UserName, Email: m.UserEmail, Trusted: true},
@@ -219,6 +233,11 @@ func (e *Engine) tell(ctx context.Context, ses *store.Session, m *store.SessionM
 	case n > maxMessageRunes:
 		return refuse("the message is too long", fmt.Sprintf(
 			"it has %d characters, and a message to a running session may have at most %d. Shorten it and send it again.", n, maxMessageRunes))
+	}
+	// A session waiting on its plan: the go-ahead, or a request for a
+	// revised plan (plan.go).
+	if done, refused, err := e.planReply(ctx, ses, m, answer); done || err != nil {
+		return done, refused, err
 	}
 	err = e.Store.AddSessionMessage(ctx, m, maxSessionMessages)
 	switch {
@@ -409,6 +428,8 @@ func messageOrigin(m store.SessionMessage) string {
 		return fmt.Sprintf("in a comment on pull request #%d (%s)", m.Number, m.Surface)
 	case m.Number > 0:
 		return fmt.Sprintf("in a comment on issue #%d (%s)", m.Number, m.Surface)
+	case m.Ticket != nil:
+		return fmt.Sprintf("in a comment on the session's %s ticket %q", m.Surface, m.Ticket.Name())
 	case m.Thread != nil:
 		return fmt.Sprintf("in the session's %s thread", m.Surface)
 	case m.Surface == "cli":
@@ -489,6 +510,14 @@ func (e *Engine) closeMessages(ctx context.Context, ses *store.Session) {
 // dashboard, the API, MCP or the CLI gets no post; its state is in the API.
 func (e *Engine) answerMessage(ctx context.Context, ses *store.Session, m store.SessionMessage, text string) {
 	switch {
+	case m.Ticket != nil:
+		t, ok := e.Trackers[m.Ticket.Tracker]
+		if !ok {
+			return
+		}
+		if _, err := t.Comment(ctx, m.Ticket.ID, text+"\n\n"+ticketFooter(ses.ID)); err != nil {
+			e.Log.Warn("answer a message to a session", "session", ses.ID, "err", err)
+		}
 	case m.Thread != nil:
 		ad, ok := e.Chats[m.Thread.Surface]
 		if !ok {

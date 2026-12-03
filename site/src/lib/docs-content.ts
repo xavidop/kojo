@@ -15,7 +15,7 @@ export const LLMS_DESCRIPTION =
   "kit.yaml); a goal critic checks each result against goals.yaml before anything is published. Repository " +
   "code runs only in sandboxes whose network egress goes through a proxy that holds the credentials, and " +
   "changes are published as draft pull requests unless a merge policy says otherwise. It connects to " +
-  "GitHub, GitLab, Forgejo, Slack, Mattermost, Discord, Microsoft Teams, a CLI and MCP.";
+  "GitHub, GitLab, Forgejo, Bitbucket, Slack, Mattermost, Discord, Microsoft Teams, a CLI and MCP.";
 // No absolute URL here: every link in these files is built with absoluteUrl
 // from Astro's own `site` and `base`, and a domain written a second time here
 // is one that goes stale the day the site moves.
@@ -79,6 +79,7 @@ const ORDER = [
   "/docs/skills/kit",
   "/docs/skills/reference-repositories",
   "/docs/skills/example",
+  "/docs/skills/ci",
   "/docs/built-in-skills",
   "/docs/built-in-skills/changing-code",
   "/docs/built-in-skills/reviews-and-audits",
@@ -98,14 +99,19 @@ const ORDER = [
   "/docs/surfaces",
   "/docs/surfaces/triggers",
   "/docs/merge-policy",
+  "/docs/plan-first",
   "/docs/multi-repo",
   "/docs/surfaces/github",
   "/docs/surfaces/gitlab",
   "/docs/surfaces/forgejo",
+  "/docs/surfaces/bitbucket",
   "/docs/surfaces/slack",
   "/docs/surfaces/mattermost",
   "/docs/surfaces/discord",
   "/docs/surfaces/teams",
+  "/docs/surfaces/linear",
+  "/docs/surfaces/jira",
+  "/docs/surfaces/asana",
   "/docs/manage",
   "/docs/manage/dashboard",
   "/docs/manage/cli",
@@ -120,6 +126,7 @@ const ORDER = [
   "/docs/observability",
   "/docs/observability/metrics",
   "/docs/observability/audit-log",
+  "/docs/observability/reports",
   "/docs/security",
   "/docs/development",
   "/docs/development/local-stacks",

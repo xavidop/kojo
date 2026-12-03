@@ -277,3 +277,30 @@ jobs:
       # identity and issuer the release notes give.
       - name: Sign the image
         run: cosign sign --yes "$IMAGE@$DIGEST"
+
+  # The skills CI action is used as xavidop/kojo@v<major>. That tag follows
+  # the latest release of its major version, so `uses: xavidop/kojo@v0`
+  # gets each new release without a change on the user's side.
+  action-tag:
+    name: Move the action's major tag
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # move the v<major> tag
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true # pushes the tag
+      - name: Point v<major> at the release
+        run: |
+          [[ "$TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the tag must look like vX.Y.Z, not $TAG"; exit 1; }
+          major="v${BASH_REMATCH[1]}"
+          git fetch --tags --force
+          git tag -f "$major" "$TAG^{commit}"
+          git push -f origin "refs/tags/$major"
+          echo "$major now points at $TAG"

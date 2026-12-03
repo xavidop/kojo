@@ -30,6 +30,7 @@ import (
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/surfaces/tracker"
 )
 
 // lease is how long a worker's claim on a session lasts without a heartbeat.
@@ -45,6 +46,8 @@ type Engine struct {
 	// Forges and Chats are the configured surfaces, by name.
 	Forges map[string]forge.Forge
 	Chats  map[string]chat.Adapter
+	// Trackers are the configured issue trackers, by name (tickets.go).
+	Trackers map[string]tracker.Tracker
 	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
 	Fixtures func(name string) (fs.FS, error)
 	// FixtureForge opens the forge an eval fixture seeds with issues, pull
@@ -55,6 +58,9 @@ type Engine struct {
 	// Evals measures the proposals kōjō makes for its own skills. Without
 	// one a proposal is left for review unmeasured.
 	Evals Evaluator
+	// Reports makes links to shareable session reports for pull request
+	// descriptions. Without it they link the dashboard only.
+	Reports ReportLinks
 
 	// DefaultImage is the sandbox image of kits that name none.
 	DefaultImage string
@@ -83,6 +89,9 @@ type Engine struct {
 	// improveNext is when the scheduler loop next runs the periodic check
 	// of self-improvement.
 	improveNext time.Time
+
+	// spent keeps the month's older spend for the monthly limits (limits.go).
+	spent spendCache
 
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
@@ -173,7 +182,9 @@ func (e *Engine) worker(ctx context.Context) {
 // done, failed, or waiting for a human. It reports whether it ran one.
 func (e *Engine) RunOne(ctx context.Context) (bool, error) {
 	e.init()
-	ses, err := e.Store.Claim(ctx, e.workerID, lease)
+	// The caps of settings/limits are applied by the claim itself, so a
+	// session over a cap is never started (limits.go).
+	ses, err := e.Store.ClaimWithin(ctx, e.workerID, lease, e.limitsNow().caps())
 	if err != nil || ses == nil {
 		return false, err
 	}
@@ -254,6 +265,9 @@ type run struct {
 	// fixtureForge is the forge an eval fixture seeds, once a forge tool
 	// opened it (toolForge).
 	fixtureForge *openedForge
+	// shared is the link to the session's shareable report this run's
+	// pull request descriptions use (report.go).
+	shared *reportLink
 }
 
 type openedForge struct {
@@ -309,16 +323,15 @@ func (r *run) step(ctx context.Context, parent string, kind store.StepKind, name
 func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, req models.Request) (*models.Response, error) {
 	b := r.snap.Models.Budgets
 	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
+		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
 		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
 	}
-	if b.PerDayUSD > 0 {
-		spent, err := r.e.Store.SpendSince(ctx, time.Now().Add(-24*time.Hour))
-		if err != nil {
-			return nil, err
-		}
-		if spent >= b.PerDayUSD {
-			return nil, fmt.Errorf("%w: $%.2f spent in the last 24h, the daily cap is $%.2f", errBudget, spent, b.PerDayUSD)
-		}
+	// The install's daily cap, then the team's and the repository's limits.
+	if h, err := r.e.overBudget(ctx, b, r.ses.Repo); err != nil {
+		return nil, err
+	} else if h != nil {
+		r.e.Metrics.budgetStop(h)
+		return nil, fmt.Errorf("%w: %s", errBudget, h)
 	}
 	req.Settings, req.SessionID = r.snap.Models, r.ses.ID
 	st, done := r.step(ctx, parent, kind, req.Purpose, map[string]any{"tier": req.Tier, "messages": len(req.Messages)})

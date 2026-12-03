@@ -271,6 +271,9 @@ legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
 .panel__body { padding: 12px; }
 .panel__body--flush { padding: 0; }
 .panel + .panel { margin-top: 12px; }
+/* The plan a session wrote before changing code (components/plan.js). */
+.plan__head { font-size: 12px; font-weight: 650; margin: 12px 0 4px; }
+.plan__actions { display: flex; gap: 8px; margin-top: 12px; }
 .panel__body--flush > .tablewrap { border: 0; border-radius: 0; }
 
 .banner { display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; border-radius: 3px; border: 1px solid var(--line); background: var(--surface); margin-bottom: 12px; }
@@ -363,6 +366,10 @@ dialog.dialog::backdrop { background: rgb(17 20 24 / 0.55); }
 .dialog__title { font-size: 15px; font-weight: 650; }
 .dialog__body { padding: 12px 16px; overflow-y: auto; }
 .dialog__foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+/* Sharing a session's report. */
+.share { display: grid; gap: 10px; }
+.share__row { display: flex; gap: 8px; }
+.share__link { flex: 1; min-width: 0; }
 
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
 .toast { background: var(--ink); color: var(--paper); padding: 8px 12px; border-radius: 3px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.25); overflow-wrap: anywhere; }
@@ -473,6 +480,11 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .rate__name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rate__n { font: 12px var(--mono); color: var(--steel); }
 
+/* Limits: one team's or repository's use against a limit, a meter over its figures. */
+.limit { display: grid; gap: 4px; min-width: 120px; }
+.limit__n { font: 12px var(--mono); color: var(--steel); white-space: nowrap; }
+.table__held { display: block; margin-top: 3px; color: var(--steel); font-size: 12px; }
+
 /* ---------- session replay ---------- */
 
 .session-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 16px; align-items: start; margin-top: 16px; }
@@ -517,7 +529,7 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .trace__twist[hidden] { display: inline-flex !important; visibility: hidden; }
 .trace__text { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 0; }
 .kind { font: 11px/18px var(--mono); width: 62px; flex: none; color: var(--faint); }
-.kind--orchestrator, .kind--subagent { color: var(--ink); font-weight: 700; }
+.kind--orchestrator, .kind--subagent, .kind--plan { color: var(--ink); font-weight: 700; }
 .trace__name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; max-width: 46%; }
 .trace__preview { color: var(--steel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; }
 .trace__preview.mono { color: var(--ink); }

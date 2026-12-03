@@ -84,6 +84,7 @@ func TestObjectsPageHasAnExampleOfEveryObject(t *testing.T) {
 	for _, object := range []string{
 		config.ObjModels, config.ObjMergePolicy, config.ObjEgress, config.ObjActivation, config.ObjSkillsSource,
 		config.ObjRepos, config.ObjRBAC, config.ObjSchedules, config.ObjMemory, config.ObjImprovement, config.ObjSkillPrefix,
+		config.ObjLimits, config.ObjPlan, config.ObjReports,
 	} {
 		assert.True(t, seen[object], "%s has no example on the page", object)
 	}
@@ -98,6 +99,7 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 	// built-in skills and the skills the page defines, the org's egress limits.
 	var repos config.Repos
 	var orgEgress *config.EgressLimits
+	var rbac config.RBAC
 	known := map[string]bool{}
 	entries, err := builtin.FS.ReadDir(".")
 	require.NoError(t, err)
@@ -113,6 +115,8 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 			if e.scope == store.ScopeOrg {
 				orgEgress = &v
 			}
+		case config.RBAC:
+			rbac = v
 		case config.SkillFiles:
 			known[strings.TrimPrefix(e.object, config.ObjSkillPrefix)] = true
 		}
@@ -156,7 +160,26 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 					assert.True(t, repos.Repos[repo].Enabled, "%s: schedule %s runs on %s, which the repos example does not enable", where, sc.Name, repo)
 				}
 			}
+		case config.RBAC:
+			for name, team := range v.Teams {
+				for _, repo := range team.Repos {
+					assert.True(t, repos.Repos[repo].Enabled, "%s: team %s owns %s, which the repos example does not enable", where, name, repo)
+				}
+			}
+		case config.Limits:
+			// The limits name teams the rbac example defines with
+			// repositories, and repositories the repos example enables.
+			for name := range v.Teams {
+				assert.NotEmpty(t, rbac.Teams[name].Repos, "%s: team %s owns no repository in the rbac example", where, name)
+			}
+			for repo := range v.Repos {
+				assert.True(t, repos.Repos[repo].Enabled, "%s: %s is not enabled in the repos example", where, repo)
+			}
 		case config.ImprovementSettings:
+			for _, name := range v.Skills {
+				skillExists(where, name)
+			}
+		case config.PlanSettings:
 			for _, name := range v.Skills {
 				skillExists(where, name)
 			}

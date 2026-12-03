@@ -21,10 +21,11 @@ import (
 )
 
 func setupCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "setup", GroupID: "setup", Short: "Create the GitHub App, the Slack app, the Teams app package or the Discord invite kōjō acts through"}
+	cmd := &cobra.Command{Use: "setup", GroupID: "setup", Short: "Create the GitHub App, the Slack app, the Teams app package, the Discord invite or the tracker webhooks kōjō acts through"}
 	cmd.AddCommand(setupGitHubCmd(g), setupSlackCmd(g))
 	cmd.AddCommand(setupDiscordCmd(g))
 	cmd.AddCommand(setupTeamsCmd(g))
+	cmd.AddCommand(setupLinearCmd(g), setupJiraCmd(g), setupAsanaCmd(g))
 	return cmd
 }
 

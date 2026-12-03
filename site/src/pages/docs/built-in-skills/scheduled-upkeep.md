@@ -32,7 +32,7 @@ checks:
     timeout: 30m
 constraints:
   max_changed_lines: 2000
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - Only dependency manifests and lockfiles changed.

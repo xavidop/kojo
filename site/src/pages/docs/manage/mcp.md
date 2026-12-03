@@ -59,7 +59,7 @@ Tokens are listed under `server.auth.tokens` in `kojo.yaml`, each with one role.
 | `viewer` | Read everything: sessions and their steps, skills, drafts, config and its history, schedules, evals, memory, the audit log |
 | `skill:edit` | Also create, edit, test and eval skill drafts |
 | `operator` | Also start, message and cancel sessions, activate drafts, change models, repositories and schedules, roll those back, and manage memory |
-| `admin` | Also change merge policy, egress limits, the activation policy, the skills source and access, and export and apply the whole config |
+| `admin` | Also change merge policy, egress limits, the limits per team and repository, the activation policy, the skills source and access, and export and apply the whole config |
 
 A tool the role does not cover answers with the API's `403` and changes nothing. Each tool carries the MCP hints for read-only and destructive operations, so a client can ask before it runs one that changes something.
 
@@ -69,13 +69,17 @@ A tool the role does not cover answers with the API's `403` and changes nothing.
 
 | Tool | Input | Does | Role |
 |---|---|---|---|
-| `kojo_run` | `text` (required), `repo`, `skill`, `number`, `is_pr`, `dry_run`, `wait`, `inputs` | Starts a session. With `wait` it blocks until the session finishes, for up to 10 minutes, and returns the result. `inputs` takes `reference.<name>` for a [reference repository](/docs/skills/reference-repositories/) and `linked.<name>` for a [linked repository](/docs/multi-repo/) the session may also change (`"linked.web": "github/acme/web"`). | `operator` |
+| `kojo_run` | `text` (required), `repo`, `skill`, `number`, `is_pr`, `dry_run`, `plan`, `wait`, `inputs` | Starts a session. With `wait` it blocks until the session finishes or waits for a person, for up to 10 minutes, and returns the result. `plan` asks for a [plan](/docs/plan-first/) and the go-ahead before code changes. `inputs` takes `reference.<name>` for a [reference repository](/docs/skills/reference-repositories/) and `linked.<name>` for a [linked repository](/docs/multi-repo/) the session may also change (`"linked.web": "github/acme/web"`). | `operator` |
 | `kojo_session` | `id` | Returns a session: status, cost and result (summary, goal critic report, pull request link and, for a change across repositories, every pull request under `pull_requests`, diff of a dry run). | `viewer` |
 | `kojo_sessions` | `status`, `repo`, `limit` (default 20, at most 100) | Lists recent sessions, newest first. Diffs are left out. | `viewer` |
 | `kojo_session_steps` | `id` | Returns the session's trace: each orchestrator turn, subagent, tool call, sandbox command and critic verdict, in order. | `viewer` |
 | `kojo_cancel` | `id` | Cancels a session. | `operator` |
 | `kojo_session_message` | `id`, `text` | Sends a message to a queued or running session: its next model step reads it as guidance. A message does not stop a session. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work). | `operator` |
 | `kojo_session_messages` | `id` | Lists what people told the session, with who sent each message, from where, when and whether a model read it, and whether the session takes more. | `viewer` |
+| `kojo_plan_approve` | `id` | Gives the go-ahead on the [plan](/docs/plan-first/) the session waits on (in its result's `plan`): the work starts. To ask for a revised plan, send a message with `kojo_session_message`. | `operator` |
+| `kojo_plan_decline` | `id` | Declines the plan the session waits on: the session ends and nothing is changed. | `operator` |
+| `kojo_session_report_link` | `id`, `ttl` | Makes a link to the session's [shareable report](/docs/observability/reports/): a read-only, redacted page anyone with the link can open without signing in. Returns `url` and `expires_at`. `ttl` (for example `72h`) shortens the link's life below what `settings/reports` sets. A session the settings do not allow, or a confidential one, is refused with the reason. | `operator` |
+| `kojo_session_report_revoke` | `id` | Revokes every link to the session's report made so far, the ones in pull request descriptions included. | `admin` |
 
 ### Skills
 
@@ -152,6 +156,7 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 |---|---|---|---|
 | `kojo_whoami` | none | Shows the token's identity and roles, the version, the forges and the sandbox driver. | `viewer` |
 | `kojo_stats` | none | Shows the last seven days: sessions by status, spend, critic pass rate per skill. | `viewer` |
+| `kojo_limits` | none | Shows every team, repository and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now: spend over 24 hours and this month, running sessions, and the queued sessions each limit holds back. | `viewer` |
 | `kojo_repos` | none | Lists the configured repositories and the ones the forges can reach. | `viewer` |
 | `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
 | `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
@@ -185,5 +190,6 @@ Changing a setting is two calls: read the object, send it back with the change. 
 ## What MCP does not do
 
 - Sign-in. The token comes from `kojo.yaml`; MCP has no OIDC flow.
-- Approvals. A merge or a pull request that waits for a person is decided in chat, and a skill proposal kōjō made is approved in the dashboard.
+- Approvals of the merge policy. A merge or a pull request that waits for a person is decided in chat, and a skill proposal kōjō made is approved in the dashboard. A session's [plan](/docs/plan-first/) is the exception: `kojo_plan_approve` and `kojo_plan_decline` decide it.
 - Setup. `kojo setup`, `kojo migrate` and `kojo config validate` work on a machine, not through a running server, so they stay in the [CLI](/docs/cli/).
+- A session's report page as a file. `GET /api/v1/sessions/{id}/report` is a download, like the audit export; use `kojo sessions report --html`, or open a link `kojo_session_report_link` made.

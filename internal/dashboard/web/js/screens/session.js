@@ -14,6 +14,8 @@ import { unifiedDiff } from '../components/diff.js';
 import { replay } from '../components/replay.js';
 import { messages } from '../components/messages.js';
 import { provenanceView } from '../components/provenance.js';
+import { planPanel } from '../components/plan.js';
+import { shareButton } from '../components/share.js';
 import { outcomeKind, sessionTitle } from '../components/sessiontable.js';
 import { dateTime, duration, money, relative, shortId, span, time, tokens, words } from '../format.js';
 
@@ -21,7 +23,7 @@ import { dateTime, duration, money, relative, shortId, span, time, tokens, words
 const OBJECT_PAGE = {
   'settings/models': 'models', 'settings/merge_policy': 'merge-policy', 'settings/egress': 'egress',
   'settings/activation': 'activation', 'settings/skills_source': 'skills-source', repos: 'repos', rbac: 'access',
-  'settings/memory': 'memory', 'settings/improvement': 'self-improvement',
+  'settings/memory': 'memory', 'settings/improvement': 'self-improvement', 'settings/plan': 'plan',
 };
 
 // How the merge policy's question in chat ended (result.approval).
@@ -128,17 +130,27 @@ function summary(ses, steps, active, refresh) {
     fact('Started', h('time', { datetime: ses.started_at, title: dateTime(ses.started_at || ses.created_at) },
       relative(time(ses.started_at) ? ses.started_at : ses.created_at)), { text: true }));
 
-  const links = (res.pr_url || res.url || cancel) && h('div', { class: 'page__actions' },
+  // A read-only report anyone with its link can open (components/share.js).
+  const share = shareButton(ses);
+  const links = (res.pr_url || res.url || cancel || share) && h('div', { class: 'page__actions' },
     res.pr_url && externalLink(res.pr_url, `Pull request${res.pr_number ? ` #${res.pr_number}` : ''}`),
     res.url && !ses.request?.proposal_id && externalLink(res.url, 'Comment or thread'),
+    share,
     cancel);
   // Make the outbound links look like buttons without touching their safety checks.
   links?.querySelectorAll('a').forEach((a) => a.classList.add('btn'));
 
   const main = h('div', null,
     ses.error && banner('error', 'The session failed', h('p', null, ses.error)),
-    ses.status === 'waiting' && banner('warn', 'Waiting for a person', h('p', null, 'The merge policy asked for approval in chat. The session continues once someone answers there.')),
-    ses.status === 'queued' && banner('', 'Queued', h('p', null, 'No worker has picked this session up yet.')),
+    ses.status === 'waiting' && (res.plan?.status === 'pending'
+      ? banner('warn', 'Waiting for the go-ahead on a plan', h('p', null, 'The session wrote a plan before changing any code. It continues once someone approves the plan below, or where it was posted.'))
+      : banner('warn', 'Waiting for a person', h('p', null, 'The merge policy asked for approval in chat. The session continues once someone answers there.'))),
+    ses.held ? banner('warn', 'Held back by a limit', h('p', null, `${ses.held.reason[0].toUpperCase()}${ses.held.reason.slice(1)}. `,
+      ses.held.cap ? 'The session keeps its place in the queue and starts when one of those sessions ends.'
+        : 'The session stays queued and is looked at again every 10 minutes, until the spend is back under the limit.'),
+    h('a', { class: 'btn btn--small', href: '/settings/limits' }, 'Limits'))
+      : ses.status === 'queued' && banner('', 'Queued', h('p', null, 'No worker has picked this session up yet.')),
+    planPanel(ses, refresh),
     res.summary ? panel('Summary', null, markdown(res.summary))
       : !live && !ses.error && panel('Summary', null, h('p', { class: 'faint' }, 'The session left no summary.')),
     res.report && panel('Critic report', { meta: res.passed ? 'accepted' : 'not accepted' }, markdown(res.report)),

@@ -30,6 +30,8 @@ type Metrics struct {
 	lessons        *prometheus.CounterVec
 	proposals      *prometheus.CounterVec
 	proposalEnds   *prometheus.CounterVec
+	budgetWaits    *prometheus.CounterVec
+	budgetStops    *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -70,10 +72,17 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		proposalEnds: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_skill_proposal_outcomes_total",
 			Help: "What became of the proposals: ready (measured and left for a person), approved, rejected, did_not_hold_up, refused, nothing_to_propose or failed. A proposal counts under ready and again under what a person decided."},
 			[]string{"scope", "skill", "outcome"}),
+		budgetWaits: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_budget_waits_total",
+			Help: "Times a session that had not started was put back in the queue for 10 minutes because a budget it counts against was spent, by whose budget it was (install, team, repo) and its window (day, month)."},
+			[]string{"limit", "window"}),
+		budgetStops: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_budget_stops_total",
+			Help: "Model calls refused because a budget was spent, which stops the session, by whose budget it was (session, install, team, repo) and its window (session, day, month)."},
+			[]string{"limit", "window"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
-			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds)
+			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
+			m.budgetWaits, m.budgetStops)
 	}
 	return m
 }
@@ -137,3 +146,8 @@ func (m *Metrics) proposalStarted(scope, skill, trigger string) {
 func (m *Metrics) proposalOutcome(scope, skill, outcome string) {
 	m.proposalEnds.WithLabelValues(scope, skill, outcome).Inc()
 }
+
+// budgetWait counts a session held in the queue by a spent budget;
+// budgetStop a model call refused by one.
+func (m *Metrics) budgetWait(h *BudgetHold) { m.budgetWaits.WithLabelValues(h.Scope, h.Window).Inc() }
+func (m *Metrics) budgetStop(h *BudgetHold) { m.budgetStops.WithLabelValues(h.Scope, h.Window).Inc() }

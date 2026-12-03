@@ -48,7 +48,13 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 			list[i].Result = &c
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+	// A queued session that a limit holds back says which (limits.go).
+	out, err := s.withHolds(r.Context(), list)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
 }
 
 type newSession struct {
@@ -60,6 +66,8 @@ type newSession struct {
 	DryRun  bool              `json:"dry_run"`
 	DraftID string            `json:"draft_id"`
 	Inputs  map[string]string `json:"inputs"`
+	// Plan asks for a plan and a person's go-ahead before code changes.
+	Plan bool `json:"plan"`
 }
 
 // createSession starts a session by hand: `kojo run`, the dashboard's "Run"
@@ -79,9 +87,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		surface = v
 	}
 	req := store.Request{Surface: surface, Kind: store.KindManual, Repo: in.Repo, Text: in.Text, Skill: in.Skill,
-		Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, DraftID: in.DraftID, Inputs: in.Inputs,
+		Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, DraftID: in.DraftID, Inputs: in.Inputs, Plan: in.Plan,
 		// Only operators reach this endpoint, so the request may write.
 		Actor: store.Actor{ID: id.Actor(), Name: id.Name, Email: id.Email, Trusted: true}}
+	if in.Plan && in.DryRun {
+		s.fail(w, r, bad("a dry run publishes nothing, so it does not wait for a plan: give plan or dry_run, not both"))
+		return
+	}
 	for k := range in.Inputs {
 		if strings.HasPrefix(k, "KOJO_") {
 			s.fail(w, r, bad("inputs starting with KOJO_ are reserved"))
@@ -93,7 +105,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, "session.create", ses.ID, map[string]any{"repo": in.Repo, "skill": in.Skill, "dry_run": in.DryRun})
+	s.audit(r, "session.create", ses.ID, map[string]any{"repo": in.Repo, "skill": in.Skill, "dry_run": in.DryRun, "plan": in.Plan})
 	writeJSON(w, http.StatusAccepted, ses)
 }
 
@@ -102,6 +114,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 type sessionView struct {
 	*store.Session
 	FollowUps []core.PullRequestRounds `json:"follow_ups,omitempty"`
+	// Held says which limit keeps the session from starting now.
+	Held *core.Hold `json:"held,omitempty"`
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +131,12 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+		holds, err := s.d.Engine.Holds(r.Context(), []store.Session{*ses})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		view.Held = holds[ses.ID]
 	}
 	writeJSON(w, http.StatusOK, view)
 }

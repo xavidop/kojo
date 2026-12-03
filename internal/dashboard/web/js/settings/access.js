@@ -76,7 +76,11 @@ export function form(content, { readOnly, changed, extra }) {
           field('Members', linesInput({
             value: t.members || [], rows: 3, readOnly, placeholder: 'ana@acme.test',
             onChange: (v) => { t.members = v; changed(); },
-          }), { hint: 'One email per line.' })));
+          }), { hint: 'One email per line.' }),
+          field('Repositories', linesInput({
+            value: t.repos || [], rows: 3, readOnly, placeholder: 'github/acme/api',
+            onChange: (v) => { if (v.length) t.repos = v; else delete t.repos; changed(); },
+          }), { hint: 'One forge/owner/name per line. Their sessions count against the team’s limits; the role holds everywhere.' })));
     }), names.length === 0 && h('p', { class: 'panel__body faint' }, 'No teams. A team gives the same role to several people at once.'));
   }
   drawUsers();

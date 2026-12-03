@@ -85,6 +85,14 @@ func NewResolver(builtinFS fs.FS, cfg *config.Manager, forges func(name string) 
 // forks it into the org scope.
 func (r *Resolver) Builtin() map[string]*Skill { return r.builtin }
 
+// BuiltinConfidential reports whether the built-in skill of that name is
+// marked confidential. A session that ran one never gets a shareable
+// report, even if a repository's copy of the skill dropped the mark.
+func (r *Resolver) BuiltinConfidential(name string) bool {
+	sk, ok := r.builtin[name]
+	return ok && sk.Confidential
+}
+
 // LoadDir parses every skill directory under dir of fsys. Directories that
 // fail to parse are reported in problems, by name.
 func LoadDir(fsys fs.FS, dir string) (skills map[string]*Skill, problems map[string]string) {

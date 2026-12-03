@@ -68,7 +68,7 @@ On one VM, Postgres runs in a container and kōjō runs on the host. The `sbx` C
 
 ```mermaid
 flowchart LR
-    forge["Forge: GitHub, GitLab or Forgejo"]
+    forge["Forge: GitHub, GitLab, Forgejo or Bitbucket"]
     models["Model provider"]
     subgraph host["One host"]
         tls["TLS reverse proxy"]
@@ -320,7 +320,7 @@ Afterwards:
 
 4. Install the app on the repositories kōjō should work on, at the address the command printed.
 
-GitLab and Forgejo use an access token instead of an app; see [GitLab](/docs/surfaces/gitlab/) and [Forgejo](/docs/surfaces/forgejo/).
+GitLab and Forgejo use an access token instead of an app, and Bitbucket Cloud the API token of a bot account; see [GitLab](/docs/surfaces/gitlab/), [Forgejo](/docs/surfaces/forgejo/) and [Bitbucket](/docs/surfaces/bitbucket/). None of them has an installation token, so the token kōjō hands the [proxy](/docs/sandboxes/proxy/#credential-injection) for clones is the configured one: it can write, and kojo-proxy sets it only on requests that cannot.
 
 ### Create the Slack app
 
@@ -391,7 +391,7 @@ kojo config apply -i kojo-state.yaml
 
 `apply` only touches the objects in the file, and each change is a new revision that can be rolled back. [Managing kōjō](/docs/manage/) covers the dashboard, revisions and roles.
 
-`kojo doctor` checks every enabled repository again: it fails one whose default branch is no longer protected, and one where kōjō cannot read user permissions. On Forgejo and Gitea the bot account must be an admin of the repository for that; without it no mention can be authorized.
+`kojo doctor` checks every enabled repository again: it fails one whose default branch is no longer protected, and one where kōjō cannot read user permissions. On Forgejo, Gitea and Bitbucket the bot account must be an admin of the repository for that; without it no mention can be authorized.
 
 ### Run kojo doctor
 
@@ -434,6 +434,7 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `model tier <tier>` | `<provider>/<model> answers` |
 | `chat <name>` | `tokens work` |
 | `dashboard sign-in` | `OIDC with <issuer>`. API tokens without OIDC are a warning. |
+| `session reports` | `links are signed with a key derived from server.auth.session_secret`. Without a session secret it is a warning: no link to a [shareable report](/docs/observability/reports/) is made. |
 
 Other lines appear only when something is off: `sandbox docker` (sandboxes cannot run their own Docker daemon), `repositories` (none is enabled yet), `forges` (none is configured), `dashboard admins` (nobody has the admin role) and `public URL` (not https).
 

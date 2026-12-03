@@ -156,7 +156,7 @@ func TestParseWebhook_Events(t *testing.T) {
 			payload: note(mention+" fix this", "Issue", obj{"issue": hookIssue}),
 			want: &forge.Event{
 				Kind: forge.EventMention, Number: 12, Title: "Crash on start", Text: mention + " fix this",
-				CommentID: "1244", HTMLURL: "https://gitlab.com/acme/tools/widgets/-/issues/12#note_1244",
+				CommentID: "1244", HTMLURL: "https://gitlab.com/acme/tools/widgets/-/issues/12#note_1244", Confidential: true,
 			},
 		},
 		{
@@ -215,7 +215,7 @@ func TestParseWebhook_Events(t *testing.T) {
 			name: "confidential issue opened", hook: "Confidential Issue Hook", payload: issue("open", "Secret crash.", alice),
 			want: &forge.Event{
 				Kind: forge.EventIssueOpened, Number: 12, Title: "Crash on start", Text: "Secret crash.",
-				HTMLURL: "https://gitlab.com/acme/tools/widgets/-/issues/12",
+				HTMLURL: "https://gitlab.com/acme/tools/widgets/-/issues/12", Confidential: true,
 			},
 		},
 		{name: "issue updated", hook: "Issue Hook", payload: issue("update", "It crashes.", alice)},

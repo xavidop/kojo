@@ -37,15 +37,20 @@ A browser only sends a custom header to another origin after a CORS preflight, a
 | Method | Path | Role | Does |
 |---|---|---|---|
 | `GET` | `/api/v1/stats` | `viewer` | Sessions by status, spend and critic pass rate per skill, last seven days. Also `pull_request_outcomes`: what became of the pull requests opened in the last 30 days, per repository and skill, with the merge rate and the human-edit rate |
-| `GET` | `/api/v1/sessions` | `viewer` | Lists sessions, each result without its diff and provenance. Query: `status`, `repo`, `surface`, `since`, `before`, `limit` (default 50, at most 200), and `exclude_trigger` to leave out the sessions of some triggers (`eval,skill_test`, comma-separated or repeated) |
+| `GET` | `/api/v1/sessions` | `viewer` | Lists sessions, each result without its diff and provenance. Query: `status`, `repo`, `surface`, `since`, `before`, `limit` (default 50, at most 200), and `exclude_trigger` to leave out the sessions of some triggers (`eval,skill_test`, comma-separated or repeated). A session that a [limit](#limits) keeps from starting has `held` |
 | `POST` | `/api/v1/sessions` | `operator` | Starts a session |
-| `GET` | `/api/v1/sessions/{id}` | `viewer` | One session with its result, its diff and the step that wrote each block of it (`provenance`), and the follow-up rounds of its pull requests (`follow_ups`) |
+| `GET` | `/api/v1/sessions/{id}` | `viewer` | One session with its result, its diff and the step that wrote each block of it (`provenance`), the follow-up rounds of its pull requests (`follow_ups`), and `held` when a [limit](#limits) keeps it from starting |
 | `GET` | `/api/v1/sessions/{id}/steps` | `viewer` | The session's steps: the replay |
 | `POST` | `/api/v1/sessions/{id}/cancel` | `operator` | Requests cancellation |
 | `GET` | `/api/v1/sessions/{id}/messages` | `viewer` | What people told the session while it worked, oldest first, with `takes_messages` and, when it takes none, `closed_because` |
 | `POST` | `/api/v1/sessions/{id}/messages` | `operator` | Sends the session a message: `{"text": "..."}` |
+| `POST` | `/api/v1/sessions/{id}/plan/approve` | `operator` | Gives the go-ahead on the plan the session waits on |
+| `POST` | `/api/v1/sessions/{id}/plan/decline` | `operator` | Declines the plan the session waits on: it ends without changing anything |
+| `POST` | `/api/v1/sessions/{id}/report` | `operator` | Makes a link to the session's [shareable report](/docs/observability/reports/); body optional: `{"ttl": "72h"}` |
+| `GET` | `/api/v1/sessions/{id}/report` | `operator` | The report page itself, as HTML |
+| `DELETE` | `/api/v1/sessions/{id}/report` | `admin` | Revokes every link to the session's report made so far |
 
-The body of `POST /api/v1/sessions` has `repo`, `text`, `skill`, `number`, `is_pr`, `dry_run` and `inputs`, the fields of [`kojo run`](/docs/cli/#kojo-run). `inputs` carries named values for the skills, and two kinds of repository: `reference.<name>` a [reference repository](/docs/skills/reference-repositories/) to read, `linked.<name>` a [linked repository](/docs/multi-repo/) the session may also change, where `<name>` is the repository's last path segment. A request for an input it may not have is answered with `400`.
+The body of `POST /api/v1/sessions` has `repo`, `text`, `skill`, `number`, `is_pr`, `dry_run`, `plan` and `inputs`, the fields of [`kojo run`](/docs/cli/#kojo-run). `plan: true` asks for a [plan](/docs/plan-first/) and a person's go-ahead before code changes; it cannot be combined with `dry_run`. `inputs` carries named values for the skills, and two kinds of repository: `reference.<name>` a [reference repository](/docs/skills/reference-repositories/) to read, `linked.<name>` a [linked repository](/docs/multi-repo/) the session may also change, where `<name>` is the repository's last path segment. A request for an input it may not have is answered with `400`.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \
@@ -61,7 +66,48 @@ curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: applicatio
   -d '{"text": "keep the old endpoint working until the next release"}'
 ```
 
+`POST /api/v1/sessions/{id}/plan/approve` and `.../plan/decline` decide the [plan](/docs/plan-first/) a session waits on. They take no body and answer `202` with the session. A session that waits on no plan, a plan already decided, one whose revision is being written, or one whose deadline passed is answered with `400` and the reason. To ask for a revised plan instead, send the session a message.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/sessions/ses_01j.../plan/approve"
+```
+
 A session's `result` has `pr_url`, `pr_number` and `branch` for its primary pull request and, under `pull_requests`, every pull request it opened, one per repository that changed, each with `repo`, `number`, `url`, `branch` and `draft`. When the merge policy asked in chat, `approval` says how the question ended: `approved`, `denied`, or `expired` when nobody answered before its deadline. A [follow-up](/docs/surfaces/triggers/#follow-ups) session's request has `follow_up` (`session`, the one that opened the pull request; `branch`; `trigger`, `mention` or `check_failed`; `check` for a failed check), and its result `round` and, when it pushed, `commit`. `follow_ups` lists, for each pull request the session opened or continued that has follow-ups, its `repo`, `number`, `url`, `branch`, `opened_by`, `max_rounds` and `rounds`, each with `round`, `session_id`, `trigger`, `check`, `actor`, `status`, `outcome`, `commit` and `created_at`.
+
+A session that wrote a plan has it in `result.plan`, from the moment it is posted: `skill`, `task`, `why` (what asked for it), `approach`, `files`, `risks`, `tests`, `not_doing`, `estimate` (`typical_usd` and `samples`, the median cost of recent sessions of the skill; `cap_usd`, the per-session budget), `revision` and `max_revisions`, `cost_usd` (what writing it cost, part of the session's cost), `status` (`pending`, `revising`, `approved`, `declined` or `expired`), `approval_id`, `deadline`, `url` (where it was posted), `decided_by`, `decided_at` and `reason`. A session whose plan was declined or expired ends `succeeded` with the outcome `plan_declined` or `plan_expired`.
+
+### Shareable reports
+
+`POST /api/v1/sessions/{id}/report` makes a link to a read-only, redacted [report](/docs/observability/reports/) of the session that anyone with the link can open without signing in. The answer is `201` with `session`, `url` (`<server.public_url>/r/<token>`) and `expires_at`. The link works for `settings/reports.ttl` (default 30 days), or for `ttl` when that is shorter; `ttl` is at least `1h`. Each call makes a new link, audited as `report.link` without the link.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \
+  "$KOJO_SERVER/api/v1/sessions/ses_01j.../report" -d '{"ttl": "72h"}'
+```
+
+A session `settings/reports` does not allow, or a confidential one, is answered `403` with the reason; a server without `server.auth.session_secret` answers `503`. `GET` on the same path returns the page as `text/html` under the same rules and headers as a link, audited as `report.export`: `kojo sessions report --html` uses it. `DELETE` revokes every link to the session's report made so far, the ones in pull request descriptions included, and answers `200` with `revoked` and `revocations`, the number of revocations so far; a link made afterwards works.
+
+The page itself is `GET /r/<token>`, outside `/api/v1` and with no authentication: the token is the key.
+
+## Limits
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/limits` | `viewer` | Every team, repository and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now |
+
+The answer has:
+
+- `install`: the budgets of `settings/models` (`per_session_usd`, `per_day_usd`), the install's spend over the last 24 hours (`spent_day_usd`) and this calendar month (`spent_month_usd`), and its `running`, `queued` and `held` sessions.
+- `teams`: each team that owns repositories in `rbac` or has limits, with its `repos`, its limits (`per_day_usd`, `per_month_usd`, `max_running`; absent means none), `spent_day_usd`, `spent_month_usd`, `running`, `queued`, and `held`, the queued sessions this limit holds back now.
+- `repos`: the same for each repository that is enabled, belongs to a team, has limits, spent something this month, or has sessions running or queued, with its `team`.
+- `triggers`: each trigger with a cap: `max_running`, `running`, `queued` and `held`.
+- `workers`: how many sessions the replica that answered runs at once.
+
+`held` on a session says why it does not start: `reason` in words, and either `cap` (`scope` `repo`, `team` or `trigger`; `name`; `running`; `max_running`) or `budget` (`scope` `install`, `team` or `repo`; `name`; `window` `day` or `month`; `spent_usd`; `limit_usd`). It is worked out when the session is read, from the limits and the running sessions at that moment.
+
+```sh
+curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/limits"
+```
 
 ## Skills and drafts
 

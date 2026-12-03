@@ -674,7 +674,10 @@ func (r *run) provenanceSection(c *repoChange, budget int) string {
 		return b.String()
 	}
 	replay := "the session's replay"
-	if base := r.replayURL(""); base != "" {
+	switch base := r.replayURL(""); {
+	case r.reportURL() != "":
+		replay = "[the session's report](" + base + ")"
+	case base != "":
 		replay = "[the session's replay](" + base + ")"
 	}
 	fmt.Fprintf(&b, "Each block of changed lines, by the step of %s that last wrote it: `+` are lines of the new version, `−` lines of the old version that were removed.\n\n", replay)
@@ -771,8 +774,12 @@ func (r *run) stepRef(p *store.Provenance, id string) string {
 
 // replayURL is the address of a step in the session's replay on the
 // dashboard, or of the session's page for no step; empty without
-// server.public_url.
+// server.public_url. When the session has a shareable report, it is the
+// step on the report instead, which needs no dashboard account.
 func (r *run) replayURL(step string) string {
+	if u := r.reportURL(); u != "" {
+		return u + r.reportAnchor(step)
+	}
 	if r.e.PublicURL == "" {
 		return ""
 	}

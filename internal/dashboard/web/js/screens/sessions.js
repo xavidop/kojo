@@ -11,7 +11,7 @@ import { openDialog } from '../components/dialog.js';
 import { sessionsTable } from '../components/sessiontable.js';
 
 const PAGE = 50;
-const SURFACES = ['github', 'gitlab', 'forgejo', 'slack', 'dashboard', 'cli', 'mcp', 'schedule'];
+const SURFACES = ['github', 'gitlab', 'forgejo', 'bitbucket', 'slack', 'dashboard', 'cli', 'mcp', 'schedule'];
 
 export default function sessions({ query }) {
   const filter = {

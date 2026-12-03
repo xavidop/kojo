@@ -24,6 +24,11 @@ type Suite struct {
 	File string
 	// Issue is the number of an open issue.
 	Issue int
+	// NoIssues marks a forge without issues (Bitbucket Cloud): the suite
+	// then expects ListIssues to fail and a number marked as an issue to
+	// be ErrNotFound, and comments on the pull request it opens instead of
+	// on Issue.
+	NoIssues bool
 	// Branch is the kojo/* branch the suite creates. It must not exist.
 	// Empty means a name made from the current time.
 	Branch string
@@ -81,15 +86,22 @@ func RunSuite(t *testing.T, s Suite) {
 	require.NoError(t, err, "a missing directory is an empty list")
 	assert.Empty(t, none)
 
-	issue, err := f.GetIssue(ctx, s.Repo, s.Issue)
-	require.NoError(t, err)
-	assert.Equal(t, s.Issue, issue.Number)
-	assert.False(t, issue.IsPR)
-	_, err = f.GetIssue(ctx, s.Repo, 1<<30)
-	require.ErrorIs(t, err, forge.ErrNotFound)
-	open, err := f.ListIssues(ctx, s.Repo, forge.ListIssuesOptions{})
-	require.NoError(t, err)
-	assert.True(t, slices.ContainsFunc(open, func(i forge.Issue) bool { return i.Number == s.Issue }), "ListIssues includes #%d", s.Issue)
+	if s.NoIssues {
+		_, err = f.ListIssues(ctx, s.Repo, forge.ListIssuesOptions{})
+		require.Error(t, err, "a forge without issues lists none")
+		_, err = f.GetIssue(forge.WithPullRequest(ctx, false), s.Repo, 1)
+		require.ErrorIs(t, err, forge.ErrNotFound, "a forge without issues has no issue #1")
+	} else {
+		issue, err := f.GetIssue(ctx, s.Repo, s.Issue)
+		require.NoError(t, err)
+		assert.Equal(t, s.Issue, issue.Number)
+		assert.False(t, issue.IsPR)
+		_, err = f.GetIssue(ctx, s.Repo, 1<<30)
+		require.ErrorIs(t, err, forge.ErrNotFound)
+		open, err := f.ListIssues(ctx, s.Repo, forge.ListIssuesOptions{})
+		require.NoError(t, err)
+		assert.True(t, slices.ContainsFunc(open, func(i forge.Issue) bool { return i.Number == s.Issue }), "ListIssues includes #%d", s.Issue)
+	}
 
 	prot, err := f.BranchProtection(ctx, s.Repo, info.DefaultBranch)
 	require.NoError(t, err)
@@ -243,14 +255,19 @@ func RunSuite(t *testing.T, s Suite) {
 	require.NoError(t, err)
 	assert.Contains(t, []forge.ChecksState{forge.ChecksNone, forge.ChecksPending, forge.ChecksSuccess, forge.ChecksFailure}, state)
 
-	// Comments.
+	// Comments: on the issue, or on the pull request of a forge without
+	// issues.
+	thread := s.Issue
+	if s.NoIssues {
+		thread = pr.Number
+	}
 	body := fmt.Sprintf("Opened #%d (forgetest.RunSuite).", pr.Number)
-	comment, err := f.Comment(ctx, s.Repo, s.Issue, body)
+	comment, err := f.Comment(ctx, s.Repo, thread, body)
 	require.NoError(t, err)
 	require.NotEmpty(t, comment.ID)
 	assert.Equal(t, body, comment.Body)
 	assert.True(t, strings.EqualFold(bot, comment.Author), "the bot (%s) is the author, got %s", bot, comment.Author)
-	comments, err := f.ListComments(ctx, s.Repo, s.Issue)
+	comments, err := f.ListComments(ctx, s.Repo, thread)
 	require.NoError(t, err)
 	assert.True(t, slices.ContainsFunc(comments, func(c forge.Comment) bool { return c.ID == comment.ID && c.Body == body }),
 		"ListComments includes the new comment")

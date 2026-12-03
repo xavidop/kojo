@@ -69,11 +69,14 @@ func TestMCPCoversTheAPI(t *testing.T) {
 		assert.NotEmpty(t, tl.Annotations.Title, tl.Name)
 	}
 	// One tool per operation of the API (the routes of dashboard.Server),
-	// besides the sign-in endpoints, the bulk audit export and approving a
-	// skill proposal, which only a person signed in to the dashboard can do.
+	// besides the sign-in endpoints, the bulk audit export, a session's
+	// report page as a file (a download, like the export; the tools make
+	// and revoke links to it) and approving a skill proposal, which only a
+	// person signed in to the dashboard can do.
 	want := []string{
 		"kojo_run", "kojo_session", "kojo_sessions", "kojo_session_steps", "kojo_cancel", "kojo_session_messages", "kojo_session_message",
-		"kojo_whoami", "kojo_stats", "kojo_doctor", "kojo_repos", "kojo_users",
+		"kojo_plan_approve", "kojo_plan_decline", "kojo_session_report_link", "kojo_session_report_revoke",
+		"kojo_whoami", "kojo_stats", "kojo_limits", "kojo_doctor", "kojo_repos", "kojo_users",
 		"kojo_skills", "kojo_skill", "kojo_skill_validate", "kojo_skill_delete", "kojo_skill_tools", "kojo_schema",
 		"kojo_drafts", "kojo_draft", "kojo_draft_create", "kojo_draft_update", "kojo_draft_delete", "kojo_draft_test", "kojo_draft_eval", "kojo_draft_activate",
 		"kojo_proposals", "kojo_proposal", "kojo_proposal_start", "kojo_proposal_reject",
@@ -100,7 +103,7 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	me, _, failed := tool(t, cs, "kojo_whoami", nil)
 	require.False(t, failed)
 	assert.Equal(t, "test", me["version"])
-	for _, n := range []string{"kojo_stats", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals"} {
+	for _, n := range []string{"kojo_stats", "kojo_limits", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals"} {
 		_, text, failed := tool(t, cs, n, nil)
 		assert.False(t, failed, "%s: %s", n, text)
 	}

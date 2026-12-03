@@ -104,7 +104,7 @@ func (r *run) report() string {
 func (r *run) finalize(ctx context.Context) error {
 	req := r.ses.Request
 	passed := r.allPassed()
-	res := &store.SessionResult{Summary: r.st.Summary, Report: r.report(), Outputs: r.st.Outputs, Passed: passed}
+	res := &store.SessionResult{Summary: r.st.Summary, Report: r.report(), Outputs: r.st.Outputs, Passed: passed, Plan: r.currentPlan()}
 	if fu := r.st.FollowUp; fu != nil {
 		res.Round = fu.Round
 	}
@@ -313,6 +313,9 @@ func (r *run) deliver(ctx context.Context, text string) error {
 	req := r.ses.Request
 	if req.DryRun || strings.TrimSpace(text) == "" {
 		return nil
+	}
+	if t, tk := r.ticket(); t != nil {
+		return r.deliverTicket(ctx, t, tk, text) // tickets.go
 	}
 	if th := r.chatThread(); th != nil {
 		_, done := r.step(ctx, "", store.StepSurface, "chat message", map[string]any{"surface": th.Surface, "channel": th.Channel})
@@ -539,6 +542,7 @@ func (r *run) branchName() string {
 // its own short-lived token: the sandbox never holds a credential that can
 // write. The bounds on what is published hold for the change as a whole.
 func (r *run) publish(ctx context.Context, parts []repoChange, draft bool, dec decision) error {
+	r.prepareReport(ctx)
 	if _, ok := r.forge(); !ok {
 		return permanent("forge of %s is not configured", r.ses.Repo)
 	}
@@ -678,6 +682,7 @@ func (r *run) pullRequests() []store.PullRequestLink {
 // that fails too is logged: the pull requests are open, and the answer to
 // the request names them all.
 func (r *run) listPullRequests(ctx context.Context, parts []repoChange, dec decision) {
+	r.prepareReport(ctx)
 	all := r.pullRequests()
 	if len(parts) < 2 || len(all) < 2 {
 		return
@@ -774,6 +779,8 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 		}
 		b.WriteString("\n")
 	}
+	// The plan a person approved before the work (plan.go).
+	b.WriteString(r.planSection())
 	// What follows is short and stays whole when the description is cut
 	// to fit maxPRBody: the issue, the other pull requests, the footer.
 	head := b.String()
@@ -796,9 +803,11 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 			fmt.Fprintf(&b, "Refs issue #%d of %s\n\n", req.Number, r.ses.Repo)
 		}
 	}
+	// The tracker's ticket the request came from (tickets.go).
+	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
 	b.WriteString(r.changeSet(parts, i))
 	b.WriteString(r.referenceLinks())
-	fmt.Fprintf(&b, "Requested by %s via %s.%s\n\n%s", req.Actor.ID, req.Surface, r.sessionLink(), footer(r.ses.ID))
+	fmt.Fprintf(&b, "Requested by %s via %s.%s\n\n%s", req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
 	// Where each block of the change came from closes the part that can be
 	// cut, in the room the rest leaves.
 	tail := b.String()

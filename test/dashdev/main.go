@@ -72,7 +72,7 @@ func run(listen string) error {
 	}
 	price := &config.Price{InputPerMTok: 3, OutputPerMTok: 15}
 	boot := &config.Boot{Dev: true,
-		Server:  config.Server{PublicURL: "http://" + listen, Auth: config.Auth{Admins: []string{"dev@localhost"}}},
+		Server:  config.Server{PublicURL: "http://" + listen, Auth: config.Auth{Admins: []string{"dev@localhost"}, SessionSecret: demoSessionSecret}},
 		Models:  config.Models{Recordings: dir, Tiers: map[string]config.Tier{"fast": {Provider: "mock", Model: "replay", Price: price}, "strong": {Provider: "mock", Model: "replay", Price: price}}, Budgets: config.Budgets{PerSessionUSD: 10, PerDayUSD: 200}},
 		Sandbox: config.Sandbox{Driver: config.DriverFake},
 		Seed:    config.Seed{Activation: config.Activation{RequireEval: true, MinEvalPassRate: 0.7}},
@@ -153,6 +153,12 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	m := snap.Models
 	m.Budgets.PerDayUSD = 150
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjModels, m, "ana@acme.test", "lower the daily cap"); err != nil {
+		return err
+	}
+
+	// A session waiting for the go-ahead on its plan (plan.go). It is
+	// seeded first: it is claimed and released to wait like a real one.
+	if err := seedPlan(ctx, st, cfg, repo); err != nil {
 		return err
 	}
 
@@ -278,6 +284,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 			if err := seedFollowUps(ctx, st, ses, start); err != nil {
 				return err
 			}
+			if err := markPublic(ctx, st, ses); err != nil {
+				return err
+			}
 		}
 		for _, sk := range []string{"reproduce-bug", "fix-bug"} {
 			_ = st.AppendAudit(ctx, store.AuditEntry{Actor: "kojo", SessionID: ses.ID, Action: "skill.run", Target: sk, At: start.Add(time.Minute),
@@ -305,6 +314,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 		return err
 	}
 	if err := seedProposals(ctx, st, cfg, repo); err != nil {
+		return err
+	}
+	if err := seedLimits(ctx, st, cfg); err != nil {
 		return err
 	}
 	for _, m := range []store.Memory{

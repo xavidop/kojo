@@ -62,6 +62,7 @@ func TestDoctor(t *testing.T) {
 	assert.Equal(t, doctor.Fail, status(r, "budgets"), "no spend cap at all is a failure")
 	assert.Equal(t, doctor.Warn, status(r, "skill activation"))
 	assert.Equal(t, doctor.Fail, status(r, "dashboard sign-in"))
+	assert.Equal(t, doctor.Warn, status(r, "session reports"), "without a session secret no report link is signed")
 
 	// Budgets set but tiers unpriced: the cap cannot bound anything.
 	m := cfg.Snapshot("").Models

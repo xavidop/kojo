@@ -207,6 +207,7 @@ telemetry:
 | `database` | object |  |
 | `forges` | object |  |
 | `chat` | object |  |
+| `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -294,6 +295,7 @@ database:
 | `github` | object |  |
 | `gitlab` | object |  |
 | `forgejo` | object |  |
+| `bitbucket` | object |  |
 
 One block per forge. Configure only the ones you use.
 
@@ -311,6 +313,10 @@ forges:
     base_url: https://git.example.com
     token: "${FORGEJO_TOKEN}"
     webhook_secret: "${FORGEJO_WEBHOOK_SECRET}"
+  bitbucket:
+    workspace: acme
+    token: "${BITBUCKET_TOKEN}"
+    webhook_secret: "${BITBUCKET_WEBHOOK_SECRET}"
 ```
 
 GitHub Enterprise Server, with the App's private key passed in a variable instead of a file.
@@ -349,6 +355,14 @@ forges:
 | `base_url` | string |  |
 | `token` | string |  |
 | `webhook_secret` | string |  |
+
+#### `forges.bitbucket`
+
+| Key | Type | Description |
+|---|---|---|
+| `workspace` | string | Workspace is the workspace ID (slug) whose repositories kōjō lists. |
+| `token` | string | Token is an API token with scopes of the bot's Atlassian account. |
+| `webhook_secret` | string | WebhookSecret is the secret of the repositories' webhooks (X-Hub-Signature). |
 
 ### `chat`
 
@@ -456,6 +470,93 @@ chat:
 | `url` | string | URL is the server's base URL (https://chat.example.com). |
 | `token` | string | Token is the bot account's access token. |
 | `action_secret` | string | ActionSecret signs the buttons kōjō posts, so a click can be told from a forged request. Generated at start when empty, which does not survive a restart or work with several replicas. |
+
+### `trackers`
+
+| Key | Type | Description |
+|---|---|---|
+| `linear` | object |  |
+| `jira` | object |  |
+| `asana` | object |  |
+
+Issue trackers: a ticket assigned to kōjō's account, a comment that mentions it, or one of the labels added starts a session on the repository the repos object maps the ticket to (`tickets`). Each tracker sends webhooks to `<public_url>/webhooks/<name>`; `kojo setup linear|jira|asana` prints what to configure.
+
+```yaml
+trackers:
+  linear:
+    api_key: "${LINEAR_API_KEY}"             # personal API key of kōjō's Linear user
+    webhook_secret: "${LINEAR_WEBHOOK_SECRET}"
+    labels: [kojo]                           # adding this label also starts work
+    status:                                  # off unless set
+      started: In Progress
+      review: In Review
+  jira:
+    base_url: https://acme.atlassian.net
+    email: kojo@acme.example                 # the account of the API token
+    api_token: "${JIRA_API_TOKEN}"
+    webhook_secret: "${JIRA_WEBHOOK_SECRET}"
+    users:                                   # Atlassian account ID: email of an rbac entry
+      "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077": ana@example.com
+  asana:
+    token: "${ASANA_TOKEN}"
+    webhook_secrets: ["${ASANA_WEBHOOK_SECRET_1}"]  # written by kojo setup asana
+    users:                                   # Asana user ID: email of an rbac entry
+      "1200000000000001": ana@example.com
+```
+
+#### `trackers.linear`
+
+| Key | Type | Description |
+|---|---|---|
+| `api_key` | string | APIKey is a personal API key of kōjō's Linear user (Settings, Security & access). Tickets are assigned to and mentions name that user. |
+| `webhook_secret` | string | WebhookSecret is the signing secret Linear shows on the webhook's page. Deliveries whose Linear-Signature does not verify are refused. |
+| `labels` | list of strings | Labels start work when added to an issue, or when an issue is created with one. |
+| `status` | object | Status moves an issue through its team's workflow states, by name. |
+| `users` | map | Users maps a Linear user ID to the email of that person's entry in the rbac object, for a person whose Linear address is not that one. Everyone else is known by the email Linear reports. |
+| `api_url` | string | APIURL overrides https://api.linear.app/graphql (a mock in tests). |
+
+#### `trackers.linear.status`
+
+| Key | Type | Description |
+|---|---|---|
+| `started` | string | Started is the status a ticket moves to when a session that may change code is queued for it ("In Progress"). |
+| `review` | string | Review is the status a ticket moves to when its session opens a pull request ("In Review"). |
+
+#### `trackers.jira`
+
+| Key | Type | Description |
+|---|---|---|
+| `base_url` | string | BaseURL is the site's address, such as https://acme.atlassian.net. |
+| `email` | string | Email is the address of kōjō's Atlassian account, which signs in with APIToken. |
+| `api_token` | string | APIToken is an API token of that account (without scopes: a scoped token only works through api.atlassian.com). |
+| `webhook_secret` | string | WebhookSecret is the secret of the webhook (Jira settings, System, WebHooks). Jira signs each delivery with it (X-Hub-Signature); deliveries that are not signed with it are refused. |
+| `labels` | list of strings | Labels start work when added to an issue, or when an issue is created with one. |
+| `status` | object | Status moves an issue through its workflow: the transition to the status of that name is made. |
+| `users` | map | Users maps an Atlassian account ID to the email of that person's entry in the rbac object. Jira gives a bot no email it can rely on, so this is how a person gets a role; anyone else's requests are read-only. |
+
+#### `trackers.jira.status`
+
+| Key | Type | Description |
+|---|---|---|
+| `started` | string | Started is the status a ticket moves to when a session that may change code is queued for it ("In Progress"). |
+| `review` | string | Review is the status a ticket moves to when its session opens a pull request ("In Review"). |
+
+#### `trackers.asana`
+
+| Key | Type | Description |
+|---|---|---|
+| `token` | string | Token is a personal access token of kōjō's Asana user, or a service account's token. |
+| `webhook_secrets` | list of strings | WebhookSecrets are the secrets of kōjō's webhooks, one per project (Asana gives each webhook its own, once, when it is created; kojo setup asana writes them to a file). A delivery signed with none of them is refused. |
+| `status` | object | Status moves a task to the section of that name in its project. |
+| `users` | map | Users maps an Asana user ID (gid) to the email of that person's entry in the rbac object. Asana does not say whether the address it reports was verified, so this is how a person gets a role; anyone else's requests are read-only. |
+| `api_url` | string | APIURL overrides https://app.asana.com/api/1.0 (a mock in tests). |
+
+#### `trackers.asana.status`
+
+| Key | Type | Description |
+|---|---|---|
+| `started` | string | Started is the status a ticket moves to when a session that may change code is queued for it ("In Progress"). |
+| `review` | string | Review is the status a ticket moves to when its session opens a pull request ("In Review"). |
 
 ### `models`
 

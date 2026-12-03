@@ -157,8 +157,9 @@ What each forge delivers:
 | GitHub | `issue_comment` | `pull_request_review` | `pull_request_review_comment`, with the diff hunk |
 | GitLab | Note Hook | Note Hook (GitLab has no separate review text) | Note Hook, with the file and line; kōjō reads the diff from the API |
 | Forgejo, Gitea | `issue_comment` | `pull_request_approved`, `pull_request_rejected`, `pull_request_comment` | Not delivered by the forge's webhooks |
+| Bitbucket | `pullrequest:comment_created` | None: a Bitbucket review has no text | `pullrequest:comment_created`, with the file and line |
 
-The events to enable are listed for [GitHub](/docs/surfaces/github/#events), [GitLab](/docs/surfaces/gitlab/#events) and [Forgejo](/docs/surfaces/forgejo/#events). A review without text (a bare approval) teaches nothing and is ignored. Edited comments are not read again.
+The events to enable are listed for [GitHub](/docs/surfaces/github/#events), [GitLab](/docs/surfaces/gitlab/#events), [Forgejo](/docs/surfaces/forgejo/#events) and [Bitbucket](/docs/surfaces/bitbucket/#events). A review without text (a bare approval) teaches nothing and is ignored. Edited comments are not read again.
 
 ### What happens to it
 

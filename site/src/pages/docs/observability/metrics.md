@@ -60,6 +60,8 @@ These are registered by the engine (`internal/core/metrics.go`). All counters st
 | `kojo_lessons_learned_total` | counter | `repo`, `skill` | Lessons saved to team memory from maintainers' reviews of kōjō's pull requests. |
 | `kojo_skill_proposals_total` | counter | `scope`, `skill`, `trigger` | Proposals kōjō started for its own skills ([self-improvement](/docs/self-improvement/)). |
 | `kojo_skill_proposal_outcomes_total` | counter | `scope`, `skill`, `outcome` | What became of those proposals. |
+| `kojo_budget_waits_total` | counter | `limit`, `window` | Times a session that had not started was put back in the queue for 10 minutes because a [budget or limit](/docs/models/#budgets) it counts against was spent. |
+| `kojo_budget_stops_total` | counter | `limit`, `window` | Model calls refused because a budget or limit was spent, which stops the session. |
 
 Label values:
 
@@ -80,6 +82,8 @@ Label values:
 | `direction` | `input` or `output`. |
 | `driver` | The sandbox driver: `sbx`, `k8s`, `docker` or `fake`. |
 | `draft` | `true` or `false`. |
+| `limit` | Whose budget was spent: `session` (`budgets.per_session_usd`), `install` (`budgets.per_day_usd`), `team` or `repo` (`settings/limits`). |
+| `window` | `session`, `day` (the last 24 hours) or `month` (the calendar month, UTC). |
 
 Histogram buckets:
 
@@ -97,6 +101,7 @@ Things to know when reading them:
 - `kojo_requests_rejected_total` counts only the four refusals listed above. Webhook events kōjō ignores for other reasons (an unhandled event type, a repeated delivery, no automatic skill configured) are not counted, and neither are requests the API refuses.
 - `kojo_session_cost_usd_total` and `kojo_model_cost_usd_total` stay at zero for a tier without a configured price. kōjō ships no price table, see [Models](/docs/models/).
 - `kojo_model_tokens_total` and `kojo_model_cost_usd_total` are recorded per model call, as it happens. `kojo_session_cost_usd_total` is recorded once, when the session ends.
+- `kojo_budget_waits_total` counts each time a waiting session is looked at again and still waits, so one session that waits an hour counts six times. A session held by a cap on running sessions is passed over by the queue without a worker taking it, and is not counted: `GET /api/v1/limits` shows how many each cap holds.
 - `kojo_pull_requests_closed_total` is recorded when the forge reports that a pull request a session opened was merged or closed, which needs the [pull request webhook events](/docs/surfaces/#code-platforms). A pull request closed, reopened and then merged counts once under each outcome.
 
 ## Merge rate and human-edit rate

@@ -18,6 +18,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/report"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
@@ -53,13 +54,17 @@ type Deps struct {
 	Schemas map[string]json.RawMessage
 	Log     *slog.Logger
 	Version string
+	// Reports serves shareable session reports. Nil builds one from the
+	// rest of the deps.
+	Reports *report.Service
 }
 
 // Server is the dashboard: the web UI and the JSON API under /api/v1.
 type Server struct {
-	d    Deps
-	auth *auth
-	mux  *http.ServeMux
+	d       Deps
+	auth    *auth
+	mux     *http.ServeMux
+	reports *report.Service
 }
 
 // New builds the dashboard. It contacts the OIDC issuer when one is
@@ -68,7 +73,10 @@ func New(ctx context.Context, d Deps) (*Server, error) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	s := &Server{d: d, mux: http.NewServeMux()}
+	s := &Server{d: d, mux: http.NewServeMux(), reports: d.Reports}
+	if s.reports == nil {
+		s.reports = newReports(d)
+	}
 	a, err := newAuth(ctx, s)
 	if err != nil {
 		return nil, err
@@ -94,6 +102,7 @@ func (s *Server) routes() {
 
 	api("GET", "/me", viewer, s.me)
 	api("GET", "/stats", viewer, s.stats)
+	api("GET", "/limits", viewer, s.limits)
 
 	api("GET", "/sessions", viewer, s.listSessions)
 	api("POST", "/sessions", operator, s.createSession)
@@ -102,6 +111,13 @@ func (s *Server) routes() {
 	api("POST", "/sessions/{id}/cancel", operator, s.cancelSession)
 	api("GET", "/sessions/{id}/messages", viewer, s.listMessages)
 	api("POST", "/sessions/{id}/messages", operator, s.sendMessage)
+	// Shareable reports: a read-only page of a session, opened by link
+	// without signing in (reports.go, internal/report).
+	api("GET", "/sessions/{id}/report", operator, s.sessionReport)
+	api("POST", "/sessions/{id}/report", operator, s.shareReport)
+	api("DELETE", "/sessions/{id}/report", admin, s.revokeReport)
+	api("POST", "/sessions/{id}/plan/approve", operator, s.approvePlan)
+	api("POST", "/sessions/{id}/plan/decline", operator, s.declinePlan)
 
 	api("GET", "/skills", viewer, s.listSkills)
 	api("GET", "/skills/{name}", viewer, s.getSkill)
@@ -161,6 +177,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API endpoint")
 	})
+	// A report link: no sign-in, the token is the key.
+	s.mux.Handle("GET /r/{token}", s.reports)
 	s.mux.Handle("/", s.ui())
 }
 

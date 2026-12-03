@@ -85,6 +85,9 @@ type state struct {
 	// FollowUp is the pull request a follow-up session continues: it
 	// commits to its branch instead of opening one (followup.go).
 	FollowUp *followUpState `json:"follow_up,omitempty"`
+	// Plan is the plan written before a skill that changes code, and
+	// whether the request's issue carries the plan label (plan.go).
+	Plan *planState `json:"plan,omitempty"`
 }
 
 type prRef struct {
@@ -198,8 +201,9 @@ func isTransient(err error) bool {
 // fail ends the session with an error and tells whoever asked.
 func (r *run) fail(ctx context.Context, err error) store.SessionStatus {
 	r.log.Error("session failed", "err", err)
-	if r.ses.Result == nil {
-		r.ses.Result = &store.SessionResult{Outcome: "failed", Summary: err.Error()}
+	if r.ses.Result == nil || (r.st != nil && r.st.Phase == phasePlan) {
+		// A session that fails over its plan keeps the plan (plan.go).
+		r.ses.Result = &store.SessionResult{Outcome: "failed", Summary: err.Error(), Plan: r.currentPlan()}
 	}
 	// A feedback session answers nobody: a reviewer's comment that taught
 	// nothing, or could not be read, gets no reply on the pull request.
@@ -251,6 +255,13 @@ func (r *run) advance(ctx context.Context) error {
 		return err
 	}
 	switch r.st.Phase {
+	case phasePlan:
+		// Waiting for the go-ahead on a plan (plan.go): once it is
+		// approved, the work goes on where it stopped.
+		if proceed, err := r.afterPlan(ctx); err != nil || !proceed {
+			return err
+		}
+		fallthrough
 	case "", phaseWork:
 		if fu := r.st.FollowUp; fu != nil && fu.Round > fu.Max && len(r.st.Results) == 0 {
 			// Queued while the pull request still had a round left, and
@@ -258,18 +269,12 @@ func (r *run) advance(ctx context.Context) error {
 			r.stopListening(ctx)
 			return r.refuseRound(ctx)
 		}
-		// A session that has not started waits while the day's budget is
-		// spent, instead of starting and failing at its first model call.
+		// A session that has not started waits while a budget it counts
+		// against is spent (the install's, its team's or its repository's),
+		// instead of starting and failing at its first model call.
 		if r.st.Phase == "" && len(r.st.Messages) == 0 && len(r.st.Results) == 0 {
-			if b := r.snap.Models.Budgets; b.PerDayUSD > 0 {
-				spent, err := r.e.Store.SpendSince(ctx, time.Now().Add(-24*time.Hour))
-				if err != nil {
-					return err
-				}
-				if spent >= b.PerDayUSD {
-					r.log.Info("the daily budget is spent: the session waits", "spent_usd", spent, "cap_usd", b.PerDayUSD)
-					return &waitError{status: store.SessionQueued, runAfter: time.Now().Add(10 * time.Minute)}
-				}
+			if err := r.budgetWait(ctx); err != nil {
+				return err
 			}
 		}
 		r.st.Phase = phaseWork
@@ -468,7 +473,12 @@ func (r *run) work(ctx context.Context) error {
 		if !req.Actor.Trusted && sk.Writes() {
 			return permanent("skill %s changes code and %s is not allowed to trigger write actions", sk.Name, req.Actor.ID)
 		}
-		res, err := r.delegate(ctx, "", sk, r.taskText(), nil)
+		// A skill that changes code may need a person's go-ahead on a
+		// plan first (plan.go).
+		if err := r.planFirst(ctx, sk, r.taskText()); err != nil {
+			return err
+		}
+		res, err := r.delegate(ctx, "", sk, r.withPlan(sk, r.taskText()), nil)
 		if res != nil {
 			r.st.Summary = res.Summary
 		}

@@ -134,29 +134,8 @@ func (s *Store) Enqueue(_ context.Context, req store.Request) (*store.Session, e
 }
 
 // Claim implements store.Store.
-func (s *Store) Claim(_ context.Context, worker string, lease time.Duration) (*store.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	for _, id := range s.order {
-		ses := s.sessions[id]
-		runnable := ses.Status == store.SessionQueued && !ses.RunAfter.After(now) ||
-			ses.Status == store.SessionWaiting && !ses.RunAfter.After(now) ||
-			ses.Status == store.SessionRunning && ses.LockedUntil.Before(now)
-		if !runnable {
-			continue
-		}
-		ses.Status = store.SessionRunning
-		ses.LockedBy = worker
-		ses.LockedUntil = now.Add(lease)
-		ses.Attempts++
-		if ses.StartedAt.IsZero() {
-			ses.StartedAt = now
-		}
-		ses.UpdatedAt = now
-		return cloneSession(ses), nil
-	}
-	return nil, nil
+func (s *Store) Claim(ctx context.Context, worker string, lease time.Duration) (*store.Session, error) {
+	return s.ClaimWithin(ctx, worker, lease, store.Caps{})
 }
 
 // Heartbeat implements store.Store.

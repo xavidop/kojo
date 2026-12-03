@@ -8,7 +8,7 @@ export const ROLE_HELP = {
   viewer: 'Browse sessions, skills, settings and history',
   'skill:edit': 'Create and edit skill drafts, run tests and evals',
   operator: 'Run sessions, activate and roll back skills, repositories, schedules, models and budgets',
-  admin: 'Merge policy, egress and credential allowlists, access, source of truth',
+  admin: 'Merge policy, egress and credential allowlists, access, limits per team and repository, source of truth',
 };
 
 export const app = {

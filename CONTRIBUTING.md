@@ -105,7 +105,7 @@ session in the dashboard, or run `make e2e`.
   and the rest is the CLI.
 - `internal/`: everything else in Go.
   - `core`: the orchestrator, the subagents, the goal critic, the merge policy and the scheduler.
-  - `surfaces`: where requests come from and answers go: `github`, `gitlab`, `forgejo`, `slack`,
+  - `surfaces`: where requests come from and answers go: `github`, `gitlab`, `forgejo`, `bitbucket`, `slack`,
     behind the `forge` and `chat` interfaces.
   - `sandbox`: the driver interface and the drivers: `k8s` (Kubernetes Agent Sandbox), `sbx`
     (Docker Sandboxes), `docker` (plain containers, development only) and `fake` (tests).
@@ -146,7 +146,7 @@ yours.
 |---|---|---|
 | Unit | The orchestrator, the critic, the merge policy, config revisions, skill layering, schema validation | `make test`, every pull request |
 | Driver conformance | One shared suite against every sandbox driver: create, exec, copy, destroy, persistence across restarts, egress allow and deny, credential injection, no secret visible inside the sandbox, TTL cleanup | fake and docker on every pull request; k8s on kind on every pull request; sbx where the runner has KVM |
-| Surfaces | GitHub (recorded webhooks and API fakes), GitLab, Forgejo, the Slack mock | every pull request |
+| Surfaces | GitHub (recorded webhooks and API fakes), GitLab, Forgejo, Bitbucket (API fakes from its documented payloads), the Slack mock | every pull request |
 | End to end | Whole flows on a dev stack (`test/e2e`): a comment on a Forgejo issue to a draft pull request, a Slack mention to a threaded reply, a day-2 change that applies live and rolls back | every pull request with mock models, nightly with live models |
 | Skill evals | `kojo eval` for every skill that has fixtures, against the fixture repositories | every pull request with recorded models, nightly with a live model |
 | Security | `test/security`: prompt injection in an issue, requests from people who may not trigger writes, tool and path limits of a subagent, the `kojo/*` branch rule. Blocked egress, credential injection that cannot write, and no secret inside a sandbox are the conformance suite's and the proxy's tests | every pull request (`make test`); the driver side with the conformance suite |
@@ -209,6 +209,6 @@ package. The rules:
 - Keep commits small; each one passes `make all`.
 - Scopes are `cli`, `core`, `critic`, `merge`, `scheduler`, `config`, `store`, `sandbox`, `proxy`,
   `models`, `skills`, `dashboard`, `doctor`, `eval`, `schema`, `helm`, `compose`, `site`, a surface
-  (`github`, `gitlab`, `forgejo`, `slack`, `mcp`) or a driver (`k8s`, `sbx`, `docker`).
+  (`github`, `gitlab`, `forgejo`, `bitbucket`, `slack`, `mcp`) or a driver (`k8s`, `sbx`, `docker`).
 - Fill out the pull request template.
 - CI must be green before review.

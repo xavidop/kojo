@@ -55,7 +55,7 @@ export function form(content, { readOnly, changed, scope, inherited }) {
           value: identities, rows: 5, readOnly, placeholder: 'ana@example.com github:ana slack:U02ABCDEF',
           'aria-label': 'Identities, one person per line',
           onChange: (lines) => { identities = lines; changed(); },
-        }), { hint: 'One person per line: their email, then their accounts as surface:id (github:ana, gitlab:ana, forgejo:ana, slack:U02ABCDEF, token:ana-laptop). A linked account reads and writes the same personal memory as the email. An account that is not linked is a person of its own.' }))));
+        }), { hint: 'One person per line: their email, then their accounts as surface:id (github:ana, gitlab:ana, forgejo:ana, bitbucket:<Atlassian account ID>, slack:U02ABCDEF, token:ana-laptop). A linked account reads and writes the same personal memory as the email. An account that is not linked is a person of its own.' }))));
   return {
     node,
     value: () => {

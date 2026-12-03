@@ -1,0 +1,22 @@
+# Issue trackers: a ticket assigned to kōjō's account, a comment that mentions it, or one of the labels added starts a session on the repository the repos object maps the ticket to (`tickets`). Each tracker sends webhooks to `<public_url>/webhooks/<name>`; `kojo setup linear|jira|asana` prints what to configure.
+
+trackers:
+  linear:
+    api_key: "${LINEAR_API_KEY}"             # personal API key of kōjō's Linear user
+    webhook_secret: "${LINEAR_WEBHOOK_SECRET}"
+    labels: [kojo]                           # adding this label also starts work
+    status:                                  # off unless set
+      started: In Progress
+      review: In Review
+  jira:
+    base_url: https://acme.atlassian.net
+    email: kojo@acme.example                 # the account of the API token
+    api_token: "${JIRA_API_TOKEN}"
+    webhook_secret: "${JIRA_WEBHOOK_SECRET}"
+    users:                                   # Atlassian account ID: email of an rbac entry
+      "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077": ana@example.com
+  asana:
+    token: "${ASANA_TOKEN}"
+    webhook_secrets: ["${ASANA_WEBHOOK_SECRET_1}"]  # written by kojo setup asana
+    users:                                   # Asana user ID: email of an rbac entry
+      "1200000000000001": ana@example.com

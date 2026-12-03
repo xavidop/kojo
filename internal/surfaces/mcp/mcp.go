@@ -29,6 +29,7 @@ type RunInput struct {
 	IsPR   bool   `json:"is_pr,omitempty" jsonschema:"true when number is a pull request"`
 	DryRun bool   `json:"dry_run,omitempty" jsonschema:"do the work but push and post nothing; the diff is in the result"`
 	Wait   bool   `json:"wait,omitempty" jsonschema:"wait for the session to finish (up to 10 minutes) and return its result"`
+	Plan   bool   `json:"plan,omitempty" jsonschema:"write a plan first and wait for the go-ahead (kojo_plan_approve) before changing code"`
 	// Inputs are named values handed to the skills before any ran.
 	Inputs map[string]string `json:"inputs,omitempty" jsonschema:"named values for the skills; reference.<name> names a repository to read next to the workspace, as forge/owner/name with an optional #pr, @ref or @base..head (reference.source is what port-sdk reads); linked.<name> names a linked repository the session may also change, as forge/owner/name whose last segment is <name> (linked.web: github/acme/web)"`
 }
@@ -95,7 +96,7 @@ func NewServer(c *client.Client, version string) *sdk.Server {
 
 	sdk.AddTool(s, &sdk.Tool{Name: "kojo_run", Title: "Start a session", Annotations: annotations("Start a session", launches), Description: "Start a kōjō session: ask the software factory to build a feature, fix a bug, review a pull request, audit a repository for vulnerabilities or anything else a skill covers. Returns the session; pass wait to block until it finishes. Code changes come back as a draft pull request, never as a direct push. Needs the operator role."},
 		func(ctx context.Context, _ *sdk.CallToolRequest, in RunInput) (*sdk.CallToolResult, SessionOutput, error) {
-			ses, err := c.Run(ctx, client.NewSession{Repo: in.Repo, Text: in.Text, Skill: in.Skill, Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, Inputs: in.Inputs})
+			ses, err := c.Run(ctx, client.NewSession{Repo: in.Repo, Text: in.Text, Skill: in.Skill, Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, Inputs: in.Inputs, Plan: in.Plan})
 			if err != nil {
 				return nil, SessionOutput{}, err
 			}

@@ -123,6 +123,7 @@ type Snapshot struct {
 	Repos        Repos               `json:"repos"`
 	RBAC         RBAC                `json:"rbac"`
 	Memory       MemorySettings      `json:"memory"`
+	Plan         PlanSettings        `json:"plan"`
 	// Revisions are the revision IDs the snapshot was built from, by
 	// "scope/object".
 	Revisions map[string]string `json:"revisions"`
@@ -154,6 +155,7 @@ func (m *Manager) Snapshot(repo string) *Snapshot {
 	read(ObjSkillsSource, &s.SkillsSource, false)
 	read(ObjRepos, &s.Repos, false)
 	read(ObjRBAC, &s.RBAC, false)
+	read(ObjPlan, &s.Plan, true)
 	// Memory: the org's settings, with the repository's learning switch
 	// over them. Identities and the personal switch are the org's alone.
 	read(ObjMemory, &s.Memory, false)
@@ -394,6 +396,12 @@ func (m *Manager) Seed(ctx context.Context, b *Boot, forgeHosts []string) error 
 		{ObjMemory, MemorySettings{}},
 		// Self-improvement is off until an admin turns it on.
 		{ObjImprovement, ImprovementSettings{}},
+		// Empty means the default: reports for public repositories only.
+		{ObjReports, ReportSettings{}},
+		// A plan only when a request asks for one.
+		{ObjPlan, PlanSettings{Mode: PlanOff}},
+		// No team or repository limit until an admin sets one.
+		{ObjLimits, Limits{}},
 	}
 	for _, s := range seeds {
 		if _, ok := m.Active(store.ScopeOrg, s.object); ok {
@@ -531,6 +539,9 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 		case ObjMemory:
 			pinnedMemory[rev.Scope] = rev
 			continue
+		case ObjPlan:
+			s.Plan = PlanSettings{}
+			target = &s.Plan
 		default:
 			continue
 		}

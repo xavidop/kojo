@@ -15,7 +15,7 @@ constraints:
   max_changed_lines: 1500
   # A feature without a test is not done.
   required_paths: ["**/*test*", "**/*spec*", "**/tests/**", "**/test/**", "**/__tests__/**"]
-  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", ".factory/**"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
 judge:
   rubric: |
     - Every acceptance criterion recorded in ACCEPTANCE is implemented, and the report says where.

@@ -117,6 +117,7 @@ A session also has a phase that is stored in its checkpoint:
 | Phase | What happens in it |
 |---|---|
 | `work` | The orchestrator or the named skill runs, then the result is finalized |
+| `plan` | Before a skill that changes code, the session posted a [plan](/docs/plan-first/) and waits for the go-ahead, writes a revised plan, or ends without changing anything when the plan is declined or nobody answers by the deadline |
 | `approval` | The session waits for an approval decision, then acts on it. Without a decision by the deadline it opens a draft pull request, leaves its pull request unmerged, or, in a follow-up, pushes only to a draft: see [No answer](/docs/merge-policy/#no-answer). |
 | `merge_wait` | The session looks at the pull request's checks once a minute and merges when they are green |
 
@@ -136,6 +137,8 @@ The session result records one outcome:
 | `pushed` | A [follow-up](/docs/surfaces/triggers/#follow-ups) added a commit to the pull request kōjō opened |
 | `branch_moved` | A follow-up pushed nothing: someone pushed to the pull request's branch while it worked |
 | `round_limit` | A follow-up did nothing: the pull request had used all its rounds |
+| `plan_declined` | A person declined the [plan](/docs/plan-first/), or asked for more revisions than allowed: nothing was changed |
+| `plan_expired` | Nobody answered the plan before its deadline: nothing was changed |
 | `failed_with_report` | The work did not meet its acceptance criteria and was delivered with the report. In a follow-up on a pull request ready for review, nothing was pushed and the report was posted. |
 | `failed` | The session ended with an error before it produced a result |
 
@@ -358,7 +361,7 @@ If the critic had rejected the fix on its last attempt, the change would still b
 |---|---|
 | Request | The normalized form of something asked of kōjō: actor, surface, repository, issue or pull request, text |
 | Actor | Who asked. `trusted` when they may trigger write actions |
-| Surface | Where requests come from and answers go: `github`, `gitlab`, `forgejo`, `slack`, `cli`, `mcp`, `dashboard`, `schedule` |
+| Surface | Where requests come from and answers go: `github`, `gitlab`, `forgejo`, `bitbucket`, `slack`, `cli`, `mcp`, `dashboard`, `schedule` |
 | Intake | The code that accepts or rejects a request and sets its trust |
 | Session | One request being handled; also the queue entry a worker claims |
 | Phase | Where a session is in its life: `work`, `approval` or `merge_wait` |

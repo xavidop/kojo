@@ -19,7 +19,8 @@ import (
 // objectRole is the role needed to change a config object. Operators run the
 // factory day to day (models, budgets, repositories, schedules); what
 // decides how far it may go on its own (merge policy, egress and credential
-// allowlists, RBAC, source of truth, the activation gate) is the admin's.
+// allowlists, RBAC, source of truth, the activation gate, the limits that
+// bind each team and repository) is the admin's.
 func objectRole(object string) string {
 	switch object {
 	case config.ObjModels, config.ObjRepos, config.ObjSchedules:

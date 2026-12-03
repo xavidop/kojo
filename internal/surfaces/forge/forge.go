@@ -1,5 +1,5 @@
 // Package forge is the interface the core uses to talk to a code forge
-// (GitHub, GitLab, Forgejo/Gitea). Every forge call, and every push, is made
+// (GitHub, GitLab, Forgejo/Gitea, Bitbucket Cloud). Every forge call, and every push, is made
 // by the core with short-lived tokens: nothing in a sandbox holds one.
 //
 // Pushes go through the forge's API (CommitFiles), not a git binary, so the
@@ -33,7 +33,7 @@ var (
 
 // Repo names a repository on a forge: "owner/name" (GitLab: the full path).
 type Repo struct {
-	Forge string `json:"forge"` // github, gitlab, forgejo
+	Forge string `json:"forge"` // github, gitlab, forgejo, bitbucket
 	Path  string `json:"path"`  // owner/name
 }
 
@@ -42,7 +42,7 @@ func (r Repo) String() string { return r.Forge + "/" + r.Path }
 
 // Forge is one configured forge.
 type Forge interface {
-	// Name is github, gitlab or forgejo.
+	// Name is github, gitlab, forgejo or bitbucket.
 	Name() string
 	// BotLogin is the account kōjō acts as; mentions of it trigger work and
 	// its own comments are ignored.
@@ -114,9 +114,9 @@ type Forge interface {
 	// HostCredential per host the sandbox needs (the git host, the API
 	// host), each marked ReadOnly so the proxy sets it only on requests
 	// that cannot write. Where the forge supports it (GitHub Apps) they are
-	// also short-lived and scoped to the repository; GitLab and Forgejo
-	// return the configured token. They are handed to the proxy, never to
-	// the sandbox.
+	// also short-lived and scoped to the repository; GitLab, Forgejo and
+	// Bitbucket return the configured token. They are handed to the proxy,
+	// never to the sandbox.
 	CloneCredentials(ctx context.Context, repo Repo) ([]sandbox.HostCredential, error)
 	// Check verifies the forge is reachable and the app or token has the
 	// permissions kōjō needs. It is what kojo doctor runs.
@@ -180,7 +180,9 @@ type Comment struct {
 //     commit as GitHub last recorded it for the pull request, which GitHub
 //     does not define further and need not be the merge base. Forgejo's own
 //     base.sha is the base branch's head at the time of the call, which says
-//     nothing about a pull request merged earlier, so it is not used. Empty
+//     nothing about a pull request merged earlier, so it is not used. On
+//     Bitbucket it is destination.commit, which Bitbucket documents as the
+//     destination branch's head and which is not the merge base. Empty
 //     when the forge does not say.
 //   - MergeCommitSHA is set only for a merged pull request: the commit the
 //     merge moved the base branch to. For a merge commit or a squash commit
@@ -195,6 +197,10 @@ type Comment struct {
 //     merge_commit_sha (the same, and the head for a fast-forward); GitLab
 //     as merge_commit_sha, else squash_commit_sha, else, for a fast-forward
 //     without squashing, the head (sha): the order GitLab itself uses.
+//     Bitbucket reports it as merge_commit.
+//
+// Bitbucket names these commits by abbreviated hashes; its adapter expands
+// them to full ones.
 type PullRequest struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
@@ -241,8 +247,10 @@ type ListPullRequestsOptions struct {
 	Limit int
 	// WithBaseSHA fills BaseSHA where the forge's list leaves it out:
 	// GitLab's list of merge requests has no diff_refs, so the adapter
-	// reads each merge request, one request each. GitHub and Forgejo fill
-	// BaseSHA either way.
+	// reads each merge request, one request each. Bitbucket's list names
+	// commits by abbreviated hashes, and its adapter expands BaseSHA and
+	// MergeCommitSHA only with WithBaseSHA, one request per commit. GitHub
+	// and Forgejo fill BaseSHA either way.
 	WithBaseSHA bool
 }
 
@@ -310,7 +318,7 @@ const (
 
 // CheckRun is one check of a commit: a check run or a commit status on
 // GitHub, a job of a pipeline on GitLab, a commit status on Forgejo and
-// Gitea.
+// Gitea, a commit status or a failed Pipelines step on Bitbucket.
 type CheckRun struct {
 	Name string `json:"name"`
 	// State is success, failure or pending. A check that was skipped or
@@ -321,7 +329,8 @@ type CheckRun struct {
 	// anything: a check run's title, summary and text, or a commit
 	// status's description (GitHub); the end of a failed job's log, after
 	// its failure reason (GitLab); a commit status's description (Forgejo,
-	// Gitea). It is cut to MaxCheckOutput bytes, keeping the end, where a
+	// Gitea, Bitbucket), or the end of a failed Pipelines step's log
+	// (Bitbucket). It is cut to MaxCheckOutput bytes, keeping the end, where a
 	// log says what failed.
 	Output string `json:"output,omitempty"`
 	URL    string `json:"url,omitempty"`
@@ -454,6 +463,10 @@ type Event struct {
 	DiffHunk string `json:"diff_hunk,omitempty"`
 	// Merged says whether an EventPRClosed was a merge.
 	Merged bool `json:"merged,omitempty"`
+	// Confidential is set when the forge keeps the event's issue or
+	// comment from people outside the project (GitLab's confidential
+	// issues and internal notes), even on a public repository.
+	Confidential bool `json:"confidential,omitempty"`
 }
 
 type numberKindKey struct{}
@@ -461,7 +474,8 @@ type numberKindKey struct{}
 // WithPullRequest marks ctx with what a number passed to GetIssue,
 // ListComments or Comment refers to: a pull request or an issue. GitHub and
 // Forgejo number both in one sequence and ignore it; GitLab numbers merge
-// requests and issues separately and needs it. The core sets it from the
+// requests and issues separately and needs it; Bitbucket Cloud has no
+// issues, and refuses a number marked as one. The core sets it from the
 // request it is working on.
 func WithPullRequest(ctx context.Context, isPR bool) context.Context {
 	return context.WithValue(ctx, numberKindKey{}, isPR)

@@ -127,7 +127,7 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 	req := store.Request{
 		Surface: f.Name(), Repo: repoID, Number: ev.Number, IsPR: ev.IsPR, Title: ev.Title, Text: ev.Text,
 		CommentID: ev.CommentID, Ref: ev.Ref, SHA: ev.SHA,
-		Actor: store.Actor{ID: ev.Actor},
+		Actor: store.Actor{ID: ev.Actor}, Confidential: ev.Confidential,
 	}
 	if ev.DeliveryID != "" {
 		req.DedupeKey = f.Name() + ":" + ev.DeliveryID
@@ -189,7 +189,7 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 	return err
 }
 
-var repoMentionRE = regexp.MustCompile(`(?i)\b(?:repo(?:sitory)?[:= ]\s*)?((?:github|gitlab|forgejo)/[\w.-]+(?:/[\w.-]+)+)`)
+var repoMentionRE = regexp.MustCompile(`(?i)\b(?:repo(?:sitory)?[:= ]\s*)?((?:github|gitlab|forgejo|bitbucket)/[\w.-]+(?:/[\w.-]+)+)`)
 
 // OnMessage implements chat.Handler: a DM or a mention becomes a request.
 //
