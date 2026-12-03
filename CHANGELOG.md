@@ -2,6 +2,13 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.3.0](https://github.com/xavidop/kojo/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### Features
+
+* issue trackers, Bitbucket, plan first, team limits, shareable reports and a skills CI action ([3bf4527](https://github.com/xavidop/kojo/commit/3bf452740af96ad83b47f120a4352b62aa940997))
+
 # [0.2.0](https://github.com/xavidop/kojo/compare/v0.1.1...v0.2.0) (2026-12-03)
 
 
