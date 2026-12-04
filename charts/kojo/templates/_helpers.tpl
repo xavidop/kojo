@@ -165,7 +165,19 @@ KOJO_PROXY_ADMIN_TOKEN
 The namespace sandboxes run in.
 */}}
 {{- define "kojo.sandboxNamespace" -}}
-{{- .Values.sandbox.namespace | default .Release.Namespace }}
+{{- .Values.sandbox.namespace | default (printf "%s-sandboxes" .Release.Namespace | trunc 63 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
+The Pod Security level of the sandbox namespace. restricted is out of
+reach: it needs runAsNonRoot, and the workspace's init container runs as root
+(it opens the fresh volume to the image's user) as do most kit images.
+baseline refuses privileged containers, which a kit that needs Docker runs on
+Kata (inside the pod's own VM), so a Kata RuntimeClass gets privileged and the
+admission policy (sandbox-admission.yaml) keeps the rest of baseline.
+*/}}
+{{- define "kojo.sandboxPodSecurity" -}}
+{{- .Values.sandbox.podSecurity | default (ternary "privileged" "baseline" (hasPrefix "kata" .Values.sandbox.runtimeClassName)) }}
 {{- end }}
 
 {{/*
@@ -543,6 +555,9 @@ Fails on values that would render a broken release.
 {{- if and $v.proxy.external.enabled (not $v.proxy.enabled) }}
 {{- fail "proxy.external.enabled exposes kojo-proxy, but proxy.enabled is false" }}
 {{- end }}
+{{- if and $k8s (eq (include "kojo.sandboxNamespace" .) .Release.Namespace) }}
+{{- fail (printf "sandbox.namespace is %s, the release namespace: kōjō's Role there would let it run commands in its own pods, kojo-proxy's and Postgres's. Leave sandbox.namespace empty (the chart then creates %s) or name another namespace" .Release.Namespace (printf "%s-sandboxes" .Release.Namespace | trunc 63 | trimSuffix "-")) }}
+{{- end }}
 {{- if and $v.agentSandbox.install (not $k8s) }}
 {{- fail (printf "agentSandbox.install is true but sandbox.driver is %s: only the k8s driver uses Agent Sandbox" $v.sandbox.driver) }}
 {{- end }}
@@ -603,6 +618,25 @@ Warnings for NOTES.txt, one per line.
 {{- end }}
 {{- if and $k8s (not $v.rbac.create) }}
 - rbac.create is false: bind the ServiceAccount {{ include "kojo.serviceAccountName" . }} to the permissions the chart README lists, in namespace {{ include "kojo.sandboxNamespace" . }}.
+{{- end }}
+{{- if and $k8s $v.sandbox.admissionPolicy.enabled (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) }}
+- The cluster does not serve ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1, Kubernetes 1.30 and later), so the sandbox namespace has no admission policy: Pod Security's {{ include "kojo.sandboxPodSecurity" . }} level is all that checks the sandbox pods. With helm template, pass --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
+{{- end }}
+{{- if $k8s }}
+{{- $sandboxNS := include "kojo.sandboxNamespace" . }}
+{{- if $v.sandbox.namespace }}
+{{- $named := lookup "v1" "Namespace" "" $sandboxNS }}
+{{- if and $named (not (dig "metadata" "labels" "pod-security.kubernetes.io/enforce" "" $named)) }}
+- Namespace {{ $sandboxNS }} has no pod-security.kubernetes.io/enforce label, so Pod Security checks nothing there. Label it: kubectl label namespace {{ $sandboxNS }} pod-security.kubernetes.io/enforce={{ include "kojo.sandboxPodSecurity" . }}
+{{- end }}
+{{- end }}
+{{- if .Capabilities.APIVersions.Has "extensions.agents.x-k8s.io/v1beta1" }}
+{{- $left := lookup "extensions.agents.x-k8s.io/v1beta1" "SandboxClaim" .Release.Namespace "" }}
+{{- $pools := lookup "extensions.agents.x-k8s.io/v1beta1" "SandboxWarmPool" .Release.Namespace "" }}
+{{- if or (dig "items" list $left) (dig "items" list $pools) }}
+- Sandboxes now run in namespace {{ $sandboxNS }}. Namespace {{ .Release.Namespace }} still holds sandbox claims or warm pools from before, which kōjō no longer manages (its egress policy stays there until they are gone). Delete them once no session uses them: kubectl -n {{ .Release.Namespace }} delete sandboxclaims,sandboxwarmpools,sandboxtemplates,configmaps -l app.kubernetes.io/managed-by=kojo
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if and $v.networkPolicy.enabled $v.serviceMonitor.enabled (not $v.networkPolicy.metricsFrom) }}
 - serviceMonitor.enabled with an empty networkPolicy.metricsFrom: the NetworkPolicy lets no pod reach the metrics port, Prometheus included. Name Prometheus's namespace or pods in networkPolicy.metricsFrom.

@@ -98,8 +98,11 @@ The chart's README lists every value. These are the ones most installs touch:
 | `postgresql.enabled` | `true` | Run the bundled Postgres: one replica, an 8Gi volume, no replication, no backups. |
 | `database.externalUrl`, `database.existingSecret` | `""` | An external Postgres. Needs `postgresql.enabled=false`. |
 | `sandbox.driver` | `k8s` | `k8s`; `e2b` for sandboxes at an E2B-compatible service outside the cluster (see [e2b driver](/docs/sandboxes/e2b/)); or `fake` with `config.dev: true` for tests of the chart. |
-| `sandbox.namespace` | release namespace | Where sandboxes run. Another namespace must exist. |
+| `sandbox.namespace` | `<release namespace>-sandboxes`, created by the chart | Where sandboxes run. A namespace named here must exist, and cannot be the release namespace. See [The sandbox namespace](#the-sandbox-namespace). |
 | `sandbox.runtimeClassName` | `kata` | RuntimeClass of the sandbox pods. |
+| `sandbox.podSecurity` | `privileged` for a `kata*` RuntimeClass, else `baseline` | Pod Security level of the namespace the chart creates. |
+| `sandbox.limitRange.enabled` | `true` | Default requests (250m, 512Mi) and limits (2 CPUs, 4Gi) for a sandbox container that names none. |
+| `sandbox.admissionPolicy.enabled` | `true` | The ValidatingAdmissionPolicy on the sandbox namespace (Kubernetes 1.30 and later). |
 | `proxy.enabled` | `true` | Deploy kojo-proxy. Required by the `k8s` driver. |
 | `proxy.replicaCount` | `2` | kojo-proxy replicas. Each holds every sandbox's policy. |
 | `proxy.syncTimeout` | `30s` | How long a new proxy replica waits for kōjō to send it the policies before it reports ready anyway. |
@@ -119,7 +122,7 @@ The chart's README lists every value. These are the ones most installs touch:
 | `terminationGracePeriodSeconds` | `60` | Time a pod gets to stop. |
 | `extraVolumes`, `extraVolumeMounts` | `[]` | For files such as the GitHub App's key. |
 
-`values.schema.json` validates every value and rejects unknown keys, so a typo fails the install. `config` is the exception: kōjō validates it at startup. The chart also fails on values that contradict each other and says which: the bundled Postgres together with an external database, no database at all, more than one replica without a session secret, the `k8s` driver without the proxy, and a `config` that sets a key the chart owns.
+`values.schema.json` validates every value and rejects unknown keys, so a typo fails the install. `config` is the exception: kōjō validates it at startup. The chart also fails on values that contradict each other and says which: the bundled Postgres together with an external database, no database at all, more than one replica without a session secret, the `k8s` driver without the proxy, sandboxes in the release namespace, and a `config` that sets a key the chart owns.
 
 ## The proxy deployment
 
@@ -136,24 +139,43 @@ What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it ap
 
 ## RBAC for the k8s driver
 
-`rbac.create` binds the kōjō ServiceAccount to a Role in the sandbox namespace:
+`rbac.create` binds the kōjō ServiceAccount to a Role in the sandbox namespace, and nowhere else. It grants what the `k8s` driver calls and nothing more:
 
 | API group | Resources | Verbs |
 |---|---|---|
-| `agents.x-k8s.io` | `sandboxes` | read, write, delete |
-| `extensions.agents.x-k8s.io` | `sandboxtemplates`, `sandboxclaims`, `sandboxwarmpools` | read, write, delete |
-| both groups | the `/status` of the above | get |
-| core | `pods` | get, list, watch, delete |
+| `agents.x-k8s.io` | `sandboxes` | get |
+| `extensions.agents.x-k8s.io` | `sandboxtemplates`, `sandboxwarmpools` | get, list, create, update, patch, delete |
+| `extensions.agents.x-k8s.io` | `sandboxclaims` | get, list, create, patch, delete |
+| core | `pods` | get, list |
 | core | `pods/exec` | get, create |
-| core | `pods/log` | get |
-| core | `configmaps`, `persistentvolumeclaims` | read, write, delete |
-| core | `events` | get, list, watch |
-| `networking.k8s.io` | `networkpolicies` | get, list, watch |
-| `cilium.io` | `ciliumnetworkpolicies` | get, list, watch |
+| core | `configmaps` | get, create, update |
+| `networking.k8s.io` | `networkpolicies` | list |
+| `cilium.io` | `ciliumnetworkpolicies` | list |
 
-kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
+kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template and a SandboxClaim per session. The Agent Sandbox controller makes the Sandbox, its pod and its workspace volume. kōjō runs commands in a sandbox through `pods/exec`, and writes the ConfigMap `kojo-proxy-ca` that sandboxes mount. It lists the egress policies to report whether egress is enforced.
 
 `rbac.clusterRole` adds a ClusterRole that reads RuntimeClasses, which are cluster-scoped, so `kojo doctor` can check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
+
+## The sandbox namespace
+
+Sandboxes run in a namespace of their own, because of what kōjō may do there: run commands in any pod and write ConfigMaps. In the release namespace that would reach kōjō's own pods, kojo-proxy's and Postgres's, so the chart refuses `sandbox.namespace` set to the release namespace.
+
+- **The namespace.** With `sandbox.namespace` empty, the chart creates `<release namespace>-sandboxes`, and `helm uninstall` deletes it with every sandbox in it. A namespace you name in `sandbox.namespace` must exist; the chart puts its Role, RoleBinding, LimitRange and egress policies there, and leaves the namespace's labels to you. NOTES warns when it has no `pod-security.kubernetes.io/enforce` label.
+- **Pod Security.** The namespace the chart creates enforces the level `sandbox.podSecurity` names. By default that is `baseline` with gVisor: sandbox containers run without capabilities, privilege escalation or host namespaces. On Kata (a RuntimeClass whose name starts with `kata`) it is `privileged`, because a kit that needs Docker runs a privileged container inside the pod's own VM, which `baseline` refuses; the admission policy below keeps the rest of `baseline` there. `restricted` is out of reach: it needs `runAsNonRoot`, and the workspace's init container runs as root (it opens the fresh volume to the image's user), as do most kit images.
+- **Defaults for containers.** `sandbox.limitRange` gives a sandbox container that names no requests or limits 250m CPU and 512Mi of memory requested and 2 CPUs and 4Gi as its limit. That is the workspace's init container and the container of a kit without `resources`; the built-in kits all name CPU and memory, which `config.sandbox.max_resources` caps. It sets no maximum, which would refuse a kit's pod outright.
+- **The admission policy.** `sandbox.admissionPolicy` adds a ValidatingAdmissionPolicy and its binding for the sandbox namespace. It refuses pods, SandboxTemplates and Sandboxes there that use the node's network, process or IPC namespace, mount a hostPath, run a privileged container (allowed when the level is `privileged`, for Kata), use a RuntimeClass other than `sandbox.runtimeClassName` or a ServiceAccount other than `default`, or mount a ServiceAccount token. Pod Security looks at pods only; the policy also covers the templates kōjō writes, so a kōjō that is compromised cannot use its Role to start a pod on the node. It is rendered when the cluster serves ValidatingAdmissionPolicy (Kubernetes 1.30 and later); with `helm template`, pass `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. Without it, NOTES says the namespace has none.
+
+### Upgrading from a chart that ran sandboxes in the release namespace
+
+Before this, an empty `sandbox.namespace` meant the release namespace. An upgrade moves the sandboxes to `<release namespace>-sandboxes` and removes kōjō's Role from the release namespace, so:
+
+1. Upgrade when no session is running: a session that is running loses its sandbox and fails.
+2. If you had set `sandbox.namespace` to the release namespace, unset it or name another namespace; the chart now refuses it.
+3. The old namespace keeps the claims, warm pools, templates, warm pool pods and the `kojo-proxy-ca` ConfigMap kōjō made there, which it no longer manages. The chart keeps the sandbox egress policy in the release namespace so those pods stay locked down, and NOTES lists them after the upgrade. Delete them:
+
+```sh
+kubectl -n kojo delete sandboxclaims,sandboxwarmpools,sandboxtemplates,configmaps -l app.kubernetes.io/managed-by=kojo
+```
 
 ## Network policies
 
@@ -169,7 +191,7 @@ DNS stays closed because it is a way out of a sandbox: the cluster's resolver fo
 
 `networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy, for clusters where Cilium is the CNI. With DNS on, DNS then goes through Cilium's DNS proxy and is allowed by the CiliumNetworkPolicy only, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) narrows the names a sandbox may resolve. In a pattern `*` stands for one label, and Cilium refuses a name no pattern matches, which ends the resolver's walk through its search list: `["*.svc.cluster.local"]` does not match `kojo-proxy.kojo.svc.cluster.local`, and the patterns have to match the search-list names the resolver tries before the proxy's.
 
-Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
+Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. The chart also renders them in the release namespace, for sandbox pods an upgrade left there. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 
 `networkPolicy.enabled` is separate. It adds policies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom` only (for example, your Prometheus's namespace; empty, no pod reaches it, since metrics take no credentials), the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only. It is off by default, because an ingress controller's namespace has to be named in `networkPolicy.ingressFrom` first; until it is on, `kojo doctor` warns that any pod can reach Postgres, the proxy's admin port and the metrics port (the chart sets `server.network_policy` in kojo.yaml).
 

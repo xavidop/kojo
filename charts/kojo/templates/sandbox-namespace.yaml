@@ -1,0 +1,54 @@
+{{- /*
+The namespace sandboxes run in, and the defaults their containers get.
+
+Sandboxes have a namespace of their own because of what kōjō may do where
+they run (rbac.yaml): run commands in pods and write ConfigMaps. In the
+release namespace that would reach kōjō's own pods, kojo-proxy's and
+Postgres's.
+
+With sandbox.namespace empty the chart creates <release namespace>-sandboxes
+and labels it with its Pod Security level (kojo.sandboxPodSecurity). A
+namespace named in sandbox.namespace must exist; the chart leaves its labels
+to whoever made it.
+
+`helm uninstall` deletes a namespace the chart created, and with it every
+sandbox in it.
+*/ -}}
+{{- if eq .Values.sandbox.driver "k8s" }}
+{{- $ns := include "kojo.sandboxNamespace" . }}
+{{- if not .Values.sandbox.namespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+    pod-security.kubernetes.io/enforce: {{ include "kojo.sandboxPodSecurity" . }}
+    pod-security.kubernetes.io/enforce-version: latest
+{{- end }}
+{{- if .Values.sandbox.limitRange.enabled }}
+{{- if not .Values.sandbox.namespace }}
+---
+{{- end }}
+# Requests and limits for a sandbox container that names none: the
+# workspace's init container, and the container of a kit without resources.
+# The built-in kits name cpu and memory, which sandbox.max_resources (in
+# config) caps. No maximum: it would refuse a kit's pod outright.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ include "kojo.componentName" (dict "root" . "suffix" "sandbox") }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        {{- toYaml .Values.sandbox.limitRange.defaultRequest | nindent 8 }}
+      default:
+        {{- toYaml .Values.sandbox.limitRange.default | nindent 8 }}
+{{- end }}
+{{- end }}

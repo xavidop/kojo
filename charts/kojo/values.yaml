@@ -156,15 +156,52 @@ sandbox:
   # (`proxy.external`) and `proxy.advertiseURL`. `fake` runs nothing and
   # needs config.dev: true; it is for tests of the chart itself.
   driver: k8s
-  # -- Namespace sandboxes run in. Empty means the release namespace. Another
-  # namespace must exist already; the chart creates its Role, RoleBinding and
-  # egress policies there.
+  # -- Namespace sandboxes run in. Empty: the chart creates
+  # `<release namespace>-sandboxes`, labelled with `sandbox.podSecurity`, and
+  # `helm uninstall` deletes it. A namespace named here must exist already;
+  # the chart puts its Role, RoleBinding, LimitRange, egress policies and
+  # admission policy binding there and leaves its labels to you. It cannot
+  # be the release namespace: kōjō may run commands in the pods of the
+  # sandbox namespace.
   namespace: ""
   # -- RuntimeClass of the sandbox pods. `kata` gives each sandbox its own
   # kernel (and lets a session run its own Docker daemon); `gvisor` is for
   # nodes that cannot run VMs. The RuntimeClass must exist in the cluster:
   # the chart does not install a runtime.
   runtimeClassName: kata
+  # -- Pod Security level (`pod-security.kubernetes.io/enforce`) of the
+  # namespace the chart creates. Empty: `privileged` when runtimeClassName
+  # starts with `kata`, because a kit that needs Docker runs a privileged
+  # container inside the pod's VM there, and `baseline` otherwise. Set
+  # `privileged` for a Kata RuntimeClass of another name. `restricted` is not
+  # offered: it needs runAsNonRoot, and the workspace's init container runs
+  # as root, as most kit images do.
+  podSecurity: ""
+  limitRange:
+    # -- Create a LimitRange in the sandbox namespace, for a container that
+    # names no requests or limits: the workspace's init container, and a kit
+    # without `resources` (the built-in kits all name cpu and memory, capped
+    # by `config.sandbox.max_resources`). It sets no maximum, which would
+    # refuse a kit's pod.
+    enabled: true
+    # -- Requests of such a container.
+    defaultRequest:
+      cpu: 250m
+      memory: 512Mi
+    # -- Limits of such a container.
+    default:
+      cpu: "2"
+      memory: 4Gi
+  admissionPolicy:
+    # -- Create a ValidatingAdmissionPolicy (Kubernetes 1.30 and later) and
+    # its binding for the sandbox namespace. It refuses pods,
+    # SandboxTemplates and Sandboxes there that use the node's network,
+    # process or IPC namespace, mount a hostPath, run a privileged container
+    # (allowed when podSecurity is privileged, for Kata), use another
+    # RuntimeClass or ServiceAccount, or mount a ServiceAccount token.
+    # Rendered only when the cluster serves the API; with helm template, pass
+    # `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`.
+    enabled: true
 
 proxy:
   # -- Deploy kojo-proxy (`kojo proxy`): the egress proxy every sandbox must
@@ -280,10 +317,10 @@ agentSandbox:
   keepCRDs: true
 
 rbac:
-  # -- Create the Role and RoleBinding kōjō drives sandboxes with: the Agent
-  # Sandbox objects (Sandbox, SandboxTemplate, SandboxClaim, SandboxWarmPool),
-  # pods, pods/exec, pods/log, ConfigMaps, PersistentVolumeClaims and events,
-  # and read access to the egress policies, in the sandbox namespace.
+  # -- Create the Role and RoleBinding kōjō drives sandboxes with, in the
+  # sandbox namespace only: SandboxTemplates, SandboxWarmPools and
+  # SandboxClaims, reading Sandboxes and pods, pods/exec, the ConfigMap of
+  # the proxy's CA, and listing the egress policies.
   create: true
   # -- Also create a ClusterRole and ClusterRoleBinding to read RuntimeClasses,
   # which are cluster-scoped. `kojo doctor` uses it to check that

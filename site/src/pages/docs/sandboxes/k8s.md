@@ -46,7 +46,7 @@ sandbox:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sandbox.k8s.namespace` | kōjō's own namespace in a cluster, else the kubeconfig context's | Namespace sandboxes run in. |
+| `sandbox.k8s.namespace` | kōjō's own namespace in a cluster, else the kubeconfig context's | Namespace sandboxes run in. The Helm chart sets `<release namespace>-sandboxes`: kōjō may run commands in every pod there, so it should not be kōjō's own namespace. |
 | `sandbox.k8s.runtime_class` | `kata` | RuntimeClass of every sandbox pod. |
 | `sandbox.k8s.warm_pool_size` | `0` | Pre-warmed pods per skill. Zero keeps none: every sandbox starts cold. |
 | `sandbox.k8s.storage_class` | the cluster's default | StorageClass of the workspace volumes. |
@@ -84,6 +84,14 @@ To fit the sandboxes to your nodes, lower the kits' resources (a repository's [k
 - A `container` RuntimeClass is refused, unless `dev: true` is set and the RuntimeClass carries the label `kojo.dev/insecure-dev=true`. That is how runc is used on kind.
 - Every sandbox container runs with `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` and the `RuntimeDefault` seccomp profile: code in it gains nothing from a setuid binary, and an image that runs as root still holds no capability. So a kit's setup cannot install system packages; they belong in its image. The workspace's init container runs as root, because a fresh volume belongs to root and only its owner may open it to the image's user, with no capability (an owner needs none to `chmod`) and a read-only root filesystem.
 - A skill with `needs_docker` gets a privileged container, and only on a `microvm` RuntimeClass, where the privilege is that of the VM. Kata then passes every device of the node into the VM, unless the container runtime sets `privileged_without_host_devices = true` for the Kata runtime handler (containerd and CRI-O both have the option; Kata's own installer, kata-deploy, sets it). kōjō cannot read the node's runtime configuration, so check it before you run such skills: a repository can declare `needs_docker` in its own skills' kits. That container gets only `privileged: true`: the Docker daemon needs every capability (`SYS_ADMIN` for its mounts and cgroups, `NET_ADMIN` for its bridge and iptables rules), the devices and no seccomp filter, and Kubernetes refuses `allowPrivilegeEscalation: false` on a privileged container.
+
+### The sandbox namespace
+
+kōjō may run commands in every pod of the sandbox namespace and write ConfigMaps there, so the [Helm chart](/docs/deploy/helm/#the-sandbox-namespace) gives sandboxes a namespace of their own, `<release namespace>-sandboxes`, and grants kōjō nothing in the release namespace. There:
+
+- Pod Security enforces `baseline` with gVisor and `privileged` on Kata, where a kit that needs Docker runs a privileged container in the pod's VM. `restricted` needs `runAsNonRoot`, which the workspace's init container and most kit images, running as root, do not meet.
+- A LimitRange gives a container that names no resources default requests and limits: the init container, and a kit without `resources`.
+- A ValidatingAdmissionPolicy (Kubernetes 1.30 and later) refuses pods, SandboxTemplates and Sandboxes that use the node's network, process or IPC namespace, mount a hostPath, run a privileged container (except on Kata), use another RuntimeClass or ServiceAccount, or mount a ServiceAccount token. Pod Security does not look at SandboxTemplates; the policy does, so the Role that lets kōjō write templates is no way onto the node. The conformance suite (`make conformance DRIVER=k8s`) installs the chart's policy for its namespace, so every case shows the driver's templates and pods pass it, and checks what it refuses.
 
 ## Egress and credentials
 

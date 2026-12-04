@@ -1,18 +1,23 @@
 {{- /*
-What the k8s sandbox driver may do, in the sandbox namespace only:
+What the k8s sandbox driver may do, in the sandbox namespace only, and no
+more than internal/sandbox/k8s calls:
 
   - Agent Sandbox objects. kōjō creates a SandboxTemplate per skill and kit,
-    a SandboxWarmPool per template, a SandboxClaim per session, and reads
-    the Sandbox the controller makes for it. It deletes the templates and
-    warm pools no claim has used for an hour.
-  - Pods: find a sandbox's pod, run commands in it (pods/exec is how Exec and
-    the file copies work) and read its logs.
-  - ConfigMaps and PersistentVolumeClaims: the proxy settings and CA
-    certificate a sandbox mounts, and a session's workspace volume.
-  - Events: why a sandbox did not start.
-  - NetworkPolicies and CiliumNetworkPolicies, read-only: the driver looks
-    for the policy labelled app.kubernetes.io/component: sandbox-egress to
+    a SandboxWarmPool per template and a SandboxClaim per session, and reads
+    the Sandbox the controller makes for a claim. It deletes the templates
+    and warm pools no claim has used for an hour. The controller makes the
+    pods and their workspace volumes, so kōjō creates neither.
+  - Pods: find a sandbox's pod and run commands in it (pods/exec is how Exec
+    and the file copies work).
+  - The ConfigMap kojo-proxy-ca, the CA certificates a sandbox mounts.
+  - NetworkPolicies and CiliumNetworkPolicies, listed: the driver looks for
+    the policy labelled app.kubernetes.io/component: sandbox-egress to
     report whether egress is enforced.
+
+The driver polls; it watches nothing. None of this is granted in the release
+namespace, where it would reach kōjō's own pods (the chart refuses
+sandbox.namespace set to it), and sandbox-admission.yaml narrows what the
+SandboxTemplates may ask for.
 
 RuntimeClasses are cluster-scoped, hence the ClusterRole: read-only, so
 `kojo doctor` can check that sandbox.runtimeClassName exists and isolates.
@@ -30,37 +35,28 @@ metadata:
 rules:
   - apiGroups: ["agents.x-k8s.io"]
     resources: ["sandboxes"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
-  - apiGroups: ["agents.x-k8s.io"]
-    resources: ["sandboxes/status"]
     verbs: ["get"]
   - apiGroups: ["extensions.agents.x-k8s.io"]
-    resources: ["sandboxtemplates", "sandboxclaims", "sandboxwarmpools"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+    resources: ["sandboxtemplates", "sandboxwarmpools"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
   - apiGroups: ["extensions.agents.x-k8s.io"]
-    resources: ["sandboxtemplates/status", "sandboxclaims/status", "sandboxwarmpools/status"]
-    verbs: ["get"]
+    resources: ["sandboxclaims"]
+    verbs: ["get", "list", "create", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
   - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["configmaps", "persistentvolumeclaims"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["get", "list", "watch"]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list"]
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

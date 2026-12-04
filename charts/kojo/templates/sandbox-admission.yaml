@@ -1,0 +1,102 @@
+{{- /*
+An admission policy on the sandbox namespace. kōjō may create
+SandboxTemplates there (rbac.yaml), and the Agent Sandbox controller turns
+them into Sandboxes and pods: the policy refuses any of them that asks for
+the node's network, process or IPC namespace, a hostPath volume, a privileged
+container (except on Kata, sandbox.podSecurity privileged, where a kit that
+needs Docker runs one inside the pod's own VM), a RuntimeClass other than
+sandbox.runtimeClassName, a ServiceAccount other than the namespace's
+default, or a mounted ServiceAccount token. So a kōjō that is compromised
+cannot turn its Role into a way onto the node, and on Kata the policy keeps
+what Pod Security's baseline level would.
+
+ValidatingAdmissionPolicy is GA in Kubernetes 1.30. On an older cluster, or
+with helm template without
+--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy, it
+is not rendered and NOTES says so.
+*/ -}}
+{{- if and (eq .Values.sandbox.driver "k8s") .Values.sandbox.admissionPolicy.enabled (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- /* Cluster-scoped names carry the namespace: two releases can share a cluster. */}}
+{{- $name := printf "%s-%s-sandboxes" .Release.Namespace (include "kojo.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $runtimeClass := .Values.sandbox.runtimeClassName }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+spec:
+  # An expression that cannot be evaluated refuses the object.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      # A pod's spec cannot change after it is created, except for ephemeral
+      # containers.
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+      - apiGroups: ["extensions.agents.x-k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["sandboxtemplates"]
+      - apiGroups: ["agents.x-k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["sandboxes"]
+  matchConditions:
+    # An update that leaves the spec alone (labels, annotations, finalizers)
+    # is not checked, so an object made before a change of
+    # sandbox.runtimeClassName can still be finalized and deleted.
+    - name: spec-written
+      expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
+  variables:
+    - name: spec
+      expression: "request.resource.resource == 'pods' ? object.spec : object.spec.podTemplate.spec"
+    - name: containers
+      expression: >-
+        (has(variables.spec.containers) ? variables.spec.containers : [])
+        + (has(variables.spec.initContainers) ? variables.spec.initContainers : [])
+        + (has(variables.spec.ephemeralContainers) ? variables.spec.ephemeralContainers : [])
+  validations:
+    {{- if ne (include "kojo.sandboxPodSecurity" .) "privileged" }}
+    - expression: "variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged == false)"
+      message: "a sandbox container may not be privileged"
+    {{- end }}
+    - expression: "!has(variables.spec.hostNetwork) || variables.spec.hostNetwork == false"
+      message: "a sandbox pod may not use the node's network (hostNetwork)"
+    - expression: "!has(variables.spec.hostPID) || variables.spec.hostPID == false"
+      message: "a sandbox pod may not use the node's process namespace (hostPID)"
+    - expression: "!has(variables.spec.hostIPC) || variables.spec.hostIPC == false"
+      message: "a sandbox pod may not use the node's IPC namespace (hostIPC)"
+    - expression: "!has(variables.spec.volumes) || variables.spec.volumes.all(v, !has(v.hostPath))"
+      message: "a sandbox pod may not mount a hostPath volume"
+    - expression: "(has(variables.spec.runtimeClassName) ? variables.spec.runtimeClassName : '') in ['{{ $runtimeClass }}']"
+      message: "a sandbox pod must run with RuntimeClass {{ $runtimeClass }}"
+    - expression: >-
+        (has(variables.spec.serviceAccountName) ? variables.spec.serviceAccountName : '') in ['', 'default']
+        && (has(variables.spec.serviceAccount) ? variables.spec.serviceAccount : '') in ['', 'default']
+      message: "a sandbox pod runs as the namespace's default ServiceAccount"
+    - expression: "has(variables.spec.automountServiceAccountToken) && variables.spec.automountServiceAccountToken == false"
+      message: "a sandbox pod must set automountServiceAccountToken: false"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ include "kojo.sandboxNamespace" . }}
+{{- end }}

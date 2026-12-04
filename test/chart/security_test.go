@@ -34,7 +34,7 @@ func TestSandboxEgressOnlyToTheProxy(t *testing.T) {
 		set  []string
 	}{
 		{"defaults", nil},
-		{"own namespace", []string{"sandbox.namespace=kojo-sandboxes"}},
+		{"a named namespace", []string{"sandbox.namespace=team-sandboxes"}},
 		{"with Cilium", []string{"networkPolicy.cilium.enabled=true"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,6 +324,17 @@ func TestChartPodsDoNotEscalate(t *testing.T) {
 func TestKojoRBACIsNarrow(t *testing.T) {
 	objs := mustRender(t)
 	role := find(t, objs, "Role", "kojo-sandbox")
+	assert.Equal(t, "kojo-sandboxes", get(role, "metadata", "namespace"), "kōjō's permissions are in the sandbox namespace")
+	assert.Equal(t, "kojo-sandboxes", get(find(t, objs, "RoleBinding", "kojo-sandbox"), "metadata", "namespace"))
+	for _, o := range objs {
+		if o["kind"] != "Role" || get(o, "metadata", "namespace") != "kojo" {
+			continue
+		}
+		for _, r := range get(o, "rules").([]any) {
+			assert.NotContains(t, get(r, "resources"), "pods/exec",
+				"Role %v lets kōjō run commands in the pods of its own namespace: its own, kojo-proxy's, Postgres", get(o, "metadata", "name"))
+		}
+	}
 	type grant struct{ group, resource string }
 	allowed := map[grant][]string{}
 	for _, r := range get(role, "rules").([]any) {
@@ -350,9 +361,158 @@ func TestKojoRBACIsNarrow(t *testing.T) {
 		}
 	}
 	assert.NotContains(t, allowed[grant{"", "pods"}], "create", "kōjō creates sandbox pods through Agent Sandbox, not directly")
+	// Exactly what internal/sandbox/k8s calls. No watch: the driver polls.
+	// No pod deletes, logs, events or volume claims: the controller owns the
+	// pods and their workspace volumes.
+	writeAll := []string{"get", "list", "create", "update", "patch", "delete"}
+	assert.Equal(t, map[grant][]string{
+		{"agents.x-k8s.io", "sandboxes"}:                   {"get"},
+		{"extensions.agents.x-k8s.io", "sandboxtemplates"}: writeAll,
+		{"extensions.agents.x-k8s.io", "sandboxwarmpools"}: writeAll,
+		{"extensions.agents.x-k8s.io", "sandboxclaims"}:    {"get", "list", "create", "patch", "delete"},
+		{"", "pods"}:                             {"get", "list"},
+		{"", "pods/exec"}:                        {"get", "create"},
+		{"", "configmaps"}:                       {"get", "create", "update"},
+		{"networking.k8s.io", "networkpolicies"}: {"list"},
+		{"cilium.io", "ciliumnetworkpolicies"}:   {"list"},
+	}, allowed, "the Role grants what the driver uses and nothing else")
 
 	cr := find(t, objs, "ClusterRole", "kojo-kojo-runtimeclasses")
 	assert.Equal(t, []any{map[string]any{
 		"apiGroups": []any{"node.k8s.io"}, "resources": []any{"runtimeclasses"}, "verbs": []any{"get", "list", "watch"},
 	}}, get(cr, "rules"), "cluster-wide, kōjō only reads RuntimeClasses")
+}
+
+// namespacesOf lists the namespaces the chart renders kind/name in.
+func namespacesOf(objs []object, kind, name string) []any {
+	var out []any
+	for _, o := range objs {
+		if o["kind"] == kind && get(o, "metadata", "name") == name {
+			out = append(out, get(o, "metadata", "namespace"))
+		}
+	}
+	return out
+}
+
+// TestSandboxesHaveANamespaceOfTheirOwn: kōjō runs commands in sandbox pods
+// and writes ConfigMaps where they run. In the release namespace that would
+// reach kōjō's own pods, kojo-proxy's and Postgres's.
+func TestSandboxesHaveANamespaceOfTheirOwn(t *testing.T) {
+	objs := mustRender(t)
+	ns := find(t, objs, "Namespace", "kojo-sandboxes")
+	assert.Equal(t, "privileged", get(ns, "metadata", "labels", "pod-security.kubernetes.io/enforce"),
+		"on Kata, the default runtime, a kit that needs Docker runs a privileged container in its own VM")
+	assert.Equal(t, "latest", get(ns, "metadata", "labels", "pod-security.kubernetes.io/enforce-version"))
+	assert.Equal(t, "kojo-sandboxes", get(kojoYAML(t, objs), "sandbox", "k8s", "namespace"), "the driver is told")
+	assert.Equal(t, []any{"kojo-sandboxes"}, namespacesOf(objs, "Role", "kojo-sandbox"))
+	assert.Equal(t, []any{"kojo-sandboxes"}, namespacesOf(objs, "LimitRange", "kojo-sandbox"))
+
+	for _, tc := range []struct {
+		set   []string
+		level string
+	}{
+		{[]string{"sandbox.runtimeClassName=gvisor"}, "baseline"},
+		{[]string{"sandbox.runtimeClassName=kata-qemu"}, "privileged"},
+		{[]string{"sandbox.runtimeClassName=gvisor", "sandbox.podSecurity=privileged"}, "privileged"},
+		{[]string{"sandbox.runtimeClassName=kata", "sandbox.podSecurity=baseline"}, "baseline"},
+	} {
+		ns := find(t, mustRender(t, tc.set...), "Namespace", "kojo-sandboxes")
+		assert.Equal(t, tc.level, get(ns, "metadata", "labels", "pod-security.kubernetes.io/enforce"), "%v", tc.set)
+	}
+	_, err := render(t, "sandbox.podSecurity=restricted")
+	require.Error(t, err, "restricted needs runAsNonRoot, which the workspace's init container and root kit images cannot meet")
+
+	// A namespace someone else made and labels: the chart puts its own
+	// objects there and leaves the namespace alone.
+	objs = mustRender(t, "sandbox.namespace=team-sandboxes")
+	for _, o := range objs {
+		assert.NotEqual(t, "Namespace", o["kind"], "the chart creates no namespace it was given")
+	}
+	assert.Equal(t, []any{"team-sandboxes"}, namespacesOf(objs, "Role", "kojo-sandbox"))
+	assert.Equal(t, "team-sandboxes", get(kojoYAML(t, objs), "sandbox", "k8s", "namespace"))
+
+	_, err = render(t, "sandbox.namespace=kojo")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the release namespace")
+}
+
+// TestSandboxLimitRange: a container that names no resources (the
+// workspace's init container, a repository's kit without resources) gets
+// requests and limits instead of running unbounded.
+func TestSandboxLimitRange(t *testing.T) {
+	lr := find(t, mustRender(t), "LimitRange", "kojo-sandbox")
+	assert.Equal(t, "kojo-sandboxes", get(lr, "metadata", "namespace"))
+	limits, _ := get(lr, "spec", "limits").([]any)
+	require.Len(t, limits, 1)
+	assert.Equal(t, "Container", get(limits[0], "type"))
+	assert.Equal(t, map[string]any{"cpu": "250m", "memory": "512Mi"}, get(limits[0], "defaultRequest"))
+	assert.Equal(t, map[string]any{"cpu": "2", "memory": "4Gi"}, get(limits[0], "default"))
+	assert.Nil(t, get(limits[0], "max"), "a maximum would refuse a kit's pod; sandbox.max_resources lowers it instead")
+
+	assert.False(t, has(mustRender(t, "sandbox.limitRange.enabled=false"), "LimitRange", "kojo-sandbox"))
+}
+
+const vapAPI = "--api-versions=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
+
+// TestSandboxAdmissionPolicy: what kōjō may create in the sandbox namespace
+// is narrowed again at admission, so a kōjō that is compromised cannot use
+// its Role to start a pod on the node's network, kernel or files. The CEL is
+// exercised on a cluster by test/conformance (TestK8s).
+func TestSandboxAdmissionPolicy(t *testing.T) {
+	assert.False(t, has(mustRender(t), "ValidatingAdmissionPolicy", "kojo-kojo-sandboxes"),
+		"only rendered when the cluster serves ValidatingAdmissionPolicy")
+	assert.False(t, has(mustRender(t, vapAPI, "sandbox.admissionPolicy.enabled=false"), "ValidatingAdmissionPolicy", "kojo-kojo-sandboxes"))
+
+	expressions := func(vap object) string {
+		var all []string
+		for _, key := range []string{"variables", "validations", "matchConditions"} {
+			list, _ := get(vap, "spec", key).([]any)
+			for _, v := range list {
+				all = append(all, fmt.Sprint(get(v, "expression")))
+			}
+		}
+		return strings.Join(all, "\n")
+	}
+
+	objs := mustRender(t, vapAPI, "sandbox.runtimeClassName=gvisor")
+	vap := find(t, objs, "ValidatingAdmissionPolicy", "kojo-kojo-sandboxes")
+	assert.Equal(t, "Fail", get(vap, "spec", "failurePolicy"), "an expression that cannot be evaluated refuses")
+	var resources []any
+	for _, r := range get(vap, "spec", "matchConstraints", "resourceRules").([]any) {
+		resources = append(resources, get(r, "resources").([]any)...)
+	}
+	assert.Subset(t, resources, []any{"pods", "sandboxtemplates", "sandboxes"})
+	cel := expressions(vap)
+	for _, field := range []string{"privileged", "hostNetwork", "hostPID", "hostIPC", "hostPath",
+		"runtimeClassName", "serviceAccountName", "automountServiceAccountToken"} {
+		assert.Contains(t, cel, field)
+	}
+	assert.Contains(t, cel, "['gvisor']", "the configured RuntimeClass only")
+
+	binding := find(t, objs, "ValidatingAdmissionPolicyBinding", "kojo-kojo-sandboxes")
+	assert.Equal(t, "kojo-kojo-sandboxes", get(binding, "spec", "policyName"))
+	assert.Equal(t, []any{"Deny"}, get(binding, "spec", "validationActions"))
+	assert.Equal(t, map[string]any{"kubernetes.io/metadata.name": "kojo-sandboxes"},
+		get(binding, "spec", "matchResources", "namespaceSelector", "matchLabels"), "the sandbox namespace only")
+
+	// On Kata a kit that needs Docker runs privileged, inside its VM: the
+	// policy then allows privileged, and only with the Kata RuntimeClass.
+	cel = expressions(find(t, mustRender(t, vapAPI), "ValidatingAdmissionPolicy", "kojo-kojo-sandboxes"))
+	assert.NotContains(t, cel, "privileged")
+	assert.Contains(t, cel, "['kata']")
+}
+
+// TestSandboxEgressAlsoInTheReleaseNamespace: sandboxes ran in the release
+// namespace before they had one of their own. A sandbox pod an upgrade left
+// there stays locked down until it is deleted.
+func TestSandboxEgressAlsoInTheReleaseNamespace(t *testing.T) {
+	objs := mustRender(t, "networkPolicy.cilium.enabled=true")
+	assert.Equal(t, []any{"kojo-sandboxes", "kojo"}, namespacesOf(objs, "NetworkPolicy", "kojo-sandbox-egress"))
+	assert.Equal(t, []any{"kojo-sandboxes", "kojo"}, namespacesOf(objs, "CiliumNetworkPolicy", "kojo-sandbox-egress"))
+}
+
+func TestSandboxNamespaceWarnings(t *testing.T) {
+	assert.Contains(t, installNotes(t), "does not serve ValidatingAdmissionPolicy",
+		"helm cannot see the cluster's API here, so it says the policy is missing")
+	assert.NotContains(t, installNotes(t, "sandbox.admissionPolicy.enabled=false"), "ValidatingAdmissionPolicy")
 }
