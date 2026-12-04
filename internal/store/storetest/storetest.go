@@ -36,6 +36,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"approvals": testApprovals,
 		"messages":  testSessionMessages,
 		"open":      testOpenSessions,
+		"alerts":    testAlertSessions,
 		"misc":      testMisc,
 		"caps":      testCaps,
 		"caps race": testCapsRace,
@@ -906,6 +907,57 @@ func testMisc(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	require.True(t, ok3, "leadership is free again after release")
 	release2()
+}
+
+// testAlertSessions covers the filter alert intake uses: the sessions of one
+// issue of a source, and those of one project and environment.
+func testAlertSessions(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	alert := func(issue, project, env string) store.Request {
+		r := req("an alert")
+		r.Surface, r.Kind = "sentry", store.KindAlert
+		r.Alert = &store.AlertRef{Source: "sentry", IssueID: issue, ShortID: "API-" + issue, URL: "https://sentry.io/organizations/acme/issues/" + issue + "/",
+			Project: project, Environment: env, Title: "TypeError: x is undefined", Count: 37,
+			FirstSeen: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Delivery: "d-" + issue}
+		return r
+	}
+	onFirst := alert("101", "api", "production")
+	first, err := s.Enqueue(ctx, onFirst)
+	require.NoError(t, err)
+	second, err := s.Enqueue(ctx, alert("102", "api", "staging"))
+	require.NoError(t, err)
+	other, err := s.Enqueue(ctx, alert("103", "web", "production"))
+	require.NoError(t, err)
+	_, err = s.Enqueue(ctx, req("not an alert"))
+	require.NoError(t, err)
+
+	ids := func(f store.SessionFilter) []string {
+		t.Helper()
+		list, err := s.ListSessions(ctx, f)
+		require.NoError(t, err)
+		var out []string
+		for _, ses := range list {
+			out = append(out, ses.ID)
+		}
+		return out
+	}
+	// An issue is found by its source and ID.
+	assert.Equal(t, []string{first.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}, Open: true}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "datadog", IssueID: "101"}}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "104"}}))
+	// A project, and an environment of it, for the daily bound.
+	assert.ElementsMatch(t, []string{first.ID, second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Project: "api"}}))
+	assert.Equal(t, []string{second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Project: "api", Environment: "staging"}}))
+	assert.ElementsMatch(t, []string{first.ID, second.ID, other.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry"}}),
+		"every alert of the source, and nothing else")
+	got, err := s.GetSession(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, onFirst.Alert, got.Request.Alert, "the alert is kept with the request")
+	assert.Equal(t, store.KindAlert, got.Trigger)
+
+	require.NoError(t, s.RequestCancel(ctx, first.ID))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}, Open: true}), "a session that is over is not open")
+	assert.Equal(t, []string{first.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}}))
 }
 
 // testOpenSessions covers the filters intake uses to find the session a

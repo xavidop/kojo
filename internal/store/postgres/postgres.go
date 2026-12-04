@@ -387,6 +387,14 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 		add("r.body->'ticket'->>'tracker' = ?", f.Ticket.Tracker)
 		add("r.body->'ticket'->>'id' = ?", f.Ticket.ID)
 	}
+	if a := f.Alert; a != nil {
+		add("r.body->'alert'->>'source' = ?", a.Source)
+		for _, kv := range [][2]string{{"issue_id", a.IssueID}, {"project", a.Project}, {"environment", a.Environment}} {
+			if kv[1] != "" {
+				add("r.body->'alert'->>'"+kv[0]+"' = ?", kv[1])
+			}
+		}
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50

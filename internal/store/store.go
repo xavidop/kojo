@@ -82,6 +82,46 @@ func (t *TicketRef) Name() string {
 	return t.Tracker + " ticket " + t.ID
 }
 
+// AlertRef is the production alert a request came from (Sentry): the
+// source's issue, which repeated alerts of one error share. Nothing is
+// posted back to it.
+type AlertRef struct {
+	// Source is sentry.
+	Source string `json:"source"`
+	// IssueID is the source's ID of the issue.
+	IssueID string `json:"issue_id,omitempty"`
+	// ShortID is the issue's short name, such as FRONT-END-1F, when the
+	// source could be read.
+	ShortID     string `json:"short_id,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Project     string `json:"project,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	// Title, Count and FirstSeen are the issue's when the alert came: what
+	// the pull request says of it.
+	Title     string    `json:"title,omitempty"`
+	Count     int       `json:"count,omitempty"`
+	FirstSeen time.Time `json:"first_seen,omitzero"`
+	// Delivery is the webhook delivery that started the session: the same
+	// delivery again starts nothing.
+	Delivery string `json:"delivery,omitempty"`
+}
+
+// Name is how a person refers to the issue: its short ID, or its source's
+// ID.
+func (a *AlertRef) Name() string {
+	if a.ShortID != "" {
+		return a.ShortID
+	}
+	return a.Source + " issue " + a.IssueID
+}
+
+// covers reports whether an alert is one of the filter's: the same source,
+// and the same issue, project and environment where the filter names them.
+func (a *AlertRef) covers(o *AlertRef) bool {
+	return o != nil && o.Source == a.Source && (a.IssueID == "" || o.IssueID == a.IssueID) &&
+		(a.Project == "" || o.Project == a.Project) && (a.Environment == "" || o.Environment == a.Environment)
+}
+
 // Request kinds.
 const (
 	KindMention     = "mention"
@@ -106,6 +146,9 @@ const (
 	// writes a proposal (ProposalID), has it measured by evals, and leaves
 	// it for a person to approve.
 	KindImprove = "improve"
+	// KindAlert is a production alert (Sentry) for an error of a
+	// repository's application (Request.Alert).
+	KindAlert = "alert"
 )
 
 // Request is the one shape every surface normalizes into: who, where, what,
@@ -136,6 +179,9 @@ type Request struct {
 	CommentID string     `json:"comment_id,omitempty"`
 	Ref       string     `json:"ref,omitempty"`
 	SHA       string     `json:"sha,omitempty"`
+	// Alert is the production alert, when the request came from one
+	// (Sentry).
+	Alert *AlertRef `json:"alert,omitempty"`
 	// DryRun runs the session without pushing or commenting anywhere
 	// (skill tests from the dashboard, evals).
 	DryRun bool `json:"dry_run,omitempty"`
@@ -430,11 +476,15 @@ type SessionFilter struct {
 	// Ticket lists the sessions whose request came from one ticket of an
 	// issue tracker (its Tracker and ID).
 	Ticket *TicketRef
+	// Alert lists the sessions whose request came from a production alert
+	// of Alert.Source: of one issue, project or environment when Alert
+	// names it.
+	Alert *AlertRef
 }
 
-// Match reports whether a session passes the filter's Open, Number, Thread
-// and Ticket conditions: the part of the filter both stores read from the
-// request.
+// Match reports whether a session passes the filter's Open, Number, Thread,
+// Ticket and Alert conditions: the part of the filter both stores read from
+// the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -444,6 +494,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Thread != nil && (s.Request.Thread == nil || *s.Request.Thread != *f.Thread):
 		return false
 	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
+		return false
+	case f.Alert != nil && !f.Alert.covers(s.Request.Alert):
 		return false
 	}
 	return true

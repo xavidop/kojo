@@ -68,7 +68,7 @@ Label values:
 | Label | Values |
 |---|---|
 | `surface` | Where the request came from: `github`, `gitlab`, `forgejo`, `slack`, `cli`, `mcp`, `dashboard`, `schedule`, `eval`. |
-| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
+| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills), `alert` (a production alert from Sentry). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
 | `status` | `succeeded`, `failed` or `cancelled`. |
 | `reason` | The refusal as text: `repository is not enabled`, `the author lacks the permission to trigger kōjō`, `the author lacks the permission to teach kōjō`, `the user lacks the operator role`. |
 | `repo` | The repository as `forge/owner/name`. |
