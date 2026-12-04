@@ -44,6 +44,11 @@ func TestSetupDatadogPrintsWhatToConfigure(t *testing.T) {
 	assert.Contains(t, out, "webhook_secret: ${KOJO_DATADOG_WEBHOOK_SECRET}")
 	assert.Contains(t, out, "{ source: datadog, project: checkout-api, environment: prod }")
 	assert.Contains(t, out, `error-tracking("service:checkout-api").source("backend").new().rollup("count").by("issue.id,service,env").last("1d") > 0`)
+	// Datadog shows no Error Tracking query with several groups: the
+	// grouping is set in the editor, and the query is an example to check.
+	assert.Contains(t, out, "set its group by to issue.id, service and env\n   in the editor")
+	assert.Contains(t, out, "is an example to check")
+	assert.Contains(t, out, "compare it with the query of a monitor the editor made")
 	assert.Contains(t, out, "@webhook-kojo")
 
 	for _, args := range [][]string{

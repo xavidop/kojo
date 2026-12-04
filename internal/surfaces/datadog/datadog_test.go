@@ -220,11 +220,11 @@ func TestParseIgnores(t *testing.T) {
 	}
 	// A monitor that does not group by issue and service is logged once,
 	// with what it must group by.
-	assert.Equal(t, 1, strings.Count(logs.String(), "group the monitor by issue.id and service"), logs.String())
+	assert.Equal(t, 1, strings.Count(logs.String(), "set the monitor's group by, in its editor, to issue.id and service"), logs.String())
 	assert.Contains(t, logs.String(), "monitor=1234567")
 	_, err := deliver(t, s, filled(t, map[string]string{"$ALERT_SCOPE": "env:prod", "$ALERT_ID": "7654321"}), secret)
 	require.ErrorIs(t, err, alerts.ErrIgnored)
-	assert.Equal(t, 2, strings.Count(logs.String(), "group the monitor by issue.id and service"), "another monitor is logged too")
+	assert.Equal(t, 2, strings.Count(logs.String(), "set the monitor's group by, in its editor, to issue.id and service"), "another monitor is logged too")
 	assert.NotContains(t, logs.String(), secret)
 
 	// A delivery kōjō cannot read is an error, not an ignored event: the

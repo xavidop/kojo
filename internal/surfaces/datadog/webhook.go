@@ -166,7 +166,7 @@ func (s *Source) warnGrouping(monitor, scope string) {
 	if seen {
 		return
 	}
-	s.log.Warn(`datadog: a monitor's alerts name no issue or service and start nothing: group the monitor by issue.id and service (and env when a mapping names an environment), as in .by("issue.id,service,env")`,
+	s.log.Warn(`datadog: a monitor's alerts name no issue or service and start nothing: set the monitor's group by, in its editor, to issue.id and service (and env when a mapping names an environment)`,
 		"monitor", monitor, "scope", oneLine(scope, 300))
 }
 

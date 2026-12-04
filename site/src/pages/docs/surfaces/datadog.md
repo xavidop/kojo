@@ -83,11 +83,13 @@ kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/i
 
 ## The monitor
 
-An alert names one issue of one service, so the monitor must be a multi alert grouped by `issue.id` and `service`, and by `env` when a mapping names an environment. In the monitor's editor, that is "Multi Alert" with the groups `issue.id`, `service` and `env`. Through the API or Terraform, a new-issue monitor's query looks like this:
+An alert names one issue of one service, so the monitor must be a multi alert grouped by `issue.id` and `service`, and by `env` when a mapping names an environment. In the monitor's editor, that is "Multi Alert" with `issue.id`, `service` and `env` in its group by: set the groups there. Through the API or Terraform, a new-issue monitor's query can look like this, as an example to check:
 
 ```text
 error-tracking("service:(checkout OR billing)").source("backend").new().rollup("count").by("issue.id,service,env").last("1d") > 0
 ```
+
+Datadog's API reference describes an Error Tracking query's group by as a "comma-separated list of attributes to group by" that "should contain at least `issue.id`", but each of its Error Tracking examples groups by `issue.id` alone. Before relying on a query written by hand, compare it with the query of a monitor the editor made.
 
 A high-impact monitor uses `.impact()` instead of `.new()`. The filter, the source (`all`, `browser`, `mobile` or `backend`) and the threshold decide which errors reach kōjō. New-issue monitors also fire for regressions, since Datadog moves a regressed issue back to For Review.
 
