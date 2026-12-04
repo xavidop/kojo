@@ -89,8 +89,11 @@ type APIToken struct {
 
 // Database is the Postgres connection. Postgres is the only hard dependency.
 type Database struct {
-	URL      string `yaml:"url" json:"url"`
-	MaxConns int    `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
+	URL string `yaml:"url" json:"url"`
+	// MaxConns is the size of the connection pool: 0 for pgx's default
+	// (the larger of 4 and the number of CPUs), otherwise at least 2,
+	// because a campaign update holds one connection while it uses another.
+	MaxConns int `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
 }
 
 // Forges are the code forges kōjō is connected to.

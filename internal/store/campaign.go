@@ -134,6 +134,8 @@ func (it *CampaignItem) Session() string {
 // CampaignFilter narrows ListCampaigns.
 type CampaignFilter struct {
 	Status string
+	// Before lists campaigns whose ID sorts before it, for paging.
+	Before string
 	Limit  int // default 50
 }
 

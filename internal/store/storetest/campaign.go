@@ -68,6 +68,13 @@ func testCampaigns(t *testing.T, s store.Store) {
 	limited, err := s.ListCampaigns(ctx, store.CampaignFilter{Limit: 2})
 	require.NoError(t, err)
 	assert.Equal(t, []string{third.ID, second.ID}, campaignIDs(limited))
+
+	next, err := s.ListCampaigns(ctx, store.CampaignFilter{Limit: 2, Before: second.ID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{first.ID}, campaignIDs(next), "Before pages on from the last ID of a page")
+	pending, err := s.ListCampaigns(ctx, store.CampaignFilter{Status: store.CampaignPending, Before: third.ID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{second.ID, first.ID}, campaignIDs(pending))
 }
 
 func campaignIDs(list []store.Campaign) []string {
@@ -164,6 +171,56 @@ func testCampaignUpdateSerializes(t *testing.T, s store.Store) {
 		seen[it.Repo] = true
 	}
 	assert.Len(t, seen, n)
+}
+
+// testCampaignTryUpdate: TryUpdateCampaign runs nothing while another update
+// holds the campaign, and an update of one campaign holds no other.
+func testCampaignTryUpdate(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	a := newCampaign("held", "forgejo/acme/api")
+	require.NoError(t, s.CreateCampaign(ctx, a))
+	b := newCampaign("free", "forgejo/acme/web")
+	require.NoError(t, s.CreateCampaign(ctx, b))
+
+	_, err := s.TryUpdateCampaign(ctx, "cmp_missing", func(*store.Campaign) error { return nil })
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	inside, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateCampaign(ctx, a.ID, func(c *store.Campaign) error {
+			close(inside)
+			<-release
+			c.Title = "held and changed"
+			return nil
+		})
+		held <- err
+	}()
+	<-inside
+
+	ran := false
+	_, err = s.TryUpdateCampaign(ctx, a.ID, func(*store.Campaign) error {
+		ran = true
+		return nil
+	})
+	require.ErrorIs(t, err, store.ErrLocked)
+	assert.False(t, ran, "nothing runs on a held campaign")
+
+	other, err := s.TryUpdateCampaign(ctx, b.ID, func(c *store.Campaign) error {
+		c.Status = store.CampaignRunning
+		return nil
+	})
+	require.NoError(t, err, "another campaign is not held")
+	assert.Equal(t, store.CampaignRunning, other.Status)
+
+	close(release)
+	require.NoError(t, <-held)
+	got, err := s.TryUpdateCampaign(ctx, a.ID, func(c *store.Campaign) error {
+		c.Status = store.CampaignRunning
+		return nil
+	})
+	require.NoError(t, err, "a released campaign is updated")
+	assert.Equal(t, "held and changed", got.Title, "and it reads what the holder wrote")
 }
 
 // testCampaignSessions: sessions name their campaign, and the filter lists

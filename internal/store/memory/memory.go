@@ -46,11 +46,12 @@ type Store struct {
 	schedules map[string]store.ScheduleState
 	leaders   map[string]bool
 
-	// Campaigns have a mutex of their own: UpdateCampaign holds it while
-	// its function calls the store (campaign.go).
+	// Campaigns have a mutex of their own, and a lock per campaign that
+	// UpdateCampaign holds while its function calls the store
+	// (campaign.go).
 	campMu    sync.Mutex
 	campaigns map[string]*store.Campaign
-	campOrder []string
+	campLocks store.IDLocks
 }
 
 var _ store.Store = (*Store)(nil)

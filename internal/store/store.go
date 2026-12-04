@@ -29,6 +29,9 @@ var (
 	// ErrLimit is returned by AddSessionMessage for a session that already
 	// holds as many messages as it may.
 	ErrLimit = errors.New("store: limit reached")
+	// ErrLocked is returned by TryUpdateCampaign when another update holds
+	// the campaign.
+	ErrLocked = errors.New("store: locked by another update")
 )
 
 // NewID returns a unique ID with a prefix: ses_01j.... IDs made by one
@@ -1158,13 +1161,18 @@ type Store interface {
 	// unset.
 	CreateCampaign(ctx context.Context, c *Campaign) error
 	GetCampaign(ctx context.Context, id string) (*Campaign, error)
-	// ListCampaigns lists campaigns newest first.
+	// ListCampaigns lists campaigns newest first (by ID).
 	ListCampaigns(ctx context.Context, f CampaignFilter) ([]Campaign, error)
 	// UpdateCampaign runs fn on the stored campaign while holding its row
 	// lock and saves what fn left, so two replicas never interleave
-	// changes to one campaign. An error from fn changes nothing and is
-	// returned. fn may call the store, but not its campaign methods.
+	// changes to one campaign. It waits for an update that holds the lock.
+	// An error from fn changes nothing and is returned. fn may call the
+	// store, but must not update the same campaign.
 	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
+	// TryUpdateCampaign is UpdateCampaign without the wait: when another
+	// update, of this process or another, holds the campaign it returns
+	// ErrLocked and runs nothing.
+	TryUpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)

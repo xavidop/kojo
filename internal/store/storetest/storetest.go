@@ -44,6 +44,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"campaigns":                  testCampaigns,
 		"campaign update":            testCampaignUpdate,
 		"campaign update serializes": testCampaignUpdateSerializes,
+		"campaign try update":        testCampaignTryUpdate,
 		"campaign session filter":    testCampaignSessions,
 	}
 	for name, fn := range cases {

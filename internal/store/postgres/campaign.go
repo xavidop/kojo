@@ -2,7 +2,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/xavidop/kojo/internal/store"
 )
@@ -45,8 +48,8 @@ func (s *Store) ListCampaigns(ctx context.Context, f store.CampaignFilter) ([]st
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `SELECT body FROM campaigns WHERE $1 = '' OR status = $1 ORDER BY id DESC LIMIT $2`,
-		f.Status, limit)
+	rows, err := s.pool.Query(ctx, `SELECT body FROM campaigns WHERE ($1 = '' OR status = $1) AND ($2 = '' OR id < $2)
+		ORDER BY id DESC LIMIT $3`, f.Status, f.Before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -68,21 +71,61 @@ func (s *Store) ListCampaigns(ctx context.Context, f store.CampaignFilter) ([]st
 // (SELECT … FOR UPDATE) from the read to the commit, so an update on
 // another replica waits for this one and reads what it wrote.
 //
-// fn's own store calls take other connections of the pool. Were several
-// updates of this process to wait for the row lock, each holding a
-// connection, they could take the whole pool and leave none for the update
-// holding the lock: so a process runs its campaign updates one at a time,
-// and those waiting for their turn hold no connection.
+// fn's own store calls take other connections of the pool, while the
+// update holds one for its transaction. Two things keep the pool from
+// running dry: an update of this process waits for another of the same
+// campaign before it takes a connection (campaignLocks), so at most one
+// per campaign holds a connection while waiting for the row lock; and
+// campaign updates hold at most one connection fewer than the pool's size
+// at once (campaignSlots), so fn always gets one in the end.
 func (s *Store) UpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
-	s.campaignMu.Lock()
-	defer s.campaignMu.Unlock()
+	unlock, err := s.campaignLocks.Lock(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.updateCampaign(ctx, id, false, fn)
+}
+
+// TryUpdateCampaign implements store.Store: UpdateCampaign with SKIP
+// LOCKED on the row.
+func (s *Store) TryUpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
+	unlock, ok := s.campaignLocks.TryLock(id)
+	if !ok {
+		if _, err := s.GetCampaign(ctx, id); err != nil {
+			return nil, err
+		}
+		return nil, store.ErrLocked
+	}
+	defer unlock()
+	return s.updateCampaign(ctx, id, true, fn)
+}
+
+func (s *Store) updateCampaign(ctx context.Context, id string, skipLocked bool, fn func(*store.Campaign) error) (*store.Campaign, error) {
+	select {
+	case s.campaignSlots <- struct{}{}:
+		defer func() { <-s.campaignSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	query := `SELECT body FROM campaigns WHERE id = $1 FOR UPDATE`
+	if skipLocked {
+		query += ` SKIP LOCKED`
+	}
 	var body []byte
-	if err := tx.QueryRow(ctx, `SELECT body FROM campaigns WHERE id = $1 FOR UPDATE`, id).Scan(&body); err != nil {
+	if err := tx.QueryRow(ctx, query, id).Scan(&body); err != nil {
+		if skipLocked && errors.Is(err, pgx.ErrNoRows) {
+			// Locked by another replica, or not there at all.
+			if _, err := s.GetCampaign(ctx, id); err != nil {
+				return nil, err
+			}
+			return nil, store.ErrLocked
+		}
 		return nil, notFound(err)
 	}
 	var c store.Campaign

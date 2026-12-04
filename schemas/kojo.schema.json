@@ -229,7 +229,8 @@
           "type": "string"
         },
         "max_conns": {
-          "type": "integer"
+          "type": "integer",
+          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 2,\nbecause a campaign update holds one connection while it uses another."
         }
       },
       "additionalProperties": false,
