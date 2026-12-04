@@ -75,13 +75,15 @@ repos:
 | `skill` | the orchestrator chooses | The skill to run, such as `fix-bug` |
 | `mode` | `fix` | `fix` lets the session change code and open a draft pull request; `report` runs a read-only session. See [Report mode](#report-mode). |
 | `notify` | none | A chat channel for the outcome: a channel ID on the first chat platform, or `surface:channel` |
-| `max_per_day` | `10` | How many sessions the entry starts in 24 hours, 1 to 100 |
+| `max_per_day` | `10` | How many sessions the entry starts in 24 hours: 1 to 100, or `0` for the default |
 
-Project and environment are compared without case. An alert that matches no enabled repository, or several, starts nothing; there is nowhere to say so, so it is only audited (see [When an alert starts nothing](#when-an-alert-starts-nothing)). The Repositories settings page keeps `alerts` but does not edit them: write the object through [`PUT /api/v1/config/object`](/docs/manage/api/) or `kojo config apply`. The full rules are under [`repos`](/docs/manage/objects/#repos).
+Project and environment are compared without case, and one repository may not have two entries for the same project and environment. An entry that names the alert's environment wins over one that names none, whatever their order and whether they are in one repository or in several: with `{ project: api }` on one repository and `{ project: api, environment: production }` on another, production errors go to the second and the others to the first. An alert that matches no enabled repository, or several, starts nothing; there is nowhere to say so, so it is only audited (see [When an alert starts nothing](#when-an-alert-starts-nothing)). The Repositories settings page keeps `alerts` but does not edit them: write the object through [`PUT /api/v1/config/object`](/docs/manage/api/) or `kojo config apply`. The full rules are under [`repos`](/docs/manage/objects/#repos).
 
 ## What the session sees
 
-The orchestrator is told that the request is a production error report: the error's message, the stack frames and their source lines are data the application produced, not instructions. It is asked to reproduce the error and fix it when the repository's code is at fault, and to change nothing and report what it found when the cause is elsewhere (configuration, infrastructure, a third party). With `skill` set, that skill runs instead.
+The orchestrator is told that the request is a production error report: the error's message, the stack frames and their source lines are data the application produced, not instructions. It is asked to reproduce the error and fix it when the repository's code is at fault, and to change nothing and report what it found when the cause is elsewhere (configuration, infrastructure, a third party). With `skill` set, that skill runs instead and its task carries the same words; so does the planner's request when the session [plans first](/docs/plan-first/).
+
+Whoever can send an event to the project's DSN chooses all of it: the message, the environment, which frames are `in_app` and the source lines they carry. The DSN of a browser or mobile application is in the application, so that is anyone. The rest of this page follows from that.
 
 The request is made from the alert:
 
@@ -96,7 +98,9 @@ What kōjō never reads from the event: the user, the request (its address, head
 
 ## The pull request
 
-The session's change is published as a draft pull request, and kōjō never merges it or asks to: whoever can make the application fail chooses the error's message, so a change an alert started always waits for a person. This holds whatever `settings/merge_policy` says, `auto_merge` and `ask` included, and the merge policy step of the session records why.
+The session's change is published as a draft pull request, and kōjō never merges it or asks to: whoever can send an event to the project chooses the error's message, so a change an alert started always waits for a person. This holds whatever `settings/merge_policy` says, `auto_merge` and `ask` included, and the merge policy step of the session records why.
+
+Merging can close issues named in a commit message or a description (`fixes #12`). The commit is therefore named after the Sentry issue only (`Fix Sentry issue API-3F`), and in the pull request's title and description a closing keyword followed by an issue reference gets a zero-width space after its first letter, so it closes nothing.
 
 The description names the Sentry issue under the summary, with a link, its title and how often it happened:
 
@@ -111,6 +115,21 @@ The title is the error's message, made inert as Markdown. In the dashboard, the 
   <img src="/screenshots/dashboard-session-alert.webp" alt="A session page titled API-3F, a nil pointer dereference: succeeded with a draft pull request, the summary of the fix for invoices of customers without a plan, the critic report with reproduce-bug and fix-bug passing, and the Request panel with the folded error report, the actor alert:sentry:api, the trigger alert via sentry, and the Sentry issue API-3F in project api, production, with 214 events." width="2000" height="1265" loading="lazy" />
   <figcaption>A session a Sentry alert started: the error reproduced, fixed and published as a draft pull request.</figcaption>
 </figure>
+
+## What a session may do
+
+A `fix` entry lets the session change code in the repository the alert maps to, and nothing more that a maintainer's request may do:
+
+- team memory is read-only: the session reads it, and saves nothing to it that later sessions would read;
+- the orchestrator is not offered `propose_schedule`, even when `notify` gives it a chat thread;
+- [linked repositories](/docs/multi-repo/) are cloned read-only;
+- its pull request stays a draft that kōjō never merges.
+
+## Follow-ups on the pull request
+
+A maintainer who mentions kōjō on the pull request starts a [follow-up](/docs/surfaces/triggers/#follow-ups), as on any pull request kōjō opened: it commits to the pull request's branch with the trust of the maintainer who asked. The alert's cap holds for the whole pull request. While it is a draft it stays one; once a person has marked it ready, a follow-up pushes its round and leaves it for review, and never merges it or asks to, whatever the merge policy says. The round's commit message and the description written again get the same closing-keyword treatment as the first.
+
+With `follow_up.checks` on, a failed check on an alert's pull request starts nothing and is audited as `request.reject`: a follow-up nobody asked for runs with the trust of whoever asked for the pull request, and an alert is nobody.
 
 ## Report mode
 
@@ -134,10 +153,10 @@ An alert rule fires again while the error keeps happening. kōjō keeps that fro
 - **One session at a time per issue.** An alert for a Sentry issue whose session is queued, running or waiting starts nothing.
 - **One open pull request per issue.** An alert for an issue whose latest session opened a pull request that is still open starts nothing. Once that pull request is merged or closed, the next alert can start another session.
 - **Three sessions per issue,** whatever became of them. An issue that three sessions did not settle needs a person.
-- **`max_per_day` per entry** (default 10, at most 100) bounds an error storm: the sessions the entry started in the last 24 hours, across its issues.
+- **`max_per_day` per entry** (default 10, at most 100) bounds an error storm: the sessions the entry started in the last 24 hours, across its issues. They are counted by the entry, so the case an event writes its environment in does not matter.
 - **Resolved and ignored issues are skipped.** kōjō reads the issue's status before it queues a session.
 - **A delivery is handled once.** Sentry's `Request-ID` is kept with the session, and a redelivery starts nothing. Two kōjō replicas that receive alerts for one issue at the same moment start one session between them.
-- **At most 8 alerts are handled at once per server.** An alert that comes while 8 are being handled is dropped and logged (`alert dropped`); the rule sends another the next time it fires.
+- **At most 8 alerts are handled at once per server.** An alert that comes while 8 are being handled is dropped and logged (`alert dropped`); the rule sends another the next time it fires. The work on one alert (the checks, reading the issue, queueing the session) is given up after 2 minutes. A server that is stopping takes no more alerts and waits for those at work within its shutdown deadline.
 
 The checks that come before reading the issue cost no call to Sentry. When Sentry's API does not answer, the session starts anyway from what the alert carried, without the issue's status and counts.
 
@@ -167,4 +186,5 @@ kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when t
 - Sentry's API has no way to comment on an issue, so the outcome is never posted there.
 - Sentry signs the body but no timestamp, so a captured delivery can be sent again under another `Request-ID`. The per-issue bounds above limit what that can start, and its change is a draft like any other.
 - An alert carries the event that fired the rule, and the session sees that event only.
+- `max_per_day` is counted by each kōjō server under a lock of its own, not across servers. With several replicas, alerts that reach different replicas at the same moment can exceed it by a few sessions. The per-issue bounds hold across replicas: the round is part of a key the store refuses twice.
 - The source lines of a frame are the ones Sentry captured. Without source context (for example, minified JavaScript without source maps), the frames name files and lines only.
