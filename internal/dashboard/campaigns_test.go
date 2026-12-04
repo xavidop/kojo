@@ -2,6 +2,7 @@ package dashboard_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -124,6 +125,15 @@ func TestCampaignsThroughTheAPI(t *testing.T) {
 func TestCampaignsThroughMCP(t *testing.T) {
 	e := campaignEnv(t)
 	cs := mcpSession(t, e, operatorTok)
+	list, err := cs.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	for _, tl := range list.Tools {
+		if tl.Name == "kojo_campaign_create" {
+			schema, err := json.Marshal(tl.InputSchema)
+			require.NoError(t, err)
+			assert.NotContains(t, string(schema), `"required"`, "a campaign may name a skill instead of a task: %s", schema)
+		}
+	}
 	created, text, failed := tool(t, cs, "kojo_campaign_create", map[string]any{"title": "Logger v3", "task": "Move to logger v3.",
 		"team": "", "match": "forgejo/acme/*", "pilot": 1, "max_parallel": 2})
 	require.False(t, failed, text)

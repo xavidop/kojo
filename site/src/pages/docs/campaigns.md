@@ -115,7 +115,7 @@ The MCP server has a tool per operation (`kojo_campaign_create`, `kojo_campaign_
 
 ## What the sessions do
 
-Each session runs as a request of the person who created the campaign, with the trust of an operator's request, so it may change code and open a pull request. Its trigger is `campaign`. The [merge policy](/docs/merge-policy/) of its repository applies as for any session: with the default `draft_only`, every pull request is a draft.
+Each session runs as a request of the person who created the campaign, with the trust of an operator's request, so it may change code and open a pull request. Its trigger is `campaign`. Like a run that person started by hand, it reads and saves their [personal memory](/docs/memory/#per-person-memory). The [merge policy](/docs/merge-policy/) of its repository applies as for any session: with the default `draft_only`, every pull request is a draft.
 
 Near its end, above the line that says who requested it, the description of each pull request names the campaign, linked to its page in the dashboard (`server.public_url`); it is never cut when the description is shortened:
 
