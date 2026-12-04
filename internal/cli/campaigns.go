@@ -95,7 +95,7 @@ func campaignCreateCmd(g *globals) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&in.Title, "title", "", "a name for the campaign (default: the task's first line)")
+	f.StringVar(&in.Title, "title", "", "a name for the campaign, one line of at most 200 characters (default: the task's first line, or the skill)")
 	f.StringVar(&in.Task, "task", "", "what every session is asked to do (required unless --skill is given)")
 	f.StringVar(&in.Skill, "skill", "", "run this skill directly in every repository (default: the orchestrator chooses)")
 	f.StringArrayVar(&in.Repos, "repo", nil, "a repository as forge/owner/name (repeatable)")

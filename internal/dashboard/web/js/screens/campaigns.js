@@ -64,7 +64,7 @@ async function newCampaign() {
   const [repoIds, skills] = await Promise.all([enabledRepoIds().catch(() => []), orgSkills().catch(() => [])]);
   const m = { title: '', task: '', skill: '', repos: [], team: '', match: '', pilot: 3, max_parallel: 5 };
   const body = h('div', null,
-    field('Title', textInput({ value: '', placeholder: 'Move to logger v3', onChange: (v) => { m.title = v; } }),
+    field('Title', textInput({ value: '', placeholder: 'Move to logger v3', maxlength: 200, onChange: (v) => { m.title = v; } }),
       { hint: 'Optional. Default: the task\'s first line.' }),
     field('Task', textArea({ value: '', rows: 4, placeholder: 'Replace acme/log v2 with v3 and keep the log format.', onChange: (v) => { m.task = v; } }),
       { hint: 'What every session is asked to do, in each repository. Required unless a skill is chosen.' }),

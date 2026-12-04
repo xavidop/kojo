@@ -38,6 +38,8 @@ A listed or team repository that is not enabled is skipped, and so is one whose 
 
 The repositories are worked out once, when the campaign is created, and sorted by ID. A repository enabled later does not join the campaign; one disabled later is not started, and shows as failed with the reason.
 
+A campaign needs a task, a skill or both. Its title is one line of at most 200 characters; without one it is the task's first line, or the skill's name.
+
 Every session gets the campaign's task as its request text. With a skill, every session runs that skill directly; without one, the orchestrator chooses, as for any request. A campaign may also carry inputs for the skills, as a session does; names starting with `KOJO_` are refused.
 
 ## The cost bound

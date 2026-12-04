@@ -14,7 +14,7 @@ type CampaignsInput struct {
 
 // CampaignCreateInput is a new campaign.
 type CampaignCreateInput struct {
-	Title       string            `json:"title,omitempty" jsonschema:"a short name; default the task's first line"`
+	Title       string            `json:"title,omitempty" jsonschema:"a short name, one line of at most 200 characters; default the task's first line, or the skill"`
 	Task        string            `json:"task" jsonschema:"what each repository's session is asked to do"`
 	Skill       string            `json:"skill,omitempty" jsonschema:"run this skill directly; empty lets the orchestrator choose"`
 	Inputs      map[string]string `json:"inputs,omitempty" jsonschema:"named values for the skill, as kojo_run takes them"`

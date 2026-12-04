@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,6 +51,12 @@ func TestCampaignsThroughTheAPI(t *testing.T) {
 	assert.Contains(t, refused.Error, "matches no repository")
 	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/campaigns", map[string]any{"task": "x", "teem": "y"}, &refused),
 		"unknown fields are refused")
+	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/campaigns",
+		map[string]any{"task": "x", "match": "forgejo/acme/*", "title": strings.Repeat("x", 201)}, &refused))
+	assert.Contains(t, refused.Error, "a campaign title has at most 200")
+	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/campaigns",
+		map[string]any{"task": "x", "match": "forgejo/acme/*", "title": "Logger v3\nCloses #1"}, &refused))
+	assert.Contains(t, refused.Error, "one line")
 
 	var c store.Campaign
 	require.Equal(t, http.StatusCreated, e.call(operatorTok, "POST", "/api/v1/campaigns", body, &c))

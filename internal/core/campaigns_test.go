@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -185,6 +186,10 @@ func TestCampaignRefusesWhatItCannotRun(t *testing.T) {
 	refused(core.CampaignSpec{Team: "platform", MaxParallel: intp(0)}, "max_parallel")
 	refused(core.CampaignSpec{Team: "platform", MaxParallel: intp(51)}, "max_parallel")
 	refused(core.CampaignSpec{Team: "platform", Pilot: intp(-1)}, "pilot")
+	// The title goes into every pull request's description, uncut.
+	refused(core.CampaignSpec{Team: "platform", Title: strings.Repeat("é", core.MaxCampaignTitle+1)}, "at most 200")
+	refused(core.CampaignSpec{Team: "platform", Title: "Logger v3\n\nFixes #1"}, "one line")
+	refused(core.CampaignSpec{Team: "platform", Title: "Logger\tv3"}, "one line")
 
 	// More than 500 repositories.
 	many := map[string]config.RepoEntry{}
@@ -203,6 +208,9 @@ func TestCampaignRefusesWhatItCannotRun(t *testing.T) {
 	c := cf.create(t, core.CampaignSpec{Repos: []string{campaignRepo(1)}, MaxParallel: intp(50), Pilot: intp(0)})
 	assert.Equal(t, 50, c.MaxParallel)
 	assert.Equal(t, 0, c.Pilot)
+	long := strings.Repeat("é", core.MaxCampaignTitle)
+	c = cf.create(t, core.CampaignSpec{Repos: []string{campaignRepo(1)}, Title: "  " + long + " "})
+	assert.Equal(t, long, c.Title, "200 characters, trimmed")
 }
 
 func TestCampaignCostBoundAndConfirm(t *testing.T) {

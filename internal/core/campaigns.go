@@ -7,6 +7,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/skills"
@@ -19,6 +21,9 @@ const (
 	DefaultCampaignMaxParallel = 5
 	MaxCampaignParallel        = 50
 	MaxCampaignRepos           = 500
+	// MaxCampaignTitle is in characters. The title is in every pull
+	// request's description, in the part that is never cut.
+	MaxCampaignTitle = 200
 )
 
 // CampaignSpec is what a person asks a campaign to do: a task, and the
@@ -49,6 +54,12 @@ func (e *Engine) CreateCampaign(ctx context.Context, spec CampaignSpec, author s
 	spec.Task, spec.Skill, spec.Title = strings.TrimSpace(spec.Task), strings.TrimSpace(spec.Skill), strings.TrimSpace(spec.Title)
 	if spec.Task == "" && spec.Skill == "" {
 		return nil, rejectf("a campaign needs a task or a skill")
+	}
+	if n := utf8.RuneCountInString(spec.Title); n > MaxCampaignTitle {
+		return nil, rejectf("the title has %d characters: a campaign title has at most %d", n, MaxCampaignTitle)
+	}
+	if strings.ContainsFunc(spec.Title, unicode.IsControl) {
+		return nil, rejectf("the title must be one line of text, without line breaks or control characters")
 	}
 	for k := range spec.Inputs {
 		if strings.HasPrefix(k, "KOJO_") {
