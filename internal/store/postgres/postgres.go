@@ -389,7 +389,7 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	}
 	if a := f.Alert; a != nil {
 		add("r.body->'alert'->>'source' = ?", a.Source)
-		for _, kv := range [][2]string{{"issue_id", a.IssueID}, {"project", a.Project}, {"environment", a.Environment}} {
+		for _, kv := range [][2]string{{"issue_id", a.IssueID}, {"entry", a.Entry}} {
 			if kv[1] != "" {
 				add("r.body->'alert'->>'"+kv[0]+"' = ?", kv[1])
 			}

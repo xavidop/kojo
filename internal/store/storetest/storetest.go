@@ -913,20 +913,21 @@ func testMisc(t *testing.T, s store.Store) {
 // issue of a source, and those of one project and environment.
 func testAlertSessions(t *testing.T, s store.Store) {
 	ctx := context.Background()
-	alert := func(issue, project, env string) store.Request {
+	// entry is the repos entry that took the alert, as the core writes it.
+	alert := func(issue, project, env, entry string) store.Request {
 		r := req("an alert")
 		r.Surface, r.Kind = "sentry", store.KindAlert
 		r.Alert = &store.AlertRef{Source: "sentry", IssueID: issue, ShortID: "API-" + issue, URL: "https://sentry.io/organizations/acme/issues/" + issue + "/",
-			Project: project, Environment: env, Title: "TypeError: x is undefined", Count: 37,
+			Project: project, Environment: env, Entry: entry, Title: "TypeError: x is undefined", Count: 37,
 			FirstSeen: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Delivery: "d-" + issue}
 		return r
 	}
-	onFirst := alert("101", "api", "production")
+	onFirst := alert("101", "api", "production", "api/production")
 	first, err := s.Enqueue(ctx, onFirst)
 	require.NoError(t, err)
-	second, err := s.Enqueue(ctx, alert("102", "api", "staging"))
+	second, err := s.Enqueue(ctx, alert("102", "api", "Production", "api/production"))
 	require.NoError(t, err)
-	other, err := s.Enqueue(ctx, alert("103", "web", "production"))
+	other, err := s.Enqueue(ctx, alert("103", "api", "staging", "api/"))
 	require.NoError(t, err)
 	_, err = s.Enqueue(ctx, req("not an alert"))
 	require.NoError(t, err)
@@ -945,9 +946,11 @@ func testAlertSessions(t *testing.T, s store.Store) {
 	assert.Equal(t, []string{first.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}, Open: true}))
 	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "datadog", IssueID: "101"}}))
 	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "104"}}))
-	// A project, and an environment of it, for the daily bound.
-	assert.ElementsMatch(t, []string{first.ID, second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Project: "api"}}))
-	assert.Equal(t, []string{second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Project: "api", Environment: "staging"}}))
+	// The entry that took them, for the daily bound, whatever the case the
+	// events wrote their environment in.
+	assert.ElementsMatch(t, []string{first.ID, second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "api/production"}}))
+	assert.Equal(t, []string{other.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "api/"}}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "web/"}}))
 	assert.ElementsMatch(t, []string{first.ID, second.ID, other.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry"}}),
 		"every alert of the source, and nothing else")
 	got, err := s.GetSession(ctx, first.ID)

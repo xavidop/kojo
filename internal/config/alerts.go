@@ -188,7 +188,8 @@ func validateAlertSources(id string, list []AlertSource) error {
 		}
 		for j := range i {
 			o := list[j]
-			if o.Source == s.Source && o.Project == s.Project && o.Environment == s.Environment {
+			// Compared as alerts are matched: without case.
+			if o.Source == s.Source && strings.EqualFold(o.Project, s.Project) && strings.EqualFold(o.Environment, s.Environment) {
 				return fmt.Errorf("%s repeats alerts[%d]: the same source, project and environment", where, j)
 			}
 		}

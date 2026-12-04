@@ -105,7 +105,7 @@ func (e *Engine) HandleAlert(ctx context.Context, src alerts.Source, a alerts.Al
 		// is always a draft (finalize.go).
 		Actor: store.Actor{ID: actor, Name: sourceTitle(a.Source) + " alert", Trusted: fix},
 		Alert: &store.AlertRef{Source: a.Source, IssueID: a.IssueID, ShortID: a.ShortID, URL: a.URL, Project: a.Project,
-			Environment: a.Environment, Title: a.Title, Count: a.Count, FirstSeen: a.FirstSeen, Delivery: deliveryID},
+			Environment: a.Environment, Title: a.Title, Count: a.Count, FirstSeen: a.FirstSeen, Delivery: deliveryID, Entry: alertEntry(m)},
 	}
 	if m.Notify != "" {
 		surface, channel := notifyTarget(m.Notify, e.Chats)
@@ -159,15 +159,12 @@ func (e *Engine) alertBounds(ctx context.Context, a alerts.Alert, deliveryID, re
 	if len(list) >= maxAlertRounds {
 		return 0, e.reject(ctx, actor, target, rejectAlertRoundLimit, about(map[string]any{"sessions": len(list)}))
 	}
-	// The day's sessions of the mapping, by the project and environment
-	// the alerts carry (the mapping matched them without case; the store
-	// compares exactly).
+	// The day's sessions of the entry. Whoever sends an event chooses how
+	// its environment is spelled, and the entry matched it without case,
+	// so the day is the entry's, not the spelling's.
 	max := m.MaxPerDayOrDefault()
-	of := &store.AlertRef{Source: a.Source, Project: a.Project}
-	if m.Environment != "" {
-		of.Environment = a.Environment
-	}
-	day, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repo, Since: e.now().Add(-24 * time.Hour), Limit: max, Alert: of})
+	day, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repo, Since: e.now().Add(-24 * time.Hour), Limit: max,
+		Alert: &store.AlertRef{Source: a.Source, Entry: alertEntry(m)}})
 	if err != nil {
 		return 0, err
 	}
@@ -203,18 +200,37 @@ func alertRepos(snap *config.Snapshot, a alerts.Alert) ([]string, []config.Alert
 		repo string
 		src  config.AlertSource
 	}
-	var found []match
+	// Entries that name the alert's environment win over entries that name
+	// none, in one repository or across several, whatever their order.
+	var named, general []match
 	for id, r := range snap.Repos.Repos {
 		if !r.Enabled {
 			continue
 		}
+		var catchAll *config.AlertSource
+		found := false
 		for _, s := range r.Alerts {
-			if s.Source == a.Source && strings.EqualFold(s.Project, a.Project) &&
-				(s.Environment == "" || strings.EqualFold(s.Environment, a.Environment)) {
-				found = append(found, match{id, s})
+			if s.Source != a.Source || !strings.EqualFold(s.Project, a.Project) {
+				continue
+			}
+			switch {
+			case s.Environment == "" && catchAll == nil:
+				catchAll = &s
+			case s.Environment != "" && strings.EqualFold(s.Environment, a.Environment):
+				named = append(named, match{id, s})
+				found = true
+			}
+			if found {
 				break
 			}
 		}
+		if !found && catchAll != nil {
+			general = append(general, match{id, *catchAll})
+		}
+	}
+	found := named
+	if len(found) == 0 {
+		found = general
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].repo < found[j].repo })
 	repos, srcs := make([]string, len(found)), make([]config.AlertSource, len(found))
@@ -222,6 +238,12 @@ func alertRepos(snap *config.Snapshot, a alerts.Alert) ([]string, []config.Alert
 		repos[i], srcs[i] = f.repo, f.src
 	}
 	return repos, srcs
+}
+
+// alertEntry names a repos entry for the day's count: its project and
+// environment, lowercased.
+func alertEntry(m config.AlertSource) string {
+	return strings.ToLower(m.Project) + "/" + strings.ToLower(m.Environment)
 }
 
 // alertText is the request an alert makes: where the error happened, how

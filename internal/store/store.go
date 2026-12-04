@@ -104,6 +104,11 @@ type AlertRef struct {
 	// Delivery is the webhook delivery that started the session: the same
 	// delivery again starts nothing.
 	Delivery string `json:"delivery,omitempty"`
+	// Entry is the repos entry that took the alert: its project and
+	// environment, lowercased, as project/environment (project/ for an
+	// entry that names none). Its day is counted by it, whatever the case
+	// the events wrote.
+	Entry string `json:"entry,omitempty"`
 }
 
 // Name is how a person refers to the issue: its short ID, or its source's
@@ -116,10 +121,10 @@ func (a *AlertRef) Name() string {
 }
 
 // covers reports whether an alert is one of the filter's: the same source,
-// and the same issue, project and environment where the filter names them.
+// and the same issue and entry where the filter names them.
 func (a *AlertRef) covers(o *AlertRef) bool {
 	return o != nil && o.Source == a.Source && (a.IssueID == "" || o.IssueID == a.IssueID) &&
-		(a.Project == "" || o.Project == a.Project) && (a.Environment == "" || o.Environment == a.Environment)
+		(a.Entry == "" || o.Entry == a.Entry)
 }
 
 // Request kinds.

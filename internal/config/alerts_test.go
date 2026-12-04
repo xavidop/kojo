@@ -121,18 +121,19 @@ func TestAlertSources(t *testing.T) {
 	assert.Equal(t, 3, src.MaxPerDayOrDefault())
 
 	for entry, want := range map[string]string{
-		`{"source":"datadog","project":"api"}`:                                    `source "datadog" is not sentry`,
-		`{"source":"sentry"}`:                                                     "needs a project",
-		`{"source":"sentry","project":"acme/api"}`:                                `project "acme/api" is not a project slug`,
-		`{"source":"sentry","project":"api","mode":"merge"}`:                      `mode "merge" is not fix or report`,
-		`{"source":"sentry","project":"api","max_per_day":101}`:                   "max_per_day is 101; it is 1 to 100, or 0 for the default of 10",
-		`{"source":"sentry","project":"api","max_per_day":-1}`:                    "max_per_day is -1",
-		`{"source":"sentry","project":"api","notify":"slack:"}`:                   `notify "slack:" is not a channel`,
-		`{"source":"sentry","project":"api","notify":"a b"}`:                      `notify "a b" is not a channel`,
-		`{"source":"sentry","project":"api","skill":"Fix Bug"}`:                   `skill "Fix Bug" is not a skill name`,
-		`{"source":"sentry","project":"api","x":1}`:                               "unknown field",
-		`{"source":"sentry","project":"api","environment":" "}`:                   "environment is blank",
-		`{"source":"sentry","project":"api"},{"source":"sentry","project":"api"}`: "alerts[1] repeats alerts[0]",
+		`{"source":"datadog","project":"api"}`:                                                                              `source "datadog" is not sentry`,
+		`{"source":"sentry"}`:                                                                                               "needs a project",
+		`{"source":"sentry","project":"acme/api"}`:                                                                          `project "acme/api" is not a project slug`,
+		`{"source":"sentry","project":"api","mode":"merge"}`:                                                                `mode "merge" is not fix or report`,
+		`{"source":"sentry","project":"api","max_per_day":101}`:                                                             "max_per_day is 101; it is 1 to 100, or 0 for the default of 10",
+		`{"source":"sentry","project":"api","max_per_day":-1}`:                                                              "max_per_day is -1",
+		`{"source":"sentry","project":"api","notify":"slack:"}`:                                                             `notify "slack:" is not a channel`,
+		`{"source":"sentry","project":"api","notify":"a b"}`:                                                                `notify "a b" is not a channel`,
+		`{"source":"sentry","project":"api","skill":"Fix Bug"}`:                                                             `skill "Fix Bug" is not a skill name`,
+		`{"source":"sentry","project":"api","x":1}`:                                                                         "unknown field",
+		`{"source":"sentry","project":"api","environment":" "}`:                                                             "environment is blank",
+		`{"source":"sentry","project":"api"},{"source":"sentry","project":"api"}`:                                           "alerts[1] repeats alerts[0]",
+		`{"source":"sentry","project":"api","environment":"prod"},{"source":"sentry","project":"API","environment":"Prod"}`: "alerts[1] repeats alerts[0]",
 	} {
 		_, err := decode(entry)
 		require.Error(t, err, entry)

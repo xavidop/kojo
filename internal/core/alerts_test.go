@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestAlertOpensDraftPR(t *testing.T) {
 	require.NotNil(t, ses.Request.Alert)
 	assert.Equal(t, store.AlertRef{Source: "sentry", IssueID: "101", ShortID: "ADDER-101", URL: "https://sentry.test/acme/adder/issues/101/",
 		Project: "adder", Environment: "production", Title: "AssertionError: expected 5, got -1", Count: 37,
-		FirstSeen: time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC), Delivery: "d-1"}, *ses.Request.Alert)
+		FirstSeen: time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC), Delivery: "d-1", Entry: "adder/"}, *ses.Request.Alert)
 
 	// The error reached the model inside the fence; the framing line is
 	// outside it, in the instructions.
@@ -254,6 +255,23 @@ func TestAlertLimits(t *testing.T) {
 		assert.Equal(t, []string{"alert_daily_limit"}, rejections(t, h))
 		assert.Len(t, sessions(t, h), 1)
 	})
+	// Whoever sends an event chooses its environment's spelling, and each
+	// new message is a new issue: the day is the entry's, not the
+	// spelling's (from a review).
+	t.Run("max_per_day, the environment in every case", func(t *testing.T) {
+		h, _, src := alertHarness(t, noChange, config.AlertSource{Environment: "production", MaxPerDay: 1}, nil)
+		ctx := context.Background()
+		for i, env := range []string{"production", "Production", "PRODUCTION"} {
+			a := anAlert([]string{"101", "102", "103"}[i])
+			a.Environment = env
+			err := h.engine.HandleAlert(ctx, src, a, "d-"+env)
+			if i > 0 {
+				require.ErrorIs(t, err, core.ErrRejected, env)
+			}
+		}
+		assert.Len(t, sessions(t, h), 1, "max_per_day is 1")
+		assert.Equal(t, []string{"alert_daily_limit", "alert_daily_limit"}, rejections(t, h))
+	})
 }
 
 // An issue already resolved or ignored in Sentry starts nothing.
@@ -305,6 +323,33 @@ func TestAlertMapping(t *testing.T) {
 		require.ErrorIs(t, h.engine.HandleAlert(ctx, src, a, "d-2"), core.ErrRejected, "a disabled repository takes nothing")
 		assert.Equal(t, []string{"alert_ambiguous", "alert_unmapped"}, rejections(t, h))
 		assert.Empty(t, sessions(t, h))
+	})
+	// An entry that names the alert's environment wins over one that names
+	// none, in one repository or across two, whatever their order.
+	t.Run("the entry that names the environment", func(t *testing.T) {
+		h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+		_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+			repoID: {Enabled: true, Alerts: []config.AlertSource{
+				{Source: "sentry", Project: "adder", Skill: "triage"},
+				{Source: "sentry", Project: "adder", Environment: "Production", Skill: "fix-bug"}}},
+			"forgejo/acme/other": {Enabled: true, Alerts: []config.AlertSource{{Source: "sentry", Project: "adder", Environment: "staging"}}},
+		}}, "test", "")
+		require.NoError(t, err)
+		staging, other := anAlert("102"), anAlert("103")
+		staging.Environment, other.Environment = "staging", "development"
+		for i, a := range []alerts.Alert{anAlert("101"), staging, other} {
+			require.NoError(t, h.engine.HandleAlert(ctx, src, a, fmt.Sprintf("d-%d", i)))
+		}
+		got := map[string]string{}
+		for _, s := range sessions(t, h) {
+			got[s.Request.Alert.IssueID] = s.Repo + " " + s.Request.Skill
+		}
+		assert.Equal(t, map[string]string{
+			"101": repoID + " fix-bug",
+			"102": "forgejo/acme/other ",
+			"103": repoID + " triage",
+		}, got)
+		assert.Empty(t, rejections(t, h))
 	})
 }
 
