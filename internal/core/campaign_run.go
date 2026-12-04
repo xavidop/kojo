@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,28 +20,104 @@ var errUnchanged = errors.New("campaign unchanged")
 // feedTimeout bounds one pass over one campaign.
 const feedTimeout = time.Minute
 
+// campaignTick is how often RunCampaigns looks at every open campaign.
+const campaignTick = 30 * time.Second
+
+// campaignPage is how many campaigns a pass lists at a time.
+const campaignPage = 200
+
 // campaignSessionLimit is more sessions than a campaign can have.
 const campaignSessionLimit = 100000
+
+// RunCampaigns moves campaigns on until ctx ends: every open campaign at
+// start and at each tick, and a campaign one of whose sessions ended as
+// soon as the worker that ran it says so (campaignSessionEnded). Every
+// replica runs this loop; the campaign's row lock and each start's dedupe
+// key make that safe.
+func (e *Engine) RunCampaigns(ctx context.Context) error {
+	e.init()
+	t := time.NewTicker(campaignTick)
+	defer t.Stop()
+	for {
+		if err := e.feedCampaigns(ctx); err != nil && ctx.Err() == nil {
+			e.Log.Error("campaigns", "err", err)
+		}
+		for ticked := false; !ticked; {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				ticked = true
+			case <-e.campaignKick:
+				e.feedKicked(ctx)
+			}
+		}
+	}
+}
+
+// campaignSessionEnded asks RunCampaigns to move a campaign on as soon as
+// one of its sessions ends, instead of at its next tick. It does not wait
+// for the feeder: the worker goes on to its next session.
+func (e *Engine) campaignSessionEnded(ses *store.Session) {
+	if ses.Request.Campaign == "" {
+		return
+	}
+	e.init()
+	e.kickMu.Lock()
+	if e.kicked == nil {
+		e.kicked = map[string]bool{}
+	}
+	e.kicked[ses.Request.Campaign] = true
+	e.kickMu.Unlock()
+	select {
+	case e.campaignKick <- struct{}{}:
+	default:
+	}
+}
+
+// feedKicked feeds the campaigns campaignSessionEnded named.
+func (e *Engine) feedKicked(ctx context.Context) {
+	e.kickMu.Lock()
+	ids := make([]string, 0, len(e.kicked))
+	for id := range e.kicked {
+		ids = append(ids, id)
+	}
+	e.kicked = nil
+	e.kickMu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := e.feedCampaign(ctx, id, false); err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
+			e.Log.Warn("campaign: feed after a session ended", "campaign", id, "err", err)
+		}
+	}
+}
 
 // feedCampaigns moves every running campaign on: it notes the sessions
 // that ended, pauses a campaign at its pilot or its cost bound, starts the
 // next repositories up to the campaign's parallelism, and closes a
 // campaign whose repositories are all over. It also closes a paused
-// campaign whose last sessions ended. Every replica calls it on the
-// scheduler's tick; the campaign's row lock and each start's dedupe key
-// make that safe.
+// campaign whose last sessions ended. A campaign another pass holds is
+// skipped: that pass moves it on, and the next tick looks again.
 func (e *Engine) feedCampaigns(ctx context.Context) error {
 	e.init()
 	var errs []error
 	for _, status := range []string{store.CampaignRunning, store.CampaignPaused} {
-		list, err := e.Store.ListCampaigns(ctx, store.CampaignFilter{Status: status, Limit: 1000})
-		if err != nil {
-			return err
-		}
-		for _, c := range list {
-			if err := e.feedCampaign(ctx, c.ID); err != nil {
-				errs = append(errs, fmt.Errorf("campaign %s: %w", c.ID, err))
+		for before := ""; ; {
+			list, err := e.Store.ListCampaigns(ctx, store.CampaignFilter{Status: status, Before: before, Limit: campaignPage})
+			if err != nil {
+				// The campaigns of the other status are still fed.
+				errs = append(errs, fmt.Errorf("list %s campaigns: %w", status, err))
+				break
 			}
+			for _, c := range list {
+				if err := e.feedCampaign(ctx, c.ID, false); err != nil {
+					errs = append(errs, fmt.Errorf("campaign %s: %w", c.ID, err))
+				}
+			}
+			if len(list) < campaignPage || ctx.Err() != nil {
+				break
+			}
+			before = list[len(list)-1].ID
 		}
 	}
 	return errors.Join(errs...)
@@ -49,15 +126,19 @@ func (e *Engine) feedCampaigns(ctx context.Context) error {
 // feedCampaign is one pass over one campaign. All of it happens inside
 // the campaign's update, after reading its status again, so a cancel or a
 // pause another replica wrote in the meantime is seen before anything
-// starts. A process feeds one campaign at a time.
-func (e *Engine) feedCampaign(ctx context.Context, id string) error {
+// starts. Without wait, a campaign another update holds is skipped (on
+// this replica or another): the feeder never queues behind a pass or an
+// operator's action. An operator's action waits.
+func (e *Engine) feedCampaign(ctx context.Context, id string, wait bool) error {
 	e.init()
-	e.feeding.Lock()
-	defer e.feeding.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, feedTimeout)
 	defer cancel()
+	update := e.Store.TryUpdateCampaign
+	if wait {
+		update = e.Store.UpdateCampaign
+	}
 	var events []campaignEvent
-	_, err := e.Store.UpdateCampaign(ctx, id, func(c *store.Campaign) error {
+	_, err := update(ctx, id, func(c *store.Campaign) error {
 		events = nil
 		changed, err := e.advance(ctx, c, &events)
 		switch {
@@ -71,7 +152,7 @@ func (e *Engine) feedCampaign(ctx context.Context, id string) error {
 		}
 		return nil
 	})
-	if errors.Is(err, errUnchanged) {
+	if errors.Is(err, errUnchanged) || errors.Is(err, store.ErrLocked) {
 		return nil
 	}
 	if err != nil {
@@ -231,14 +312,19 @@ func itemOver(state string) bool {
 	return state == store.ItemDone || state == store.ItemFailed || state == store.ItemCancelled
 }
 
-// startItem submits one repository's session. A start another pass made
-// already (its dedupe key was enqueued, but the campaign was not saved
-// after) is found and returned instead.
+// startItem submits one repository's session. A session another pass
+// enqueued for this attempt (with its dedupe key) but did not record,
+// because it stopped before it saved the campaign, is that attempt: it is
+// looked up first, so the item records it even when the repository could
+// no longer start one (disabled, or no longer allowing the skill).
 func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.CampaignItem, snap *config.Snapshot) (*store.Session, error) {
+	key := fmt.Sprintf("campaign:%s:%s:%d", c.ID, it.Repo, len(it.Sessions)+1)
+	if ses, err := e.attemptSession(ctx, c.ID, it.Repo, key); ses != nil || err != nil {
+		return ses, err
+	}
 	if c.Skill != "" && !snap.SkillAllowed(it.Repo, c.Skill) {
 		return nil, rejectf("the repository's entry no longer allows the skill %s", c.Skill)
 	}
-	key := fmt.Sprintf("campaign:%s:%s:%d", c.ID, it.Repo, len(it.Sessions)+1)
 	inputs := make(map[string]string, len(c.Inputs))
 	for k, v := range c.Inputs {
 		inputs[k] = v
@@ -251,7 +337,18 @@ func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.Cam
 	if !errors.Is(err, store.ErrDuplicate) {
 		return ses, err
 	}
-	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Repo: it.Repo, Limit: campaignSessionLimit})
+	// Enqueued between the lookup and the submit.
+	ses, err = e.attemptSession(ctx, c.ID, it.Repo, key)
+	if ses == nil && err == nil {
+		err = fmt.Errorf("the session %s was enqueued but is not listed", key)
+	}
+	return ses, err
+}
+
+// attemptSession finds the session of a campaign's repository that has the
+// dedupe key of one attempt, or nil.
+func (e *Engine) attemptSession(ctx context.Context, id, repo, key string) (*store.Session, error) {
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, Limit: campaignSessionLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -260,18 +357,7 @@ func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.Cam
 			return &list[i], nil
 		}
 	}
-	return nil, fmt.Errorf("the session %s was enqueued but is not listed", key)
-}
-
-// campaignSessionEnded moves a campaign on as soon as one of its sessions
-// ends, instead of at the scheduler's next tick.
-func (e *Engine) campaignSessionEnded(ctx context.Context, ses *store.Session) {
-	if ses.Request.Campaign == "" {
-		return
-	}
-	if err := e.feedCampaign(ctx, ses.Request.Campaign); err != nil && !errors.Is(err, store.ErrNotFound) {
-		e.Log.Warn("campaign: feed after a session ended", "campaign", ses.Request.Campaign, "err", err)
-	}
+	return nil, nil
 }
 
 // ContinueCampaign starts a paused campaign again. After its pilot that
@@ -425,12 +511,13 @@ func (e *Engine) RetryCampaign(ctx context.Context, id string, by store.Actor) (
 
 // fedCampaign starts what a running campaign can start now, so whoever
 // confirmed or continued it sees its first sessions, and returns the
-// campaign as it is then (c when it cannot be read).
+// campaign as it is then (c when it cannot be read). It waits for a pass
+// that holds the campaign.
 func (e *Engine) fedCampaign(ctx context.Context, c *store.Campaign) *store.Campaign {
 	if c.Status != store.CampaignRunning {
 		return c
 	}
-	if err := e.feedCampaign(ctx, c.ID); err != nil {
+	if err := e.feedCampaign(ctx, c.ID, true); err != nil {
 		e.Log.Warn("campaign: start sessions", "campaign", c.ID, "err", err)
 		return c
 	}

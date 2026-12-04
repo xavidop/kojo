@@ -225,10 +225,13 @@ func TestCampaignRestart(t *testing.T) {
 	cf := newCampaignFixture(t, 4)
 	ctx := context.Background()
 	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	stop := runCampaigns(t, cf.h.engine)
 	ran, err := cf.h.engine.RunOne(ctx)
 	require.NoError(t, err)
 	require.True(t, ran)
-	assert.Len(t, cf.sessions(t, c.ID), 3, "a session that ends starts the next one")
+	assert.Eventually(t, func() bool { return cf.count(c.ID) == 3 }, 10*time.Second, 10*time.Millisecond,
+		"a session that ends starts the next one, before the feeder's next tick")
+	stop()
 
 	restarted := cf.engine(cf.h.store)
 	cf.settle(t, restarted, nil)
@@ -488,6 +491,111 @@ func TestCampaignView(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+// runCampaigns runs e's campaign feeder, as kojo serve does, until the
+// returned function is called or the test ends.
+func runCampaigns(t *testing.T, e *core.Engine) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = e.RunCampaigns(ctx)
+	}()
+	stop := func() {
+		cancel()
+		<-done
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// count reads a campaign's sessions without failing the test, for
+// assert.Eventually.
+func (cf *campaignFixture) count(id string) int {
+	list, _ := cf.h.store.ListSessions(context.Background(), store.SessionFilter{Campaign: id, Limit: 1000})
+	return len(list)
+}
+
+// A worker that ends a campaign session goes on at once, even while the
+// campaign is held (by an operator's action, or a pass on another
+// replica); the feeder starts the next repository after.
+func TestCampaignWorkerDoesNotWaitForTheFeeder(t *testing.T) {
+	cf := newCampaignFixture(t, 2)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(1)})
+	require.Equal(t, 1, cf.count(c.ID))
+
+	inside, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		_, err := cf.h.store.UpdateCampaign(ctx, c.ID, func(*store.Campaign) error {
+			close(inside)
+			<-release
+			return nil
+		})
+		held <- err
+	}()
+	<-inside
+	ran := make(chan error, 1)
+	go func() {
+		_, err := cf.h.engine.RunOne(ctx)
+		ran <- err
+	}()
+	select {
+	case err := <-ran:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the worker waited for the campaign")
+	}
+	close(release)
+	require.NoError(t, <-held)
+
+	runCampaigns(t, cf.h.engine)
+	assert.Eventually(t, func() bool { return cf.count(c.ID) == 2 }, 10*time.Second, 10*time.Millisecond)
+}
+
+// The feeder looks at every running and paused campaign, however many, and
+// a listing that fails for one status does not stop the other.
+func TestCampaignFeedListsEveryCampaign(t *testing.T) {
+	cf := newCampaignFixture(t, 1)
+	ctx := context.Background()
+	// Campaigns with nothing left to run: a pass closes each it reads.
+	var running []string
+	for i := 0; i < 201; i++ {
+		c := &store.Campaign{Title: fmt.Sprintf("c%d", i), Status: store.CampaignRunning}
+		require.NoError(t, cf.h.store.CreateCampaign(ctx, c))
+		running = append(running, c.ID)
+	}
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	for _, id := range running {
+		assert.Equal(t, store.CampaignDone, cf.campaign(t, id).Status, id)
+	}
+
+	paused := &store.Campaign{Title: "paused", Status: store.CampaignPaused, Paused: store.PausedPilot}
+	require.NoError(t, cf.h.store.CreateCampaign(ctx, paused))
+	stuck := &store.Campaign{Title: "running", Status: store.CampaignRunning}
+	require.NoError(t, cf.h.store.CreateCampaign(ctx, stuck))
+	e := cf.engine(&failingList{Store: cf.h.store, status: store.CampaignRunning})
+	err := e.FeedCampaigns(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list running campaigns")
+	assert.Equal(t, store.CampaignDone, cf.campaign(t, paused.ID).Status, "the paused campaigns are still fed")
+	assert.Equal(t, store.CampaignRunning, cf.campaign(t, stuck.ID).Status)
+}
+
+// failingList cannot list the campaigns of one status.
+type failingList struct {
+	store.Store
+	status string
+}
+
+func (s *failingList) ListCampaigns(ctx context.Context, f store.CampaignFilter) ([]store.Campaign, error) {
+	if f.Status == s.status {
+		return nil, fmt.Errorf("listing failed")
+	}
+	return s.Store.ListCampaigns(ctx, f)
+}
+
 // failingCancel cannot ask some sessions to stop.
 type failingCancel struct {
 	store.Store
@@ -552,4 +660,24 @@ func TestCampaignRetryNotesEndedSessionsFirst(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, c.Items[0].Sessions, 2, "the failed repository runs its second attempt")
 	assert.Equal(t, store.ItemStarted, c.Items[0].State)
+}
+
+// A pass that enqueued a session and stopped before it saved the campaign
+// left that session behind; the repository has since been disabled. The
+// next pass records the session instead of failing the repository.
+func TestCampaignRecordsASessionLeftBehind(t *testing.T) {
+	cf := newCampaignFixture(t, 2)
+	ctx := context.Background()
+	c := cf.running(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	left, err := cf.h.store.Enqueue(ctx, store.Request{Surface: "campaign", Kind: store.KindCampaign, Repo: campaignRepo(2),
+		Skill: "bump", Text: c.Task, Campaign: c.ID, DedupeKey: fmt.Sprintf("campaign:%s:%s:1", c.ID, campaignRepo(2)),
+		Actor: store.Actor{ID: operator.ID, Trusted: true}})
+	require.NoError(t, err)
+	putRepos(t, cf.h, map[string]config.RepoEntry{campaignRepo(1): {Enabled: true}, campaignRepo(2): {Enabled: false}})
+
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	got := cf.campaign(t, c.ID)
+	assert.Equal(t, store.ItemStarted, got.Items[1].State, got.Items[1].Error)
+	assert.Equal(t, []string{left.ID}, got.Items[1].Sessions)
+	assert.Equal(t, 2, cf.count(c.ID))
 }

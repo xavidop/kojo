@@ -24,12 +24,6 @@ func (e *Engine) RunScheduler(ctx context.Context) error {
 			e.Log.Error("scheduler", "err", err)
 		}
 		e.improveWhenDue(ctx, time.Now())
-		// Campaigns move on at every replica's tick: their row lock and
-		// dedupe keys keep two replicas from starting a repository twice
-		// (campaign_run.go).
-		if err := e.feedCampaigns(ctx); err != nil && ctx.Err() == nil {
-			e.Log.Error("campaigns", "err", err)
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

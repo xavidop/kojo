@@ -56,7 +56,7 @@ While it runs, a campaign counts what its ended sessions cost and, for each open
 
 `pilot` (default 3; 0 for none) is how many repositories run first. Once the pilot's sessions are all over, the campaign pauses (`paused: pilot`) so someone can look at their pull requests before the change goes everywhere. Continuing it starts the rest. A pilot as large as the campaign is no pilot.
 
-The campaign moves on when one of its sessions ends and at every scheduler tick (every 30 seconds) on every replica. The moves are serialized on the campaign's row, and each repository's session has a key of its own, so two replicas never start the same repository twice, and a restart picks up where the campaign was.
+The campaign moves on when one of its sessions ends and every 30 seconds on every replica. The worker that ran the session does not wait for that: it hands the campaign to the replica's campaign loop and goes on. Each move holds the campaign's row; a replica that finds it held leaves the campaign to the holder and looks again 30 seconds later. Each repository's session has a key of its own, so two replicas never start the same repository twice, and a restart picks up where the campaign was.
 
 Campaign sessions are ordinary sessions for [limits](/docs/models/#limits-per-team-and-repository): they count against their repository's and team's spend and running caps, against the daily budget, and against `settings/limits` `triggers.campaign.max_running`. A session a limit holds back stays queued and counts as open in the campaign, so a limit also slows the campaign down.
 
