@@ -20,7 +20,7 @@ A campaign goes through these states:
 |---|---|
 | `pending` | Created. Nothing has run; it waits for someone to confirm its cost bound. |
 | `running` | Starts sessions, at most `max_parallel` open at a time, within the bound. |
-| `paused` | Starts nothing until someone continues it: after its pilot (`paused: pilot`), because another session could pass the bound (`paused: cost`), or because `settings/models` no longer bounds what a session costs (`paused: bound`). Sessions already open carry on. |
+| `paused` | Starts nothing until someone continues it: after its pilot (`paused: pilot`), because another session could pass the bound (`paused: cost`), or because `settings/models` no longer bounds what a session costs (`paused: bound`). Sessions already open carry on, except that `bound` cancels the ones still queued ([the cost bound](#the-cost-bound)). |
 | `done` | Every repository is over: its session ended, whatever the outcome, or it could not be started. |
 | `cancelled` | Someone cancelled it. Repositories not started never will be. |
 
@@ -50,7 +50,7 @@ The campaign starts once someone confirms a bound at least that large. The estim
 
 While it runs, a campaign counts what its ended sessions cost and, for each open session, the most it can still cost: the largest of what it cost so far, the per-session budget now, and the budget the session started with (a session keeps the settings it started with, so lowering the budget does not lower what an open session may spend). It starts another session only when that sum plus one more per-session budget fits in the bound. When what it spent reaches the bound, or another session no longer fits and none is open, the campaign pauses at its bound (`paused: cost`). To go on, continue it with a higher bound, at least what it spent plus one more session.
 
-The bound holds only while `settings/models` bounds each session. If the per-session budget is removed, or a tier loses its price, while a campaign runs, the campaign pauses (`paused: bound`) with the reason and starts nothing more; its open sessions carry on. It cannot be continued until `settings/models` bounds a session again.
+The bound holds only while `settings/models` bounds each session. If the per-session budget is removed, or a tier loses its price, while a campaign runs, the campaign pauses (`paused: bound`) with the reason and starts nothing more. A session that has started keeps the settings it started with and carries on. A session still queued would take today's settings when it starts, with nothing to stop it, so it is cancelled and its repository goes back to not started: it runs again, as its next attempt, when the campaign continues. The campaign cannot be continued until `settings/models` bounds a session again.
 
 ## The pilot and the pace
 

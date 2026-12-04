@@ -28,25 +28,18 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Listings stay small: a session's diff and where each of its lines
+	// came from are read with the session.
 	list, err := s.d.Store.ListSessions(r.Context(), store.SessionFilter{
 		Status: store.SessionStatus(q.Get("status")), Repo: q.Get("repo"), Surface: q.Get("surface"),
-		ExcludeTriggers: exclude,
-		Since:           timeParam(r, "since"), Before: q.Get("before"), Limit: min(intParam(r, "limit", 50), 200)})
+		ExcludeTriggers: exclude, WithoutDiff: true,
+		Since: timeParam(r, "since"), Before: q.Get("before"), Limit: min(intParam(r, "limit", 50), 200)})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	if list == nil {
 		list = []store.Session{}
-	}
-	// Listings stay small: a session's diff and where each of its lines
-	// came from are read with the session.
-	for i := range list {
-		if res := list[i].Result; res != nil && (res.Diff != "" || res.Provenance != nil) {
-			c := *res
-			c.Diff, c.Provenance = "", nil
-			list[i].Result = &c
-		}
 	}
 	// A queued session that a limit holds back says which (limits.go).
 	out, err := s.withHolds(r.Context(), list)
@@ -179,7 +172,7 @@ func (s *Server) cancelSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	list, err := s.d.Store.ListSessions(ctx, store.SessionFilter{Since: since, Limit: 1000})
+	list, err := s.d.Store.ListSessions(ctx, store.SessionFilter{Since: since, Limit: 1000, WithoutDiff: true})
 	if err != nil {
 		s.fail(w, r, err)
 		return

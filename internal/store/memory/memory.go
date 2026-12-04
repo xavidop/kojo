@@ -219,6 +219,9 @@ func (s *Store) ListSessions(_ context.Context, f store.SessionFilter) ([]store.
 		}
 		c := cloneSession(ses)
 		c.Checkpoint = nil // listings never carry checkpoints
+		if f.WithoutDiff && c.Result != nil {
+			c.Result.Diff, c.Result.Provenance = "", nil
+		}
 		out = append(out, *c)
 	}
 	return out, nil

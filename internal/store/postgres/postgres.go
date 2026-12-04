@@ -358,7 +358,13 @@ func (s *Store) GetSession(ctx context.Context, id string) (*store.Session, erro
 
 // ListSessions implements store.Store.
 func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]store.Session, error) {
-	q := `SELECT ` + sessionCols + ` FROM sessions s JOIN requests r ON r.id = s.request_id WHERE true`
+	cols := sessionCols
+	if f.WithoutDiff {
+		// The large part of a result stays in the database.
+		cols = strings.Replace(cols, "s.result,",
+			"CASE WHEN jsonb_typeof(s.result) = 'object' THEN s.result - 'diff' - 'provenance' ELSE s.result END,", 1)
+	}
+	q := `SELECT ` + cols + ` FROM sessions s JOIN requests r ON r.id = s.request_id WHERE true`
 	var args []any
 	add := func(cond string, v any) {
 		args = append(args, v)
@@ -408,6 +414,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	}
 	if f.Campaign != "" {
 		add("r.body->>'campaign' = ?", f.Campaign)
+	}
+	if f.DedupeKey != "" {
+		add("r.dedupe_key = ?", f.DedupeKey)
 	}
 	limit := f.Limit
 	if limit <= 0 {

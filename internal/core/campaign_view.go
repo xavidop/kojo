@@ -12,7 +12,7 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 	if err != nil {
 		return nil, err
 	}
-	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Limit: campaignSessionLimit})
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (e *Engine) Campaigns(ctx context.Context, f store.CampaignFilter) ([]store
 			// The items hold what their ended sessions cost once the
 			// feeder saw them end; it does not visit a cancelled
 			// campaign, so that one's sessions are all read.
-			f := store.SessionFilter{Campaign: c.ID, Open: c.Status != store.CampaignCancelled, Limit: campaignSessionLimit}
+			f := store.SessionFilter{Campaign: c.ID, Open: c.Status != store.CampaignCancelled, Limit: campaignSessionLimit, WithoutDiff: true}
 			if !f.Open {
 				v.Totals.SpentUSD = 0
 			}

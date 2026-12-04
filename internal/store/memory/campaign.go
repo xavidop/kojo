@@ -66,7 +66,8 @@ func (s *Store) ListCampaigns(_ context.Context, f store.CampaignFilter) ([]stor
 
 // UpdateCampaign implements store.Store. Each campaign has a lock of its
 // own, held while fn runs; campMu is not, so fn may call the rest of the
-// store, the other campaign methods included.
+// store and read campaigns. As store.Store says, fn must not update a
+// campaign: this store would let it update another, Postgres would not.
 func (s *Store) UpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
 	unlock, err := s.campLocks.Lock(ctx, id)
 	if err != nil {

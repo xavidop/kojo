@@ -141,6 +141,7 @@ func testSessions(t *testing.T, s store.Store) {
 	a.Sandboxes = []string{"sbx-1"}
 	a.Checkpoint = json.RawMessage(`{"phase":"fix"}`)
 	a.Result = &store.SessionResult{Outcome: "draft_pr_opened", PRURL: "https://forge/pr/1", Passed: true,
+		Diff: "--- a/page.ts\n+++ b/page.ts\n@@ -3 +3,3 @@\n-x\n+y\n+z\n+w\n",
 		PullRequests: []store.PullRequestLink{
 			{Repo: "github/acme/api", Number: 1, URL: "https://forge/pr/1", Branch: "kojo/x-1", Draft: true},
 			{Repo: "github/acme/web", Number: 4, URL: "https://forge/web/pr/4", Branch: "kojo/x-1", Draft: true}},
@@ -178,6 +179,26 @@ func testSessions(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	require.Len(t, paged, 1)
 	assert.Equal(t, a.ID, paged[0].ID)
+	require.NotNil(t, paged[0].Result)
+	assert.Equal(t, a.Result.Diff, paged[0].Result.Diff, "a listing carries the diff unless told not to")
+
+	lean, err := s.ListSessions(ctx, store.SessionFilter{Before: b.ID, WithoutDiff: true})
+	require.NoError(t, err)
+	require.Len(t, lean, 1)
+	require.NotNil(t, lean[0].Result)
+	assert.Empty(t, lean[0].Result.Diff, "the diff is left out")
+	assert.Nil(t, lean[0].Result.Provenance, "and where its lines came from")
+	assert.Equal(t, "draft_pr_opened", lean[0].Result.Outcome, "the rest of the result stays")
+	assert.Equal(t, a.Result.PullRequests, lean[0].Result.PullRequests)
+	assert.InDelta(t, 1.25, lean[0].CostUSD, 1e-9)
+	kept, err := s.GetSession(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, a.Result.Diff, kept.Result.Diff, "the session keeps them")
+	assert.Equal(t, a.Result.Provenance, kept.Result.Provenance)
+	unended, err := s.ListSessions(ctx, store.SessionFilter{Repo: "github/acme/web", WithoutDiff: true})
+	require.NoError(t, err)
+	require.Len(t, unended, 1)
+	assert.Nil(t, unended[0].Result, "a session with no result has none")
 
 	re := req("an eval case")
 	re.Kind = store.KindEval

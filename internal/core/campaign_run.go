@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -186,14 +187,46 @@ func (e *Engine) perSession(c *store.Campaign) float64 {
 	return c.Estimate.PerSessionUSD
 }
 
+// maxBudgets bounds the engine's cache of pinned budgets.
+const maxBudgets = 256
+
 // pinnedPerSession is the per-session budget a session that has started
 // stops at: the one of the settings/models revision it pinned, which may
-// be higher than today's. 0 for a session that has not started.
-func (e *Engine) pinnedPerSession(ctx context.Context, s *store.Session) float64 {
-	if len(s.Revisions) == 0 {
-		return 0
+// be higher than today's. It reads that one revision, not the session's
+// whole config, and keeps what it read. 0 for a session that has not
+// started, or that started with no settings/models.
+func (e *Engine) pinnedPerSession(ctx context.Context, s *store.Session) (float64, error) {
+	id := s.Revisions[config.RevisionKey(store.ScopeOrg, config.ObjModels)]
+	if id == "" {
+		return 0, nil
 	}
-	return e.Config.SnapshotAt(ctx, s.Repo, s.Revisions).Models.Budgets.PerSessionUSD
+	e.budgetMu.Lock()
+	per, ok := e.budgets[id]
+	e.budgetMu.Unlock()
+	if ok {
+		return per, nil
+	}
+	rev, err := e.Store.GetRevision(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		// Gone: the session runs with today's settings, which the
+		// caller counts already.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("campaign: read the settings/models a session pinned: %w", err)
+	}
+	var m config.ModelSettings
+	if err := json.Unmarshal(rev.Content, &m); err != nil {
+		e.Log.Warn("campaign: a session's settings/models revision does not decode", "session", s.ID, "revision", id, "err", err)
+	}
+	per = m.Budgets.PerSessionUSD
+	e.budgetMu.Lock()
+	if e.budgets == nil || len(e.budgets) >= maxBudgets {
+		e.budgets = map[string]float64{}
+	}
+	e.budgets[id] = per
+	e.budgetMu.Unlock()
+	return per, nil
 }
 
 // advance is the feeder's pass, under the campaign's lock. It reports
@@ -206,6 +239,10 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	st, changed, err := e.refreshItems(ctx, c, per)
 	if err != nil {
 		return false, err
+	}
+	if c.Status == store.CampaignPaused && c.Paused == store.PausedBound && len(e.stopQueued(ctx, c)) > 0 {
+		// What the pass that paused it could not stop.
+		changed = true
 	}
 	pending := 0
 	for _, it := range c.Items {
@@ -253,7 +290,11 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	// price), nothing more starts until a person has looked.
 	if problem := snap.Models.BoundProblem(); problem != "" {
 		c.Problem = problem
-		return pause(store.PausedBound, map[string]any{"problem": problem})
+		detail := map[string]any{"problem": problem}
+		if stopped := e.stopQueued(ctx, c); len(stopped) > 0 {
+			detail["stopped"] = stopped
+		}
+		return pause(store.PausedBound, detail)
 	}
 	held := false // by the cost bound
 	for i := 0; i < limit && st.open < c.MaxParallel; i++ {
@@ -277,7 +318,13 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 		default:
 			it.Sessions, it.State, it.Error = append(it.Sessions, ses.ID), store.ItemStarted, ""
 			st.open++
-			st.committed += max(ses.CostUSD, per, e.pinnedPerSession(ctx, ses))
+			pinned, err := e.pinnedPerSession(ctx, ses)
+			if err != nil {
+				// The next pass counts it; start nothing more now.
+				e.Log.Warn("campaign: count a session it started", "campaign", c.ID, "session", ses.ID, "err", err)
+				return true, nil
+			}
+			st.committed += max(ses.CostUSD, per, pinned)
 			changed = true
 		}
 	}
@@ -294,7 +341,7 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 // today's per-session budget, or the budget it pinned when it started.
 func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float64) (campaignState, bool, error) {
 	var st campaignState
-	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true, Limit: campaignSessionLimit})
+	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return st, false, err
 	}
@@ -317,9 +364,13 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 				}
 			}
 			if !s.Status.Terminal() {
+				pinned, err := e.pinnedPerSession(ctx, s)
+				if err != nil {
+					return st, false, err
+				}
 				st.open++
 				st.spent += s.CostUSD
-				st.committed += max(s.CostUSD, per, e.pinnedPerSession(ctx, s))
+				st.committed += max(s.CostUSD, per, pinned)
 				continue
 			}
 			it.State, it.CostUSD = store.ItemDone, it.CostUSD+s.CostUSD
@@ -329,6 +380,43 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 		st.committed += it.CostUSD
 	}
 	return st, changed, nil
+}
+
+// stopQueued cancels the campaign's sessions that are queued and have not
+// run yet, and puts their repositories back to pending, for their next
+// attempt. A session pins settings/models when it first runs, so while
+// they do not bound what a session costs, such a session would run with no
+// cap. One that ran before (queued again for a retry) keeps the settings
+// it pinned and is left alone. A cancel that fails is logged and tried
+// again by the next pass. It returns the sessions it cancelled.
+func (e *Engine) stopQueued(ctx context.Context, c *store.Campaign) []string {
+	queued, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Status: store.SessionQueued, Limit: campaignSessionLimit, WithoutDiff: true})
+	if err != nil {
+		e.Log.Warn("campaign: list its queued sessions", "campaign", c.ID, "err", err)
+		return nil
+	}
+	unstarted := map[string]bool{}
+	for _, s := range queued {
+		if len(s.Revisions) == 0 {
+			unstarted[s.ID] = true
+		}
+	}
+	var stopped []string
+	for i := range c.Items {
+		it := &c.Items[i]
+		if it.State != store.ItemStarted || !unstarted[it.Session()] {
+			continue
+		}
+		// A worker that claims it in the meantime finds it asked to stop.
+		if err := e.Store.RequestCancel(ctx, it.Session()); err != nil {
+			e.Log.Warn("campaign: cancel a session that has not started", "campaign", c.ID, "session", it.Session(), "err", err)
+			continue
+		}
+		e.CancelledNow(ctx, it.Session())
+		stopped = append(stopped, it.Session())
+		it.State, it.Error = store.ItemPending, ""
+	}
+	return stopped
 }
 
 func itemOver(state string) bool {
@@ -371,16 +459,11 @@ func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.Cam
 // attemptSession finds the session of a campaign's repository that has the
 // dedupe key of one attempt, or nil.
 func (e *Engine) attemptSession(ctx context.Context, id, repo, key string) (*store.Session, error) {
-	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, Limit: campaignSessionLimit})
-	if err != nil {
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, DedupeKey: key, Limit: 1, WithoutDiff: true})
+	if err != nil || len(list) == 0 {
 		return nil, err
 	}
-	for i := range list {
-		if list[i].Request.DedupeKey == key {
-			return &list[i], nil
-		}
-	}
-	return nil, nil
+	return &list[0], nil
 }
 
 // ContinueCampaign starts a paused campaign again. After its pilot that
@@ -460,7 +543,7 @@ func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) 
 	// The sessions are listed after the campaign is cancelled: a feeder
 	// (on any replica) that started one saved it before it let go of the
 	// campaign, and starts nothing after.
-	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Open: true, Limit: campaignSessionLimit})
+	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Open: true, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +589,7 @@ func (e *Engine) RetryCampaign(ctx context.Context, id string, by store.Actor) (
 		if _, _, err := e.refreshItems(ctx, c, e.perSession(c)); err != nil {
 			return err
 		}
-		failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit})
+		failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit, WithoutDiff: true})
 		if err != nil {
 			return err
 		}

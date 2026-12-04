@@ -187,7 +187,7 @@ function gate(c, rows, post) {
       on: { click: () => post('continue', null, 'Campaign continued') },
     }, 'Continue');
     return banner('warn', 'Paused: the cost is not bounded', h('p', null,
-      `${c.problem || 'settings/models no longer bounds what a session costs'}. No more sessions start; the open ones carry on. Fix settings/models, then continue.`), button);
+      `${c.problem || 'settings/models no longer bounds what a session costs'}. No more sessions start: the running ones carry on, and the queued ones were cancelled and run again when the campaign continues. Fix settings/models, then continue.`), button);
   }
   const pilots = rows.filter((r) => r.session_id);
   const prs = pilots.filter((r) => r.pull_request).length;

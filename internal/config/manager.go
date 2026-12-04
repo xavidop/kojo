@@ -37,6 +37,10 @@ func NewManager(st store.Store, log *slog.Logger) *Manager {
 
 func key(scope, object string) string { return scope + "/" + object }
 
+// RevisionKey is the key under which a snapshot's Revisions, and a
+// session's, name the revision of one object in one scope.
+func RevisionKey(scope, object string) string { return key(scope, object) }
+
 // Load reads every active revision.
 func (m *Manager) Load(ctx context.Context) error {
 	revs, err := m.st.ActiveRevisions(ctx, "")

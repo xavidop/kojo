@@ -496,11 +496,18 @@ type SessionFilter struct {
 	Alert *AlertRef
 	// Campaign lists the sessions of one campaign.
 	Campaign string
+	// DedupeKey lists the session whose request has this dedupe key
+	// (unique, so at most one).
+	DedupeKey string
+	// WithoutDiff leaves each result's Diff and Provenance out, the
+	// large part of a session, for listings that do not show them:
+	// Postgres does not send them.
+	WithoutDiff bool
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
-// Ticket, Alert and Campaign conditions: the part of the filter both stores
-// read from the request.
+// Ticket, Alert, Campaign and DedupeKey conditions: the part of the filter
+// both stores read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -514,6 +521,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Alert != nil && !f.Alert.covers(s.Request.Alert):
 		return false
 	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
+		return false
+	case f.DedupeKey != "" && s.Request.DedupeKey != f.DedupeKey:
 		return false
 	}
 	return true
@@ -1224,7 +1233,9 @@ type Store interface {
 	// lock and saves what fn left, so two replicas never interleave
 	// changes to one campaign. It waits for an update that holds the lock.
 	// An error from fn changes nothing and is returned. fn may call the
-	// store, but must not update the same campaign.
+	// store, but must not update a campaign, this one or another: this
+	// one's update would wait for itself, and on Postgres another's takes
+	// a second campaign slot, which with a pool of 2 waits until ctx ends.
 	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 	// TryUpdateCampaign is UpdateCampaign without the wait: when another
 	// update, of this process or another, holds the campaign it returns
