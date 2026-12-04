@@ -577,7 +577,7 @@ alerts:
     token: "${SENTRY_TOKEN}"                     # a token of the integration, Issue & Event: Read
 ```
 
-Datadog Error Tracking: a monitor grouped by `issue.id` and `service` notifies a webhook that sends `<public_url>/webhooks/datadog` the monitor's IDs and scope, with the secret in a header; kōjō reads the issue and its stack trace with the keys.
+Datadog Error Tracking: a monitor grouped by `issue.id` and `service` notifies a webhook that sends `<public_url>/webhooks/datadog` the monitor's IDs and scope, with the secret in a header; kōjō reads the issue and its stack trace with the keys. `kojo setup datadog` prints what to configure.
 
 ```yaml
 alerts:

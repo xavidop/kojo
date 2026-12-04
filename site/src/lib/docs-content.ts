@@ -114,6 +114,7 @@ const ORDER = [
   "/docs/surfaces/jira",
   "/docs/surfaces/asana",
   "/docs/surfaces/sentry",
+  "/docs/surfaces/datadog",
   "/docs/manage",
   "/docs/manage/dashboard",
   "/docs/manage/cli",

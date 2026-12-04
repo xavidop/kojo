@@ -826,7 +826,7 @@ kojo setup sentry --public-url https://kojo.example.com
 
 ### kojo setup datadog
 
-Prints the steps that connect kōjō to Datadog Error Tracking: the application key and its `error_tracking_read` permission, the webhook secret, the webhook (its address, the hidden custom variable that holds the secret, the header that sends it, and the payload), the `alerts.datadog` block for `kojo.yaml` with every site, how a service maps to a repository, and the monitor that sends errors to kōjō. Nothing is sent anywhere: someone who may edit Datadog's integrations and monitors makes the webhook and the monitor.
+Prints the steps that connect kōjō to Datadog Error Tracking: the application key and its `error_tracking_read` permission, the webhook secret, the webhook (its address, the hidden custom variable that holds the secret, the header that sends it, and the payload), the `alerts.datadog` block for `kojo.yaml` with every site, how a service maps to a repository, and the monitor that sends errors to kōjō. Nothing is sent anywhere: someone who may edit Datadog's integrations and monitors makes the webhook and the monitor. [Datadog](/docs/surfaces/datadog/) walks through them.
 
 ```text
 kojo setup datadog [flags]
