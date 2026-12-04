@@ -312,6 +312,39 @@ func TestCampaignCancel(t *testing.T) {
 	assert.Contains(t, auditActions(t, cf.h, c.ID), "campaign.cancel")
 }
 
+// The sessions a cancel stopped have ended, so their repositories are
+// over, on the campaign's page and in the list, though nothing feeds a
+// cancelled campaign any more.
+func TestCampaignCancelledSessionsAreOver(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	// One session runs on some worker; the other is still queued.
+	claimed, err := cf.h.store.Claim(ctx, "elsewhere", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, c.ID, claimed.Request.Campaign)
+
+	_, err = cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	// That worker sees the cancel at its next heartbeat and ends the session.
+	require.NoError(t, cf.h.store.Release(ctx, claimed.ID, "elsewhere", store.SessionCancelled, time.Time{}))
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	for _, s := range cf.sessions(t, c.ID) {
+		require.Equal(t, store.SessionCancelled, s.Status, s.ID)
+	}
+
+	v, err := cf.h.engine.CampaignView(ctx, c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"cancelled": 3}, v.Totals.ByStatus)
+	assert.Equal(t, 3, v.Totals.Over, "two sessions ended cancelled and one repository never started: all are over")
+
+	list, err := cf.h.engine.Campaigns(ctx, store.CampaignFilter{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, 3, list[0].Totals.Over)
+	assert.Equal(t, map[string]int{store.ItemDone: 2, store.ItemCancelled: 1}, list[0].Totals.ByStatus)
+}
+
 func (cf *campaignFixture) session(t *testing.T, id string) *store.Session {
 	t.Helper()
 	return cf.h.session(id)

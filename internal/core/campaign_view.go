@@ -53,7 +53,9 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 				v.Totals.Open++
 			}
 		}
-		if itemOver(it.State) {
+		// A session that ended is over before the feeder notes it, and the
+		// feeder never notes it in a cancelled campaign.
+		if itemOver(it.State) || (it.State == store.ItemStarted && ok && s.Status.Terminal()) {
 			v.Totals.Over++
 		}
 		v.Totals.ByStatus[row.Status]++
@@ -107,8 +109,22 @@ func (e *Engine) Campaigns(ctx context.Context, f store.CampaignFilter) ([]store
 			if err != nil {
 				return nil, err
 			}
+			ended := map[string]bool{}
 			for _, s := range list {
 				v.Totals.SpentUSD += s.CostUSD
+				ended[s.ID] = s.Status.Terminal()
+			}
+			// For the same reason, a cancelled campaign's items still say
+			// started after their sessions ended: those are done.
+			for _, it := range c.Items {
+				if it.State == store.ItemStarted && ended[it.Session()] {
+					v.Totals.ByStatus[store.ItemStarted]--
+					v.Totals.ByStatus[store.ItemDone]++
+					v.Totals.Over++
+				}
+			}
+			if v.Totals.ByStatus[store.ItemStarted] == 0 {
+				delete(v.Totals.ByStatus, store.ItemStarted)
 			}
 		}
 		out = append(out, v)
