@@ -75,12 +75,31 @@ func systemResolver(ctx context.Context, host string) ([]net.IP, error) {
 // is the address connected to: a name that resolves differently a moment
 // later (DNS rebinding) cannot get past it.
 type guard struct {
-	resolve      Resolver
+	resolve Resolver
+	// allowPrivate lets every host resolve to a non-public address.
 	allowPrivate bool
+	// privateHosts are the host patterns (normalized, "*.suffix" allowed)
+	// that may resolve to non-public addresses when allowPrivate is off.
+	privateHosts []string
 	timeout      time.Duration
 }
 
-func (g *guard) dialer() *net.Dialer {
+// mayBePrivate reports whether host (as dialed) may resolve to a non-public
+// address.
+func (g *guard) mayBePrivate(host string) bool {
+	if g.allowPrivate {
+		return true
+	}
+	host = normalizeHost(host)
+	for _, p := range g.privateHosts {
+		if matchHost(p, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *guard) dialer(private bool) *net.Dialer {
 	return &net.Dialer{
 		Timeout:   g.timeout,
 		KeepAlive: 30 * time.Second,
@@ -91,16 +110,17 @@ func (g *guard) dialer() *net.Dialer {
 			if err != nil {
 				return err
 			}
-			return g.check(net.ParseIP(host))
+			return check(net.ParseIP(host), private)
 		},
 	}
 }
 
-func (g *guard) check(ip net.IP) error {
+// check refuses ip unless it is public or private addresses are allowed.
+func check(ip net.IP, private bool) error {
 	if ip == nil {
 		return fmt.Errorf("%w: not an IP address", ErrBlockedAddress)
 	}
-	if !g.allowPrivate && !publicIP(ip) {
+	if !private && !publicIP(ip) {
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, ip)
 	}
 	return nil
@@ -108,7 +128,7 @@ func (g *guard) check(ip net.IP) error {
 
 // DialContext connects to addr (host:port). When the host resolves to
 // several addresses, all of them must pass the check: a name that mixes
-// public and private addresses is refused.
+// public and private addresses is refused, unless the host may be private.
 func (g *guard) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -126,12 +146,13 @@ func (g *guard) DialContext(ctx context.Context, network, addr string) (net.Conn
 			return nil, fmt.Errorf("resolve %s: no addresses", host)
 		}
 	}
+	private := g.mayBePrivate(host)
 	for _, ip := range ips {
-		if err := g.check(ip); err != nil {
+		if err := check(ip, private); err != nil {
 			return nil, err
 		}
 	}
-	d := g.dialer()
+	d := g.dialer(private)
 	var lastErr error
 	for _, ip := range ips {
 		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))

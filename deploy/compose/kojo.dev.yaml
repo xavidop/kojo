@@ -99,7 +99,9 @@ sandbox:
     ca_key_file: /var/lib/kojo/proxy-ca.key
     # Forgejo is on a private address here. Without this the proxy refuses
     # private, loopback and link-local destinations, allowlisted or not.
-    allow_private: true
+    # Only Forgejo's name may resolve to one: every other host a sandbox is
+    # allowed still has to be public.
+    private_hosts: [forgejo.kojo.internal]
   ttl: 1h
 
 defaults:

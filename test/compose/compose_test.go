@@ -7,6 +7,7 @@ package compose_test
 import (
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -59,10 +60,17 @@ type devConfig struct {
 			Network string `yaml:"network"`
 		} `yaml:"docker"`
 		Proxy struct {
-			AdminListen string `yaml:"admin_listen"`
-			AdminURL    string `yaml:"admin_url"`
+			AdminListen  string   `yaml:"admin_listen"`
+			AdminURL     string   `yaml:"admin_url"`
+			AllowPrivate bool     `yaml:"allow_private"`
+			PrivateHosts []string `yaml:"private_hosts"`
 		} `yaml:"proxy"`
 	} `yaml:"sandbox"`
+	Forges struct {
+		Forgejo struct {
+			BaseURL string `yaml:"base_url"`
+		} `yaml:"forgejo"`
+	} `yaml:"forges"`
 }
 
 func load(t *testing.T) (stack, devConfig) {
@@ -193,9 +201,27 @@ func TestProxyAdminIsOffTheSandboxNetwork(t *testing.T) {
 	}
 	assert.True(t, elsewhere, "%s has the alias %q on a network other than the sandbox network", proxy, host)
 
-	url := cfg.Sandbox.Proxy.AdminURL
-	if m := interpolated.FindStringSubmatch(url); m != nil {
-		url = m[1]
+	adminURL := defaultOf(cfg.Sandbox.Proxy.AdminURL)
+	assert.Equal(t, "http://"+net.JoinHostPort(host, port), adminURL, "the server reaches the admin API where it listens")
+}
+
+// defaultOf returns the default of a "${VAR:-default}" value, and any other
+// value as it is.
+func defaultOf(v string) string {
+	if m := interpolated.FindStringSubmatch(v); m != nil {
+		return m[1]
 	}
-	assert.Equal(t, "http://"+net.JoinHostPort(host, port), url, "the server reaches the admin API where it listens")
+	return v
+}
+
+// Forgejo is on a private address in this stack, and it is the only host
+// that may be: allow_private would let every allowlisted name that resolves
+// to a private address reach this machine's networks.
+func TestOnlyForgejoMayBePrivate(t *testing.T) {
+	_, cfg := load(t)
+	p := cfg.Sandbox.Proxy
+	assert.False(t, p.AllowPrivate, "allow_private opens private addresses to every allowlisted host")
+	u, err := url.Parse(defaultOf(cfg.Forges.Forgejo.BaseURL))
+	require.NoError(t, err)
+	assert.Equal(t, []string{u.Hostname()}, p.PrivateHosts)
 }

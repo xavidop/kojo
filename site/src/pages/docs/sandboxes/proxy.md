@@ -60,7 +60,8 @@ The proxy runs in one of two modes:
 | `sandbox.proxy.admin_token` | none | Bearer token of the admin API. Required in `remote` mode. |
 | `sandbox.proxy.sync_timeout` | `30s` | How long a new `kojo proxy` replica waits for a kōjō server to send it the policies before it reports ready anyway. |
 | `sandbox.proxy.ca_cert_file`, `ca_key_file` | none | The CA that signs certificates for hosts with a credential. Set both or neither. Several replicas need both, read by every replica. |
-| `sandbox.proxy.allow_private` | `false` | Let sandboxes reach allowlisted hosts on private addresses. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
+| `sandbox.proxy.private_hosts` | empty | Hosts that may resolve to private addresses: a forge on a private network. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
+| `sandbox.proxy.allow_private` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `private_hosts`. |
 | `sandbox.proxy.upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
 
 When the CA files are set and missing, the proxy generates the CA (ECDSA P-256) and writes it: the certificate with mode 0644, the key with mode 0600. When neither is set, the CA lives in memory and is new on every start. The CA key never leaves the proxy process; sandboxes get the certificate only.
@@ -248,7 +249,15 @@ A credential with an expiry is no longer injected once it has expired. `ApplyPol
 
 By default the proxy refuses to connect to loopback, link-local, private and other non-public addresses, also for an allowlisted name. It resolves the name itself, checks every address, and connects to an address it checked, so a name that resolves differently a moment later cannot get past it. A name that mixes public and private addresses is refused. This stops a sandbox from using the proxy to reach the cloud metadata service or the network kōjō runs in.
 
-Set `sandbox.proxy.allow_private: true` when your forge is on a private network. It turns the check off for every allowlisted host.
+When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
+
+```yaml
+sandbox:
+  proxy:
+    private_hosts: [gitlab.corp.internal]
+```
+
+`sandbox.proxy.allow_private: true` turns the check off for every allowlisted host; prefer `private_hosts`.
 
 ## Metrics, logs and audit
 
@@ -316,7 +325,8 @@ sandbox:
 | `admin_token` | none | Bearer token of the admin API. Required in `remote` mode. |
 | `sync_timeout` | `30s` | How long a new replica waits for a kōjō server to send it the policies before it reports ready anyway. |
 | `ca_cert_file`, `ca_key_file` | none | The proxy's CA. Set both or neither; several replicas need both, with the same files. When both files are missing they are generated; with neither set, the CA lives in memory and is new on every start. |
-| `allow_private` | `false` | Let sandboxes reach allowlisted hosts on loopback, link-local and private addresses. Turn it on for a forge on a private network. |
+| `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback, link-local and private addresses: a forge on a private network. |
+| `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback, link-local and private addresses. Prefer `private_hosts`. |
 | `upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on. |
 
 Start it with the same file:

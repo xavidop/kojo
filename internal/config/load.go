@@ -530,6 +530,11 @@ func (b *Boot) Validate() error {
 	if (p.CACertFile == "") != (p.CAKeyFile == "") {
 		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
 	}
+	for _, h := range p.PrivateHosts {
+		if err := ValidHostPattern(h); err != nil {
+			bad("sandbox.proxy.private_hosts: %v", err)
+		}
+	}
 
 	if !slices.Contains([]string{MergeDraftOnly, MergeAsk, MergeAuto}, b.Defaults.MergePolicy) {
 		bad("defaults.merge_policy %q is not draft_only, ask or auto_merge", b.Defaults.MergePolicy)

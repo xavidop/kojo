@@ -968,7 +968,8 @@ sandbox:
 | `admin_token` | string | AdminToken authenticates the core to the admin API. |
 | `ca_cert_file` | string | CACertFile and CAKeyFile hold the CA that signs the certificates of hosts the proxy injects credentials on. Generated when empty. |
 | `ca_key_file` | string |  |
-| `allow_private` | boolean | AllowPrivate lets sandboxes reach allowlisted hosts on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services; turn it on for a forge on a private network. |
+| `allow_private` | boolean | AllowPrivate lets sandboxes reach every allowlisted host on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services. For a forge on a private network, name it in PrivateHosts instead. |
+| `private_hosts` | list of strings | PrivateHosts are the hostnames, or "*.domain" patterns, that may resolve to loopback, link-local and private addresses: a forge or a registry on a private network. Every other allowlisted host must still resolve to public addresses only. A host here is reachable only when a sandbox's allowlist names it too. |
 | `upstream_ca_file` | string | UpstreamCAFile holds extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
 
 #### `sandbox.max_resources`

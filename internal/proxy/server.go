@@ -93,9 +93,14 @@ type Options struct {
 	// warn level. Header values and tokens are never logged. Default: discard.
 	Logger *slog.Logger
 	// AllowPrivate lets the proxy connect to loopback, link-local and private
-	// addresses. It disables the SSRF guard and exists for tests and for a
-	// forge that lives on a private network.
+	// addresses for every host. It disables the SSRF guard; PrivateHosts is
+	// the narrower way to reach a forge on a private network.
 	AllowPrivate bool
+	// PrivateHosts are hostnames, or "*.domain" patterns, that may resolve to
+	// loopback, link-local and private addresses: a forge on a private
+	// network. Every other host must resolve to public addresses only. The
+	// address checked is the address dialed, as for every host.
+	PrivateHosts []string
 	// OnDecision is called for every decision, from the goroutine serving the
 	// request. It feeds the audit log and must not block.
 	OnDecision func(Decision)
@@ -189,6 +194,14 @@ func New(opts Options) (*Server, error) {
 	if opts.DialTimeout <= 0 {
 		opts.DialTimeout = 15 * time.Second
 	}
+	var privateHosts []string
+	for _, h := range opts.PrivateHosts {
+		pat, err := normalizePattern(h)
+		if err != nil {
+			return nil, fmt.Errorf("proxy: private host: %w", err)
+		}
+		privateHosts = append(privateHosts, pat)
+	}
 	ca := opts.CA
 	if ca == nil {
 		var err error
@@ -207,7 +220,7 @@ func New(opts Options) (*Server, error) {
 		instance: hex.EncodeToString(id[:]),
 		started:  time.Now(),
 		now:      time.Now,
-		guard:    &guard{resolve: opts.Resolver, allowPrivate: opts.AllowPrivate, timeout: opts.DialTimeout},
+		guard:    &guard{resolve: opts.Resolver, allowPrivate: opts.AllowPrivate, privateHosts: privateHosts, timeout: opts.DialTimeout},
 		policies: map[string]*rules{},
 		conns:    map[net.Conn]struct{}{},
 	}
