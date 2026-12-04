@@ -124,6 +124,52 @@ func TestParseScope(t *testing.T) {
 	require.ErrorContains(t, err, "is not an issue ID", "the ID goes into an API path")
 }
 
+// The delivery's ID, and the service and environment of its scope, are
+// checked for their shape before they become the delivery's ID, the
+// alert's actor and what the audit log names: an ID is letters, digits, _
+// and -; a service or environment is a tag value (a letter, then letters,
+// digits and _ - : . /, at most 200), so no space, control or format
+// character.
+func TestParseRejectsBadFields(t *testing.T) {
+	s := newSource(t, "")
+	scope := func(service, env string) map[string]string {
+		return map[string]string{"$ALERT_SCOPE": "issue.id:" + issueID + ", service:" + service + ", env:" + env}
+	}
+	for name, vars := range map[string]map[string]string{
+		"an ID with a space":                     {"$ID": "74125 89630"},
+		"an ID that is a path":                   {"$ID": "../7412589630"},
+		"an ID with a dot":                       {"$ID": "7412589630.1"},
+		"an ID of 65 characters":                 {"$ID": strings.Repeat("7", 65)},
+		"an env with a control character":        scope("email-api-py", `prod\u0007`),
+		"an env with a zero-width space":         scope("email-api-py", "pro\u200bd"),
+		"an env with a right-to-left override":   scope("email-api-py", "prod\u202e"),
+		"an env with a space":                    scope("email-api-py", "prod eu"),
+		"an env of 201 characters":               scope("email-api-py", "p"+strings.Repeat("r", 200)),
+		"an env that starts with a punctuation":  scope("email-api-py", "-prod"),
+		"a service with a zero-width joiner":     scope("email\u200d-api", "prod"),
+		"a service with a newline":               scope(`email\napi`, "prod"),
+		"a service of 201 characters":            scope("e"+strings.Repeat("m", 200), "prod"),
+		"a service that starts with a backslash": scope(`\\email`, "prod"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := deliver(t, s, filled(t, vars), secret)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, alerts.ErrIgnored)
+			assert.NotErrorIs(t, err, alerts.ErrBadSignature)
+		})
+	}
+
+	for name, vars := range map[string]map[string]string{
+		"an ID of letters, digits, _ and -": {"$ID": "AQAAAZ_x-7412589630"},
+		"an ID of 64 characters":            {"$ID": strings.Repeat("7", 64)},
+		"an env of 200 characters":          scope("email-api-py", "p"+strings.Repeat("r", 199)),
+		"a service with : . and /":          scope("team/mail:api.v2", "prod"),
+	} {
+		_, err := deliver(t, s, filled(t, vars), secret)
+		require.NoError(t, err, name)
+	}
+}
+
 // The secret is the webhook's only proof: Datadog signs nothing.
 func TestParseRejectsBadSecret(t *testing.T) {
 	s := newSource(t, "")

@@ -296,6 +296,12 @@ func (a AlertSource) MaxPerDayOrDefault() int {
 // then letters, digits and _ - : . /, at most 200 characters.
 var serviceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:/-]{0,199}$`)
 
+// DatadogTag reports whether s has the shape kōjō takes for a Datadog
+// service or environment, a tag's value: a letter, then letters, digits
+// and _ - : . /, at most 200 characters. It has no space, control or
+// format character.
+func DatadogTag(s string) bool { return serviceRE.MatchString(s) }
+
 // alertSkillRE is a skill name, as the skills package checks it.
 var alertSkillRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 

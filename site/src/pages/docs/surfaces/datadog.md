@@ -160,7 +160,7 @@ The audit entry's `error` says which, in fixed words and with the HTTP status (`
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), and `413` when the body is larger than 64 KiB (the payload is under 1 KiB). The answer comes before reading the issue, within Datadog's 15 seconds.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, an `id` that is missing or is not 1 to 64 letters, digits, `_` and `-`, a monitor ID that is not a number, a scope that names a tag twice with different values, an `issue.id` that is not an issue ID, or a `service` or `env` that is not a tag value: a letter, then letters, digits and `_ - : . /`, at most 200 characters), and `413` when the body is larger than 64 KiB (the payload is under 1 KiB). The answer comes before reading the issue, within Datadog's 15 seconds.
 
 ## Limits
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
 )
 
@@ -44,6 +45,10 @@ type payload struct {
 // issueIDRE is what kōjō takes as an issue ID: Datadog's are UUIDs, and
 // the ID goes into an API path.
 var issueIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// deliveryIDRE is what kōjō takes as the event's ID ($ID), which becomes
+// the delivery's: Datadog's are numbers.
+var deliveryIDRE = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
 
 // monitorIDRE is a monitor ID, a number.
 var monitorIDRE = regexp.MustCompile(`^[0-9]{1,20}$`)
@@ -102,6 +107,9 @@ func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, e
 	if p.ID == "" {
 		return nil, errors.New("datadog: the payload has no id: use the payload kojo setup datadog prints")
 	}
+	if !deliveryIDRE.MatchString(string(p.ID)) {
+		return nil, fmt.Errorf("datadog: id %q is not an event ID", oneLine(string(p.ID), 80))
+	}
 	monitor := string(p.AlertID)
 	if !monitorIDRE.MatchString(monitor) {
 		return nil, fmt.Errorf("datadog: alert_id %q is not a monitor ID", oneLine(monitor, 64))
@@ -118,8 +126,17 @@ func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, e
 	if !issueIDRE.MatchString(issue) {
 		return nil, fmt.Errorf("datadog: the scope's issue.id %q is not an issue ID", oneLine(issue, 80))
 	}
+	// The service and the environment name the alert in the request and
+	// the audit log: a tag's value, no space, control or format character.
+	env := tags["env"]
+	if !config.DatadogTag(service) {
+		return nil, fmt.Errorf("datadog: the scope's service %q is not a service name", oneLine(service, 80))
+	}
+	if env != "" && !config.DatadogTag(env) {
+		return nil, fmt.Errorf("datadog: the scope's env %q is not an environment's name", oneLine(env, 80))
+	}
 	a := alerts.Alert{
-		Source: s.Name(), IssueID: issue, Project: service, Environment: tags["env"],
+		Source: s.Name(), IssueID: issue, Project: service, Environment: env,
 		Rule: "monitor " + monitor,
 		URL:  s.cfg.AppURL() + "/monitors/" + monitor,
 	}
