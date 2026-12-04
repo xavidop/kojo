@@ -20,6 +20,7 @@ import (
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
 	"github.com/xavidop/kojo/internal/surfaces/alerts/alertstest"
+	"github.com/xavidop/kojo/internal/surfaces/datadog"
 )
 
 // syncBuffer is a log destination tests read while handlers write to it.
@@ -232,4 +233,117 @@ func TestBuildAlerts(t *testing.T) {
 
 	a.Boot.Alerts.Sentry.Token = ""
 	assert.ErrorContains(t, a.BuildAlerts(), "alerts.sentry")
+
+	// alerts.datadog makes the source whose route is /webhooks/datadog.
+	a.Boot.Alerts.Sentry = nil
+	a.Alerts = map[string]alerts.Source{}
+	a.Boot.Alerts.Datadog = &config.Datadog{Site: config.DefaultDatadogSite, APIKey: "a", AppKey: "b", WebhookSecret: ddSecret}
+	require.NoError(t, a.BuildAlerts())
+	require.Contains(t, a.Alerts, "datadog")
+	assert.Equal(t, "datadog", a.Alerts["datadog"].Name())
+
+	a.Boot.Alerts.Datadog.AppKey = ""
+	assert.ErrorContains(t, a.BuildAlerts(), "alerts.datadog")
+}
+
+// ddSecret is the Datadog webhook's secret in these tests.
+const ddSecret = "6b2f0c1e9d8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c"
+
+// ddIssue is the issue Datadog's API holds, of service api.
+const ddIssue = "c1726a66-1f64-11ee-b338-da7ad0900002"
+
+// datadogApp is an app taking the Datadog service api's alerts through the
+// real adapter, against a fake of Datadog's API that serves one issue as
+// GetIssue answers (IssueResponse), and counts its calls.
+func datadogApp(t *testing.T) (*app.App, http.Handler, func() int, func() int) {
+	t.Helper()
+	ctx := context.Background()
+	var mu sync.Mutex
+	calls := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		if r.URL.Path != "/api/v2/error-tracking/issues/"+ddIssue || r.Header.Get("DD-APPLICATION-KEY") != "app-key" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":"` + ddIssue + `","type":"issue","attributes":{"error_type":"TypeError",
+			"error_message":"x is undefined","service":"api","state":"OPEN"}}}`))
+	}))
+	t.Cleanup(api.Close)
+	a, _, repo := newApp(t)
+	src, err := datadog.New(config.Datadog{Site: config.DefaultDatadogSite, BaseURL: api.URL, APIKey: "api-key", AppKey: "app-key", WebhookSecret: ddSecret})
+	require.NoError(t, err)
+	a.Alerts = map[string]alerts.Source{"datadog": src}
+	_, err = a.Config.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+		repo.String(): {Enabled: true, Alerts: []config.AlertSource{{Source: "datadog", Project: "api", Environment: "prod"}}}}}, "test", "")
+	require.NoError(t, err)
+	h, err := a.Handler(ctx)
+	require.NoError(t, err)
+	t.Cleanup(a.WaitAlerts)
+	sessions := func() int {
+		list, err := a.Store.ListSessions(ctx, store.SessionFilter{})
+		require.NoError(t, err)
+		return len(list)
+	}
+	return a, h, sessions, func() int { mu.Lock(); defer mu.Unlock(); return calls }
+}
+
+// ddDelivery is a monitor's notification as the webhook kōjō documents
+// sends it.
+func ddDelivery(id, transition string) []byte {
+	return []byte(`{"id":"` + id + `","event_type":"error_tracking_alert","alert_id":"1234567","transition":"` + transition +
+		`","cycle_key":"9bd4ac313a4d1e8fae2482df7b77628","scope":"issue.id:` + ddIssue + `, service:api, env:prod","org_id":"11023","date":"1406662672000"}`)
+}
+
+func postDatadog(h http.Handler, body []byte, secret string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/webhooks/datadog", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		r.Header.Set("X-Kojo-Webhook-Secret", secret)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// The Datadog route: the secret header or 401, the answer before the work,
+// and one session for a delivery Datadog sends twice.
+func TestDatadogWebhook(t *testing.T) {
+	a, h, sessions, apiCalls := datadogApp(t)
+
+	wrong := []byte(ddSecret)
+	wrong[len(wrong)-1] ^= 1
+	for name, secret := range map[string]string{"no secret": "", "a wrong secret of the same length": string(wrong)} {
+		rec := postDatadog(h, ddDelivery("7412589630", "Triggered"), secret)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, name)
+	}
+	a.WaitAlerts()
+	assert.Zero(t, sessions(), "nothing is queued without the secret")
+	assert.Zero(t, apiCalls(), "and Datadog is not called")
+
+	rec := postDatadog(h, ddDelivery("7412589631", "Recovered"), ddSecret)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "ignored")
+	assert.Equal(t, http.StatusBadRequest, postDatadog(h, []byte(`{"id":"1"}`), ddSecret).Code, "a payload that is not kōjō's template")
+
+	rec = postDatadog(h, ddDelivery("7412589630", "Triggered"), ddSecret)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "accepted")
+	waitAlerts(t, a)
+	require.Equal(t, 1, sessions())
+	list, err := a.Store.ListSessions(context.Background(), store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Equal(t, "datadog", list[0].Request.Surface)
+	assert.Equal(t, "alert:datadog:api", list[0].Request.Actor.ID)
+	assert.Equal(t, "7412589630", list[0].Request.Alert.Delivery)
+	assert.Equal(t, "c1726a66: TypeError: x is undefined", list[0].Request.Title)
+
+	// Datadog retries a delivery on a 5xx: the same event ID again is
+	// answered, and starts nothing.
+	rec = postDatadog(h, ddDelivery("7412589630", "Triggered"), ddSecret)
+	require.Equal(t, http.StatusOK, rec.Code)
+	waitAlerts(t, a)
+	assert.Equal(t, 1, sessions(), "one session for one delivery")
 }
