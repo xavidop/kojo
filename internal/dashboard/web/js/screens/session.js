@@ -165,6 +165,7 @@ function summary(ses, steps, active, refresh) {
       ['Follow-up of', req.follow_up && h('span', null, 'the pull request of session ',
         h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(req.follow_up.session)}` }, req.follow_up.session),
         res.round ? `, round ${res.round}` : '')],
+      ['Campaign', req.campaign && h('a', { class: 'mono', href: `/campaigns/${encodeURIComponent(req.campaign)}` }, req.campaign)],
       ['Skill asked for', req.skill && h('span', { class: 'mono' }, req.skill)],
       ['Mode', req.dry_run ? 'Dry run: nothing is pushed or posted' : null],
       ['Approval in chat', APPROVAL[res.approval] || res.approval || null],
