@@ -491,6 +491,55 @@ func TestCampaignView(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+// recordListings keeps the filters sessions are listed with.
+type recordListings struct {
+	store.Store
+	mu      sync.Mutex
+	filters []store.SessionFilter
+}
+
+func (s *recordListings) ListSessions(ctx context.Context, f store.SessionFilter) ([]store.Session, error) {
+	s.mu.Lock()
+	s.filters = append(s.filters, f)
+	s.mu.Unlock()
+	return s.Store.ListSessions(ctx, f)
+}
+
+// The campaign page, which polls while it is live, reads its sessions
+// without their diffs, and still shows what became of each and its cost.
+func TestCampaignViewReadsSessionsWithoutTheirDiff(t *testing.T) {
+	cf := newCampaignFixture(t, 2)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0)})
+	cf.settle(t, cf.h.engine, nil)
+	for _, it := range cf.campaign(t, c.ID).Items {
+		s := cf.session(t, it.Session())
+		require.NotNil(t, s.Result)
+		s.CostUSD = 0.25
+		s.Result.Diff = strings.Repeat("+a line\n", 1000)
+		s.Result.Provenance = &store.Provenance{Steps: map[string]store.ProvenanceStep{"stp_1": {Tool: "edit_file"}}}
+		require.NoError(t, cf.h.store.UpdateSession(ctx, s))
+	}
+
+	rec := &recordListings{Store: cf.h.store}
+	e := cf.engine(rec)
+	v, err := e.CampaignView(ctx, c.ID)
+	require.NoError(t, err)
+	require.Len(t, v.Rows, 2)
+	for _, row := range v.Rows {
+		assert.Equal(t, "draft_pr_opened", row.Outcome)
+		require.NotNil(t, row.PR)
+		assert.Equal(t, row.Repo, row.PR.Repo)
+		assert.InDelta(t, 0.25, row.CostUSD, 1e-9)
+	}
+	_, err = e.Campaigns(ctx, store.CampaignFilter{})
+	require.NoError(t, err)
+	require.NotEmpty(t, rec.filters)
+	for _, f := range rec.filters {
+		assert.True(t, f.WithoutDiff, "listed with its diffs: %+v", f)
+	}
+}
+
 // runCampaigns runs e's campaign feeder, as kojo serve does, until the
 // returned function is called or the test ends.
 func runCampaigns(t *testing.T, e *core.Engine) func() {

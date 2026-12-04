@@ -494,6 +494,37 @@ func TestConfigRevisionsAndRollback(t *testing.T) {
 	assert.True(t, has)
 }
 
+// The session list leaves out each result's diff and where its lines came
+// from; the session itself has them.
+func TestSessionListLeavesDiffsOut(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	ses, err := e.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: "forgejo/acme/api", Text: "fix it"})
+	require.NoError(t, err)
+	ses.Status = store.SessionSucceeded
+	ses.Result = &store.SessionResult{Outcome: "draft_pr_opened", PRURL: "https://forge/pr/1", Diff: "+x\n",
+		Provenance: &store.Provenance{Steps: map[string]store.ProvenanceStep{"stp_1": {Tool: "edit_file"}}}}
+	require.NoError(t, e.store.UpdateSession(ctx, ses))
+
+	var list struct {
+		Sessions []struct {
+			Result map[string]any `json:"result"`
+		} `json:"sessions"`
+	}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions", nil, &list))
+	require.Len(t, list.Sessions, 1)
+	res := list.Sessions[0].Result
+	assert.Equal(t, "draft_pr_opened", res["outcome"])
+	assert.Equal(t, "https://forge/pr/1", res["pr_url"])
+	assert.NotContains(t, res, "diff")
+	assert.NotContains(t, res, "provenance")
+
+	var one json.RawMessage
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions/"+ses.ID, nil, &one))
+	assert.Contains(t, string(one), `"diff":"+x\n"`, "the session has its diff")
+	assert.Contains(t, string(one), `"provenance":`)
+}
+
 func TestAuditMemoryAndStats(t *testing.T) {
 	e := newEnv(t, nil)
 	var mem store.Memory

@@ -341,7 +341,7 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 // today's per-session budget, or the budget it pinned when it started.
 func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float64) (campaignState, bool, error) {
 	var st campaignState
-	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true, Limit: campaignSessionLimit})
+	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return st, false, err
 	}
@@ -390,7 +390,7 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 // it pinned and is left alone. A cancel that fails is logged and tried
 // again by the next pass. It returns the sessions it cancelled.
 func (e *Engine) stopQueued(ctx context.Context, c *store.Campaign) []string {
-	queued, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Status: store.SessionQueued, Limit: campaignSessionLimit})
+	queued, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Status: store.SessionQueued, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		e.Log.Warn("campaign: list its queued sessions", "campaign", c.ID, "err", err)
 		return nil
@@ -459,7 +459,7 @@ func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.Cam
 // attemptSession finds the session of a campaign's repository that has the
 // dedupe key of one attempt, or nil.
 func (e *Engine) attemptSession(ctx context.Context, id, repo, key string) (*store.Session, error) {
-	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, Limit: campaignSessionLimit})
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +548,7 @@ func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) 
 	// The sessions are listed after the campaign is cancelled: a feeder
 	// (on any replica) that started one saved it before it let go of the
 	// campaign, and starts nothing after.
-	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Open: true, Limit: campaignSessionLimit})
+	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Open: true, Limit: campaignSessionLimit, WithoutDiff: true})
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +594,7 @@ func (e *Engine) RetryCampaign(ctx context.Context, id string, by store.Actor) (
 		if _, _, err := e.refreshItems(ctx, c, e.perSession(c)); err != nil {
 			return err
 		}
-		failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit})
+		failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit, WithoutDiff: true})
 		if err != nil {
 			return err
 		}

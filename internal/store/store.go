@@ -441,6 +441,10 @@ type SessionFilter struct {
 	Ticket *TicketRef
 	// Campaign lists the sessions of one campaign.
 	Campaign string
+	// WithoutDiff leaves each result's Diff and Provenance out, the
+	// large part of a session, for listings that do not show them:
+	// Postgres does not send them.
+	WithoutDiff bool
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
