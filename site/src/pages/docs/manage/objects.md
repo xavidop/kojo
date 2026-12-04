@@ -296,6 +296,7 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 | `repos.<id>.follow_up.checks` | `false` | A failed check on an open pull request kōjō opened here starts a [follow-up](/docs/surfaces/triggers/#follow-ups) that commits to it, with the trust of whoever asked for the pull request while they still have it. A mention on such a pull request starts one whatever this says. |
 | `repos.<id>.follow_up.max_rounds` | `3` | How many follow-ups one pull request gets, counted across sessions. `0` or unset means 3. |
 | `repos.<id>.tickets` | None | [Issue trackers](/docs/surfaces/#issue-trackers): the Linear teams or projects, Jira projects and Asana projects whose tickets are work on this repository. Each entry has a `tracker` (`linear`, `jira` or `asana`), a `team` (Linear only: the team's key), a `project` (a Linear project's name or ID, a Jira project's key, an Asana project's ID) and an optional `label` that narrows it to the tickets with that label (on Asana, that tag). |
+| `repos.<id>.alerts` | None | [Production alerts](/docs/surfaces/sentry/): the Sentry projects whose errors are work on this repository. Each entry has a `source` (`sentry`), a `project` (the project's slug), an optional `environment`, an optional `skill` to run instead of letting the orchestrator choose, a `mode` (`fix`, the default, or `report` for a read-only session), an optional `notify` channel for the outcome (a channel ID, or `surface:channel`) and `max_per_day` (1 to 100; `0` or unset means 10). |
 
 The events of `auto` are `issue_opened`, `pr_opened`, `pr_updated` and `check_failed`. An automatic run may change code only when the author of the event has the repository's `trigger_permission`.
 
@@ -303,9 +304,11 @@ Validation: every key of `repos` must have the form `forge/owner/name`, and ever
 
 A `tickets` entry for Linear names a `team` or a `project` or both, one for Jira a `project` and no `team`, one for Asana a `project` that is the project's numeric ID and no `team`. A ticket belongs to the entries whose tracker, team, project and label all match it, names compared without case. A ticket that belongs to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket: two repositories that share a team or a project tell their tickets apart with `label`.
 
+An `alerts` entry needs a `source` of `sentry` and a `project` that is a slug (letters, digits, `-` and `_`); its `skill`, `mode`, `notify` and `max_per_day` are checked as above, and an entry may not repeat another of the same repository. An alert belongs to the entries whose project and, when the entry names one, environment match it, compared without case. An alert that belongs to no enabled repository, or to several, starts nothing and is audited as `request.reject`. A session an alert started opens only draft pull requests, whatever the merge policy.
+
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web` and the tasks of one Asana project.
+This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web` and the tasks of one Asana project.
 
 ```yaml
 version: 1
@@ -324,6 +327,8 @@ objects:
           tickets:
             - { tracker: linear, team: ENG, label: api }
             - { tracker: jira, project: PAY }
+          alerts:
+            - { source: sentry, project: api, environment: production, notify: C0ENG }
         github/acme/web:
           enabled: true
           allow_auto_merge: true

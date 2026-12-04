@@ -558,7 +558,7 @@ kojo doctor --remote --json
 
 ## kojo setup
 
-Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear and Jira, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
+Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear, Jira and Sentry, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
 
 ### kojo setup github
 
@@ -706,7 +706,7 @@ ASANA_TOKEN=... kojo setup asana --public-url https://kojo.example.com --project
 
 ### kojo setup sentry
 
-Prints the steps that connect kōjō to a Sentry organization: the internal integration (its webhook address, the alert rule action, its permissions, its Client Secret and token), the `alerts.sentry` block for `kojo.yaml`, how a project maps to a repository, and the alert rule that sends errors to kōjō. Nothing is sent anywhere: an organization owner or manager creates the integration in Sentry's settings.
+Prints the steps that connect kōjō to a Sentry organization: the internal integration (its webhook address, the alert rule action, its permissions, its Client Secret and token), the `alerts.sentry` block for `kojo.yaml`, how a project maps to a repository, and the alert rule that sends errors to kōjō. Nothing is sent anywhere: an organization owner or manager creates the integration in Sentry's settings. [Sentry](/docs/surfaces/sentry/) walks through them.
 
 ```text
 kojo setup sentry [flags]

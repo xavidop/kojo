@@ -57,7 +57,7 @@ an organization owner or manager.`,
       # base_url: https://de.sentry.io   # a region's or a self-hosted install's
 
 4. Map each Sentry project (by its slug) to the repository of its code, in
-   the repos object (dashboard: Settings → Repositories):
+   the repos object (PUT /api/v1/config/object, or kojo config apply):
 
   repos:
     github/acme/api:

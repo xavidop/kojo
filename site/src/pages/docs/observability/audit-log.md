@@ -54,7 +54,7 @@ Written by the engine:
 | `skill.proposal.close` | `scope/skill` | `proposal`, `status`, `note`, and `refused` (what it tried to widen) or `same_as` (a rejected proposal with the same files) |
 | `skill.proposal.approve` | `scope/skill` | `proposal`, `draft`, `via`, `revision` or `pull_request`, `loosens`. The actor is the person who approved it. |
 | `skill.proposal.reject` | `scope/skill` | `proposal`, `reason`. The actor is who rejected it. |
-| `request.reject` | Repository, approval or session | `reason`. The actor is the author of the refused request, or of a refused message to a session. |
+| `request.reject` | Repository, approval, session, or for a production alert `sentry:<issue ID>` | `reason`. The actor is the author of the refused request, or of a refused message to a session; for an alert it is `alert:sentry:<project>`, and the detail adds `project`, `environment` and `issue`. An alert's reason is a code: `alert_unmapped`, `alert_ambiguous`, `alert_open`, `alert_pr_open`, `alert_round_limit`, `alert_daily_limit` or `alert_resolved` (see [Sentry](/docs/surfaces/sentry/#when-an-alert-starts-nothing)). |
 | `proxy.deny` | Host | none. The actor is `sandbox:<id>`. |
 
 Written by the dashboard and the API:

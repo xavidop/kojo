@@ -68,6 +68,7 @@ The core holds the credentials and never runs a repository command. Everything a
 | **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea, Bitbucket Cloud |
 | **Chat** | Slack, Mattermost, Discord, Microsoft Teams |
 | **Trackers** | Linear, Jira Cloud, Asana: a ticket assigned to kōjō, labelled for it or mentioning it starts work on the repository the ticket maps to, and the result comes back to the ticket |
+| **Error tracking** | Sentry: an alert rule that fires for an error in production starts a session on the repository the project maps to, which ends in a draft pull request a person reviews |
 | **Clients** | The `kojo` CLI, MCP for editors and coding agents, the HTTP API, the dashboard |
 | **Models** | Anthropic, OpenAI, Google Gemini (API key or Vertex AI), Azure OpenAI and Microsoft Foundry, Amazon Bedrock, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
 | **Sandboxes** | Docker Sandboxes (`sbx`) on one VM, Kubernetes Agent Sandbox with gVisor or Kata, E2B; plain Docker for development |
