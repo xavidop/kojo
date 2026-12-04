@@ -97,29 +97,50 @@ func TestAlertLines(t *testing.T) {
 	got = alertLines(&store.AlertRef{Source: "sentry", IssueID: "7", URL: "javascript:alert(1)"})
 	assert.Contains(t, got, "Sentry issue 7\n")
 	assert.NotContains(t, got, "javascript:", "only an http(s) address is linked")
+
+	// Bidi overrides, zero-width characters and line breaks are dropped, as
+	// in the request's title.
+	got = alertLines(&store.AlertRef{Source: "sentry", IssueID: "8", ShortID: "API\u202e-8",
+		Title: "Payment\u202e failed\u200b for\u2066 invoice\r\nnow"})
+	assert.Contains(t, got, "Sentry issue API\\-8: Payment failed for invoice now\n")
+	for _, c := range []string{"\u202e", "\u200b", "\u2066", "\r"} {
+		assert.NotContains(t, got, c)
+	}
 }
 
 // What an alert's pull request says came from the application's error, or
-// from a model that read it: a closing keyword in it names no issue to close.
+// from a model that read it: a closing keyword in it names no issue to
+// close. The forms are those GitHub, GitLab, Forgejo and Linear document,
+// as text and as Markdown, checked against this function only, not against
+// the forges.
 func TestDefuseClosing(t *testing.T) {
+	keywords := `(?i)\b(close[sd]?|closing|fix(e[sd]|ing)?|resolve[sd]?|resolving|implement(s|ed|ing)?|complete[sd]?|completing|reopen(s|ed)?)\b`
 	for _, s := range []string{
-		"fixes #12",
-		"Fixes: #12",
-		`fixes \#12`,
-		`Closes acme/adder#13`,
-		`closes acme\-x/adder\#13`,
-		"Resolves: https://forge.test/acme/adder/issues/14",
-		`Resolves\: https\://forge\.test/acme/adder/issues/14`,
-		"FIXED GH-7",
-		"implements #3",
-		"closing issue #4",
-		"Fix issues #5",
-		"**Fixes** #6",
-		"resolved:\n#8",
+		// Issue numbers, with and without a colon, in any case.
+		"Fixes #12", "fixes #12", "FIXED #12", "close #1", "Closes: #3", "Resolved:  #4", "Fixes: #18", "Fixes:#19", "fix: #41",
+		"Implements #8", "Closing issue #9", "Fixes issues #10", "Fix issues #5", "resolved:\n#8",
+		// Other repositories and addresses.
+		"resolves owner/repo#5", "Closes group/sub/project#6", "Fixes owner/repo#42.",
+		"Fixes https://github.com/o/r/issues/7", "Fixes: https://gitlab.com/g/p/-/issues/37",
+		// Markdown-escaped, as mdText writes them.
+		`Fixes \#11`, `Fixes owner/my\-repo\#12`, `Fixes https\://github\.com/o/r/issues/13`, `Fixes GH\-17`, `Fixes MY\_PROJ\-57`,
+		// Markup between the keyword and the reference.
+		"**Fixes** #14", "Fixes **#15**", "Fixes [#28](https://x)", "Fixes <https://github.com/o/r/issues/29>",
+		"Fixes `#34`", "Fixes _#35_", "Fixes (#36)", "Fixes &#35;43",
+		// White space of any kind, and the full-width number sign.
+		"fixes\t#30", "Fixes\n#31", "Fixes\u00a0#46", "Fixes\u2003#47", "Fixes \uff0348",
+		// Several references, several keywords.
+		"Fixes #23, #24 and #25", "Resolves #26, resolves #27", "Fixes #39\n\nRefs #40",
+		// Forgejo's reopening keywords.
+		"reopens #33", "Reopened #50", "reopen owner/repo#51",
+		// Tracker keys (Jira through GitLab's integration, Linear), after
+		// any closing keyword, Linear's completing ones included.
+		"Fixes GH-16", "Fixes ENG-20", "Closes PROJ-21", "Completes ENG-22", "completing ENG-52", "completed eng-53",
+		"fixing PROJ-54", "Resolving ENG-55", "Closed MY_PROJ-56", "Fixes issue ENG-58",
 	} {
 		got := defuseClosing("The error says " + s + ", then more.")
 		assert.Contains(t, got, "\u200b", s)
-		assert.NotRegexp(t, `(?i)\b(close[sd]?|closing|fix(e[sd]|ing)?|resolve[sd]?|resolving|implement(s|ed|ing)?)\b`, got, s)
+		assert.NotRegexp(t, keywords, got, s)
 		assert.Equal(t, "The error says "+s+", then more.", strings.ReplaceAll(got, "\u200b", ""), "only a zero-width space is added")
 	}
 	for _, s := range []string{
@@ -127,7 +148,14 @@ func TestDefuseClosing(t *testing.T) {
 		"it closes the door #12 later",
 		"prefix #12",
 		"https://sentry.test/fixes/12",
+		"https://sentry.test/fixes/ENG-12",
 		"Fixed in 1.4.0",
+		"Fixed in v1 - 2 days",
+		"\u2705 **fix-bug** \u2014 1 attempt(s)",
+		"Refs #38",
+		"Fixes #\u200b44",
+		"Fi\u200bxes #45",
+		"Fixes !32",
 	} {
 		assert.Equal(t, s, defuseClosing(s), s)
 	}
