@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
 )
 
@@ -45,6 +46,10 @@ type payload struct {
 // the ID goes into an API path.
 var issueIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
+// deliveryIDRE is what kōjō takes as the event's ID ($ID), which becomes
+// the delivery's: Datadog's are numbers.
+var deliveryIDRE = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+
 // monitorIDRE is a monitor ID, a number.
 var monitorIDRE = regexp.MustCompile(`^[0-9]{1,20}$`)
 
@@ -52,13 +57,39 @@ var monitorIDRE = regexp.MustCompile(`^[0-9]{1,20}$`)
 // logged.
 const maxWarned = 1000
 
-// ParseWebhook implements alerts.Source. The secret is checked before
-// anything is read. Only an Error Tracking monitor's Triggered and
-// Re-Triggered notifications are alerts; the issue, the service and the
-// environment come from the tags of the group that fired ($ALERT_SCOPE).
-func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, error) {
+// maxBody bounds a delivery's body: the payload, filled in, is under 1 KiB.
+const maxBody = 64 << 10
+
+var (
+	_ alerts.Gate    = (*Source)(nil)
+	_ alerts.IDsOnly = (*Source)(nil)
+)
+
+// IDsOnly implements alerts.IDsOnly: the payload carries the monitor's and
+// the issue's IDs and tags, no error, so an alert whose issue cannot be
+// read starts nothing.
+func (s *Source) IDsOnly() {}
+
+// Admit implements alerts.Gate: the request carries the webhook's secret.
+// The route calls it before it reads the body.
+func (s *Source) Admit(r *http.Request) error {
 	if !s.validSecret(r.Header.Get(HeaderSecret)) {
-		return nil, alerts.ErrBadSignature
+		return alerts.ErrBadSignature
+	}
+	return nil
+}
+
+// MaxBody implements alerts.Gate.
+func (s *Source) MaxBody() int64 { return maxBody }
+
+// ParseWebhook implements alerts.Source. It checks the secret again, as
+// Admit did before the route read the body, then decodes the payload. Only
+// an Error Tracking monitor's Triggered and Re-Triggered notifications are
+// alerts; the issue, the service and the environment come from the tags of
+// the group that fired ($ALERT_SCOPE).
+func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, error) {
+	if err := s.Admit(r); err != nil {
+		return nil, err
 	}
 	var p payload
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -76,6 +107,9 @@ func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, e
 	if p.ID == "" {
 		return nil, errors.New("datadog: the payload has no id: use the payload kojo setup datadog prints")
 	}
+	if !deliveryIDRE.MatchString(string(p.ID)) {
+		return nil, fmt.Errorf("datadog: id %q is not an event ID", oneLine(string(p.ID), 80))
+	}
 	monitor := string(p.AlertID)
 	if !monitorIDRE.MatchString(monitor) {
 		return nil, fmt.Errorf("datadog: alert_id %q is not a monitor ID", oneLine(monitor, 64))
@@ -92,8 +126,17 @@ func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, e
 	if !issueIDRE.MatchString(issue) {
 		return nil, fmt.Errorf("datadog: the scope's issue.id %q is not an issue ID", oneLine(issue, 80))
 	}
+	// The service and the environment name the alert in the request and
+	// the audit log: a tag's value, no space, control or format character.
+	env := tags["env"]
+	if !config.DatadogTag(service) {
+		return nil, fmt.Errorf("datadog: the scope's service %q is not a service name", oneLine(service, 80))
+	}
+	if env != "" && !config.DatadogTag(env) {
+		return nil, fmt.Errorf("datadog: the scope's env %q is not an environment's name", oneLine(env, 80))
+	}
 	a := alerts.Alert{
-		Source: s.Name(), IssueID: issue, Project: service, Environment: tags["env"],
+		Source: s.Name(), IssueID: issue, Project: service, Environment: env,
 		Rule: "monitor " + monitor,
 		URL:  s.cfg.AppURL() + "/monitors/" + monitor,
 	}
@@ -123,7 +166,7 @@ func (s *Source) warnGrouping(monitor, scope string) {
 	if seen {
 		return
 	}
-	s.log.Warn(`datadog: a monitor's alerts name no issue or service and start nothing: group the monitor by issue.id and service (and env when a mapping names an environment), as in .by("issue.id,service,env")`,
+	s.log.Warn(`datadog: a monitor's alerts name no issue or service and start nothing: set the monitor's group by, in its editor, to issue.id and service (and env when a mapping names an environment)`,
 		"monitor", monitor, "scope", oneLine(scope, 300))
 }
 

@@ -104,17 +104,19 @@ func (e *Engine) HandleAlert(ctx context.Context, src alerts.Source, a alerts.Al
 
 	// The issue's status and counts, and for a source whose webhook carries
 	// IDs only (Datadog), the error itself. Sentry may be slow or down, and
-	// its alert carries enough to work from without the issue; an alert
-	// that carries no error does not.
+	// its alert carries enough to work from without the issue; the alert of
+	// a source whose webhook carries no error (alerts.IDsOnly) does not.
+	// The audit log, which every viewer reads, gets fixed words; the error,
+	// which may quote the source's answer, goes to the server log only.
 	if err := src.Enrich(ctx, &a); err != nil {
 		switch {
 		case errors.Is(err, alerts.ErrIgnored):
 			e.Log.Warn("an alert's issue is not what the alert said; nothing starts", "source", a.Source, "issue", a.IssueID, "err", err)
-			return e.reject(ctx, actor, target, rejectAlertMismatch, about(map[string]any{"error": err.Error()}))
-		case a.Title == "" && len(a.Exceptions) == 0:
+			return e.reject(ctx, actor, target, rejectAlertMismatch, about(map[string]any{"error": "the issue is not the one the alert named"}))
+		case idsOnly(src):
 			e.Log.Warn("read an alert's issue; the alert carries no error of its own, so nothing starts", "source", a.Source,
 				"issue", a.IssueID, "err", err)
-			return e.reject(ctx, actor, target, rejectAlertUnread, about(map[string]any{"error": err.Error()}))
+			return e.reject(ctx, actor, target, rejectAlertUnread, about(map[string]any{"error": alerts.Unread(err)}))
 		}
 		e.Log.Warn("read an alert's issue; going on with the alert's own data", "source", a.Source, "issue", a.IssueID, "err", err)
 	} else if a.Status == alerts.StatusResolved || a.Status == alerts.StatusIgnored {
@@ -308,7 +310,10 @@ func alertText(a alerts.Alert) string {
 	// The last exception is the one that was raised last: the error itself.
 	for i := len(a.Exceptions) - 1; i >= 0; i-- {
 		x := a.Exceptions[i]
-		fmt.Fprintf(&b, "\n%s: %s\n", firstNonEmpty(x.Type, "Error"), clipText(strings.TrimSpace(x.Value), maxAlertValue))
+		// The type is a name, one line like the others; the value is the
+		// message, which may span lines.
+		fmt.Fprintf(&b, "\n%s: %s\n", firstNonEmpty(clipText(flatten(x.Type), maxAlertLine), "Error"),
+			clipText(strings.TrimSpace(x.Value), maxAlertValue))
 		if len(x.Frames) == 0 {
 			continue
 		}
@@ -451,6 +456,13 @@ func alertCommitMessage(a *store.AlertRef) string {
 // whoever can send an event to the project wrote the text it works from.
 func operatorTrusted(req store.Request) bool {
 	return req.Actor.Trusted && req.Kind != store.KindAlert
+}
+
+// idsOnly reports whether src's webhook carries IDs and no error, so that
+// its alerts need their issue.
+func idsOnly(src alerts.Source) bool {
+	_, ok := src.(alerts.IDsOnly)
+	return ok
 }
 
 // sourceTitle is a source's name as its maker writes it, for the texts a

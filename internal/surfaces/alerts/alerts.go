@@ -123,3 +123,23 @@ type Source interface {
 	// Check verifies the credentials work. It is what kojo doctor runs.
 	Check(ctx context.Context) error
 }
+
+// IDsOnly is implemented by a source whose webhook carries the issue's IDs
+// and no error of its own (Datadog's). Its alert needs its issue: when
+// Enrich fails, nothing starts, where another source's alert starts from
+// what its webhook carried.
+type IDsOnly interface {
+	IDsOnly()
+}
+
+// Gate is implemented by a source whose deliveries prove themselves by a
+// header and not by a signature of the body (Datadog's secret). The route
+// calls Admit before it reads the body, so a request without the header
+// costs nothing to refuse, and then reads at most MaxBody bytes.
+type Gate interface {
+	// Admit returns ErrBadSignature for a request that does not carry the
+	// source's proof. It reads no body.
+	Admit(r *http.Request) error
+	// MaxBody bounds the body of a delivery, in bytes.
+	MaxBody() int64
+}

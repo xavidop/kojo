@@ -435,22 +435,39 @@ func TestAlertEnrichFails(t *testing.T) {
 	assert.Equal(t, "https://sentry.test/organizations/acme/issues/101/", ses.Request.Alert.URL)
 }
 
-// An alert that carries no error of its own starts nothing when its issue
-// cannot be read: there is nothing to work from.
+// A source whose webhook carries IDs only (Datadog) needs its issue: when
+// the issue cannot be read, there is nothing to work from, and nothing
+// starts, whatever the alert holds.
 func TestAlertWithoutErrorNeedsItsIssue(t *testing.T) {
-	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	h, _, fake := alertHarness(t, noChange, config.AlertSource{}, nil)
+	src := alertstest.IDsOnly(fake)
 	a := anAlert("101")
-	a.Title, a.Culprit, a.Exceptions = "", "", nil
-	src.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
+	a.Title, a.Exceptions = "", nil
+	fake.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
 	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"), core.ErrRejected)
 	assert.Equal(t, []string{"alert_unread"}, rejections(t, h))
 	assert.Empty(t, sessions(t, h))
 
 	// An issue the source finds is not the alert's starts nothing either.
-	src.EnrichErr = fmt.Errorf("%w: issue 101 is of another project", alerts.ErrIgnored)
+	fake.EnrichErr = fmt.Errorf("%w: issue 101 is of another project", alerts.ErrIgnored)
 	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, anAlert("101"), "d-2"), core.ErrRejected)
 	assert.Equal(t, []string{"alert_unread", "alert_mismatch"}, rejections(t, h))
 	assert.Empty(t, sessions(t, h))
+}
+
+// A source whose webhook carries the error (Sentry) goes on from what the
+// webhook said when its API fails, even when the alert has a culprit and
+// no title or exception.
+func TestAlertWithItsOwnErrorGoesOnWithoutItsIssue(t *testing.T) {
+	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	a := anAlert("102")
+	a.Title, a.Exceptions = "", nil
+	src.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
+	require.NoError(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"))
+	assert.Empty(t, rejections(t, h))
+	list := sessions(t, h)
+	require.Len(t, list, 1)
+	assert.Contains(t, list[0].Request.Title, "add.sh in add", "the culprit names the work")
 }
 
 // ddIssueID is a Datadog Error Tracking issue's ID.
@@ -563,6 +580,40 @@ func TestDatadogAlert(t *testing.T) {
 	assert.Contains(t, prs[0].PR.Body, `Datadog issue [c1726a66](https://app.datadoghq.com/monitors/1234567): AssertionError\: expected 5, got \-1`)
 	assert.NotContains(t, prs[0].PR.Body, "Sentry")
 	assert.NotContains(t, prs[0].PR.Body, " events since", "Datadog's counts are not read")
+}
+
+// Every viewer reads the audit log, so it says why an issue could not be
+// read in fixed words with the HTTP status. The API's own text, which may
+// hold anything (here a token and an address), stays in the server log.
+func TestUnreadAlertAuditsNoTextOfTheAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"errors":["upstream refused token sk_live_51HxQ2bL9xY for ops@acme.example"]}`))
+	}))
+	defer srv.Close()
+	src, err := datadog.New(config.Datadog{Site: "datadoghq.com", BaseURL: srv.URL, APIKey: "api-key", AppKey: "app-key",
+		WebhookSecret: strings.Repeat("s", 32)})
+	require.NoError(t, err)
+	h, _ := ddHarness(t, noChange)
+	a := ddAlert(t, src, "issue.id:"+ddIssueID+", service:adder, env:prod")
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, a, "7412589630"), core.ErrRejected)
+	require.Equal(t, []string{"alert_unread"}, rejections(t, h))
+	detail := string(audits(t, h, "request.reject")[0].Detail)
+	assert.Contains(t, detail, `"error":"issue could not be read: HTTP 502"`)
+	assert.NotContains(t, detail, "sk_live")
+	assert.NotContains(t, detail, "acme.example")
+	assert.NotContains(t, detail, "upstream")
+
+	// An issue of another service: the audit names the case, not the
+	// service the API reported.
+	h, _ = ddHarness(t, noChange)
+	other := ddSource(t, ddIssue("billing-secret-name"), 0)
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), other, ddAlert(t, other, "issue.id:"+ddIssueID+", service:adder, env:prod"),
+		"7412589630"), core.ErrRejected)
+	detail = string(audits(t, h, "request.reject")[0].Detail)
+	assert.Contains(t, detail, "alert_mismatch")
+	assert.NotContains(t, detail, "billing-secret-name")
 }
 
 // The issue Datadog's API returns must be of the service the monitor's

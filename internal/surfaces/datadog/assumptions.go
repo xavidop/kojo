@@ -45,7 +45,15 @@ package datadog
 //     GET of an issue documents it does. Check uses a search of the last
 //     minute for a service named kojo-doctor-probe: it changes nothing and
 //     finds nothing.
-// 10. A monitor groups by several attributes as .by("issue.id,service,env"):
-//     the v1 Monitor API's description of an Error Tracking query says "group
-//     by: comma-separated list of attributes to group by, should contain at
-//     least issue.id"; the monitor page only shows .by("issue.id").
+// 10. A monitor groups by several attributes as .by("issue.id,service,env").
+//     The v1 Monitor API's description of an Error Tracking query says
+//     "`group by` Comma-separated list of attributes to group by - should
+//     contain at least `issue.id`", in the template
+//     error-tracking(query).source(issue_source).new().rollup(rollup_method[,
+//     measure]).by(group_by).last(time_window) operator #. Every Error
+//     Tracking example (the monitor page, the API clients'
+//     CreateMonitor_440013737) groups by issue.id alone; the API clients'
+//     ci-pipelines example (CreateMonitor_3790803616) writes two groups as
+//     .by("@git.branch,@ci.pipeline.name"). The docs and kojo setup datadog
+//     therefore set the groups in the monitor editor and give the query as
+//     an example to check.

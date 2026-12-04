@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -123,6 +124,52 @@ func TestParseScope(t *testing.T) {
 	require.ErrorContains(t, err, "is not an issue ID", "the ID goes into an API path")
 }
 
+// The delivery's ID, and the service and environment of its scope, are
+// checked for their shape before they become the delivery's ID, the
+// alert's actor and what the audit log names: an ID is letters, digits, _
+// and -; a service or environment is a tag value (a letter, then letters,
+// digits and _ - : . /, at most 200), so no space, control or format
+// character.
+func TestParseRejectsBadFields(t *testing.T) {
+	s := newSource(t, "")
+	scope := func(service, env string) map[string]string {
+		return map[string]string{"$ALERT_SCOPE": "issue.id:" + issueID + ", service:" + service + ", env:" + env}
+	}
+	for name, vars := range map[string]map[string]string{
+		"an ID with a space":                     {"$ID": "74125 89630"},
+		"an ID that is a path":                   {"$ID": "../7412589630"},
+		"an ID with a dot":                       {"$ID": "7412589630.1"},
+		"an ID of 65 characters":                 {"$ID": strings.Repeat("7", 65)},
+		"an env with a control character":        scope("email-api-py", `prod\u0007`),
+		"an env with a zero-width space":         scope("email-api-py", "pro\u200bd"),
+		"an env with a right-to-left override":   scope("email-api-py", "prod\u202e"),
+		"an env with a space":                    scope("email-api-py", "prod eu"),
+		"an env of 201 characters":               scope("email-api-py", "p"+strings.Repeat("r", 200)),
+		"an env that starts with a punctuation":  scope("email-api-py", "-prod"),
+		"a service with a zero-width joiner":     scope("email\u200d-api", "prod"),
+		"a service with a newline":               scope(`email\napi`, "prod"),
+		"a service of 201 characters":            scope("e"+strings.Repeat("m", 200), "prod"),
+		"a service that starts with a backslash": scope(`\\email`, "prod"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := deliver(t, s, filled(t, vars), secret)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, alerts.ErrIgnored)
+			assert.NotErrorIs(t, err, alerts.ErrBadSignature)
+		})
+	}
+
+	for name, vars := range map[string]map[string]string{
+		"an ID of letters, digits, _ and -": {"$ID": "AQAAAZ_x-7412589630"},
+		"an ID of 64 characters":            {"$ID": strings.Repeat("7", 64)},
+		"an env of 200 characters":          scope("email-api-py", "p"+strings.Repeat("r", 199)),
+		"a service with : . and /":          scope("team/mail:api.v2", "prod"),
+	} {
+		_, err := deliver(t, s, filled(t, vars), secret)
+		require.NoError(t, err, name)
+	}
+}
+
 // The secret is the webhook's only proof: Datadog signs nothing.
 func TestParseRejectsBadSecret(t *testing.T) {
 	s := newSource(t, "")
@@ -173,11 +220,11 @@ func TestParseIgnores(t *testing.T) {
 	}
 	// A monitor that does not group by issue and service is logged once,
 	// with what it must group by.
-	assert.Equal(t, 1, strings.Count(logs.String(), "group the monitor by issue.id and service"), logs.String())
+	assert.Equal(t, 1, strings.Count(logs.String(), "set the monitor's group by, in its editor, to issue.id and service"), logs.String())
 	assert.Contains(t, logs.String(), "monitor=1234567")
 	_, err := deliver(t, s, filled(t, map[string]string{"$ALERT_SCOPE": "env:prod", "$ALERT_ID": "7654321"}), secret)
 	require.ErrorIs(t, err, alerts.ErrIgnored)
-	assert.Equal(t, 2, strings.Count(logs.String(), "group the monitor by issue.id and service"), "another monitor is logged too")
+	assert.Equal(t, 2, strings.Count(logs.String(), "set the monitor's group by, in its editor, to issue.id and service"), "another monitor is logged too")
 	assert.NotContains(t, logs.String(), secret)
 
 	// A delivery kōjō cannot read is an error, not an ignored event: the
@@ -413,6 +460,36 @@ func TestEnrichServiceMismatch(t *testing.T) {
 	require.NoError(t, s.Enrich(context.Background(), &a), "compared without case")
 }
 
+// The answer must be about the issue kōjō asked for: an answer about
+// another issue, or about none, fills nothing in and is an error the core
+// reads as an issue it could not read.
+func TestEnrichAnswerForAnotherIssue(t *testing.T) {
+	for name, id := range map[string]any{"another issue": "00000000-0000-0000-0000-000000000009", "no ID": nil} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeAPI{t: t, issue: editedIssue(t, func(_ map[string]any, doc map[string]any) {
+				doc["data"].(map[string]any)["id"] = id
+			})}
+			srv := httptest.NewServer(api)
+			defer srv.Close()
+			a := newAlert()
+			err := newSource(t, srv.URL).Enrich(context.Background(), &a)
+			require.ErrorIs(t, err, alerts.ErrOtherIssue)
+			assert.NotErrorIs(t, err, alerts.ErrIgnored)
+			assert.Empty(t, a.Title)
+			assert.Empty(t, a.Exceptions)
+			assert.Equal(t, "issue could not be read: the API answered about another issue", alerts.Unread(err))
+		})
+	}
+	// The same ID in capitals is the same issue.
+	api := &fakeAPI{t: t, issue: editedIssue(t, func(_ map[string]any, doc map[string]any) {
+		doc["data"].(map[string]any)["id"] = strings.ToUpper(issueID)
+	})}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	a := newAlert()
+	require.NoError(t, newSource(t, srv.URL).Enrich(context.Background(), &a))
+}
+
 func TestEnrichErrors(t *testing.T) {
 	api := &fakeAPI{t: t, issue: fixture(t, "issue.json")}
 	srv := httptest.NewServer(api)
@@ -551,6 +628,47 @@ func TestCheck(t *testing.T) {
 }
 
 // The keys go to the API's address, in headers, and nowhere else.
+// A redirect is not followed: Go's client would send DD-API-KEY and
+// DD-APPLICATION-KEY on to the address the redirect names, whatever its
+// host. The other host gets no request at all, and the answer is an error,
+// with the client the tests pass in as with New's own.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var mu sync.Mutex
+	var got []http.Header
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Header.Clone())
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"valid":true,"data":[]}`))
+	}))
+	defer other.Close()
+	// The other server under another host name than the redirecting one.
+	elsewhere := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere+r.URL.RequestURI(), status)
+		}))
+		ctx := context.Background()
+		for _, s := range []*datadog.Source{
+			newSource(t, redirect.URL),
+			func() *datadog.Source {
+				s, err := datadog.New(config.Datadog{BaseURL: redirect.URL, APIKey: apiKey, AppKey: appKey, WebhookSecret: secret})
+				require.NoError(t, err)
+				return s
+			}(),
+		} {
+			a := newAlert()
+			err := s.Enrich(ctx, &a)
+			require.ErrorContains(t, err, strconv.Itoa(status), "a redirect is an answer kōjō does not take")
+			require.ErrorContains(t, s.Check(ctx), strconv.Itoa(status))
+		}
+		redirect.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, got, "the redirect's target got no request, so no key")
+}
+
 func TestKeysStayInHeaders(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex

@@ -175,7 +175,7 @@ The path is below `server.public_url`, and a route exists only when its source (
 - **What the model sees**: the error, its stack trace and the source lines of the application's frames, as data inside the fence. The user, the request, breadcrumbs and other personal data of an event (on Datadog, a sample's RUM session, trace and event) are never read.
 - **Repeated alerts**: one session at a time and one open pull request per issue, three sessions per issue, and `max_per_day` per mapping (default 10).
 
-kōjō answers a delivery as soon as it is verified, since Sentry allows one second (Datadog fifteen): `200` when it accepted, ignored or dropped it, `401` when the signature or the secret does not verify, `400` when it cannot read the alert, `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled.
+kōjō answers a delivery as soon as it is verified, since Sentry allows one second (Datadog fifteen): `200` when it accepted, ignored or dropped it, `401` when the signature or the secret does not verify, `400` when it cannot read the alert, `413` when the body is larger than 25 MiB (64 KiB for Datadog, whose secret header is checked before the body is read) or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled. A Datadog alert carries IDs only, so kōjō reads its issue before answering, for at most 8 seconds, and answers `503` when Datadog's API failed in a way that may pass, for Datadog to send the delivery again.
 
 ## Tools
 

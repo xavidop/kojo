@@ -109,9 +109,13 @@ func (s *Source) Enrich(ctx context.Context, a *alerts.Alert) error {
 	if err := s.call(ctx, http.MethodGet, "/api/v2/error-tracking/issues/"+url.PathEscape(a.IssueID), q, nil, true, &is); err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
-			return fmt.Errorf("datadog: issue %s: HTTP 403: the application key needs the error_tracking_read permission and access to the issue's data", a.IssueID)
+			return &apiError{Status: ae.Status, Path: ae.Path,
+				Detail: "the application key needs the error_tracking_read permission and access to the issue's data"}
 		}
 		return err
+	}
+	if !strings.EqualFold(is.Data.ID, a.IssueID) {
+		return fmt.Errorf("datadog: asked for issue %s, the answer is about %q: %w", a.IssueID, oneLine(is.Data.ID, 80), alerts.ErrOtherIssue)
 	}
 	at := is.Data.Attributes
 	if !strings.EqualFold(at.Service, a.Project) {

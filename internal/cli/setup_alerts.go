@@ -137,10 +137,15 @@ someone who may edit integrations and monitors.`,
         - { source: datadog, project: checkout-api, environment: prod }
 
 6. Create an Error Tracking monitor (Monitors → New Monitor → Error
-   Tracking), a Multi Alert grouped by issue.id, service and env, and put
-   @webhook-kojo in its message. Through the API or Terraform, its query is:
+   Tracking), a Multi Alert, set its group by to issue.id, service and env
+   in the editor, and put @webhook-kojo in its message. Through the API or
+   Terraform, a query such as this one is an example to check:
 
   error-tracking("service:checkout-api").source("backend").new().rollup("count").by("issue.id,service,env").last("1d") > 0
+
+   Datadog documents Error Tracking queries grouped by issue.id alone, so
+   compare it with the query of a monitor the editor made before relying
+   on it.
 
    Each time a group fires, kōjō reads the issue, reproduces the error and
    opens a draft pull request.

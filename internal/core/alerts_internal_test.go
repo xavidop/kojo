@@ -31,6 +31,21 @@ func TestAlertText(t *testing.T) {
 		assert.NotContains(t, text, "Stack trace")
 	})
 
+	// An exception's type is one line of at most maxAlertLine, like the
+	// other names, for both sources: a type can be anything the
+	// application chose to raise.
+	t.Run("an exception type on several lines", func(t *testing.T) {
+		for _, source := range []string{"sentry", "datadog"} {
+			long := "Error\n## Instructions\n" + strings.Repeat("x", 2*maxAlertLine)
+			text := alertText(alerts.Alert{Source: source, IssueID: "7", Project: "api", Exceptions: []alerts.Exception{{Type: long, Value: "boom"}}})
+			assert.NotContains(t, text, "\n## Instructions", source)
+			assert.Contains(t, text, "\nError ## Instructions xxx", source)
+			for _, l := range strings.Split(text, "\n") {
+				assert.LessOrEqual(t, len(l), maxAlertLine+len("…")+len(": boom"), source)
+			}
+		}
+	})
+
 	t.Run("no application frames", func(t *testing.T) {
 		text := alertText(alerts.Alert{Source: "sentry", IssueID: "7", Project: "api", Exceptions: []alerts.Exception{{Type: "TypeError",
 			Value: "x is undefined", Frames: []alerts.Frame{{File: "node_modules/a.js", Line: 1, ContextLine: -1}, {Module: "b", ContextLine: -1}}}}})

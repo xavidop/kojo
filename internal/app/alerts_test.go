@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -254,8 +255,10 @@ const ddIssue = "c1726a66-1f64-11ee-b338-da7ad0900002"
 
 // datadogApp is an app taking the Datadog service api's alerts through the
 // real adapter, against a fake of Datadog's API that serves one issue as
-// GetIssue answers (IssueResponse), and counts its calls.
-func datadogApp(t *testing.T) (*app.App, http.Handler, func() int, func() int) {
+// GetIssue answers (IssueResponse), and counts its calls. A fail hook,
+// given the request and the call's number from 1, may answer instead and
+// return true.
+func datadogApp(t *testing.T, fail ...func(w http.ResponseWriter, r *http.Request, call int) bool) (*app.App, http.Handler, func() int, func() int) {
 	t.Helper()
 	ctx := context.Background()
 	var mu sync.Mutex
@@ -263,7 +266,13 @@ func datadogApp(t *testing.T) (*app.App, http.Handler, func() int, func() int) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		calls++
+		call := calls
 		mu.Unlock()
+		for _, f := range fail {
+			if f(w, r, call) {
+				return
+			}
+		}
 		if r.URL.Path != "/api/v2/error-tracking/issues/"+ddIssue || r.Header.Get("DD-APPLICATION-KEY") != "app-key" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -346,4 +355,138 @@ func TestDatadogWebhook(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	waitAlerts(t, a)
 	assert.Equal(t, 1, sessions(), "one session for one delivery")
+}
+
+// rejects are the request.reject audit entries.
+func rejects(t *testing.T, a *app.App) []store.AuditEntry {
+	t.Helper()
+	list, err := a.Store.ListAudit(context.Background(), store.AuditFilter{Action: "request.reject"})
+	require.NoError(t, err)
+	return list
+}
+
+// Datadog's delivery carries IDs only, so its issue is read before the
+// answer. A failure that may pass (a 502, a 429, a 503) is answered 503,
+// which Datadog retries, and starts and audits nothing. The retry, with the
+// same event ID, starts the one session; a retry after that starts nothing.
+func TestDatadogReadsTheIssueBeforeAnswering(t *testing.T) {
+	failing := map[int]int{1: http.StatusBadGateway, 2: http.StatusTooManyRequests, 3: http.StatusServiceUnavailable}
+	a, h, sessions, apiCalls := datadogApp(t, func(w http.ResponseWriter, _ *http.Request, call int) bool {
+		status, ok := failing[call]
+		if ok {
+			w.WriteHeader(status)
+		}
+		return ok
+	})
+	delivery := ddDelivery("7412589630", "Triggered")
+	for range len(failing) {
+		rec := postDatadog(h, delivery, ddSecret)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	}
+	waitAlerts(t, a)
+	assert.Zero(t, sessions(), "nothing starts on a 503")
+	assert.Empty(t, rejects(t, a), "a delivery Datadog sends again is not turned down")
+
+	rec := postDatadog(h, delivery, ddSecret)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "accepted")
+	waitAlerts(t, a)
+	require.Equal(t, 1, sessions())
+	list, err := a.Store.ListSessions(context.Background(), store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Equal(t, "c1726a66: TypeError: x is undefined", list[0].Request.Title, "from the issue read before the answer")
+	assert.Equal(t, "7412589630", list[0].Request.Alert.Delivery)
+
+	rec = postDatadog(h, delivery, ddSecret)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	waitAlerts(t, a)
+	assert.Equal(t, 1, sessions(), "one session for one delivery")
+	assert.Equal(t, 5, apiCalls(), "the issue is read once per delivery")
+}
+
+// A refusal does not pass by itself: the delivery is answered 200, so
+// Datadog does not send it again, and audited alert_unread.
+func TestDatadogIssueRefusedIsAnswered(t *testing.T) {
+	a, h, sessions, _ := datadogApp(t, func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	rec := postDatadog(h, ddDelivery("7412589630", "Triggered"), ddSecret)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	waitAlerts(t, a)
+	assert.Zero(t, sessions())
+	list := rejects(t, a)
+	require.Len(t, list, 1)
+	assert.Contains(t, string(list[0].Detail), "alert_unread")
+	assert.Contains(t, string(list[0].Detail), "issue could not be read: HTTP 403")
+}
+
+// An API that does not answer is a failure that may pass: the delivery is
+// answered 503 once alertReadTimeout is over, within Datadog's 15 seconds.
+func TestDatadogIssueReadHasADeadline(t *testing.T) {
+	app.SetAlertReadTimeout(t, 200*time.Millisecond)
+	a, h, sessions, _ := datadogApp(t, func(w http.ResponseWriter, r *http.Request, _ int) bool {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			w.WriteHeader(http.StatusOK)
+		}
+		return true
+	})
+	start := time.Now()
+	rec := postDatadog(h, ddDelivery("7412589630", "Triggered"), ddSecret)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Less(t, time.Since(start), 5*time.Second)
+	waitAlerts(t, a)
+	assert.Zero(t, sessions())
+	assert.Empty(t, rejects(t, a))
+}
+
+// countingBody is a request body that counts the bytes read from it.
+type countingBody struct {
+	n, left int
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), c.left)
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	c.n += n
+	c.left -= n
+	return n, nil
+}
+
+// The Datadog route checks the secret header before it reads the body: a
+// request without it is refused without a byte read, however large its
+// body. With the secret, the body is bounded far below other webhooks':
+// the payload is under 1 KiB.
+func TestDatadogSecretBeforeBody(t *testing.T) {
+	_, h, sessions, _ := datadogApp(t)
+	post := func(secret string, body *countingBody) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/webhooks/datadog", body)
+		r.ContentLength = int64(body.left)
+		if secret != "" {
+			r.Header.Set("X-Kojo-Webhook-Secret", secret)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	body := &countingBody{left: 25 << 20}
+	rec := post("", body)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Zero(t, body.n, "the body of a request without the secret is not read")
+	body = &countingBody{left: 25 << 20}
+	assert.Equal(t, http.StatusUnauthorized, post("not the secret", body).Code)
+	assert.Zero(t, body.n)
+
+	body = &countingBody{left: 64<<10 + 1}
+	assert.Equal(t, http.StatusRequestEntityTooLarge, post(ddSecret, body).Code)
+	assert.LessOrEqual(t, body.n, 64<<10+1, "the body is read no further than the bound")
+	assert.Zero(t, sessions())
 }

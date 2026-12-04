@@ -43,7 +43,7 @@ Datadog's [Webhooks integration](https://docs.datadoghq.com/integrations/webhook
 {"id":"$ID","event_type":"$EVENT_TYPE","alert_id":"$ALERT_ID","transition":"$ALERT_TRANSITION","cycle_key":"$ALERT_CYCLE_KEY","scope":"$ALERT_SCOPE","org_id":"$ORG_ID","date":"$DATE"}
 ```
 
-Datadog does not sign webhooks. The webhook sends a secret instead, in the header `X-Kojo-Webhook-Secret`, from a custom variable hidden from view; it must equal `alerts.datadog.webhook_secret`, compared in constant time. A delivery without it, or with another value, is answered `401` and read no further.
+Datadog does not sign webhooks. The webhook sends a secret instead, in the header `X-Kojo-Webhook-Secret`, from a custom variable hidden from view; it must equal `alerts.datadog.webhook_secret`, compared in constant time. The header is checked before the body is read: a delivery without it, or with another value, is answered `401` and its body is not read.
 
 Then:
 
@@ -51,7 +51,7 @@ Then:
 - The issue, the service and the environment come from `scope`, the tags of the monitor's group that fired: `issue.id`, `service` and `env`. A delivery whose scope has no `issue.id` or no `service` is ignored, and kōjō logs once per monitor what the monitor must group by.
 - `id` (the event's ID) tells a repeated delivery from a new one, and `alert_id` names the monitor. `cycle_key`, `org_id` and `date` are not read: the keys belong to one organization, so an issue of another cannot be read, and then nothing starts.
 
-kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/issues/{issue_id}?include=samples`, with the samples of the `git_metadata` and `latest` biases) with the API key and the application key. Nothing is written to Datadog.
+kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/issues/{issue_id}?include=samples`, with the samples of the `git_metadata` and `latest` biases) with the API key and the application key, before it answers the delivery. Nothing is written to Datadog.
 
 ## Set up
 
@@ -83,11 +83,13 @@ kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/i
 
 ## The monitor
 
-An alert names one issue of one service, so the monitor must be a multi alert grouped by `issue.id` and `service`, and by `env` when a mapping names an environment. In the monitor's editor, that is "Multi Alert" with the groups `issue.id`, `service` and `env`. Through the API or Terraform, a new-issue monitor's query looks like this:
+An alert names one issue of one service, so the monitor must be a multi alert grouped by `issue.id` and `service`, and by `env` when a mapping names an environment. In the monitor's editor, that is "Multi Alert" with `issue.id`, `service` and `env` in its group by: set the groups there. Through the API or Terraform, a new-issue monitor's query can look like this, as an example to check:
 
 ```text
 error-tracking("service:(checkout OR billing)").source("backend").new().rollup("count").by("issue.id,service,env").last("1d") > 0
 ```
+
+Datadog's API reference describes an Error Tracking query's group by as a "comma-separated list of attributes to group by" that "should contain at least `issue.id`", but each of its Error Tracking examples groups by `issue.id` alone. Before relying on a query written by hand, compare it with the query of a monitor the editor made.
 
 A high-impact monitor uses `.impact()` instead of `.new()`. The filter, the source (`all`, `browser`, `mobile` or `backend`) and the threshold decide which errors reach kōjō. New-issue monitors also fire for regressions, since Datadog moves a regressed issue back to For Review.
 
@@ -143,7 +145,9 @@ The limits are Sentry's (see [Repeated alerts and limits](/docs/surfaces/sentry/
 
 A delivery is handled once: the event's ID (`id`) is kept with the session it started, and a delivery whose ID is already kept starts nothing. Datadog retries a delivery only when kōjō answers `5xx` or does not answer within 15 seconds.
 
-When Datadog's API does not answer, or refuses the keys, nothing starts (`alert_unread`): unlike Sentry's, the webhook carries no error to work from, and the issue's service cannot be checked.
+kōjō reads the issue before it answers, for at most 8 seconds. When Datadog's API answers `5xx`, `429` or `408`, does not answer in that time, or cannot be reached, kōjō answers `503` and starts nothing, so Datadog sends the delivery again. The retry has the same event ID and is handled like a first delivery; once a delivery has started a session, sending it again starts nothing. When Datadog's retries all fail as well, nothing starts for that notification. Unlike Sentry's, the issue is read before the checks above, so a delivery that starts nothing still costs one call to Datadog's API.
+
+When Datadog's API refuses the keys or the request (any status but `2xx`, `5xx`, `408` and `429`), answers about another issue, or sends an answer kōjō cannot read, the delivery is answered `200` and nothing starts (`alert_unread`): unlike Sentry's, the webhook carries no error to work from, and the issue's service cannot be checked.
 
 ## When an alert starts nothing
 
@@ -152,19 +156,21 @@ Besides Sentry's reasons (see [When an alert starts nothing](/docs/surfaces/sent
 | Reason | Why |
 |---|---|
 | `alert_mismatch` | The issue belongs to another service than the one the monitor's group named |
-| `alert_unread` | Datadog's API did not answer or refused the keys, and the delivery carries no error of its own |
+| `alert_unread` | Datadog's API refused the keys or the request, answered about another issue than the one asked for, or sent an answer kōjō cannot read, and the delivery carries no error of its own |
+
+The audit entry's `error` says which, in fixed words and with the HTTP status (`issue could not be read: HTTP 403`), never with what Datadog's API answered: that goes to the server's log.
 
 `alert_resolved` means the issue is resolved or ignored in Datadog.
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled. The answer comes before reading the issue, within Datadog's 15 seconds.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, an `id` that is missing or is not 1 to 64 letters, digits, `_` and `-`, a monitor ID that is not a number, a scope that names a tag twice with different values, an `issue.id` that is not an issue ID, or a `service` or `env` that is not a tag value: a letter, then letters, digits and `_ - : . /`, at most 200 characters), `413` when the body is larger than 64 KiB (the payload is under 1 KiB) or did not arrive within 30 seconds, and `503` when reading the issue failed in a way that may pass, so that Datadog sends the delivery again (see [Repeated alerts and limits](#repeated-alerts-and-limits)), or when 64 deliveries are already being read or handled. kōjō reads the issue before it answers, for at most 8 of Datadog's 15 seconds; the session is queued after the answer.
 
 ## Limits
 
 - Only Error Tracking monitors start sessions. Metric, log, APM, synthetics and other monitors, and Datadog's incidents and cases, are ignored.
 - Nothing is written to Datadog: not the issue's state, not a comment.
-- The webhook is not signed. The secret header, over TLS, is its only proof, and a captured delivery can be sent again; it starts nothing new, since its event ID was handled, and the per-issue bounds limit anything else.
+- The webhook is not signed. The secret header, over TLS, is its only proof, and a captured delivery can be sent again. Its event ID is kept only with a session it started: a delivery that started one starts nothing more, but one that was turned down (for example while the issue had a session open, or past `max_per_day`) can start a session when sent again later. The per-issue bounds limit what any of them can start.
 - A hidden custom variable is hidden from view, not from use: anyone who may edit the Webhooks integration can put `$KOJO_WEBHOOK_SECRET` into another webhook and send it elsewhere. Give that permission to as few people as the secret deserves, and change the secret (the variable and `webhook_secret` together) when someone who had it leaves.
 - The repository is the one your mapping names. The issue's `git_repository_url` is not read.
 - The link is to the monitor, not to the issue.
