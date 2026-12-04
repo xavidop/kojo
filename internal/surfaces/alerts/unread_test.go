@@ -33,3 +33,27 @@ func TestUnread(t *testing.T) {
 		assert.NotContains(t, got, "sk_live")
 	}
 }
+
+// Transient is what may pass if the delivery is sent again: the API's
+// own trouble, a timeout, no connection. Not a refusal, not an answer.
+func TestTransient(t *testing.T) {
+	for err, want := range map[error]bool{
+		fmt.Errorf("datadog: %w", statusErr{500}):                       true,
+		fmt.Errorf("datadog: %w", statusErr{503}):                       true,
+		fmt.Errorf("datadog: %w", statusErr{429}):                       true,
+		fmt.Errorf("datadog: %w", statusErr{408}):                       true,
+		fmt.Errorf("datadog: %w", context.DeadlineExceeded):             true,
+		fmt.Errorf("datadog: %w", context.Canceled):                     true,
+		&net.OpError{Op: "dial", Err: errors.New("connection refused")}: true,
+		fmt.Errorf("datadog: %w", statusErr{302}):                       false,
+		fmt.Errorf("datadog: %w", statusErr{401}):                       false,
+		fmt.Errorf("datadog: %w", statusErr{403}):                       false,
+		fmt.Errorf("datadog: %w", statusErr{404}):                       false,
+		fmt.Errorf("datadog: %w", alerts.ErrOtherIssue):                 false,
+		fmt.Errorf("%w: another service", alerts.ErrIgnored):            false,
+		errors.New("datadog: unexpected end of JSON input"):             false,
+	} {
+		assert.Equal(t, want, alerts.Transient(err), err.Error())
+	}
+	assert.False(t, alerts.Transient(nil))
+}

@@ -51,7 +51,7 @@ Then:
 - The issue, the service and the environment come from `scope`, the tags of the monitor's group that fired: `issue.id`, `service` and `env`. A delivery whose scope has no `issue.id` or no `service` is ignored, and kōjō logs once per monitor what the monitor must group by.
 - `id` (the event's ID) tells a repeated delivery from a new one, and `alert_id` names the monitor. `cycle_key`, `org_id` and `date` are not read: the keys belong to one organization, so an issue of another cannot be read, and then nothing starts.
 
-kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/issues/{issue_id}?include=samples`, with the samples of the `git_metadata` and `latest` biases) with the API key and the application key. Nothing is written to Datadog.
+kōjō then reads the issue through Datadog's API (`GET /api/v2/error-tracking/issues/{issue_id}?include=samples`, with the samples of the `git_metadata` and `latest` biases) with the API key and the application key, before it answers the delivery. Nothing is written to Datadog.
 
 ## Set up
 
@@ -143,7 +143,9 @@ The limits are Sentry's (see [Repeated alerts and limits](/docs/surfaces/sentry/
 
 A delivery is handled once: the event's ID (`id`) is kept with the session it started, and a delivery whose ID is already kept starts nothing. Datadog retries a delivery only when kōjō answers `5xx` or does not answer within 15 seconds.
 
-When Datadog's API does not answer, or refuses the keys, nothing starts (`alert_unread`): unlike Sentry's, the webhook carries no error to work from, and the issue's service cannot be checked.
+kōjō reads the issue before it answers, for at most 8 seconds. When Datadog's API answers `5xx`, `429` or `408`, does not answer in that time, or cannot be reached, kōjō answers `503` and starts nothing, so Datadog sends the delivery again. The retry has the same event ID and is handled like a first delivery; once a delivery has started a session, sending it again starts nothing. When Datadog's retries all fail as well, nothing starts for that notification. Unlike Sentry's, the issue is read before the checks above, so a delivery that starts nothing still costs one call to Datadog's API.
+
+When Datadog's API refuses the keys or the request (any status but `2xx`, `5xx`, `408` and `429`), answers about another issue, or sends an answer kōjō cannot read, the delivery is answered `200` and nothing starts (`alert_unread`): unlike Sentry's, the webhook carries no error to work from, and the issue's service cannot be checked.
 
 ## When an alert starts nothing
 
@@ -152,7 +154,7 @@ Besides Sentry's reasons (see [When an alert starts nothing](/docs/surfaces/sent
 | Reason | Why |
 |---|---|
 | `alert_mismatch` | The issue belongs to another service than the one the monitor's group named |
-| `alert_unread` | Datadog's API did not answer, refused the keys, or answered about another issue than the one asked for, and the delivery carries no error of its own |
+| `alert_unread` | Datadog's API refused the keys or the request, answered about another issue than the one asked for, or sent an answer kōjō cannot read, and the delivery carries no error of its own |
 
 The audit entry's `error` says which, in fixed words and with the HTTP status (`issue could not be read: HTTP 403`), never with what Datadog's API answered: that goes to the server's log.
 
@@ -160,7 +162,7 @@ The audit entry's `error` says which, in fixed words and with the HTTP status (`
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, an `id` that is missing or is not 1 to 64 letters, digits, `_` and `-`, a monitor ID that is not a number, a scope that names a tag twice with different values, an `issue.id` that is not an issue ID, or a `service` or `env` that is not a tag value: a letter, then letters, digits and `_ - : . /`, at most 200 characters), and `413` when the body is larger than 64 KiB (the payload is under 1 KiB). The answer comes before reading the issue, within Datadog's 15 seconds.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, an `id` that is missing or is not 1 to 64 letters, digits, `_` and `-`, a monitor ID that is not a number, a scope that names a tag twice with different values, an `issue.id` that is not an issue ID, or a `service` or `env` that is not a tag value: a letter, then letters, digits and `_ - : . /`, at most 200 characters), `413` when the body is larger than 64 KiB (the payload is under 1 KiB), and `503` when reading the issue failed in a way that may pass, so that Datadog sends the delivery again (see [Repeated alerts and limits](#repeated-alerts-and-limits)). kōjō reads the issue before it answers, for at most 8 of Datadog's 15 seconds; the session is queued after the answer.
 
 ## Limits
 

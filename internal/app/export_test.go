@@ -16,5 +16,13 @@ func SetAlertTimeout(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { alertTimeout = old })
 }
 
+// SetAlertReadTimeout sets the bound on reading a delivery's issues before
+// the answer for one test.
+func SetAlertReadTimeout(t *testing.T, d time.Duration) {
+	old := alertReadTimeout
+	alertReadTimeout = d
+	t.Cleanup(func() { alertReadTimeout = old })
+}
+
 // BuildAlerts is buildAlerts, which Build calls with the other surfaces.
 func (a *App) BuildAlerts() error { return a.buildAlerts() }

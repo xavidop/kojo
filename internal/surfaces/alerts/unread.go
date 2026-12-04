@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 )
 
 // ErrOtherIssue is returned by Enrich when the API answered about another
@@ -38,4 +39,22 @@ func Unread(err error) string {
 		return prefix + ": the API could not be reached"
 	}
 	return prefix
+}
+
+// Transient reports whether reading an issue failed in a way that may pass
+// by itself, so that the same delivery sent again may succeed: the API
+// answered 5xx, 429 or 408, the call timed out or was cut off, or the API
+// could not be reached. A refusal (401, 403, 404), an answer about another
+// issue and an answer that does not parse are not transient.
+func Transient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se StatusError
+	if errors.As(err, &se) {
+		s := se.HTTPStatus()
+		return s >= 500 || s == http.StatusTooManyRequests || s == http.StatusRequestTimeout
+	}
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &ne)
 }
