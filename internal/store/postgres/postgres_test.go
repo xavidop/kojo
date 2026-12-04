@@ -178,6 +178,8 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".campaigns",
+		"DROP INDEX " + schema + ".requests_campaign",
 		"DROP TABLE " + schema + ".session_messages",
 		"DROP TABLE " + schema + ".skill_proposals",
 		"ALTER TABLE " + schema + ".skill_drafts DROP COLUMN proposal_id",
