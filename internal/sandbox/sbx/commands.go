@@ -87,6 +87,24 @@ func policyRemoveArgs(id string, hosts []string) []string {
 	return []string{noInput, "policy", "rm", "network", "--sandbox", id, "--resource", strings.Join(hosts, ","), "--force"}
 }
 
+// policyDenyHTTPArgs: `sbx policy deny network --sandbox ID --method M
+// [--path GLOB] HOST` adds one HTTP deny rule scoped to one sandbox. Without
+// --path the rule covers every path (sbx's default "/**"). sbx prints the new
+// rule's ID (addedRuleID).
+func policyDenyHTTPArgs(id, host string, r httpRule) []string {
+	args := []string{noInput, "policy", "deny", "network", "--sandbox", id, "--method", strings.Join(r.Methods, ",")}
+	if r.Path != "" {
+		args = append(args, "--path", r.Path)
+	}
+	return append(args, host)
+}
+
+// policyRemoveRuleArgs: `sbx policy rm network --sandbox ID --id RULE_ID
+// --force` removes one sandbox-scoped rule by its ID.
+func policyRemoveRuleArgs(id, ruleID string) []string {
+	return []string{noInput, "policy", "rm", "network", "--sandbox", id, "--id", ruleID, "--force"}
+}
+
 // Repositories sbx tags the image of a built source kit under (seen with
 // v0.55.0). The build tags it sbx-kit-src:<kit name>-<hash>; creating a
 // sandbox from it adds sandbox-kit-assembled:<hash>, a second name for the

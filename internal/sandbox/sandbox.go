@@ -168,7 +168,9 @@ type HostCredential struct {
 	// .../<repo>.git/git-upload-pack). Every forge's clone credential sets
 	// it, so a token that could write (GitLab's and Forgejo's are the
 	// configured token) still cannot be used from a sandbox to push or to
-	// call a writing API. Docker Sandboxes' own proxy cannot enforce it.
+	// call a writing API. Docker Sandboxes' own proxy sets a credential on
+	// every request to its host, so the sbx driver adds deny rules for
+	// writes on those hosts instead (internal/sandbox/sbx readOnlyRules).
 	ReadOnly bool `json:"read_only,omitempty"`
 }
 

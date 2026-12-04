@@ -1,6 +1,7 @@
 package sbx
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,6 +36,20 @@ import (
 //     (killScript).
 //  8. Killing the local `sbx exec` process does not by itself stop the
 //     command in the VM, which is why a timeout runs killScript.
+//  9. HTTP rules (readOnlyRules), measured on sbx 0.55.0 on macOS on
+//     2026-12-04: a sandbox-scoped `policy deny network --method M --path
+//     GLOB` applies to a kit host whose credential sbx injects, and a
+//     request it blocks gets sbx's own 403 with the body "Blocked by local
+//     rule for HOST:443" (TestRealReadOnlyCredential). A deny wins over an
+//     allow whatever their paths, so a write cannot be allowed back as an
+//     exception. In a path glob "?" is refused, a trailing "/" and dot
+//     segments are refused, "**" is zero or more segments, "*" does not
+//     cross "/", a negated class such as "[!a]" matches "/" unless it lists
+//     it, and matching ignores case (the help says so for paths).
+//  10. `policy deny network` prints "Added rule <ID> ..." with the new
+//     rule's ID, a UUID (addedRuleID), and `policy rm network --sandbox ID
+//     --id RULE_ID` removes that one rule (removing by --resource left HTTP
+//     rules in place). `sbx rm` removes a sandbox's HTTP rules with it.
 
 // MinVersion is the oldest sbx release with every kit capability the driver
 // uses (privileged@1 arrived in v0.48.0, which also settled the CLI's
@@ -73,6 +88,18 @@ func versionLess(a, b string) bool {
 		}
 	}
 	return false
+}
+
+var addedRulePattern = regexp.MustCompile(`(?i)\badded rule ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b`)
+
+// addedRuleID reads the ID of the one rule `sbx policy deny network` added
+// from what it printed.
+func addedRuleID(output string) (string, error) {
+	m := addedRulePattern.FindAllStringSubmatch(output, -1)
+	if len(m) != 1 {
+		return "", fmt.Errorf("could not read one rule ID from sbx's output %q", cliMessage(output))
+	}
+	return m[0][1], nil
 }
 
 // policyDenied interprets `sbx policy check network`: denied is true when the

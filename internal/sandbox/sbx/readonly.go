@@ -1,6 +1,13 @@
 package sbx
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/xavidop/kojo/internal/sandbox"
+)
 
 // httpRule is one sandbox-scoped HTTP rule: the methods it applies to and
 // the path glob it matches. An empty Path is sbx's default, "/**".
@@ -62,3 +69,102 @@ func readOnlyRules() []httpRule {
 
 // notChar is a glob class for one character of a segment other than c.
 func notChar(c byte) string { return "[!/" + string(c) + "]" }
+
+// readOnlyHosts returns the hosts a read-only credential is set on, sorted
+// and without duplicates. The rules are per host, so a credential that may
+// write on the same host as a read-only one is held to them too.
+func readOnlyHosts(creds []sandbox.HostCredential) []string {
+	var out []string
+	for _, c := range creds {
+		if c.ReadOnly && !slices.Contains(out, c.Host) {
+			out = append(out, c.Host)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// restrictReadOnly adds the read-only rules for the credentials a new sandbox
+// is created with, before their values are stored.
+func (s *sbxSandbox) restrictReadOnly(ctx context.Context, creds []sandbox.HostCredential) error {
+	hosts := readOnlyHosts(creds)
+	if len(hosts) == 0 {
+		return nil
+	}
+	mu := s.d.lock(s.id)
+	mu.Lock()
+	defer mu.Unlock()
+	st, err := s.d.loadState(s.id)
+	if err != nil {
+		return err
+	}
+	return s.addReadOnlyRules(ctx, &st, hosts)
+}
+
+// addReadOnlyRules adds the read-only rules each of hosts does not have yet,
+// recording each rule's ID in the state as soon as sbx gives it, so an
+// interrupted call leaves nothing unaccounted for and the next one carries
+// on where it stopped.
+func (s *sbxSandbox) addReadOnlyRules(ctx context.Context, st *state, hosts []string) error {
+	rules := readOnlyRules()
+	for _, host := range hosts {
+		if len(st.ReadOnly[host]) > len(rules) {
+			// Recorded by a release with other rules: start again.
+			if err := s.removeReadOnlyRules(ctx, st, []string{host}); err != nil {
+				return err
+			}
+		}
+		for _, r := range rules[len(st.ReadOnly[host]):] {
+			out, err := s.d.mustOutput(ctx, "add read-only rule for "+host, policyDenyHTTPArgs(s.id, host, r), nil)
+			if err != nil {
+				return err
+			}
+			ruleID, err := addedRuleID(out)
+			if err != nil {
+				return fmt.Errorf("sbx: add read-only rule for %s: %w", host, err)
+			}
+			if st.ReadOnly == nil {
+				st.ReadOnly = map[string][]string{}
+			}
+			st.ReadOnly[host] = append(st.ReadOnly[host], ruleID)
+			if err := s.d.states.save(*st); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// removeReadOnlyRules removes the recorded read-only rules of hosts by ID,
+// the last one first, so the state's prefix stays true if it stops halfway.
+func (s *sbxSandbox) removeReadOnlyRules(ctx context.Context, st *state, hosts []string) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	for _, host := range hosts {
+		for ids := st.ReadOnly[host]; len(ids) > 0; ids = st.ReadOnly[host] {
+			if err := s.d.must(ctx, "remove read-only rule for "+host, policyRemoveRuleArgs(s.id, ids[len(ids)-1]), nil); err != nil {
+				return err
+			}
+			st.ReadOnly[host] = ids[:len(ids)-1]
+			if err := s.d.states.save(*st); err != nil {
+				return err
+			}
+		}
+		delete(st.ReadOnly, host)
+	}
+	return s.d.states.save(*st)
+}
+
+// staleReadOnly returns the hosts the state has read-only rules for that are
+// not in want, sorted.
+func staleReadOnly(st state, want []string) []string {
+	var out []string
+	for host := range st.ReadOnly {
+		if !slices.Contains(want, host) {
+			out = append(out, host)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
