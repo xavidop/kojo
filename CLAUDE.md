@@ -298,6 +298,14 @@ Guidance for agents working in this repository.
 - Alerts: `max_per_day` is counted and checked under each replica's `Engine.alertMu`, not across replicas, so alerts reaching several replicas at the same moment can exceed it by a few sessions. The per-issue bounds hold across replicas (the round is in the `DedupeKey`).
 - Trackers: Asana has no label trigger (no documented event for a tag); Jira Cloud only (no Data Center, scoped tokens, service accounts or Jira apps); Linear's agent mode is not used (kōjō is a Linear user and takes a seat); `trackers.<name>.users` lives in `kojo.yaml`, so changing it needs a restart; ticket sessions keep no personal memory (`KindTicket` is not in `personOf`); a redelivery after a 500 can post the "maps to no repository" reply twice.
 
+- Sign-in: `/auth/login`, `/auth/callback` and `/auth/logout` have no rate limit, and a sign-in by someone with no role still records a user (`UpsertUser`) and appends `auth.login`, so with an open identity provider anyone can grow the `users` table and the append-only audit log.
+- Sessions are stateless: logout clears the browser's cookie only, so a copied session cookie stays valid until its 12 hours end (roles are still read on every request). Changing `server.auth.session_secret` ends every session and every report link.
+- Personal memory is visible to any viewer through the session that used it: the replay's steps carry the prompts and `memory_search` results, and a `memory.save` audit entry names its topic and person.
+- Webhook deduplication keys are delivery headers the signature does not cover (`X-GitHub-Delivery`, GitLab's idempotency key or `X-Gitlab-Event-UUID`, Forgejo's `X-*-Delivery`, Bitbucket's `X-Request-UUID`, Jira's `X-Atlassian-Webhook-Identifier`): a captured delivery sent again with another value there is not recognised as a repeat.
+- API tokens are compared with `subtle.ConstantTimeCompare`, which returns at once on a length difference, so timing can reveal a token's length (not its content).
+- API answers carry `Cache-Control: no-store` only: no `X-Content-Type-Options: nosniff` or Content-Security-Policy (the web UI's pages have both).
+- `GET /api/v1/repos` (`listRepos`), `POST /api/v1/schedules/parse` (`parseSchedule`) and enabling a repository (`requireProtection`) answer with the forge's or the model's error text as it came.
+
 ### Follow-ups already identified
 
 - `UpdatePR` could also serve: a re-activation of a git-backed skill updating its open pull request instead of opening another (`openSkillPR` in `internal/dashboard/skills.go`); a self-improvement approval putting its evidence into the activation pull request; and the merge policy recording in the description what happened after opening (red checks, a timeout, a declined approval; `mergeWhenGreen`).
