@@ -166,7 +166,7 @@ kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when t
 
 - Only Error Tracking monitors start sessions. Metric, log, APM, synthetics and other monitors, and Datadog's incidents and cases, are ignored.
 - Nothing is written to Datadog: not the issue's state, not a comment.
-- The webhook is not signed. The secret header, over TLS, is its only proof, and a captured delivery can be sent again; it starts nothing new, since its event ID was handled, and the per-issue bounds limit anything else.
+- The webhook is not signed. The secret header, over TLS, is its only proof, and a captured delivery can be sent again. Its event ID is kept only with a session it started: a delivery that started one starts nothing more, but one that was turned down (for example while the issue had a session open, or past `max_per_day`) can start a session when sent again later. The per-issue bounds limit what any of them can start.
 - A hidden custom variable is hidden from view, not from use: anyone who may edit the Webhooks integration can put `$KOJO_WEBHOOK_SECRET` into another webhook and send it elsewhere. Give that permission to as few people as the secret deserves, and change the secret (the variable and `webhook_secret` together) when someone who had it leaves.
 - The repository is the one your mapping names. The issue's `git_repository_url` is not read.
 - The link is to the monitor, not to the issue.
