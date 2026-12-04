@@ -1,0 +1,17 @@
+# Replayed by the mock model provider in the development stacks, for the
+# Sentry scenario of test/e2e (TestSentryAlert).
+#
+# The scenario maps two Sentry projects to the demo repository:
+#
+#   kojo-e2e         mode fix, skill fix-bug. The alert's stack trace names
+#                    lib/mean.sh, so the subagent and judge of demo.yaml fix
+#                    it: no recording here.
+#   kojo-e2e-report  mode report: a read-only session the orchestrator
+#                    answers without a skill. Its request names the project,
+#                    which is what picks the recording below.
+
+- purpose: orchestrator
+  match: "in project kojo-e2e-report"
+  turns:
+    - text: |
+        Report only, nothing changed: `mean` in lib/mean.sh divides the sum by the number of arguments, so it fails with a division by zero when it is called with no numbers. The fix is to answer 0 for an empty input before the division, with a test case for it.

@@ -40,6 +40,18 @@ chat:
     signing_secret: "${SLACK_SIGNING_SECRET}"
     api_url: "${KOJO_DEV_SLACK_API_URL:-http://slackmock:8090/api/}"
 
+alerts:
+  # Production alerts from the fake Sentry API of the stack (test/sentrymock,
+  # the sentrymock service). scripts/dev-sbx.sh generates the client secret
+  # into .env.dev at every start, and writes it to .kojo/e2e.env, so the
+  # scenarios of test/e2e can sign deliveries to /webhooks/sentry. dev: true
+  # is what allows the http base_url and public_url.
+  sentry:
+    base_url: "${KOJO_DEV_SENTRY_URL:-http://sentrymock:8092}"
+    org: test-org
+    client_secret: "${SENTRY_CLIENT_SECRET}"
+    token: "${SENTRY_TOKEN}"
+
 models:
   gateway: embedded
   # With a recordings directory, the mock provider answers every model call

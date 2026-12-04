@@ -37,7 +37,7 @@ if [ -f "$env_file" ]; then
 		esac
 	done <"$env_file"
 fi
-for v in KOJO_E2E_URL KOJO_E2E_TOKEN KOJO_E2E_REPO KOJO_E2E_FORGEJO_URL KOJO_E2E_FORGEJO_TOKEN KOJO_E2E_BOT KOJO_E2E_SLACKMOCK_URL; do
+for v in KOJO_E2E_URL KOJO_E2E_TOKEN KOJO_E2E_REPO KOJO_E2E_FORGEJO_URL KOJO_E2E_FORGEJO_TOKEN KOJO_E2E_BOT KOJO_E2E_SLACKMOCK_URL KOJO_E2E_SENTRY_SECRET; do
 	[ -n "${!v:-}" ] || die "$v is not set and $env_file does not set it: start the stack first (make dev-sbx or make dev-kind)"
 done
 

@@ -105,8 +105,9 @@ To check your own skills on every pull request that changes them, add the GitHub
 git clone https://github.com/xavidop/kojo && cd kojo
 make build
 make eval          # every skill against its fixtures, in real sandboxes, on recorded model responses
-make dev-sbx       # Postgres, a throwaway Forgejo, a Slack mock and kōjō on http://localhost:8080
-make e2e           # issue → draft pull request, Slack mention → reply, live config change → rollback
+make dev-sbx       # Postgres, a throwaway Forgejo, Slack and Sentry mocks and kōjō on http://localhost:8080
+make e2e           # issue → draft pull request, Slack mention → reply, live config change → rollback,
+                   # a campaign over four repositories, a Sentry alert → draft pull request, config export
 ```
 
 Then comment `@kojo-bot fix this` on the demo repository's issue in Forgejo (http://localhost:3000), or use the CLI:

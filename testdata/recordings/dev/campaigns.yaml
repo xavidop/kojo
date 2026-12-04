@@ -1,0 +1,21 @@
+# Replayed by the mock model provider in the development stacks, for the
+# campaign scenario of test/e2e (TestCampaignAcrossRepositories).
+#
+# A campaign runs fix-bug directly in each repository, so its sessions have
+# no orchestrator call: the subagent of demo.yaml (picked by "lib/mean.sh")
+# fixes each copy of the demo program. The one recording here is for the
+# campaign the scenario cancels: its task carries the marker below, and the
+# subagent's first step runs a command that takes minutes, so the sessions
+# are still at work when the campaign is cancelled. Nothing should ever ask
+# for a second turn; if one does, the cancel did not stop the session and
+# the mock fails the call.
+#
+# Recordings with a match are tried first, files in name order, so this one
+# wins over demo.yaml's for a task that has both.
+
+- purpose: subagent:fix-bug
+  match: "kojo-e2e-slow"
+  turns:
+    - text: "Running the whole test suite under load first."
+      tool_calls:
+        - { name: exec, input: { command: "sleep 300", timeout_seconds: 600 } }

@@ -15,6 +15,8 @@
 #               webhook to kōjō.
 #   slackmock   the Slack mock of test/slackmock. It records what kōjō
 #               posts and delivers mentions and button clicks on request.
+#   sentrymock  the fake Sentry API of test/sentrymock: kōjō reads an
+#               alert's issue from it (alerts.sentry in kojo.dev.yaml).
 #   mock models kojo.dev.yaml points models.recordings at
 #               testdata/recordings/dev, so the mock provider answers every
 #               model call. KOJO_LIVE_MODELS=1 switches to the real providers.
@@ -64,6 +66,8 @@ services:
       forgejo:
         condition: service_healthy
       slackmock:
+        condition: service_started
+      sentrymock:
         condition: service_started
     ports:
       - "127.0.0.1:${KOJO_DEV_PORT:-8080}:8080"
@@ -176,6 +180,35 @@ services:
       - host.docker.internal:host-gateway
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+
+  sentrymock:
+    # The part of Sentry's API kōjō reads (an organization and its issues),
+    # from the working tree like the Slack mock. The scenarios of test/e2e
+    # sign and send the alerts themselves, with the client secret that
+    # scripts/dev-sbx.sh generates.
+    image: golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+    restart: unless-stopped
+    working_dir: /src
+    command: ["go", "run", "./test/sentrymock/cmd/sentrymock"]
+    environment:
+      SENTRYMOCK_LISTEN: ":8092"
+      SENTRYMOCK_ORG: test-org
+      SENTRYMOCK_TOKEN: ${SENTRY_TOKEN:?run with --env-file dev.env}
+      GOFLAGS: -mod=readonly
+      GOCACHE: /go/cache/build
+      GOMODCACHE: /go/cache/mod
+    ports:
+      # For kōjō on the host (the sbx mode of scripts/dev-sbx.sh).
+      - "127.0.0.1:${KOJO_DEV_SENTRYMOCK_PORT:-8092}:8092"
+    volumes:
+      - ../..:/src:ro
+      - go-cache:/go/cache
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8092/healthz"]
       interval: 5s
       timeout: 3s
       retries: 60
