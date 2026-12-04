@@ -49,3 +49,25 @@ sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123
 		assert.Error(t, err, name)
 	}
 }
+
+// private_hosts names the hosts that may resolve to private addresses; each
+// is a hostname or a "*.domain" pattern, as on an allowlist.
+func TestProxyPrivateHosts(t *testing.T) {
+	doc := func(hosts string) string {
+		return `
+server: { public_url: https://k.example, auth: { tokens: [{ name: ci, token: 0123456789abcdef0123 }] } }
+database: { url: postgres://db/kojo }
+models: { tiers: { fast: { provider: anthropic, model: a }, strong: { provider: anthropic, model: b } } }
+sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123, admin_url: "http://kojo-proxy:3129", private_hosts: ` + hosts + ` } }
+`
+	}
+	b, err := config.Parse([]byte(doc(`[gitlab.corp.internal, "*.git.internal", forgejo]`)), lookup(nil))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gitlab.corp.internal", "*.git.internal", "forgejo"}, b.Sandbox.Proxy.PrivateHosts)
+	assert.False(t, b.Sandbox.Proxy.AllowPrivate)
+
+	for _, bad := range []string{`["*"]`, `["https://gitlab.corp.internal"]`, `["a.*.internal"]`, `[""]`} {
+		_, err := config.Parse([]byte(doc(bad)), lookup(nil))
+		assert.ErrorContains(t, err, "sandbox.proxy.private_hosts", bad)
+	}
+}

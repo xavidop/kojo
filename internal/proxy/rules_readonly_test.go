@@ -100,6 +100,27 @@ var readOnlyCases = []struct {
 	{"GET", "/jwt/authors", true, true},
 	{"GET", "/v2/tokens", true, true},
 	{"GET", "/v2/x/token", true, true},
+
+	// Conan registry tokens, which upload packages: GitLab's, at the
+	// instance and the project level, and Forgejo's.
+	{"GET", "/api/v4/packages/conan/v1/users/authenticate", false, false},
+	{"GET", "/api/v4/projects/7/packages/conan/v2/users/authenticate", false, false},
+	{"GET", "/api/packages/acme/conan/v1/users/authenticate", false, false},
+	{"GET", "/api/packages/acme/Conan/V1/Users/Authenticate.json", false, false},
+	{"GET", "/api/v4/packages/conan/v1/users/check_credentials", true, true},
+	{"GET", "/api/v4/users/authenticate", true, true},
+
+	// Actions runner registration tokens (Forgejo, Gitea): a runner gets
+	// each job's token, which can push, and the workflow's secrets.
+	{"GET", "/api/v1/repos/acme/api/actions/runners/registration-token", false, false},
+	{"HEAD", "/api/v1/orgs/acme/actions/runners/registration-token", false, false},
+	{"GET", "/api/v1/user/actions/runners/registration-token", false, false},
+	{"GET", "/api/v1/admin/runners/registration-token", false, false},
+	{"GET", "/api/v1/admin/actions/runners/registration-token", false, false},
+	{"GET", "/api/v1/repos/acme/api/actions/runners/registration-token/", false, false},
+	{"GET", "/api/v1/repos/acme/api/actions/runners/registration%2Dtoken", false, false},
+	{"GET", "/api/v1/repos/acme/api/actions/runners", true, true},
+	{"GET", "/api/v1/repos/acme/api/actions/runners/7", true, true},
 }
 
 func TestReadOnlyRequest(t *testing.T) {

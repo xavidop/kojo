@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,7 +136,7 @@ func TestGuardDialsTheAddressItChecked(t *testing.T) {
 	assert.Equal(t, 1, calls, "the name is resolved once")
 
 	// The socket-level check refuses a private address on its own.
-	_, err = g.dialer().DialContext(ctx, "tcp", ln.Addr().String())
+	_, err = g.dialer(false).DialContext(ctx, "tcp", ln.Addr().String())
 	require.ErrorIs(t, err, ErrBlockedAddress)
 }
 
@@ -147,4 +148,63 @@ func TestGuardAllowPrivate(t *testing.T) {
 	conn, err := g.DialContext(context.Background(), "tcp", ln.Addr().String())
 	require.NoError(t, err)
 	_ = conn.Close()
+}
+
+// PrivateHosts opens private addresses to the hosts it names and to no
+// other: a sandbox allowed a public name that resolves to a private address
+// (a wildcard whose subdomains someone else controls, a name pointed at the
+// cluster) still gets nothing.
+func TestGuardPrivateHosts(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	loopback := func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil }
+	g := &guard{resolve: loopback, privateHosts: []string{"forge.internal", "*.corp.test"}, timeout: time.Second}
+
+	for _, host := range []string{"forge.internal", "FORGE.internal.", "git.corp.test"} {
+		conn, err := g.DialContext(context.Background(), "tcp", net.JoinHostPort(host, port))
+		require.NoError(t, err, host)
+		_ = conn.Close()
+	}
+	for _, host := range []string{"public.test", "forge.internal.evil.test", "corp.test", "127.0.0.1", "[::1]"} {
+		_, err := g.DialContext(context.Background(), "tcp", net.JoinHostPort(strings.Trim(host, "[]"), port))
+		require.ErrorIs(t, err, ErrBlockedAddress, host)
+	}
+}
+
+// Through the proxy: the forge named in PrivateHosts is reached on its
+// private address, with its credential; another allowlisted host on a
+// private address is refused as before.
+func TestPrivateHostsThroughTheProxy(t *testing.T) {
+	f := newFixture(t, func(o *Options) {
+		o.AllowPrivate = false
+		o.PrivateHosts = []string{"API.forge.test."}
+	})
+	forge := f.newUpstream("api.forge.test", true)
+	other := f.newUpstream("internal.test", false)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{"api.forge.test", "internal.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+	})
+	c := f.client("sb1", "tok", true)
+
+	status, body := get(t, c, forge.URL+"/repo")
+	assert.Equal(t, http.StatusOK, status, body)
+	assert.Equal(t, "Bearer "+testSecret, forge.last(t).Header.Get("Authorization"))
+
+	status, body = get(t, c, other.URL)
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Contains(t, body, "non-public")
+	assert.Equal(t, ReasonBlockedAddress, f.lastDecision().Reason)
+	assert.Empty(t, other.requests())
+}
+
+func TestNewRefusesABadPrivateHost(t *testing.T) {
+	for _, h := range []string{"*", "https://forge.internal", "a.*.test", " "} {
+		_, err := New(Options{PrivateHosts: []string{h}})
+		assert.Error(t, err, h)
+	}
 }

@@ -70,7 +70,7 @@ Every forge's clone credential is read-only: it may be set on reads and on git's
   - `PUT`, `PATCH` and `DELETE` on any path;
   - `POST` under a forge's API route, at any depth: `/api/v1` (Forgejo, Gitea), `/api/v3` (GitHub Enterprise Server), `/api/v4` (GitLab), `/api/1.0` and `/api/2.0` (`bitbucket.org`), `/api/graphql`, `/api/forgejo`, `/api/packages`, and Bitbucket's `/!api`. A fetch from a GitLab subgroup path such as `/acme/api/v4/…` is refused too;
   - `POST` to any path whose last segment does not start with `git-u`, and to a top-level `/git-u…`;
-  - `GET` of `…/jwt/auth` (GitLab) and `…/v2/token` (Forgejo, Gitea), with or without an extension. Both answer with a container registry token that can push, so the forge's container registry cannot be used with the clone credential from a sandbox.
+  - `GET` of `…/jwt/auth` (GitLab), `…/v2/token` (Forgejo, Gitea), `…/conan/*/users/authenticate` (GitLab, Forgejo, Gitea) and `…/runners/registration-token` (Forgejo, Gitea), with or without an extension. They answer with a token that can write: a container registry token that can push, a Conan registry token that uploads packages, and a runner registration token, with which a runner gets the repository's jobs and their tokens. So the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox.
 
 sbx matches the rules against the request's path after decoding percent-escapes and dropping empty and `.` segments and a trailing slash, so `/%61pi/v4/…`, `/api//v4/…` and `/post/` meet the rules for `/api/v4/…` and `/post`. It refuses a path with a `..` segment before any rule, with a `403` whose body says "Denied due to an invalid authorization request". Both were measured on sbx 0.55.0.
 
@@ -86,7 +86,7 @@ flowchart TD
     AM -- "GET, HEAD, OPTIONS" --> SET["Sent with the credential"]
     AM -- "POST, PUT, PATCH, DELETE" --> DENY["Refused by sbx: 403, Blocked by local rule"]
     K -- git --> M{"Method"}
-    M -- "GET of …/jwt/auth or …/v2/token" --> DENY
+    M -- "GET of a route that hands out a token that can write" --> DENY
     M -- "any other GET, HEAD, OPTIONS" --> SET
     M -- "PUT, PATCH, DELETE" --> DENY
     M -- POST --> A{"Under /api/v1, v3, v4, 1.0, 2.0, graphql, forgejo, packages, or /!api?"}

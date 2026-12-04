@@ -60,7 +60,8 @@ The proxy runs in one of two modes:
 | `sandbox.proxy.admin_token` | none | Bearer token of the admin API. Required in `remote` mode. |
 | `sandbox.proxy.sync_timeout` | `30s` | How long a new `kojo proxy` replica waits for a kōjō server to send it the policies before it reports ready anyway. |
 | `sandbox.proxy.ca_cert_file`, `ca_key_file` | none | The CA that signs certificates for hosts with a credential. Set both or neither. Several replicas need both, read by every replica. |
-| `sandbox.proxy.allow_private` | `false` | Let sandboxes reach allowlisted hosts on private addresses. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
+| `sandbox.proxy.private_hosts` | empty | Hosts that may resolve to private addresses: a forge on a private network. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
+| `sandbox.proxy.allow_private` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `private_hosts`. |
 | `sandbox.proxy.upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
 
 When the CA files are set and missing, the proxy generates the CA (ECDSA P-256) and writes it: the certificate with mode 0644, the key with mode 0600. When neither is set, the CA lives in memory and is new on every start. The CA key never leaves the proxy process; sandboxes get the certificate only.
@@ -185,8 +186,8 @@ Every forge credential is read-only at kojo-proxy, whatever the token behind it 
 
 | Request | Git host | API-only host |
 |---|---|---|
-| `GET`, `HEAD`, `OPTIONS`, except the registry token paths below | yes | yes |
-| `GET …/jwt/auth` (GitLab) and `GET …/v2/token` (Forgejo, Gitea) | no | no |
+| `GET`, `HEAD`, `OPTIONS`, except the token paths below | yes | yes |
+| `GET …/jwt/auth` (GitLab), `GET …/v2/token` (Forgejo, Gitea), `GET …/conan/<version>/users/authenticate` (GitLab, Forgejo, Gitea), `GET …/runners/registration-token` (Forgejo, Gitea) | no | no |
 | `POST` to git's fetch path (git fetch and clone): see below | yes | no |
 | `POST` to `/git-receive-pack` (git push) | no | no |
 | Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no | no |
@@ -195,7 +196,7 @@ git's fetch path is matched exactly. Its last segment must be `git-upload-pack`,
 
 > **A GitLab subgroup named like an API route.** A fetch from a path such as `/acme/api/v4/project.git`, `/acme/api/2.0/project.git` or `/acme/api/graphql/project.git` (a subgroup `api` with a subgroup `v1`, `v4`, `2.0`, `graphql`, `packages` or `forgejo` under it) goes out without the credential on kojo-proxy, and is refused by sbx. A public project still clones; a private one does not.
 
-GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` exchange the credential for a container registry token, which can push when the request asks for that scope. Neither gets the credential, with or without an extension on the last segment, so the forge's container registry cannot be used with the clone credential from a sandbox.
+The token paths exchange the credential for a token that can write: GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` for a container registry token, which can push when the request asks for that scope; `GET …/conan/<version>/users/authenticate` for a Conan registry token, which uploads packages; Forgejo's and Gitea's `GET …/actions/runners/registration-token` (repository, organization, user or instance) for a runner registration token, which Forgejo creates on that read. A runner registered with it is sent the repository's jobs, each with a token that can push. None of them gets the credential, in any case and with or without an extension on the last segment, so the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox.
 
 A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 
@@ -248,7 +249,15 @@ A credential with an expiry is no longer injected once it has expired. `ApplyPol
 
 By default the proxy refuses to connect to loopback, link-local, private and other non-public addresses, also for an allowlisted name. It resolves the name itself, checks every address, and connects to an address it checked, so a name that resolves differently a moment later cannot get past it. A name that mixes public and private addresses is refused. This stops a sandbox from using the proxy to reach the cloud metadata service or the network kōjō runs in.
 
-Set `sandbox.proxy.allow_private: true` when your forge is on a private network. It turns the check off for every allowlisted host.
+When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
+
+```yaml
+sandbox:
+  proxy:
+    private_hosts: [gitlab.corp.internal]
+```
+
+`sandbox.proxy.allow_private: true` turns the check off for every allowlisted host; prefer `private_hosts`.
 
 ## Metrics, logs and audit
 
@@ -316,7 +325,8 @@ sandbox:
 | `admin_token` | none | Bearer token of the admin API. Required in `remote` mode. |
 | `sync_timeout` | `30s` | How long a new replica waits for a kōjō server to send it the policies before it reports ready anyway. |
 | `ca_cert_file`, `ca_key_file` | none | The proxy's CA. Set both or neither; several replicas need both, with the same files. When both files are missing they are generated; with neither set, the CA lives in memory and is new on every start. |
-| `allow_private` | `false` | Let sandboxes reach allowlisted hosts on loopback, link-local and private addresses. Turn it on for a forge on a private network. |
+| `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback, link-local and private addresses: a forge on a private network. |
+| `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback, link-local and private addresses. Prefer `private_hosts`. |
 | `upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on. |
 
 Start it with the same file:

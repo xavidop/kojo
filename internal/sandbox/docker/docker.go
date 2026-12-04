@@ -13,12 +13,14 @@
 //     address, and the proxy's CA certificate.
 //   - Egress goes through kojo-proxy. Sandboxes join a Docker network
 //     created with --internal, which has no route to the outside and no
-//     external DNS. The only thing reachable on it is the proxy: directly,
-//     when the proxy is attached to that network (docker compose), or
-//     through a small relay container that forwards one port to the proxy
-//     on the host (`kojo serve` on a laptop). Health reports
-//     EgressEnforced truthfully: it is false when the configured network is
-//     not internal.
+//     external DNS, and with inhibit_ipv4, which gives the host no address
+//     on it. The only thing reachable on it is the proxy: directly, when
+//     the proxy is attached to that network (docker compose), or through a
+//     small relay container that forwards one port to the proxy on the host
+//     (`kojo serve` on a laptop). Health reports EgressEnforced truthfully:
+//     it is false when the configured network is not internal, or when the
+//     host has an address on it (a plain `docker network create
+//     --internal`), where a sandbox reaches the host's own services.
 //   - Containers run with no-new-privileges, without NET_RAW (no ARP
 //     spoofing of the proxy on the shared network), with a PID limit, and
 //     with the CPU and memory limits of the spec, lowered to

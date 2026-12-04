@@ -100,7 +100,11 @@ services:
   # The egress proxy of the sandboxes. It reads the same kojo.dev.yaml as the
   # server (sandbox.proxy), and opens neither Postgres nor the forge on its
   # own: it forwards what a sandbox's allowlist names, and the server drives
-  # it through the admin API on 3129 with KOJO_PROXY_ADMIN_TOKEN.
+  # it through the admin API on 3129 with KOJO_PROXY_ADMIN_TOKEN. That token
+  # is in dev.env for anyone to read, so the admin API listens only on the
+  # default network, at the alias kojo-proxy-admin (admin_listen in
+  # kojo.dev.yaml): on the sandbox network, a sandbox could rewrite its own
+  # allowlist with it.
   kojo-proxy:
     <<: *kojo
     command: ["proxy", "-f", "/etc/kojo/kojo.yaml"]
@@ -110,10 +114,12 @@ services:
     cap_drop:
       - ALL
     networks:
-      # default: the way out, and where the server reaches the admin API.
-      # sandbox: where sandboxes reach it, on port 3128.
-      - default
-      - sandbox
+      # default: the way out, and where the server reaches the admin API, at
+      # an alias no other network has.
+      # sandbox: where sandboxes reach it, on port 3128 only.
+      default:
+        aliases: [kojo-proxy-admin]
+      sandbox: {}
 
   forgejo:
     image: codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04
@@ -223,6 +229,12 @@ networks:
     # the network the driver creates for a kōjō that runs on the host.
     name: kojo-dev-sandbox
     internal: true
+    # No address for the host on it: Docker gives an internal network a
+    # gateway on the host otherwise, where a sandbox reaches every service
+    # the host (Docker Desktop's VM) serves on all interfaces. The driver
+    # reports egress as not enforced on a network that has one.
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
 
 volumes:
   docker-cli: {}
