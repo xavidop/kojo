@@ -343,7 +343,7 @@ kojo campaigns create [flags]
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--task` | | Required: what every session is asked to do. |
+| `--task` | | What every session is asked to do. Required unless `--skill` is given. |
 | `--title` | the task's first line | A name for the campaign. |
 | `--skill` | empty | Run this skill directly in every repository. Without it, the orchestrator chooses. |
 | `--repo` | | A repository as `forge/owner/name`. Repeatable. |

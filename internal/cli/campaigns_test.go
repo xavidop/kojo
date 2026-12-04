@@ -168,10 +168,17 @@ func TestCampaignsCreate(t *testing.T) {
 	assert.Contains(t, errOut, "no per-session budget is set")
 	assert.Empty(t, stub.confirmed)
 
+	// A skill alone is enough, as with kojo run.
+	stub.problem = ""
+	code, _, errOut = run(t, "--server", srv.URL, "--token", "t", "campaigns", "create", "--skill", "dependency-review", "--match", "github/acme/*", "--yes")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	assert.Equal(t, "dependency-review", stub.created["skill"])
+	assert.Empty(t, stub.created["task"])
+
 	for name, args := range map[string][]string{
-		"no task":       {"--server", srv.URL, "campaigns", "create", "--match", "github/acme/*"},
-		"no repository": with(),
-		"a bad input":   with("--match", "x", "--input", "nothing"),
+		"no task or skill": {"--server", srv.URL, "campaigns", "create", "--match", "github/acme/*"},
+		"no repository":    with(),
+		"a bad input":      with("--match", "x", "--input", "nothing"),
 	} {
 		code, _, _ := run(t, args...)
 		assert.Equal(t, cli.ExitUsage, code, name)

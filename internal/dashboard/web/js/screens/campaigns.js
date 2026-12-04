@@ -67,7 +67,7 @@ async function newCampaign() {
     field('Title', textInput({ value: '', placeholder: 'Move to logger v3', onChange: (v) => { m.title = v; } }),
       { hint: 'Optional. Default: the task\'s first line.' }),
     field('Task', textArea({ value: '', rows: 4, placeholder: 'Replace acme/log v2 with v3 and keep the log format.', onChange: (v) => { m.task = v; } }),
-      { hint: 'What every session is asked to do, in each repository.' }),
+      { hint: 'What every session is asked to do, in each repository. Required unless a skill is chosen.' }),
     field('Skill', selectInput([{ value: '', label: 'Let the orchestrator choose' }, ...skills.map((s) => s.name)], '', {
       onChange: (v) => { m.skill = v; },
     }), { hint: 'Choosing a skill runs it directly in every repository.' }),
@@ -91,7 +91,7 @@ async function newCampaign() {
     wide: true,
     submitLabel: 'Create campaign',
     onSubmit: async () => {
-      if (!m.task.trim()) throw new Error('Describe the task every session gets.');
+      if (!m.task.trim() && !m.skill) throw new Error('Describe the task every session gets, or choose a skill.');
       if (!m.repos.length && !m.team.trim() && !m.match.trim()) throw new Error('Choose repositories: tick some, name a team, or give a pattern.');
       const c = await api.post('/campaigns', {
         title: m.title.trim(), task: m.task.trim(), skill: m.skill, repos: m.repos, team: m.team.trim(), match: m.match.trim(),

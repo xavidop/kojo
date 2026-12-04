@@ -29,8 +29,8 @@ func campaignCreateCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "create", Args: cobra.NoArgs, Short: "Create a campaign, show what it can cost, and start it once confirmed",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if strings.TrimSpace(in.Task) == "" {
-				return usage("--task is required: the text every session gets")
+			if strings.TrimSpace(in.Task) == "" && strings.TrimSpace(in.Skill) == "" {
+				return usage("give --task, the text every session gets, or --skill")
 			}
 			if len(in.Repos) == 0 && in.Team == "" && in.Match == "" {
 				return usage("choose the repositories with --repo, --team or --match")
@@ -96,7 +96,7 @@ func campaignCreateCmd(g *globals) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&in.Title, "title", "", "a name for the campaign (default: the task's first line)")
-	f.StringVar(&in.Task, "task", "", "what every session is asked to do (required)")
+	f.StringVar(&in.Task, "task", "", "what every session is asked to do (required unless --skill is given)")
 	f.StringVar(&in.Skill, "skill", "", "run this skill directly in every repository (default: the orchestrator chooses)")
 	f.StringArrayVar(&in.Repos, "repo", nil, "a repository as forge/owner/name (repeatable)")
 	f.StringVar(&in.Team, "team", "", "every repository the team owns (rbac teams)")
