@@ -178,6 +178,7 @@ func (b *Boot) ApplyDefaults() {
 			b.Server.Auth.Tokens[i].Role = RoleOperator
 		}
 	}
+	b.applyAlertDefaults()
 	if o := b.Server.Auth.OIDC; o != nil && len(o.Scopes) == 0 {
 		o.Scopes = []string{"openid", "email", "profile"}
 	}
@@ -413,6 +414,7 @@ func (b *Boot) Validate() error {
 		}
 	}
 	errs = append(errs, b.validateTrackers()...)
+	errs = append(errs, b.validateAlerts()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -755,6 +757,7 @@ func (b *Boot) Redacted() *Boot {
 		c.Chat.Mattermost = &m
 	}
 	c.Trackers = b.Trackers.redacted(mask)
+	c.Alerts = b.Alerts.redacted(mask)
 	mask(&c.Models.GatewayAPIKey)
 	mask(&c.Models.Providers.Anthropic.APIKey)
 	mask(&c.Models.Providers.OpenAI.APIKey)

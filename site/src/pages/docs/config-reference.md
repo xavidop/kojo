@@ -208,6 +208,7 @@ telemetry:
 | `forges` | object |  |
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
+| `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -557,6 +558,32 @@ trackers:
 |---|---|---|
 | `started` | string | Started is the status a ticket moves to when a session that may change code is queued for it ("In Progress"). |
 | `review` | string | Review is the status a ticket moves to when its session opens a pull request ("In Review"). |
+
+### `alerts`
+
+| Key | Type | Description |
+|---|---|---|
+| `sentry` | object |  |
+
+Production alerts: a Sentry alert rule whose action is kōjō's internal integration starts a session on the repository the repos object maps the error's project to (`alerts`). Sentry sends the webhooks to `<public_url>/webhooks/sentry`.
+
+```yaml
+alerts:
+  sentry:
+    base_url: https://sentry.io                  # the default; a region's or a self-hosted install's
+    org: acme                                    # the organization's slug
+    client_secret: "${SENTRY_CLIENT_SECRET}"     # the internal integration's Client Secret
+    token: "${SENTRY_TOKEN}"                     # a token of the integration, Issue & Event: Read
+```
+
+#### `alerts.sentry`
+
+| Key | Type | Description |
+|---|---|---|
+| `base_url` | string | BaseURL is Sentry's address: https://sentry.io (the default), a region's (https://de.sentry.io), or a self-hosted install's. |
+| `org` | string | Org is the organization's slug, as in its URLs. Alerts of another organization are ignored. |
+| `client_secret` | string | ClientSecret is the internal integration's Client Secret: Sentry signs every webhook with it. Deliveries whose Sentry-Hook-Signature does not verify are refused. |
+| `token` | string | Token is a token of the internal integration, with Issue & Event: Read. kōjō reads an alert's issue with it (its status and counts). |
 
 ### `models`
 

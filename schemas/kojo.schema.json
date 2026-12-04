@@ -33,6 +33,16 @@
       "type": "object",
       "description": "Activation gates a skill going live."
     },
+    "Alerts": {
+      "properties": {
+        "sentry": {
+          "$ref": "#/$defs/Sentry"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Alerts are the sources of production alerts kōjō takes work from: an alert rule that fires for an error starts a session on the repository the repos object maps the error's project to (alerts), which reproduces the error and fixes it in a draft pull request."
+    },
     "Asana": {
       "properties": {
         "token": {
@@ -168,6 +178,10 @@
         "trackers": {
           "$ref": "#/$defs/Trackers",
           "description": "Trackers are the issue trackers kōjō takes work from: Linear, Jira\nCloud and Asana."
+        },
+        "alerts": {
+          "$ref": "#/$defs/Alerts",
+          "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry."
         },
         "models": {
           "$ref": "#/$defs/Models"
@@ -849,6 +863,29 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Seed is the initial runtime config."
+    },
+    "Sentry": {
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL is Sentry's address: https://sentry.io (the default), a\nregion's (https://de.sentry.io), or a self-hosted install's."
+        },
+        "org": {
+          "type": "string",
+          "description": "Org is the organization's slug, as in its URLs. Alerts of another\norganization are ignored."
+        },
+        "client_secret": {
+          "type": "string",
+          "description": "ClientSecret is the internal integration's Client Secret: Sentry\nsigns every webhook with it. Deliveries whose Sentry-Hook-Signature\ndoes not verify are refused."
+        },
+        "token": {
+          "type": "string",
+          "description": "Token is a token of the internal integration, with Issue \u0026 Event:\nRead. kōjō reads an alert's issue with it (its status and counts)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Sentry is a Sentry organization (sentry.io or self-hosted), reached through an internal integration of its own."
     },
     "Server": {
       "properties": {
