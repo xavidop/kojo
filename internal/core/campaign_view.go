@@ -23,6 +23,7 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 		cost[list[i].Repo] += list[i].CostUSD
 	}
 	v := &store.CampaignView{Campaign: *c, Totals: store.CampaignTotals{Repos: len(c.Items), ByStatus: map[string]int{}}}
+	e.estimateNow(&v.Campaign)
 	for _, it := range c.Items {
 		row := store.CampaignRow{Repo: it.Repo, Status: it.State, SessionID: it.Session(), CostUSD: cost[it.Repo],
 			Attempts: len(it.Sessions), Error: it.Error}
@@ -65,6 +66,16 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 	return v, nil
 }
 
+// estimateNow gives a pending campaign the estimate ConfirmCampaign checks
+// a confirmation against, worked out from settings/models as they are now:
+// the one stored at creation is out of date once they change, and the
+// dashboard offers to start a campaign at the bound it shows.
+func (e *Engine) estimateNow(c *store.Campaign) {
+	if c.Status == store.CampaignPending {
+		c.Estimate = campaignEstimate(e.Config.Snapshot(""), len(c.Repos))
+	}
+}
+
 // primaryPR is the pull request a session opened on repo.
 func primaryPR(res *store.SessionResult, repo string) *store.PullRequestLink {
 	for i := range res.PullRequests {
@@ -90,6 +101,7 @@ func (e *Engine) Campaigns(ctx context.Context, f store.CampaignFilter) ([]store
 	for i := range list {
 		c := &list[i]
 		v := store.CampaignView{Campaign: *c, Totals: store.CampaignTotals{Repos: len(c.Items), ByStatus: map[string]int{}}}
+		e.estimateNow(&v.Campaign)
 		for _, it := range c.Items {
 			v.Totals.ByStatus[it.State]++
 			v.Totals.SpentUSD += it.CostUSD
