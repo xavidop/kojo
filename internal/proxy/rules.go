@@ -220,10 +220,13 @@ func gitFetchPath(u *url.URL) bool {
 }
 
 // apiRoute reports whether a path's segments go through a forge's API: a
-// segment "api" followed by a version ("v1", "v3", "v4", any "v<digits>"),
+// segment "api" followed by a version (apiVersion: "v4", "1.0", "2.0"),
 // "graphql", "forgejo" or "packages", or Bitbucket's "!api" alias on
-// bitbucket.org; in any case. A group or repository named "api" (GitLab
-// reserves the name only at the top level) is not one.
+// bitbucket.org; in any case. bitbucket.org serves its API under /api/2.0
+// too, where POST .../repositories/:workspace/git-upload-pack creates a
+// repository. A group or repository named "api" (GitLab reserves the name
+// only at the top level) is not one, unless what follows it looks like
+// one of these.
 func apiRoute(segs []string) bool {
 	for i, seg := range segs {
 		if strings.EqualFold(seg, "!api") {
@@ -240,13 +243,19 @@ func apiRoute(segs []string) bool {
 	return false
 }
 
-// apiVersion reports whether s is "v" followed by one or more digits.
+// apiVersion reports whether s is an API version: v?[0-9]+(\.[0-9]+)?.
 func apiVersion(s string) bool {
-	digits, ok := strings.CutPrefix(s, "v")
-	if !ok || digits == "" {
+	s = strings.TrimPrefix(s, "v")
+	major, minor, dotted := strings.Cut(s, ".")
+	return digits(major) && (!dotted || digits(minor))
+}
+
+// digits reports whether s is one or more ASCII digits.
+func digits(s string) bool {
+	if s == "" {
 		return false
 	}
-	for _, r := range digits {
+	for _, r := range s {
 		if r < '0' || r > '9' {
 			return false
 		}

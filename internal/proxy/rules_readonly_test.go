@@ -33,6 +33,8 @@ var readOnlyCases = []struct {
 	{"POST", "/acme/api/users.git/git-upload-pack", true, false}, // a GitLab subgroup named api
 	{"POST", "/acme/api/users/git-upload-pack", true, false},
 	{"POST", "/acme/api/v4.git/git-upload-pack", true, false}, // a project named v4
+	{"POST", "/acme/team/2.0/git-upload-pack", true, false},   // a project named 2.0 under a group not named api
+	{"POST", "/acme/2.0.git/git-upload-pack", true, false},
 	{"POST", "/acme/API/repo/git-upload-pack", true, false},
 
 	// Pushes and writing API calls.
@@ -57,6 +59,10 @@ var readOnlyCases = []struct {
 	{"POST", "/API/V4/x/git-upload-pack", false, false},
 	{"POST", "/api/v3/repos/o/r/git-upload-pack", false, false}, // GitHub Enterprise Server
 	{"POST", "/api/v12/x/git-upload-pack", false, false},
+	{"POST", "/api/2.0/repositories/ws/git-upload-pack", false, false}, // bitbucket.org's API: creates a repository
+	{"POST", "/api/1.0/x/git-upload-pack", false, false},
+	{"POST", "/api/v2.1/x/git-upload-pack", false, false},
+	{"POST", "/acme/api/2.0/git-upload-pack", false, false}, // a subgroup path that looks like an API route
 	{"POST", "/api/graphql/git-upload-pack", false, false},
 	{"POST", "/api/forgejo/v1/x/git-upload-pack", false, false},
 	{"POST", "/api/packages/o/generic/p/1/git-upload-pack", false, false},

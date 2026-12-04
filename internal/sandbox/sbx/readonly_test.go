@@ -185,6 +185,8 @@ var readOnlySamples = []struct{ method, path string }{
 	{"POST", "/api/v1/git-upload-pack"},       // Forgejo's and Gitea's API
 	{"POST", "/api/v3/git-upload-pack"},       // GitHub Enterprise Server's
 	{"POST", "/api/v4/git-upload-pack"},       // GitLab's
+	{"POST", "/api/1.0/git-upload-pack"},      // Bitbucket's on bitbucket.org
+	{"POST", "/api/2.0/git-upload-pack"},      //
 	{"POST", "/api/graphql/git-upload-pack"},  // GraphQL
 	{"POST", "/api/forgejo/git-upload-pack"},  // Forgejo's own
 	{"POST", "/api/packages/git-upload-pack"}, // package registries
@@ -239,6 +241,7 @@ func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
 		{"POST", "/acme/api/users.git/git-upload-pack"}, // a GitLab subgroup named api
 		{"POST", "/acme/api/users/git-upload-pack"},
 		{"POST", "/acme/api/v4.git/git-upload-pack"},
+		{"POST", "/acme/team/2.0/git-upload-pack"},       // a project named 2.0 under a group not named api
 		{"POST", "/2.0/repositories/ws/git-upload-pack"}, // a repository path on bitbucket.org
 	} {
 		assert.True(t, throughSBX(true, c.method, c.path), "%s %s gets through", c.method, c.path)
@@ -275,6 +278,8 @@ func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
 		{"POST", "/api/forgejo/v1/x/git-upload-pack"},
 		{"POST", "/api/packages/o/generic/p/1/git-upload-pack"},
 		{"POST", "/!api/2.0/repositories/ws/git-upload-pack"},
+		{"POST", "/api/2.0/repositories/ws/git-upload-pack"},
+		{"POST", "/acme/api/2.0/git-upload-pack"},
 		{"POST", "/!API/internal/git-upload-pack"},
 		{"POST", "/git-upload-pack"},
 		{"POST", "/org/repo.git/xgit-upload-pack"},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -698,7 +699,10 @@ func TestAProxyFromBeforeGitFetchStillGetsThePolicy(t *testing.T) {
 		f.serveAdmin(w, r)
 	}))
 	t.Cleanup(admin.Close)
-	c := recoveryClient(t, admin.URL, nil)
+	var logs bytes.Buffer
+	c, err := NewClient(ClientOptions{URL: admin.URL, Token: "admin-secret", CheckInterval: 10 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	require.NoError(t, err)
 
 	cred := bearerCredential("a.test")
 	cred.ReadOnly, cred.GitFetch = true, true
@@ -710,6 +714,8 @@ func TestAProxyFromBeforeGitFetchStillGetsThePolicy(t *testing.T) {
 	assert.True(t, got[0].ReadOnly)
 	assert.False(t, got[0].GitFetch, "sent without the field")
 	assert.EqualValues(t, 1, refusedBodies.Load())
+	assert.Contains(t, logs.String(), "older read-only rule", "not silently")
+	assert.Contains(t, logs.String(), "replica="+strings.TrimPrefix(admin.URL, "http://"))
 
 	f.restart()
 	runClient(t, c)

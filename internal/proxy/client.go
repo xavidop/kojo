@@ -987,6 +987,8 @@ func (c *Client) putPolicy(ctx context.Context, rep *replica, path string, p Pol
 	if !errors.As(err, &se) || se.code != http.StatusBadRequest || !strings.Contains(se.msg, `unknown field "git_fetch"`) {
 		return instance, err
 	}
+	c.log.Warn("a kojo-proxy replica refuses git_fetch: it gets the policy without it and enforces its older read-only rule until it is upgraded",
+		"replica", rep.addr, "sandbox", p.SandboxID)
 	creds := slices.Clone(p.Credentials)
 	for i := range creds {
 		creds[i].GitFetch = false

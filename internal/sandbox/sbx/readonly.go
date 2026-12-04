@@ -28,12 +28,12 @@ const anyChar = "[!/]"
 
 // apiRoutes are the path prefixes of the forges' APIs on a host that also
 // serves git: Forgejo's and Gitea's /api/v1, GitHub Enterprise Server's
-// /api/v3 and /api/graphql, GitLab's /api/v4 and /api/graphql, Forgejo's
-// /api/forgejo, Gitea's and Forgejo's /api/packages, and Bitbucket's /!api
-// alias on bitbucket.org. kojo-proxy takes any "api/v<digits>"; sbx's globs
-// have no digit class that was measured, so the versions forges use are
-// listed.
-var apiRoutes = []string{"api/v1", "api/v3", "api/v4", "api/graphql", "api/forgejo", "api/packages", "!api"}
+// /api/v3 and /api/graphql, GitLab's /api/v4 and /api/graphql,
+// bitbucket.org's /api/1.0 and /api/2.0 and its /!api alias, Forgejo's
+// /api/forgejo, and Gitea's and Forgejo's /api/packages. kojo-proxy takes
+// any version (v?[0-9]+(.[0-9]+)?); sbx's globs have no digit class that
+// was measured, so the versions forges use are listed.
+var apiRoutes = []string{"api/v1", "api/v3", "api/v4", "api/1.0", "api/2.0", "api/graphql", "api/forgejo", "api/packages", "!api"}
 
 // registryTokenPaths answer a GET with a container registry token that can
 // push: GitLab's /jwt/auth and Forgejo's (and Gitea's) /v2/token.
