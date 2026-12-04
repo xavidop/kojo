@@ -273,6 +273,12 @@ CREATE INDEX campaigns_status ON campaigns (status, id DESC);
 -- The feeder lists a campaign's sessions on every pass.
 CREATE INDEX requests_campaign ON requests ((body->>'campaign'));
 `,
+	// 6: everyone who wrote a skill draft.
+	`
+-- store.SkillDraft.Editors, a JSON array of actors. NULL on a draft saved
+-- before it, which has only its author to go by.
+ALTER TABLE skill_drafts ADD COLUMN editors jsonb;
+`,
 }
 
 // vectorMigration adds the pgvector column of team memory. It is applied

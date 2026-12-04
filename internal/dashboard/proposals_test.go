@@ -246,13 +246,26 @@ func TestProposalsAPIAndWhoMayApprove(t *testing.T) {
 	assert.Empty(t, page.Proposal.EvalRunID, "what was measured is not what is there now")
 	assert.Nil(t, page.Eval)
 
-	// With a second reviewer required, the person who edited it cannot
-	// approve it; someone else can, once the edited draft is measured.
+	// Another person edits it after bo: both are its editors.
+	ana, _ := idp.signIn(t, e, "ana@acme.test")
+	looser["SKILL.md"] += "\n"
+	code, body = send(t, ana, "PUT", api+"/drafts/"+second.DraftID, map[string]any{"files": looser, "version": page.Draft.Version}, nil)
+	require.Equal(t, http.StatusOK, code, body)
+	page = proposalPage{}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/proposals/"+second.ID, nil, &page))
+	assert.Equal(t, "ana@acme.test", page.Proposal.EditedBy)
+	assert.Equal(t, []string{"bo@acme.test", "ana@acme.test"}, page.Proposal.Editors)
+
+	// With a second reviewer required, nobody who edited it can approve it,
+	// the last editor or an earlier one; someone else can, once the edited
+	// draft is measured.
 	pol := map[string]any{"content": map[string]any{"require_eval": true, "min_eval_pass_rate": 0.7, "require_second_reviewer": true}}
 	require.Equal(t, http.StatusOK, e.call(adminTok, "PUT", "/api/v1/config/object?object=settings/activation", pol, nil))
-	code, body = send(t, bo, "POST", api+"/proposals/"+second.ID+"/approve", nil, nil)
-	assert.Equal(t, http.StatusBadRequest, code)
-	assert.Contains(t, body, "you edited this proposal")
+	for _, editor := range []*http.Client{bo, ana} {
+		code, body = send(t, editor, "POST", api+"/proposals/"+second.ID+"/approve", nil, nil)
+		assert.Equal(t, http.StatusBadRequest, code)
+		assert.Contains(t, body, "you edited this proposal")
+	}
 	cy, _ := idp.signIn(t, e, "cy@acme.test")
 	code, body = send(t, cy, "POST", api+"/proposals/"+second.ID+"/approve", nil, nil)
 	assert.Equal(t, http.StatusBadRequest, code)
@@ -284,13 +297,17 @@ func TestProposalsAPIAndWhoMayApprove(t *testing.T) {
 	audit, err := e.store.ListAudit(ctx, store.AuditFilter{Action: "skill."})
 	require.NoError(t, err)
 	actions := map[string]string{}
+	var updaters []string
 	for _, a := range audit {
 		actions[a.Action] = a.Actor
+		if a.Action == "skill.draft.update" {
+			updaters = append(updaters, a.Actor)
+		}
 	}
 	assert.Equal(t, "cy@acme.test", actions["skill.activate"])
 	assert.Equal(t, "cy@acme.test", actions["skill.proposal.approve"])
 	assert.Equal(t, "token:operator", actions["skill.proposal.reject"])
-	assert.Equal(t, "bo@acme.test", actions["skill.draft.update"])
+	assert.ElementsMatch(t, []string{"bo@acme.test", "ana@acme.test"}, updaters)
 	assert.Contains(t, actions, "skill.proposal.validate")
 }
 

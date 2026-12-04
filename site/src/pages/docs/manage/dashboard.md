@@ -181,7 +181,7 @@ Activation checks, in order:
 1. The files validate.
 2. The kit stays inside the scope's `settings/egress`.
 3. `SKILL.md` names the same skill as the draft.
-4. With `require_second_reviewer`: the person activating is not the draft's author.
+4. With `require_second_reviewer`: the person activating wrote none of the draft. Its author and everyone who saved its files since are its editors, listed in the draft's `editors`, and none of them may activate it.
 5. With `require_eval`: the draft has an eval run that finished, with a pass rate of at least `min_eval_pass_rate`. A skill that has no eval fixtures cannot be measured that way. It needs a test run of this draft that the goal critic accepted instead. Saving a draft forgets its earlier tests, so the proof is always of the current content.
 
 What happens next depends on the scope's skills source:

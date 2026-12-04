@@ -241,7 +241,7 @@ objects:
 |---|---|---|
 | `require_eval` | `seed.activation.require_eval` (`false`) | A draft needs a finished eval before it can be activated. For a skill without eval fixtures, an accepted test run of the draft takes the eval's place. |
 | `min_eval_pass_rate` | `seed.activation.min_eval_pass_rate` (`0`) | The pass rate that eval must reach, from 0 to 1 |
-| `require_second_reviewer` | `false` | The draft's author cannot activate it; someone else must |
+| `require_second_reviewer` | `false` | Nobody who wrote the draft, its author or anyone who edited it, can activate it; someone else must |
 
 Validation: `min_eval_pass_rate` must be between 0 and 1. `kojo doctor` warns when skill changes can go live without an eval.
 

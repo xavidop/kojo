@@ -411,6 +411,39 @@ func TestSecondReviewerAndGitSourceOfTruth(t *testing.T) {
 	assert.False(t, ok, "nothing changes in the dashboard: the skill goes live when the pull request lands")
 }
 
+// TestSecondReviewerIsNotAnEditor: with require_second_reviewer, whoever
+// activates a draft must have written none of it. Checking the author alone
+// let anyone who could edit a draft rewrite someone else's and activate the
+// result on their own.
+func TestSecondReviewerIsNotAnEditor(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	_, err := e.cfg.Put(ctx, store.ScopeOrg, config.ObjActivation, config.ActivationPolicy{RequireSecondReviewer: true}, "test", "")
+	require.NoError(t, err)
+	var errBody struct {
+		Error string `json:"error"`
+	}
+
+	var d store.SkillDraft
+	require.Equal(t, http.StatusCreated, e.call(editorTok, "POST", "/api/v1/drafts", map[string]any{"name": "triage", "files": map[string]string{"SKILL.md": draftSkill}}, &d))
+	assert.Equal(t, []string{"token:editor"}, d.Editors)
+	rewritten := strings.Replace(draftSkill, "Triage with our labels.", "Triage, rewritten by the operator.", 1)
+	require.Equal(t, http.StatusOK, e.call(operatorTok, "PUT", "/api/v1/drafts/"+d.ID, map[string]any{"files": map[string]string{"SKILL.md": rewritten}, "version": d.Version}, &d))
+	assert.Equal(t, []string{"token:editor", "token:operator"}, d.Editors, "everyone who wrote the draft is kept")
+
+	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/drafts/"+d.ID+"/activate", nil, &errBody))
+	assert.Contains(t, errBody.Error, "second reviewer", "who edited the draft cannot activate it")
+	_, ok := e.cfg.Active(store.ScopeOrg, config.ObjSkillPrefix+"triage")
+	assert.False(t, ok)
+
+	// Someone who wrote none of it can.
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/drafts/"+d.ID+"/activate", nil, nil))
+	rev, ok := e.cfg.Active(store.ScopeOrg, config.ObjSkillPrefix+"triage")
+	require.True(t, ok)
+	assert.Equal(t, "token:admin", rev.Author)
+	assert.Contains(t, string(rev.Content), "rewritten by the operator")
+}
+
 func TestConfigRevisionsAndRollback(t *testing.T) {
 	e := newEnv(t, nil)
 	path := "/api/v1/config/object?scope=org&object="
