@@ -141,3 +141,45 @@ type CampaignFilter struct {
 func CampaignOpen(status string) bool {
 	return status == CampaignPending || status == CampaignRunning || status == CampaignPaused
 }
+
+// CampaignView is a campaign with where each of its repositories stands,
+// read from its sessions and pull requests when asked for, not stored
+// twice (core.Engine.CampaignView).
+type CampaignView struct {
+	Campaign
+	Rows   []CampaignRow  `json:"rows,omitempty"`
+	Totals CampaignTotals `json:"totals"`
+}
+
+// CampaignRow is one repository of a campaign.
+type CampaignRow struct {
+	Repo string `json:"repo"`
+	// Status is the newest session's status (queued, running, waiting,
+	// succeeded, failed, cancelled), or the item's state when that has no
+	// session (pending, failed, cancelled).
+	Status    string  `json:"status"`
+	SessionID string  `json:"session_id,omitempty"`
+	CostUSD   float64 `json:"cost_usd"`
+	// Outcome is the newest session's outcome (draft_pr_opened,
+	// no_change, ...).
+	Outcome string           `json:"outcome,omitempty"`
+	PR      *PullRequestLink `json:"pull_request,omitempty"`
+	// PRState is open, merged or closed, as the forge's events last said.
+	PRState  string `json:"pr_state,omitempty"`
+	Attempts int    `json:"attempts"`
+	Error    string `json:"error,omitempty"`
+}
+
+// CampaignTotals add up a campaign's repositories.
+type CampaignTotals struct {
+	Repos int `json:"repos"`
+	// ByStatus counts the rows by Status (in a listing, the items by
+	// state).
+	ByStatus map[string]int `json:"by_status"`
+	// Over is how many repositories are done, failed or cancelled.
+	Over     int     `json:"over"`
+	SpentUSD float64 `json:"spent_usd"`
+	// Merged and Open count the campaign's pull requests by state.
+	Merged int `json:"merged"`
+	Open   int `json:"open"`
+}

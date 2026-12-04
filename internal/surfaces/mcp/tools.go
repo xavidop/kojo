@@ -292,6 +292,7 @@ type ReportLinkInput struct {
 
 // addAPITools registers one tool per API operation.
 func addAPITools(s *sdk.Server, c *client.Client) {
+	addCampaignTools(s, c) // campaigns.go
 	// Talking to a session at work.
 	add(s, c, "kojo_session_messages", "List a session's messages", "List what people told a kōjō session while it worked (mentions on its issue or pull request, messages in its chat thread, messages sent with kojo_session_message), each with who sent it, from where, when, and whether a model of the session read it. Also says whether the session takes more messages.", reads,
 		func(in SessionInput) call { return call{method: "GET", path: "/sessions/" + seg(in.ID) + "/messages"} })

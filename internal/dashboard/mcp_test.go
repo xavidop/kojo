@@ -84,6 +84,8 @@ func TestMCPCoversTheAPI(t *testing.T) {
 		"kojo_schedules", "kojo_schedule_propose",
 		"kojo_audit", "kojo_evals", "kojo_eval", "kojo_eval_start", "kojo_eval_history", "kojo_eval_confirm",
 		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase",
+		"kojo_campaigns", "kojo_campaign", "kojo_campaign_create", "kojo_campaign_confirm", "kojo_campaign_continue",
+		"kojo_campaign_cancel", "kojo_campaign_retry",
 	}
 	for _, n := range want {
 		assert.Contains(t, names, n)
@@ -223,13 +225,15 @@ func TestMCPToolsObeyRoles(t *testing.T) {
 	_, text, failed := tool(t, viewer, "kojo_config_get", map[string]any{"object": "settings/activation"})
 	require.False(t, failed, text)
 	for name, args := range map[string]map[string]any{
-		"kojo_config_put":     {"object": "settings/activation", "content": map[string]any{"require_eval": false}},
-		"kojo_config_export":  nil,
-		"kojo_draft_create":   {"name": "fix-bug"},
-		"kojo_memory_add":     {"topic": "x", "content": "y"},
-		"kojo_run":            {"text": "do something"},
-		"kojo_users":          nil,
-		"kojo_proposal_start": {"skill": "triage"},
+		"kojo_config_put":      {"object": "settings/activation", "content": map[string]any{"require_eval": false}},
+		"kojo_config_export":   nil,
+		"kojo_draft_create":    {"name": "fix-bug"},
+		"kojo_memory_add":      {"topic": "x", "content": "y"},
+		"kojo_run":             {"text": "do something"},
+		"kojo_users":           nil,
+		"kojo_proposal_start":  {"skill": "triage"},
+		"kojo_campaign_create": {"task": "x", "match": "forgejo/acme/*"},
+		"kojo_campaign_cancel": {"id": "cmp_x"},
 	} {
 		_, text, failed := tool(t, viewer, name, args)
 		assert.True(t, failed, "%s must be refused for a viewer: %s", name, text)
