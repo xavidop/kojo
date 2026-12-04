@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,9 @@ type Store struct {
 	pool   *pgxpool.Pool
 	log    *slog.Logger
 	vector bool
+	// campaignMu runs this process's campaign updates one at a time
+	// (campaign.go).
+	campaignMu sync.Mutex
 }
 
 var _ store.Store = (*Store)(nil)
@@ -386,6 +390,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if f.Ticket != nil {
 		add("r.body->'ticket'->>'tracker' = ?", f.Ticket.Tracker)
 		add("r.body->'ticket'->>'id' = ?", f.Ticket.ID)
+	}
+	if f.Campaign != "" {
+		add("r.body->>'campaign' = ?", f.Campaign)
 	}
 	limit := f.Limit
 	if limit <= 0 {

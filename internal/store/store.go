@@ -106,6 +106,9 @@ const (
 	// writes a proposal (ProposalID), has it measured by evals, and leaves
 	// it for a person to approve.
 	KindImprove = "improve"
+	// KindCampaign is one repository's session of a campaign: the same
+	// task run across many repositories (Request.Campaign).
+	KindCampaign = "campaign"
 )
 
 // Request is the one shape every surface normalizes into: who, where, what,
@@ -163,6 +166,9 @@ type Request struct {
 	// Plan asks the session to write a plan and wait for a person's
 	// go-ahead before a skill that changes code runs (kojo run --plan).
 	Plan bool `json:"plan,omitempty"`
+	// Campaign is the campaign whose session this is, for one of its
+	// repositories.
+	Campaign string `json:"campaign,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -430,11 +436,13 @@ type SessionFilter struct {
 	// Ticket lists the sessions whose request came from one ticket of an
 	// issue tracker (its Tracker and ID).
 	Ticket *TicketRef
+	// Campaign lists the sessions of one campaign.
+	Campaign string
 }
 
-// Match reports whether a session passes the filter's Open, Number, Thread
-// and Ticket conditions: the part of the filter both stores read from the
-// request.
+// Match reports whether a session passes the filter's Open, Number, Thread,
+// Ticket and Campaign conditions: the part of the filter both stores read
+// from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -444,6 +452,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Thread != nil && (s.Request.Thread == nil || *s.Request.Thread != *f.Thread):
 		return false
 	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
+		return false
+	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
 		return false
 	}
 	return true
@@ -1143,6 +1153,18 @@ type Store interface {
 	GetEvalRun(ctx context.Context, id string) (*EvalRun, error)
 	// ListEvalRuns lists runs newest first. An empty skill lists them all.
 	ListEvalRuns(ctx context.Context, skill string, limit int) ([]EvalRun, error)
+
+	// CreateCampaign stores a new campaign, setting its ID and times when
+	// unset.
+	CreateCampaign(ctx context.Context, c *Campaign) error
+	GetCampaign(ctx context.Context, id string) (*Campaign, error)
+	// ListCampaigns lists campaigns newest first.
+	ListCampaigns(ctx context.Context, f CampaignFilter) ([]Campaign, error)
+	// UpdateCampaign runs fn on the stored campaign while holding its row
+	// lock and saves what fn left, so two replicas never interleave
+	// changes to one campaign. An error from fn changes nothing and is
+	// returned. fn may call the store, but not its campaign methods.
+	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)

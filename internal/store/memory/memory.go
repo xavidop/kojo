@@ -45,6 +45,12 @@ type Store struct {
 	msgDedupe map[string]bool
 	schedules map[string]store.ScheduleState
 	leaders   map[string]bool
+
+	// Campaigns have a mutex of their own: UpdateCampaign holds it while
+	// its function calls the store (campaign.go).
+	campMu    sync.Mutex
+	campaigns map[string]*store.Campaign
+	campOrder []string
 }
 
 var _ store.Store = (*Store)(nil)
