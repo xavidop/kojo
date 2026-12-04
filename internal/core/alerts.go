@@ -373,6 +373,15 @@ func capForAlert(dec decision) decision {
 	return decision{actDraftPR, "a production alert started the session, so its pull request stays a draft for a person to review"}
 }
 
+// operatorTrusted reports whether a request carries what a trusted request
+// may do beyond changing code: save team memory, propose schedules, change
+// linked repositories. A production alert's fix mapping lets its session
+// change code in the repository the alert maps to and nothing more, because
+// whoever can send an event to the project wrote the text it works from.
+func operatorTrusted(req store.Request) bool {
+	return req.Actor.Trusted && req.Kind != store.KindAlert
+}
+
 func sourceTitle(name string) string {
 	if name == config.AlertSentry {
 		return "Sentry"
