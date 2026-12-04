@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -186,14 +187,46 @@ func (e *Engine) perSession(c *store.Campaign) float64 {
 	return c.Estimate.PerSessionUSD
 }
 
+// maxBudgets bounds the engine's cache of pinned budgets.
+const maxBudgets = 256
+
 // pinnedPerSession is the per-session budget a session that has started
 // stops at: the one of the settings/models revision it pinned, which may
-// be higher than today's. 0 for a session that has not started.
-func (e *Engine) pinnedPerSession(ctx context.Context, s *store.Session) float64 {
-	if len(s.Revisions) == 0 {
-		return 0
+// be higher than today's. It reads that one revision, not the session's
+// whole config, and keeps what it read. 0 for a session that has not
+// started, or that started with no settings/models.
+func (e *Engine) pinnedPerSession(ctx context.Context, s *store.Session) (float64, error) {
+	id := s.Revisions[config.RevisionKey(store.ScopeOrg, config.ObjModels)]
+	if id == "" {
+		return 0, nil
 	}
-	return e.Config.SnapshotAt(ctx, s.Repo, s.Revisions).Models.Budgets.PerSessionUSD
+	e.budgetMu.Lock()
+	per, ok := e.budgets[id]
+	e.budgetMu.Unlock()
+	if ok {
+		return per, nil
+	}
+	rev, err := e.Store.GetRevision(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		// Gone: the session runs with today's settings, which the
+		// caller counts already.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("campaign: read the settings/models a session pinned: %w", err)
+	}
+	var m config.ModelSettings
+	if err := json.Unmarshal(rev.Content, &m); err != nil {
+		e.Log.Warn("campaign: a session's settings/models revision does not decode", "session", s.ID, "revision", id, "err", err)
+	}
+	per = m.Budgets.PerSessionUSD
+	e.budgetMu.Lock()
+	if e.budgets == nil || len(e.budgets) >= maxBudgets {
+		e.budgets = map[string]float64{}
+	}
+	e.budgets[id] = per
+	e.budgetMu.Unlock()
+	return per, nil
 }
 
 // advance is the feeder's pass, under the campaign's lock. It reports
@@ -285,7 +318,13 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 		default:
 			it.Sessions, it.State, it.Error = append(it.Sessions, ses.ID), store.ItemStarted, ""
 			st.open++
-			st.committed += max(ses.CostUSD, per, e.pinnedPerSession(ctx, ses))
+			pinned, err := e.pinnedPerSession(ctx, ses)
+			if err != nil {
+				// The next pass counts it; start nothing more now.
+				e.Log.Warn("campaign: count a session it started", "campaign", c.ID, "session", ses.ID, "err", err)
+				return true, nil
+			}
+			st.committed += max(ses.CostUSD, per, pinned)
 			changed = true
 		}
 	}
@@ -325,9 +364,13 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 				}
 			}
 			if !s.Status.Terminal() {
+				pinned, err := e.pinnedPerSession(ctx, s)
+				if err != nil {
+					return st, false, err
+				}
 				st.open++
 				st.spent += s.CostUSD
-				st.committed += max(s.CostUSD, per, e.pinnedPerSession(ctx, s))
+				st.committed += max(s.CostUSD, per, pinned)
 				continue
 			}
 			it.State, it.CostUSD = store.ItemDone, it.CostUSD+s.CostUSD

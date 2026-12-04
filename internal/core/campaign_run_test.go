@@ -682,6 +682,47 @@ func TestCampaignCountsTheBudgetASessionPinned(t *testing.T) {
 	assert.Equal(t, 3, cf.count(c.ID), "r1 cost $0.10: the last one fits")
 }
 
+// countRevisions counts the revisions read through it.
+type countRevisions struct {
+	store.Store
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (s *countRevisions) GetRevision(ctx context.Context, id string) (*store.Revision, error) {
+	s.mu.Lock()
+	s.reads[id]++
+	s.mu.Unlock()
+	return s.Store.GetRevision(ctx, id)
+}
+
+// The budget a session pinned is read from its settings/models revision
+// once, not by rebuilding its whole config on every pass.
+func TestCampaignReadsAPinnedBudgetOnce(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	cf.budget(t, 0.5)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	r1 := cf.session(t, c.Items[0].Session())
+	pinned := cf.h.engine.Config.Snapshot(r1.Repo).Revisions
+	r1.Status, r1.Revisions = store.SessionRunning, pinned
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r1))
+	r2 := cf.session(t, c.Items[1].Session())
+	r2.Status, r2.CostUSD = store.SessionSucceeded, 1.0
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r2))
+
+	cf.budget(t, 0.1)
+	counter := &countRevisions{Store: cf.h.store, reads: map[string]int{}}
+	e := cf.engine(counter)
+	for range 2 {
+		require.NoError(t, e.FeedCampaigns(ctx))
+		assert.Equal(t, 2, cf.count(c.ID), "r1 still counts at the $0.50 it pinned")
+	}
+	models := pinned["org/"+config.ObjModels]
+	require.NotEmpty(t, models)
+	assert.Equal(t, map[string]int{models: 1}, counter.reads, "only the models revision, once")
+}
+
 // failingCancel cannot ask some sessions to stop.
 type failingCancel struct {
 	store.Store

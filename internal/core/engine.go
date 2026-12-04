@@ -100,6 +100,12 @@ type Engine struct {
 	kickMu       sync.Mutex
 	kicked       map[string]bool
 
+	// budgets holds the per-session budget of the settings/models
+	// revisions campaign sessions pinned, by revision ID (revisions never
+	// change), for the campaign feeder (campaign_run.go).
+	budgetMu sync.Mutex
+	budgets  map[string]float64
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
