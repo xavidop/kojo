@@ -26,6 +26,25 @@ import (
 
 var ctx = context.Background()
 
+// wantUnprivileged is the securityContext of every sandbox container but one
+// whose kit needs Docker: no privilege escalation (setuid binaries do not
+// gain anything), no capability, and the runtime's default seccomp profile.
+var wantUnprivileged = map[string]any{
+	"allowPrivilegeEscalation": false,
+	"capabilities":             map[string]any{"drop": []any{"ALL"}},
+	"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+}
+
+// wantInitSecurityContext is the workspace init container's: root, which owns a
+// fresh volume and may chmod it without any capability, and nothing else.
+var wantInitSecurityContext = map[string]any{
+	"runAsUser":                int64(0),
+	"allowPrivilegeEscalation": false,
+	"capabilities":             map[string]any{"drop": []any{"ALL"}},
+	"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+	"readOnlyRootFilesystem":   true,
+}
+
 func TestEnsureTemplateWritesTemplateWarmPoolAndCA(t *testing.T) {
 	e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) {
 		o.WarmPoolSize = 2
@@ -60,7 +79,7 @@ func TestEnsureTemplateWritesTemplateWarmPoolAndCA(t *testing.T) {
 					"name":            "workspace-init",
 					"image":           "ghcr.io/kojo-dev/toolchain-go:1.25",
 					"command":         []any{"sh", "-c", `chmod 0777 "$1"`, "workspace-init", "/workspace"},
-					"securityContext": map[string]any{"runAsUser": int64(0)},
+					"securityContext": wantInitSecurityContext,
 					"volumeMounts":    []any{map[string]any{"name": "workspace", "mountPath": "/workspace"}},
 				}},
 				"containers": []any{map[string]any{
@@ -83,6 +102,7 @@ func TestEnsureTemplateWritesTemplateWarmPoolAndCA(t *testing.T) {
 						map[string]any{"name": "workspace", "mountPath": "/workspace"},
 						map[string]any{"name": "kojo-ca", "mountPath": "/etc/kojo/ca", "readOnly": true},
 					},
+					"securityContext": wantUnprivileged,
 				}},
 				"volumes": []any{map[string]any{"name": "kojo-ca", "configMap": map[string]any{"name": "kojo-proxy-ca"}}},
 			},
@@ -183,7 +203,7 @@ func TestKitsOfOneSkillNeverShareATemplate(t *testing.T) {
 
 	image, spec := templateOf(t, e, sb.ID())
 	assert.Equal(t, ours.Image, image, "our claim's pod is made from our kit")
-	assert.NotContains(t, spec["containers"].([]any)[0], "securityContext", "and is not privileged because their kit needs Docker")
+	assert.Equal(t, wantUnprivileged, spec["containers"].([]any)[0].(map[string]any)["securityContext"], "and is not privileged because their kit needs Docker")
 
 	// Both templates exist side by side, and writing either again changes
 	// nothing.
@@ -230,7 +250,7 @@ func TestEnsureTemplateValidates(t *testing.T) {
 	assert.Equal(t, map[string]any{"accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": "10Gi"}}}, vct[0].(map[string]any)["spec"])
 	containers, _, _ := unstructured.NestedSlice(tpl.Object, "spec", "podTemplate", "spec", "containers")
 	assert.NotContains(t, containers[0], "resources")
-	assert.NotContains(t, containers[0], "securityContext")
+	assert.Equal(t, wantUnprivileged, containers[0].(map[string]any)["securityContext"])
 }
 
 func TestIsolationRules(t *testing.T) {
@@ -284,8 +304,10 @@ func TestIsolationRules(t *testing.T) {
 			if tt.needsDocker {
 				assert.Equal(t, map[string]any{"privileged": true}, containers[0].(map[string]any)["securityContext"])
 			} else {
-				assert.NotContains(t, containers[0], "securityContext")
+				assert.Equal(t, wantUnprivileged, containers[0].(map[string]any)["securityContext"])
 			}
+			assert.Equal(t, wantInitSecurityContext, podSpec["initContainers"].([]any)[0].(map[string]any)["securityContext"],
+				"the workspace's init container is the same with or without Docker")
 			require.NoError(t, e.d.Destroy(ctx, sb.ID()))
 		})
 	}

@@ -5,6 +5,7 @@ package conformance_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -61,8 +62,28 @@ func TestK8s(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, err = client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: k8sNamespace}}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	// The namespace enforces the Pod Security level the Helm chart gives a
+	// sandbox namespace: baseline, or privileged on Kata, where a kit that
+	// needs Docker runs a privileged container. So every case below also
+	// shows that the driver's pods are admitted there.
+	level := "baseline"
+	if strings.HasPrefix(runtimeClass, "kata") {
+		level = "privileged"
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: k8sNamespace, Labels: map[string]string{
+		"pod-security.kubernetes.io/enforce": level, "pod-security.kubernetes.io/enforce-version": "latest"}}}
+	_, err = client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		var got *corev1.Namespace
+		if got, err = client.CoreV1().Namespaces().Get(ctx, k8sNamespace, metav1.GetOptions{}); err == nil {
+			if got.Labels == nil {
+				got.Labels = map[string]string{}
+			}
+			maps.Copy(got.Labels, ns.Labels)
+			_, err = client.CoreV1().Namespaces().Update(ctx, got, metav1.UpdateOptions{})
+		}
+	}
+	if err != nil {
 		t.Skipf("missing capability: the cluster in %s does not answer (%v); the k8s conformance cases did not run", kubeconfig, err)
 	}
 

@@ -178,8 +178,20 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 	}
 	if in.Privileged {
 		// Only reached with a Kata RuntimeClass: the privilege is inside the
-		// pod's own VM, where the session's Docker daemon needs it.
+		// pod's own VM, where the session's Docker daemon needs it. dockerd
+		// needs what privileged gives and none of the settings below allow:
+		// every capability (SYS_ADMIN for its mounts and cgroups, NET_ADMIN
+		// for its bridge and iptables), the devices, and no seccomp filter.
+		// Kubernetes also refuses allowPrivilegeEscalation: false next to
+		// privileged.
 		container["securityContext"] = map[string]any{"privileged": true}
+	} else {
+		// Code in the sandbox needs no privilege: no setuid binary may raise
+		// it (allowPrivilegeEscalation), a root image gets no capability,
+		// and the runtime's default seccomp profile applies. A kit whose
+		// setup must install system packages (apt-get switches users and
+		// changes owners) brings them in its image instead.
+		container["securityContext"] = unprivileged()
 	}
 
 	podSpec := map[string]any{
@@ -187,12 +199,14 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 		"enableServiceLinks":            false,
 		"terminationGracePeriodSeconds": int64(5),
 		// A fresh volume belongs to root. The image's user must be able to
-		// write to its workspace, whoever that is.
+		// write to its workspace, whoever that is, so root opens it up. As the
+		// directory's owner, root needs no capability to chmod it, so the
+		// container keeps none and cannot write its own filesystem.
 		"initContainers": []any{map[string]any{
 			"name":            "workspace-init",
 			"image":           in.Image,
 			"command":         []any{"sh", "-c", `chmod 0777 "$1"`, "workspace-init", in.Workspace},
-			"securityContext": map[string]any{"runAsUser": int64(0)},
+			"securityContext": initSecurityContext(),
 			"volumeMounts":    []any{workspaceMount},
 		}},
 		"containers": []any{container},
@@ -234,6 +248,25 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 		return nil, fmt.Errorf("k8s: encode SandboxTemplate: %w", err)
 	}
 	return newObject(extensionsGroupVersion, "SandboxTemplate", namespace, templateName(in.Skill, hash), in.Skill, spec)
+}
+
+// unprivileged is the securityContext of a sandbox container whose kit does
+// not need Docker.
+func unprivileged() map[string]any {
+	return map[string]any{
+		"allowPrivilegeEscalation": false,
+		"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+	}
+}
+
+// initSecurityContext is the securityContext of the workspace init
+// container: root without capabilities, on a read-only root filesystem.
+func initSecurityContext() map[string]any {
+	sc := unprivileged()
+	sc["runAsUser"] = int64(0)
+	sc["readOnlyRootFilesystem"] = true
+	return sc
 }
 
 // newWarmPool builds the SandboxWarmPool that links claims to a template.
