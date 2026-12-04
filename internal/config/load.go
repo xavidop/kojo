@@ -105,6 +105,11 @@ func ParseProxy(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 	if (p.CACertFile == "") != (p.CAKeyFile == "") {
 		errs = append(errs, errors.New("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither"))
 	}
+	for _, h := range p.PrivateHosts {
+		if err := ValidHostPattern(h); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox.proxy.private_hosts: %w", err))
+		}
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

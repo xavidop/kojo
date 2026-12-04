@@ -56,7 +56,7 @@ The chart builds `kojo.yaml` from three layers, the later ones winning:
 | `sandbox.k8s.namespace` | `sandbox.namespace` |
 | `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
 | `sandbox.k8s.proxy_image` | `image.*`. Informational: the chart sets it and the binary does not read it. |
-| `sandbox.proxy.*` | `proxy.*` (`allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+| `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
 ```yaml
 config:
@@ -109,7 +109,8 @@ The chart's README lists every value. These are the ones most installs touch:
 | `proxy.pdb.enabled`, `proxy.pdb.minAvailable` | `true`, `1` | PodDisruptionBudget of the proxy pods. |
 | `proxy.podAntiAffinity`, `proxy.topologySpreadConstraints` | `soft`, `[]` | Spread the proxy pods over nodes (`proxy.affinity` replaces the preset). |
 | `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
-| `proxy.allowPrivate` | `false` | Let sandboxes reach allowlisted hosts on private addresses. Needed for a forge on a private network. |
+| `proxy.privateHosts` | `[]` | Hosts that may resolve to private addresses: a forge on a private network. |
+| `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
 | `proxy.upstreamCA.existingSecret` | `""` | A Secret with extra root certificates the proxy trusts (key `ca.crt`): a forge with a private CA. |
 | `agentSandbox.install` | `false` | Install Agent Sandbox v1.0.12 with the release. |
 | `rbac.create`, `rbac.clusterRole` | `true`, `true` | The driver's Role, and the ClusterRole that reads RuntimeClasses. |
@@ -132,7 +133,7 @@ kojo-proxy is the only way out of a sandbox. For each sandbox, kōjō pushes the
 - `proxy.replicaCount` (default 2) replicas each hold every sandbox's policy, so a sandbox's request may land on any of them. kōjō sends every policy and every delete to each replica, and sends a replica what it missed, after a restart or an outage, within seconds. A replica's readiness probe is `/readyz`: a new or restarted replica takes no sandbox traffic until a kōjō server has sent it the policies, or until `proxy.syncTimeout` (default 30s) has passed with no kōjō server to do it. See [Several replicas](/docs/sandboxes/proxy/#several-replicas).
 - A PodDisruptionBudget (`proxy.pdb`, `minAvailable: 1`) keeps a replica up through node drains, and `proxy.podAntiAffinity: soft` puts replicas on different nodes when it can; `hard` requires it, and `proxy.topologySpreadConstraints` spreads them over zones.
 - Every replica mounts the CA from the one Secret, `<fullname>-proxy-ca` or `proxy.ca.existingSecret`: a sandbox trusts one CA, whichever replica it reaches. Only the proxy pods mount the CA's private key. A render without access to the cluster (`helm template`, Argo CD) cannot find the generated Secret and makes a new CA each time, and replicas started on either side of such a change disagree; use `proxy.ca.existingSecret` there.
-- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. A forge on a private network needs `proxy.allowPrivate: true`, and `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA.
+- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. Name a forge on a private network in `proxy.privateHosts` (for example `[gitlab.corp.internal]`): those hosts may resolve to private addresses, every other host still may not. Add `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA. `proxy.allowPrivate: true` opens private addresses to every allowlisted host.
 - The proxy pods run the same image with a `kojo.yaml` of their own, `<fullname>-proxy-config`: the `sandbox.proxy` section and nothing else, made from the `proxy.*` values. Their environment is `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, so they hold none of kōjō's credentials (the database URL, the session secret, the bootstrap token, `secrets.*`). They never call the Kubernetes API and mount no ServiceAccount token.
 
 What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it apart from the chart, see [Running kojo proxy separately](/docs/sandboxes/proxy/#running-kojo-proxy-separately).

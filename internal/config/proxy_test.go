@@ -63,6 +63,7 @@ sandbox:
     ca_cert_file: /ca/tls.crt
     ca_key_file: /ca/tls.key
     allow_private: true
+    private_hosts: [forgejo.kojo.svc]
 `
 	env := lookup(map[string]string{"KOJO_PROXY_ADMIN_TOKEN": "0123456789abcdef0123"})
 
@@ -78,15 +79,17 @@ sandbox:
 	assert.Equal(t, 30*time.Second, p.SyncTimeout.D())
 	assert.Equal(t, "0123456789abcdef0123", p.AdminToken)
 	assert.True(t, p.AllowPrivate)
+	assert.Equal(t, []string{"forgejo.kojo.svc"}, p.PrivateHosts)
 
 	_, err = config.ParseProxy([]byte(proxyOnly), lookup(nil))
 	require.Error(t, err, "a variable the file names must still be set")
 	assert.Contains(t, err.Error(), "KOJO_PROXY_ADMIN_TOKEN")
 
 	for name, doc := range map[string]string{
-		"no admin token": "sandbox: { proxy: { mode: remote } }",
-		"half a CA":      "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, ca_cert_file: /ca/tls.crt } }",
-		"an unknown key": "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, admin_tokn: x } }",
+		"no admin token":     "sandbox: { proxy: { mode: remote } }",
+		"half a CA":          "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, ca_cert_file: /ca/tls.crt } }",
+		"an unknown key":     "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, admin_tokn: x } }",
+		"a bad private host": `sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, private_hosts: ["*"] } }`,
 	} {
 		_, err := config.ParseProxy([]byte(doc), lookup(nil))
 		assert.Error(t, err, name)

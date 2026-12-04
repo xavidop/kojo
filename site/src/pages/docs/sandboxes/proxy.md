@@ -257,6 +257,8 @@ sandbox:
     private_hosts: [gitlab.corp.internal]
 ```
 
+With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names its Forgejo, `forgejo.kojo.svc`.
+
 `sandbox.proxy.allow_private: true` turns the check off for every allowlisted host; prefer `private_hosts`.
 
 ## Metrics, logs and audit

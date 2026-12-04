@@ -11,7 +11,9 @@ sandbox:
   runtimeClassName: kata
 
 proxy:
-  allowPrivate: true
+  privateHosts:
+    - gitlab.corp.internal
+    - "*.registry.corp.internal"
   upstreamCA:
     existingSecret: forge-ca
   replicaCount: 3

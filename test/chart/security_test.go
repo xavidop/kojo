@@ -2,6 +2,7 @@ package chart_test
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -269,6 +270,43 @@ func TestProxyGetsNoneOfKojosSecrets(t *testing.T) {
 			assert.Empty(t, b.Sandbox.Proxy.AdminURL, "the proxy is not told where its own replicas are")
 		})
 	}
+}
+
+// proxyConfig is the sandbox.proxy section kojo-proxy loads, read with the
+// loader `kojo proxy` uses.
+func proxyConfig(t *testing.T, objs []object) config.ProxySettings {
+	t.Helper()
+	raw := get(find(t, objs, "ConfigMap", "kojo-proxy-config"), "data", "kojo.yaml").(string)
+	b, err := config.ParseProxy([]byte(raw), func(string) (string, bool) { return "0123456789abcdef0123", true })
+	require.NoError(t, err, raw)
+	return b.Sandbox.Proxy
+}
+
+// TestProxyPrivateHosts: proxy.privateHosts names the hosts that may resolve
+// to private addresses, so a forge in the cluster is reachable without
+// opening private addresses to every allowlisted host (proxy.allowPrivate).
+func TestProxyPrivateHosts(t *testing.T) {
+	p := proxyConfig(t, mustRender(t))
+	assert.Empty(t, p.PrivateHosts)
+	assert.False(t, p.AllowPrivate)
+
+	objs := mustRender(t, "proxy.privateHosts={forgejo.kojo.svc,*.corp.internal}")
+	assert.Equal(t, []string{"forgejo.kojo.svc", "*.corp.internal"}, proxyConfig(t, objs).PrivateHosts)
+	assert.Equal(t, []any{"forgejo.kojo.svc", "*.corp.internal"}, get(kojoYAML(t, objs), "sandbox", "proxy", "private_hosts"))
+
+	_, err := render(t, "config.sandbox.proxy.private_hosts={forgejo}")
+	require.Error(t, err, "the chart owns the key")
+	assert.Contains(t, err.Error(), "sandbox.proxy.private_hosts")
+	_, err = render(t, "proxy.privateHosts={https://forgejo}")
+	require.Error(t, err, "the values schema takes hostnames and *.domain patterns")
+
+	// The kind dev stack names its Forgejo, not every private address.
+	objs = mustRender(t, "--values="+chartDir+"/ci/render/dev-kind-values.yaml")
+	p = proxyConfig(t, objs)
+	assert.False(t, p.AllowPrivate, "the dev stack does not open every private address")
+	forgejo, err := url.Parse(get(kojoYAML(t, objs), "forges", "forgejo", "base_url").(string))
+	require.NoError(t, err)
+	assert.Equal(t, []string{forgejo.Hostname()}, p.PrivateHosts, "the host sandboxes clone from")
 }
 
 // podSpecs returns the pod spec of every workload and pod the chart renders,

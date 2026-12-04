@@ -291,6 +291,7 @@ sandbox:
     ca_cert_file: /var/run/kojo/proxy-ca/tls.crt
     ca_key_file: /var/run/kojo/proxy-ca/tls.key
     allow_private: {{ .Values.proxy.allowPrivate }}
+    private_hosts: {{ .Values.proxy.privateHosts | toJson }}
     {{- if .Values.proxy.upstreamCA.existingSecret }}
     upstream_ca_file: /var/run/kojo/upstream-ca/{{ .Values.proxy.upstreamCA.existingSecretKey }}
     {{- end }}

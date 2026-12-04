@@ -62,7 +62,7 @@ The chart builds the file from three layers, the later ones winning:
    | `sandbox.k8s.namespace` | `sandbox.namespace` |
    | `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
    | `sandbox.k8s.proxy_image` | `image.*` |
-   | `sandbox.proxy.*` | `proxy.*` (`allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+   | `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
 The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō pods. A change to it rolls them.
 
@@ -243,7 +243,7 @@ A sandbox runs untrusted code: the repository's, and what the model writes. Two 
 - A replica's readiness probe is `/readyz`: a new or restarted replica takes no sandbox traffic until a kōjō server has sent it the policies, or until `proxy.syncTimeout` (default `30s`) has passed with no kōjō server to do it, after which it holds nothing and refuses every sandbox.
 - `proxy.pdb` keeps one replica available through node drains; `proxy.podAntiAffinity: soft` prefers a node per replica (`hard` requires it), and `proxy.topologySpreadConstraints` can spread them over zones.
 - Every replica mounts the CA from one Secret, so a sandbox trusts whichever replica it reaches. Only the proxy pods mount the CA's private key. A render without access to the cluster (`helm template`, Argo CD) cannot find the generated CA Secret and makes a new CA each time; with several replicas, use `proxy.ca.existingSecret` there.
-- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. A forge on a private network (a Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your LAN) needs `proxy.allowPrivate: true`, and `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA.
+- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. Name a forge on a private network (a Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your LAN) in `proxy.privateHosts`: those hosts may resolve to private addresses, every other host still may not. Add `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA. `proxy.allowPrivate: true` opens private addresses to every allowlisted host.
 
 **The sandbox egress policy** (`networkPolicy.sandboxEgress.enabled`, on by default) selects the pods labelled `kojo.dev/sandbox: "true"` and allows them:
 
@@ -374,7 +374,8 @@ Every value the chart accepts, with its default and what it does.
 | `proxy.topologySpreadConstraints` | `[]` | Topology spread constraints of the proxy pods. |
 | `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
 | `proxy.adminToken.existingSecret` / `existingSecretKey` | `""` / `KOJO_PROXY_ADMIN_TOKEN` | A Secret with the admin token, and its key. Empty generates one. |
-| `proxy.allowPrivate` | `false` | Let sandboxes reach allowlisted hosts on private addresses. Needed for a forge on a private network. |
+| `proxy.privateHosts` | `[]` | Hostnames or `*.domain` patterns that may resolve to private addresses: a forge on a private network. |
+| `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
 | `proxy.upstreamCA.existingSecret` / `existingSecretKey` | `""` / `ca.crt` | A Secret with extra root certificates the proxy trusts: a forge with a private CA. |
 | `proxy.service.annotations` / `labels` | `{}` | Metadata of the kojo-proxy Service (the proxy port). |
 | `proxy.resources` | `{}` | kojo-proxy container resources. |
