@@ -151,7 +151,7 @@ What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it ap
 | `networking.k8s.io` | `networkpolicies` | get, list, watch |
 | `cilium.io` | `ciliumnetworkpolicies` | get, list, watch |
 
-kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
+kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
 
 `rbac.clusterRole` adds a ClusterRole that reads RuntimeClasses, which are cluster-scoped, so `kojo doctor` can check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
 

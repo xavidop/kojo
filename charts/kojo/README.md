@@ -151,7 +151,7 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 ## Sandboxes
 
-`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
+`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
 
 - **`sandbox.namespace`** is where sandboxes run. Empty means the release namespace. Another namespace must exist; the chart puts the Role, the RoleBinding and the egress policies there.
 - **`sandbox.runtimeClassName`** is the RuntimeClass of the sandbox pods. The chart does not install a runtime: the RuntimeClass must exist.

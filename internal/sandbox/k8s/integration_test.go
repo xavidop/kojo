@@ -320,9 +320,10 @@ func TestIntegrationWarmPool(t *testing.T) {
 	spec.Policy.Credentials = nil
 	name, err := d.EnsureTemplate(ctx, spec)
 	require.NoError(t, err)
+	original := spec
 	t.Cleanup(func() {
 		// Empty the pool again so the cluster does not keep a pod around.
-		_, _ = cold.EnsureTemplate(context.Background(), spec)
+		_, _ = cold.EnsureTemplate(context.Background(), original)
 	})
 
 	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
@@ -353,9 +354,12 @@ func TestIntegrationWarmPool(t *testing.T) {
 	assert.Contains(t, lines[1], "http://"+sb.ID()+":", "the adopted pod gets this sandbox's proxy credentials per command")
 	assert.Equal(t, "writable", lines[2])
 
-	// A new revision of the kit replaces the template in place.
+	// A new revision of the kit gets a template and a warm pool of its own.
 	spec.Resources.Memory = "160Mi"
-	_, err = d.EnsureTemplate(ctx, spec)
+	revised, err := d.EnsureTemplate(ctx, spec)
+	require.NoError(t, err)
+	assert.NotEqual(t, name, revised)
+	_, err = cold.EnsureTemplate(ctx, spec)
 	require.NoError(t, err)
 
 	require.NoError(t, d.Destroy(ctx, sb.ID()))

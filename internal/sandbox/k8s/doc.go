@@ -11,15 +11,20 @@
 //
 // # Mapping
 //
-//   - SandboxTemplate "kojo-<skill>": image, resources, RuntimeClass, the
-//     workspace volume claim and the CA trust of the egress proxy. Create
-//     calls EnsureTemplate, which writes it again when the skill's kit
-//     changed. The kit's CPU and memory are the container's requests and
-//     limits and its disk the volume's size, each lowered to
-//     Options.MaxResources when it asks for more.
-//   - SandboxWarmPool "kojo-<skill>": always there, because a claim binds to
-//     a template through its warm pool in this API version. WarmPoolSize is
-//     its replica count; zero keeps no pod warm.
+//   - SandboxTemplate "kojo-<skill>-<hash>": image, resources, RuntimeClass,
+//     the workspace volume claim and the CA trust of the egress proxy. The
+//     hash is the template's own, so every kit of a skill (two repositories'
+//     overrides, an override and the built-in kit, two revisions) has its
+//     own template, and a claim's pod is made from the kit its session asked
+//     for. Create calls EnsureTemplate, which writes it when it is missing.
+//     The kit's CPU and memory are the container's requests and limits and
+//     its disk the volume's size, each lowered to Options.MaxResources when
+//     it asks for more.
+//   - SandboxWarmPool of the same name: always there, because a claim binds
+//     to a template through its warm pool in this API version. WarmPoolSize
+//     is its replica count; zero keeps no pod warm. Reap deletes a template
+//     and its warm pool when no claim uses them and EnsureTemplate has not
+//     seen them for an hour (the annotation kojo.dev/ensured-at).
 //   - SandboxClaim "kojo-<random>": one per sandbox. Its name is the sandbox
 //     ID. It carries the labels kojo.dev/session and kojo.dev/skill and the
 //     annotation kojo.dev/expires-at. Reap deletes claims past that time and
@@ -65,8 +70,6 @@
 //     not of the sandbox image.
 //   - A claim that sets no environment can adopt a warm pod; the workspace
 //     volume comes from the template, so warm pods have theirs already.
-//   - There is one template per skill, replaced in place when the kit
-//     changes. A claim created in the same instant may still get the previous
-//     revision, and two kit revisions of one skill used side by side keep
-//     replacing each other's template and warm pods.
+//   - With WarmPoolSize above zero, every kit in use keeps that many warm
+//     pods until its template has been unused for an hour.
 package k8s

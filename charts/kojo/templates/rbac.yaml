@@ -1,9 +1,10 @@
 {{- /*
 What the k8s sandbox driver may do, in the sandbox namespace only:
 
-  - Agent Sandbox objects. kōjō creates a SandboxTemplate per skill, a
-    SandboxWarmPool per template, a SandboxClaim per session, and reads the
-    Sandbox the controller makes for it.
+  - Agent Sandbox objects. kōjō creates a SandboxTemplate per skill and kit,
+    a SandboxWarmPool per template, a SandboxClaim per session, and reads
+    the Sandbox the controller makes for it. It deletes the templates and
+    warm pools no claim has used for an hour.
   - Pods: find a sandbox's pod, run commands in it (pods/exec is how Exec and
     the file copies work) and read its logs.
   - ConfigMaps and PersistentVolumeClaims: the proxy settings and CA
