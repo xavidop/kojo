@@ -47,6 +47,15 @@ func New(name string) *Fake {
 	return &Fake{name: name, Secret: "fake-secret"}
 }
 
+// idsOnly is a fake whose webhook, like Datadog's, carries no error.
+type idsOnly struct{ *Fake }
+
+func (idsOnly) IDsOnly() {}
+
+// IDsOnly returns f as a source whose webhook carries IDs only
+// (alerts.IDsOnly).
+func IDsOnly(f *Fake) alerts.Source { return idsOnly{f} }
+
 var _ alerts.Source = (*Fake)(nil)
 
 // Name implements alerts.Source.

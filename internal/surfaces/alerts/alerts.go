@@ -124,6 +124,14 @@ type Source interface {
 	Check(ctx context.Context) error
 }
 
+// IDsOnly is implemented by a source whose webhook carries the issue's IDs
+// and no error of its own (Datadog's). Its alert needs its issue: when
+// Enrich fails, nothing starts, where another source's alert starts from
+// what its webhook carried.
+type IDsOnly interface {
+	IDsOnly()
+}
+
 // Gate is implemented by a source whose deliveries prove themselves by a
 // header and not by a signature of the body (Datadog's secret). The route
 // calls Admit before it reads the body, so a request without the header

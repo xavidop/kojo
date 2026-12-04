@@ -435,22 +435,39 @@ func TestAlertEnrichFails(t *testing.T) {
 	assert.Equal(t, "https://sentry.test/organizations/acme/issues/101/", ses.Request.Alert.URL)
 }
 
-// An alert that carries no error of its own starts nothing when its issue
-// cannot be read: there is nothing to work from.
+// A source whose webhook carries IDs only (Datadog) needs its issue: when
+// the issue cannot be read, there is nothing to work from, and nothing
+// starts, whatever the alert holds.
 func TestAlertWithoutErrorNeedsItsIssue(t *testing.T) {
-	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	h, _, fake := alertHarness(t, noChange, config.AlertSource{}, nil)
+	src := alertstest.IDsOnly(fake)
 	a := anAlert("101")
-	a.Title, a.Culprit, a.Exceptions = "", "", nil
-	src.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
+	a.Title, a.Exceptions = "", nil
+	fake.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
 	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"), core.ErrRejected)
 	assert.Equal(t, []string{"alert_unread"}, rejections(t, h))
 	assert.Empty(t, sessions(t, h))
 
 	// An issue the source finds is not the alert's starts nothing either.
-	src.EnrichErr = fmt.Errorf("%w: issue 101 is of another project", alerts.ErrIgnored)
+	fake.EnrichErr = fmt.Errorf("%w: issue 101 is of another project", alerts.ErrIgnored)
 	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, anAlert("101"), "d-2"), core.ErrRejected)
 	assert.Equal(t, []string{"alert_unread", "alert_mismatch"}, rejections(t, h))
 	assert.Empty(t, sessions(t, h))
+}
+
+// A source whose webhook carries the error (Sentry) goes on from what the
+// webhook said when its API fails, even when the alert has a culprit and
+// no title or exception.
+func TestAlertWithItsOwnErrorGoesOnWithoutItsIssue(t *testing.T) {
+	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	a := anAlert("102")
+	a.Title, a.Exceptions = "", nil
+	src.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
+	require.NoError(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"))
+	assert.Empty(t, rejections(t, h))
+	list := sessions(t, h)
+	require.Len(t, list, 1)
+	assert.Contains(t, list[0].Request.Title, "add.sh in add", "the culprit names the work")
 }
 
 // ddIssueID is a Datadog Error Tracking issue's ID.

@@ -55,7 +55,15 @@ const maxWarned = 1000
 // maxBody bounds a delivery's body: the payload, filled in, is under 1 KiB.
 const maxBody = 64 << 10
 
-var _ alerts.Gate = (*Source)(nil)
+var (
+	_ alerts.Gate    = (*Source)(nil)
+	_ alerts.IDsOnly = (*Source)(nil)
+)
+
+// IDsOnly implements alerts.IDsOnly: the payload carries the monitor's and
+// the issue's IDs and tags, no error, so an alert whose issue cannot be
+// read starts nothing.
+func (s *Source) IDsOnly() {}
 
 // Admit implements alerts.Gate: the request carries the webhook's secret.
 // The route calls it before it reads the body.
