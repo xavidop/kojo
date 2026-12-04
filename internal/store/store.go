@@ -636,6 +636,11 @@ type SkillDraft struct {
 	// Files are the skill's files by name: SKILL.md, goals.yaml, kit.yaml.
 	Files  map[string]string `json:"files"`
 	Author string            `json:"author"`
+	// Editors are everyone who wrote the draft's content: its author, then
+	// each person who saved its files, in the order they first did. With
+	// require_second_reviewer none of them may activate it. A draft saved
+	// before editors were kept has only Author to go by.
+	Editors []string `json:"editors,omitempty"`
 	// Version increases with every save; an update must name the version
 	// it edited.
 	Version int `json:"version"`
@@ -773,6 +778,10 @@ type Proposal struct {
 	Note string `json:"note,omitempty"`
 	// EditedBy is the last person who changed the proposal's draft.
 	EditedBy string `json:"edited_by,omitempty"`
+	// Editors are everyone who changed the proposal's draft, in the order
+	// they first did. With require_second_reviewer none of them may
+	// approve it.
+	Editors []string `json:"editors,omitempty"`
 	// DecidedBy approved or rejected it; Reason is why it was rejected.
 	DecidedBy string `json:"decided_by,omitempty"`
 	Reason    string `json:"reason,omitempty"`

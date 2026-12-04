@@ -659,6 +659,10 @@
           },
           "type": "array",
           "description": "AllowedDomains restricts sign-in to these email domains."
+        },
+        "trust_unverified_email": {
+          "type": "boolean",
+          "description": "TrustUnverifiedEmail accepts an ID token that has no email_verified\nclaim, for identity providers that never send it (Microsoft Entra ID\nand AD FS among them). Without it, such a token is refused: a\nprovider that does not vouch for an address may let a person pick\nanyone's, an admin's included. Turn it on only for a provider whose\naddresses your organization assigns. A token whose email_verified is\nfalse is refused either way."
         }
       },
       "additionalProperties": false,

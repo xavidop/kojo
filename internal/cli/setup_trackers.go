@@ -251,7 +251,7 @@ the tasks.
 			if abs, err := filepath.Abs(envFile); err == nil {
 				envFile = abs
 			}
-			if err := os.WriteFile(envFile, []byte(strings.Join(lines, "")), 0o600); err != nil {
+			if err := writePrivate(envFile, []byte(strings.Join(lines, ""))); err != nil {
 				return failed("%v", err)
 			}
 			g.printf(`Created %d webhook(s) delivering to %s.

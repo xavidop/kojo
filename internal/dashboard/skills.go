@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -182,7 +183,8 @@ func (s *Server) createDraft(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, bad("scope must be org or repo:<forge/owner/name>, and name is required"))
 		return
 	}
-	d := &store.SkillDraft{Scope: in.Scope, Name: in.Name, Files: in.Files, Author: identity(r).Actor()}
+	actor := identity(r).Actor()
+	d := &store.SkillDraft{Scope: in.Scope, Name: in.Name, Files: in.Files, Author: actor, Editors: []string{actor}}
 	repo := strings.TrimPrefix(in.Scope, "repo:")
 	if in.Scope == store.ScopeOrg {
 		repo = ""
@@ -283,8 +285,10 @@ func (s *Server) updateDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// An edit invalidates what was measured on the previous content.
+	// An edit invalidates what was measured on the previous content, and
+	// its author is one more person who wrote the draft.
 	d.Files, d.Version, d.EvalRunID, d.Tests = in.Files, in.Version, "", nil
+	d.Editors = withEditor(d, identity(r).Actor())
 	if err := s.d.Store.PutDraft(r.Context(), d); err != nil {
 		s.fail(w, r, err)
 		return
@@ -430,8 +434,10 @@ func (s *Server) activate(w http.ResponseWriter, r *http.Request, d *store.Skill
 	}
 	snap := s.d.Config.Snapshot("")
 	pol := snap.Activation
-	if pol.RequireSecondReviewer && d.Author == id.Actor() {
-		s.fail(w, r, bad("the activation policy needs a second reviewer: someone other than the draft's author must activate it"))
+	// A proposal's draft has its own check, against the proposal's editors
+	// (proposalGate).
+	if pol.RequireSecondReviewer && d.ProposalID == "" && wroteDraft(d, id.Actor()) {
+		s.fail(w, r, bad("the activation policy needs a second reviewer: someone who wrote none of the draft, neither its author nor anyone who edited it, must activate it"))
 		return
 	}
 	// A draft kōjō proposed is activated by a person only.
@@ -572,4 +578,23 @@ func (s *Server) deleteSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "skill.delete", scope+"/"+name, map[string]string{"revision": rev.ID})
 	writeJSON(w, http.StatusOK, map[string]any{"revision": rev})
+}
+
+// wroteDraft reports whether actor wrote any of the draft: its author or
+// one of its editors.
+func wroteDraft(d *store.SkillDraft, actor string) bool {
+	return d.Author == actor || slices.Contains(d.Editors, actor)
+}
+
+// withEditor is the draft's editors with actor among them. A draft saved
+// before editors were kept starts from its author.
+func withEditor(d *store.SkillDraft, actor string) []string {
+	editors := slices.Clone(d.Editors)
+	if len(editors) == 0 && d.Author != "" {
+		editors = []string{d.Author}
+	}
+	if !slices.Contains(editors, actor) {
+		editors = append(editors, actor)
+	}
+	return editors
 }

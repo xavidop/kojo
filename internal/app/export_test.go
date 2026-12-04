@@ -18,3 +18,11 @@ func SetAlertTimeout(t *testing.T, d time.Duration) {
 
 // BuildAlerts is buildAlerts, which Build calls with the other surfaces.
 func (a *App) BuildAlerts() error { return a.buildAlerts() }
+
+// SetInboundLimits sets how long a delivery's body may take and how many
+// deliveries are taken at once, for one test. Handler reads them.
+func SetInboundLimits(t *testing.T, timeout time.Duration, max int) {
+	oldTimeout, oldMax := inboundReadTimeout, maxInbound
+	inboundReadTimeout, maxInbound = timeout, max
+	t.Cleanup(func() { inboundReadTimeout, maxInbound = oldTimeout, oldMax })
+}

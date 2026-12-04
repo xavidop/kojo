@@ -90,8 +90,11 @@ func TestSetupAsanaCreatesWebhooksAndWritesTheirSecrets(t *testing.T) {
 	assert.Equal(t, "# project 1209, webhook 991\nASANA_WEBHOOK_SECRET_1=secret-1\n# project 1300, webhook 992\nASANA_WEBHOOK_SECRET_2=secret-2\n", string(b))
 
 	// Asana refuses the second webhook: the first one's secret is kept,
-	// since Asana never shows it again.
+	// since Asana never shows it again. A file left there before, readable
+	// by everyone, is replaced by a private one: writing into it would keep
+	// its mode.
 	partial := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(partial, "asana-webhooks.env"), []byte("OLD=1\n"), 0o644)) //nolint:gosec // the mode under test
 	code, out, errOut = run(t, "setup", "asana", "--public-url", "https://kojo.example.com", "--project", "1500", "--project", "1400",
 		"--api-url", api.URL, "--out", partial)
 	assert.Equal(t, cli.ExitFailed, code)
@@ -100,4 +103,10 @@ func TestSetupAsanaCreatesWebhooksAndWritesTheirSecrets(t *testing.T) {
 	b, err = os.ReadFile(filepath.Join(partial, "asana-webhooks.env"))
 	require.NoError(t, err)
 	assert.Equal(t, "# project 1500, webhook 993\nASANA_WEBHOOK_SECRET_1=secret-3\n", string(b))
+	info, err = os.Stat(filepath.Join(partial, "asana-webhooks.env"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "a file that was there is made private")
+	left, err := os.ReadDir(partial)
+	require.NoError(t, err)
+	assert.Len(t, left, 1, "no temporary file is left behind")
 }

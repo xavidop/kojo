@@ -158,7 +158,7 @@ Besides Sentry's reasons (see [When an alert starts nothing](/docs/surfaces/sent
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), and `413` when the body is larger than 25 MiB. The answer comes before reading the issue, within Datadog's 15 seconds.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled. The answer comes before reading the issue, within Datadog's 15 seconds.
 
 ## Limits
 

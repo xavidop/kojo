@@ -265,6 +265,7 @@ server:
 | `client_secret` | string |  |
 | `scopes` | list of strings |  |
 | `allowed_domains` | list of strings | AllowedDomains restricts sign-in to these email domains. |
+| `trust_unverified_email` | boolean | TrustUnverifiedEmail accepts an ID token that has no email_verified claim, for identity providers that never send it (Microsoft Entra ID and AD FS among them). Without it, such a token is refused: a provider that does not vouch for an address may let a person pick anyone's, an admin's included. Turn it on only for a provider whose addresses your organization assigns. A token whose email_verified is false is refused either way. |
 
 #### `server.auth.tokens`
 

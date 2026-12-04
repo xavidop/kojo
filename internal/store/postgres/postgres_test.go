@@ -308,7 +308,7 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 		"DROP INDEX " + schema + ".requests_campaign",
 		"DROP TABLE " + schema + ".session_messages",
 		"DROP TABLE " + schema + ".skill_proposals",
-		"ALTER TABLE " + schema + ".skill_drafts DROP COLUMN proposal_id",
+		"ALTER TABLE " + schema + ".skill_drafts DROP COLUMN proposal_id, DROP COLUMN editors",
 		"DROP TABLE " + schema + ".pull_requests",
 		"DROP INDEX " + schema + ".memories_person",
 		"DROP INDEX " + schema + ".memories_skill",
@@ -354,5 +354,7 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, old.ProposalID)
 	assert.Equal(t, "ana", old.Author)
+	// Migration 6: it has no editors; its author is who wrote it.
+	assert.Empty(t, old.Editors)
 	require.NoError(t, s.PutProposal(ctx, &store.Proposal{Scope: store.ScopeOrg, Skill: "triage", Status: store.ProposalProposing}))
 }

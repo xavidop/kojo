@@ -80,6 +80,14 @@ type OIDC struct {
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 	// AllowedDomains restricts sign-in to these email domains.
 	AllowedDomains []string `yaml:"allowed_domains,omitempty" json:"allowed_domains,omitempty"`
+	// TrustUnverifiedEmail accepts an ID token that has no email_verified
+	// claim, for identity providers that never send it (Microsoft Entra ID
+	// and AD FS among them). Without it, such a token is refused: a
+	// provider that does not vouch for an address may let a person pick
+	// anyone's, an admin's included. Turn it on only for a provider whose
+	// addresses your organization assigns. A token whose email_verified is
+	// false is refused either way.
+	TrustUnverifiedEmail bool `yaml:"trust_unverified_email,omitempty" json:"trust_unverified_email,omitempty"`
 }
 
 // APIToken is a static bearer token.

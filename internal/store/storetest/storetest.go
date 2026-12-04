@@ -401,25 +401,30 @@ func testWatch(t *testing.T, s store.Store) {
 
 func testDrafts(t *testing.T, s store.Store) {
 	ctx := context.Background()
-	d := &store.SkillDraft{Scope: store.ScopeOrg, Name: "fix-bug", Author: "ana",
+	d := &store.SkillDraft{Scope: store.ScopeOrg, Name: "fix-bug", Author: "ana", Editors: []string{"ana"},
 		Files: map[string]string{"SKILL.md": "---\nname: fix-bug\n---\nv1"}}
 	require.NoError(t, s.PutDraft(ctx, d))
 	require.NotEmpty(t, d.ID)
 	assert.Equal(t, 1, d.Version)
+	got, err := s.GetDraft(ctx, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ana"}, got.Editors)
 
 	stale := *d
 	d.Files["SKILL.md"] = "---\nname: fix-bug\n---\nv2"
 	d.Tests = []string{"ses_1"}
+	d.Editors = []string{"ana", "bo"}
 	require.NoError(t, s.PutDraft(ctx, d))
 	assert.Equal(t, 2, d.Version)
 
 	stale.Files = map[string]string{"SKILL.md": "lost update"}
 	assert.ErrorIs(t, s.PutDraft(ctx, &stale), store.ErrConflict, "an edit of a stale version is refused")
 
-	got, err := s.GetDraft(ctx, d.ID)
+	got, err = s.GetDraft(ctx, d.ID)
 	require.NoError(t, err)
 	assert.Contains(t, got.Files["SKILL.md"], "v2")
 	assert.Equal(t, []string{"ses_1"}, got.Tests)
+	assert.Equal(t, []string{"ana", "bo"}, got.Editors, "who wrote the draft is kept")
 
 	list, err := s.ListDrafts(ctx, store.ScopeOrg)
 	require.NoError(t, err)
