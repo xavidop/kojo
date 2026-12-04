@@ -193,7 +193,7 @@ git's fetch path is matched exactly. The path must end in `.git/git-upload-pack`
 
 A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 
-> **Not on sbx.** Docker Sandboxes' own proxy cannot enforce this. With the `sbx` driver a credential is set on every request to its host, so a GitLab, Forgejo or Bitbucket token can be used from the sandbox to write. GitHub's token is read-only by its own permissions on every driver.
+> **On sbx.** kojo-proxy is not used with the `sbx` driver: Docker Sandboxes' own proxy sets the credential on every request to its host. The driver adds deny rules there that refuse writes with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)). GitHub's token is also read-only by its own permissions on every driver.
 
 A credential's `scope` key in a kit is documentation only. Nothing enforces it.
 

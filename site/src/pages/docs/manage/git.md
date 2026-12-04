@@ -64,9 +64,68 @@ kojo skills validate .factory/skills
 
 Resolution order for a session is the repository's skills, then the org's, then the built-in ones. A skill records which layers it shadows, and the skills listing shows them.
 
-With `git`, hand edits arrive with the next push: kōjō reads `.factory/` again on a push webhook to the default branch and when a session starts. With `dashboard`, `kojo config export` is the way to keep a copy in a repository: the export contains every `skill/<name>` object with its files.
+In either mode, a skill kept in the dashboard for a scope shadows the git skill of the same name in that scope, until the dashboard copy is deleted.
+
+With `git`, hand edits arrive with the next push: kōjō reads `.factory/` again on a push webhook to the default branch and when a session starts. With `dashboard`, `kojo config export` is the way to keep a copy in a repository: the export contains every `skill/<name>` object with its files. To move a scope to git for good, export it as files (next section).
 
 The file formats are described in [Skills](/docs/skills/).
+
+## Moving a scope to git
+
+A team that started in the dashboard can move a scope's skills, and a repository's merge policy and schedules, into `.factory/` files, so later changes are reviewed in git. `kojo config export --factory` writes them (admin role):
+
+```sh
+kojo config export --factory ./api/.factory --scope repo:github/acme/api
+kojo config export --factory ./skills-repo/.factory --scope org
+```
+
+| Scope | Files written |
+|---|---|
+| `repo:<forge/owner/name>` | `skills/<name>/…` for each dashboard skill of the repository that is not deleted, `factory.yaml` with its `merge_policy` (unless it is `inherit`), `schedules.yaml` with its schedules |
+| `org` | `skills/<name>/…` only. The org's skills repository is read for skills and nothing else, so the org's merge policy and schedules stay in the dashboard. |
+
+What the command does:
+
+- It reads the same document as `kojo config export` and writes only the objects of the scope you name.
+- `trigger_permission` is left out of `factory.yaml`, because a repository cannot set it. When kōjō reads the file, the repository takes the org's `trigger_permission`; the command says so when the repository had another one.
+- A file whose content starts with `#!` is written executable (`0755`), every other `0644`.
+- Every path is checked, and the files are written inside the directory only. A path that would land outside it stops the command before anything is written.
+- A file that already exists with other content stops the command before anything is written, and the command names it. `--force` replaces such files. A file that exists with the same content is reported `unchanged`. Files the export does not name are left alone.
+- It prints each file as `written`, `unchanged` or `replaced`, then the objects of the scope that stay in the dashboard (egress limits, plan and the like), then the next steps.
+
+The files take effect once they are on the default branch and kōjō has read them:
+
+```mermaid
+flowchart TD
+    D["Dashboard objects of one scope"] -- "kojo config export --factory" --> F[".factory/ files: skills/, factory.yaml, schedules.yaml"]
+    F -- "pull request, merged to the default branch" --> B["Default branch"]
+    B -- "push webhook, or a session starts" --> R["kōjō reads .factory/"]
+    R -- "factory.yaml, schedules.yaml" --> P["The repository's merge policy and schedules are replaced"]
+    R -- "skills/" --> S{"settings/skills_source reads git for this scope?"}
+    S -- no --> DB["The files are ignored"]
+    S -- yes --> C{"A dashboard copy of the skill in this scope?"}
+    C -- "yes, not deleted" --> DC["The dashboard copy runs"]
+    C -- "no, or deleted" --> GS["The git skill runs"]
+    DC -.->|"delete the copy"| GS
+```
+
+1. Commit the files as `.factory/` in the repository (for `org`, in the org's skills repository) and merge them to the default branch.
+2. `factory.yaml` and `schedules.yaml` then replace the repository's `settings/merge_policy` and `schedules`: there is nothing to delete for them. Each later read puts the files back over an edit made in the dashboard, so change them in git from then on.
+3. Skills are read from git only when `settings/skills_source` says so: `repo: git` (the default) for repositories, `org: git` with `skills_repo` naming the skills repository for the org. The command prints the current values.
+4. A dashboard copy shadows the git skill of the same name in its scope until it is deleted, and deleting it hands the name to the git skill. Once kōjō has read the files, delete the copies in the dashboard, or apply the document the command prints, which marks each exported skill `deleted`:
+
+```sh
+kojo config apply -i - <<'EOF'
+version: 1
+objects:
+  - scope: repo:github/acme/api
+    object: skill/fix-bug
+    content:
+      deleted: true
+EOF
+```
+
+Deleting a copy before the files are read leaves the name to the org's or the built-in skill until then.
 
 ## Keeping the rest in git too
 

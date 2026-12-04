@@ -90,6 +90,9 @@ kojo config export -o kojo-config.yaml
 | Flag | Meaning |
 |---|---|
 | `-o`, `--output` | Write to this file instead of standard output |
+| `--factory` | Write one scope as `.factory/` files into this directory instead of one document. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git). |
+| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>` |
+| `--force` | With `--factory`: replace files whose content differs |
 
 The document has a `version` (always `1`) and a list of `objects`, each with `scope`, `object` and `content`. Its schema is [config-export.schema.json](/schema/config-export.schema.json).
 

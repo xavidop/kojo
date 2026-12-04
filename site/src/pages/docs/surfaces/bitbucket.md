@@ -98,7 +98,7 @@ A repository is enabled only when its main branch is protected. On Bitbucket tha
 
 As with [GitLab](/docs/surfaces/gitlab/#clone-credentials), the token stays at the [proxy](/docs/sandboxes/proxy/#credential-injection), and kojo-proxy sets it only on requests that cannot write: `GET`, `HEAD`, `OPTIONS` and git's fetch. A sandbox cannot use it to push or to call a writing API.
 
-> **Not with sbx.** Docker Sandboxes' own proxy cannot enforce the read-only rule. With the `sbx` driver a sandbox can use the token to write.
+> **With sbx.** Docker Sandboxes' own proxy sets the token, and the `sbx` driver adds deny rules that refuse a push or a writing API call with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)).
 
 ## Limits
 

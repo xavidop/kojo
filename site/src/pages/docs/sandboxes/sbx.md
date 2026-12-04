@@ -61,10 +61,36 @@ sandbox:
 - kōjō writes sbx's credential approvals file (`~/.config/sbx/credentials.yaml`) itself, because there is no terminal to approve a kit's credentials on.
 - Inside a sandbox, `localhost` is the microVM itself. A forge that runs on the same machine as kōjō under a loopback name (the dev stack's Forgejo on `localhost:3000`) is reached as `host.docker.internal`: when a policy allows `localhost` or `127.0.0.1`, the driver passes git configuration that rewrites such URLs, on every command. Only git is covered. A forge with a name of its own needs none of this.
 
+## Read-only credentials
+
+Every forge's clone credential is read-only: it may be set on reads and on git's fetch, not on a push or a writing API call. sbx's proxy sets a credential on every request to its host, so the driver adds sandbox-scoped HTTP deny rules (`sbx policy deny network --sandbox ID HOST --method … --path …`) for each host of a read-only credential, 19 per host:
+
+- `PUT`, `PATCH` and `DELETE` on any path;
+- `POST` to any path with a segment named `api` (GitLab's `/api/v4`, Forgejo's `/api/v1`, GitHub Enterprise's `/api/v3`);
+- `POST` to any path whose last segment does not start with `git-u`, or whose segment before it does not end in `.git`.
+
+sbx refuses a request they match with its own `403`, whose body starts `Blocked by local rule`; the request does not reach the forge. kojo-proxy sends such a request on without the credential; sbx does not send it at all, so a `POST` that works anonymously, such as Git LFS's batch request on a public repository, fails on sbx.
+
+```mermaid
+flowchart TD
+    R["Request from the sandbox to a host with a read-only credential"] --> M{"Method"}
+    M -- "GET, HEAD, OPTIONS" --> SET["Sent with the credential"]
+    M -- "PUT, PATCH, DELETE" --> DENY["Refused by sbx: 403"]
+    M -- POST --> A{"A segment named api?"}
+    A -- yes --> DENY
+    A -- no --> G{"Last segment starts with git-u, right after a segment ending in .git?"}
+    G -- "no: git-receive-pack, LFS, any other POST" --> DENY
+    G -- "yes: git's fetch" --> SET
+```
+
+The rules go in right after `sbx create` and before the credential's value is stored, so the credential is never set on a write. `ApplyPolicy` adds them for a host that became read-only and removes them, by rule ID, once a credential is withdrawn or no longer read-only; the IDs are kept in the driver's state file. `sbx rm` removes them with the sandbox.
+
+kojo-proxy's [rule](/docs/sandboxes/proxy/#credential-injection) is exact; sbx cannot express it, because a deny always beats an allow and a path glob cannot say "not this suffix". Paths that are git's fetch written another way are not matched by the rules, so on sbx they carry the credential where kojo-proxy sends them without it: another case and a longer last segment such as `git-upload-packs`, and, going by the glob matching measured on sbx 0.55.0, dot or empty segments and a trailing slash. No forge writes at such a path. Each rule takes about 0.4 seconds to add.
+
 ## Limits
 
 - sbx fixes a sandbox's credential routes when it is created. kōjō therefore creates the sandbox with every credential the session's skills on that image declare. `ApplyPolicy` refreshes their values and changes the allowlist, but cannot add a credential later.
-- sbx's proxy sets a credential on every request to its host. It cannot limit a credential to requests that only read, which kojo-proxy does (see [Credential injection](/docs/sandboxes/proxy/#credential-injection)). With a GitLab, Forgejo or Bitbucket repository, a sandbox on this driver can therefore use the configured token to write.
+- The read-only rules are per host: a credential that may write, on the same host as a read-only one, is held to them too.
 - `*.example.com` matches one label in sbx, not any depth. A credential host cannot be a wildcard.
 - sbx has no disk size setting: a kit's `resources.disk` is ignored. CPU is rounded up to whole cores, and memory has a floor of 512 MiB, after `sandbox.max_resources` has lowered them.
 - sbx has no TTL for local sandboxes. kōjō removes expired ones itself (see [Resources, timeouts and lifetime](/docs/sandboxes/#resources-timeouts-and-lifetime)).

@@ -375,12 +375,18 @@ Writes everything that is changed live in the dashboard (skills, repositories, s
 kojo config export [flags]
 ```
 
+With `--factory` and `--scope` it writes one scope as the `.factory/` files kōjō reads from git instead: `skills/<name>/` for each dashboard-managed skill, and for a repository `factory.yaml` (its merge policy, without `trigger_permission`) and `schedules.yaml`. A file that exists with other content stops it before anything is written, unless `--force`. It then lists what stays in the dashboard and the next steps. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git).
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-o`, `--output` | empty | Write to this file instead of standard output. |
+| `--factory` | empty | Write one scope as `.factory/` files into this directory. Not with `--output`. |
+| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. |
+| `--force` | `false` | With `--factory`: replace files whose content differs from the export. |
 
 ```sh
 kojo config export -o kojo-state.yaml
+kojo config export --factory .factory --scope repo:github/acme/api
 ```
 
 ### kojo config apply
