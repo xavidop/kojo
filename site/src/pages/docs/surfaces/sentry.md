@@ -100,7 +100,13 @@ What kōjō never reads from the event: the user, the request (its address, head
 
 The session's change is published as a draft pull request, and kōjō never merges it or asks to: whoever can send an event to the project chooses the error's message, so a change an alert started always waits for a person. This holds whatever `settings/merge_policy` says, `auto_merge` and `ask` included, and the merge policy step of the session records why.
 
-Merging can close issues named in a commit message or a description (`fixes #12`). The commit is therefore named after the Sentry issue only (`Fix Sentry issue API-3F`), and in the pull request's title and description a closing keyword followed by an issue reference gets a zero-width space after its first letter, so it closes nothing.
+Merging can close or reopen an issue that a commit message or a description names after a keyword (`fixes #12`). The commit is therefore named after the Sentry issue only (`Fix Sentry issue API-3F`). In the pull request's title and description, kōjō puts a zero-width space after the first letter of such a keyword when a reference follows it:
+
+- **Keywords**, in any case: close, closes, closed, closing; fix, fixes, fixed, fixing; resolve, resolves, resolved, resolving; implement, implements, implemented, implementing; complete, completes, completed, completing; reopen, reopens, reopened.
+- **References**: `#12`, `owner/repo#12`, an `http` or `https` address, and a tracker key such as `GH-12`, `ENG-12` or `PROJ-12` (letters, digits and `_`, a hyphen, digits). The `#` may also be `\#`, `&#35;` or the full-width `＃`.
+- **Between them**: a colon, any white space, the word `issue` or `issues`, and Markdown: emphasis, a link's `[`, an autolink's `<`, a code span's backquote, a parenthesis, and backslash escapes.
+
+These forms are checked by tests of the pattern, not against live forges or trackers.
 
 The description names the Sentry issue under the summary, with a link, its title and how often it happened:
 
@@ -186,5 +192,6 @@ kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when t
 - Sentry's API has no way to comment on an issue, so the outcome is never posted there.
 - Sentry signs the body but no timestamp, so a captured delivery can be sent again under another `Request-ID`. The per-issue bounds above limit what that can start, and its change is a draft like any other.
 - An alert carries the event that fired the rule, and the session sees that event only.
+- The pull request's title starts with the Sentry short ID, such as `API-12`. A tracker integration that links pull requests by an issue key in the title, as Linear's does, can link it to an unrelated issue whose team or project key equals the Sentry project's slug, and move that issue when the pull request is merged, as its automation says.
 - `max_per_day` is counted by each kōjō server under a lock of its own, not across servers. With several replicas, alerts that reach different replicas at the same moment can exceed it by a few sessions. The per-issue bounds hold across replicas: the round is part of a key the store refuses twice.
 - The source lines of a frame are the ones Sentry captured. Without source context (for example, minified JavaScript without source maps), the frames name files and lines only.
