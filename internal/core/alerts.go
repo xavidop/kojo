@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/store"
@@ -374,6 +377,36 @@ func capForAlert(dec decision) decision {
 		return dec
 	}
 	return decision{actDraftPR, "a production alert started the session, so its pull request stays a draft for a person to review"}
+}
+
+// closingRef finds a closing keyword followed by what GitHub, GitLab or
+// Forgejo reads as an issue that merging closes: #12, owner/repo#12, GH-12
+// or an address, Markdown-escaped or not.
+var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|closing|fix(?:e[sd]|ing)?|resolve[sd]?|resolving|implement(?:s|ed|ing)?)\b` +
+	`[*_]{0,3}(?:\\?:)?[*_]{0,3}\s+(?:issues?\s+)?(?:\\?#\d|gh-\d|[\w.\\-]+(?:/[\w.\\-]+)*\\?#\d|https?\\?:)`)
+
+// defuseClosing breaks each closing keyword of text with a zero-width space
+// after its first letter. An alert's pull request carries the application's
+// error message and what models wrote after reading it, and merging it must
+// not close an issue someone named in an error.
+func defuseClosing(s string) string {
+	return closingRef.ReplaceAllStringFunc(s, func(m string) string {
+		_, n := utf8.DecodeRuneInString(m)
+		return m[:n] + "\u200b" + m[n:]
+	})
+}
+
+// alertCommitMessage is the commit message of an alert's change. It names
+// the alert's issue and nothing the application wrote: a merge keeps the
+// message, and a "fixes #12" in it would close issue 12.
+func alertCommitMessage(a *store.AlertRef) string {
+	id := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_.", r)) {
+			return r
+		}
+		return -1
+	}, firstNonEmpty(a.ShortID, a.IssueID))
+	return "Fix " + sourceTitle(a.Source) + " issue " + clip(id, 64)
 }
 
 // operatorTrusted reports whether a request carries what a trusted request

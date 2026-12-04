@@ -857,7 +857,7 @@ func TestFollowUpsOnAnAlertsPullRequest(t *testing.T) {
   turns:
     - tool_calls:
         - { name: delegate, input: { skill: change, task: "Address the review of the pull request." } }
-    - text: "Wrote the notes."
+    - text: "Wrote the notes; fixes #1."
 - purpose: subagent:change
   turns:
     - tool_calls:
@@ -905,6 +905,17 @@ func TestFollowUpsOnAnAlertsPullRequest(t *testing.T) {
 	assert.Equal(t, forge.PROpen, pr.State)
 	assert.False(t, pr.Draft)
 	assert.Empty(t, x.f.merged)
+
+	// The round's commit and the description written again close nothing.
+	closing := `(?i)\bfixes\s+#\d`
+	commits := x.f.callsOf("CommitFiles")
+	require.Len(t, commits, 2)
+	assert.Contains(t, commits[1].Text, "f\u200bixes #1")
+	assert.NotRegexp(t, closing, commits[1].Text)
+	updates := x.f.callsOf("UpdatePR")
+	require.Len(t, updates, 1)
+	assert.Contains(t, updates[0].PR.Body, "f\u200bixes #1")
+	assert.NotRegexp(t, closing, updates[0].PR.Body)
 }
 
 // In a change across linked repositories, a follow-up changes only the pull

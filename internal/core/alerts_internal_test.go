@@ -99,6 +99,47 @@ func TestAlertLines(t *testing.T) {
 	assert.NotContains(t, got, "javascript:", "only an http(s) address is linked")
 }
 
+// What an alert's pull request says came from the application's error, or
+// from a model that read it: a closing keyword in it names no issue to close.
+func TestDefuseClosing(t *testing.T) {
+	for _, s := range []string{
+		"fixes #12",
+		"Fixes: #12",
+		`fixes \#12`,
+		`Closes acme/adder#13`,
+		`closes acme\-x/adder\#13`,
+		"Resolves: https://forge.test/acme/adder/issues/14",
+		`Resolves\: https\://forge\.test/acme/adder/issues/14`,
+		"FIXED GH-7",
+		"implements #3",
+		"closing issue #4",
+		"Fix issues #5",
+		"**Fixes** #6",
+		"resolved:\n#8",
+	} {
+		got := defuseClosing("The error says " + s + ", then more.")
+		assert.Contains(t, got, "\u200b", s)
+		assert.NotRegexp(t, `(?i)\b(close[sd]?|closing|fix(e[sd]|ing)?|resolve[sd]?|resolving|implement(s|ed|ing)?)\b`, got, s)
+		assert.Equal(t, "The error says "+s+", then more.", strings.ReplaceAll(got, "\u200b", ""), "only a zero-width space is added")
+	}
+	for _, s := range []string{
+		"fix the bug",
+		"it closes the door #12 later",
+		"prefix #12",
+		"https://sentry.test/fixes/12",
+		"Fixed in 1.4.0",
+	} {
+		assert.Equal(t, s, defuseClosing(s), s)
+	}
+}
+
+func TestAlertCommitMessage(t *testing.T) {
+	assert.Equal(t, "Fix Sentry issue ADDER-101", alertCommitMessage(&store.AlertRef{Source: "sentry", IssueID: "101", ShortID: "ADDER-101"}))
+	assert.Equal(t, "Fix Sentry issue 101", alertCommitMessage(&store.AlertRef{Source: "sentry", IssueID: "101"}))
+	assert.Equal(t, "Fix Sentry issue X12closesa", alertCommitMessage(&store.AlertRef{Source: "sentry", IssueID: "101", ShortID: "X#12 closes\na"}),
+		"only letters, digits and - _ . are kept")
+}
+
 func TestCapForAlert(t *testing.T) {
 	for _, act := range []string{actAutoMerge, actAskMerge, actAskOpen, actReadyPR} {
 		assert.Equal(t, actDraftPR, capForAlert(decision{Action: act}).Action, act)

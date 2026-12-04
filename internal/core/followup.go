@@ -661,6 +661,9 @@ func (r *run) commitRound(ctx context.Context, changes []forge.FileChange) error
 	repo := r.repo()
 	message := clip(firstLine(firstNonEmpty(r.st.Summary, fmt.Sprintf("Follow-up round %d", fu.Round))), 100) +
 		fmt.Sprintf("\n\nkōjō session %s, follow-up round %d on #%d", r.ses.ID, fu.Round, fu.Number)
+	if fu.Alert {
+		message = defuseClosing(message)
+	}
 	_, done := r.step(ctx, "", store.StepSurface, "push to pull request", map[string]any{"number": fu.Number, "branch": fu.Branch,
 		"files": len(changes), "expected_head": r.st.BaseSHA})
 	sha, err := f.CommitFiles(forge.WithExpectedHead(ctx, r.st.BaseSHA), repo, fu.Branch, message, changes)
@@ -780,7 +783,12 @@ func (r *run) followUpBody(ctx context.Context, dec decision) string {
 		b.WriteString(". ")
 	}
 	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
-	return fitBody(head, b.String())
+	tail := b.String()
+	if fu.Alert {
+		// What the alert's session and the rounds wrote (alerts.go).
+		head, tail = defuseClosing(head), defuseClosing(tail)
+	}
+	return fitBody(head, tail)
 }
 
 // roundLine is one line of a pull request's record of rounds. A person's

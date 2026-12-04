@@ -378,6 +378,30 @@ func TestAlertReportMode(t *testing.T) {
 	assert.Contains(t, slack.posts[0], "payment provider")
 }
 
+// A pull request's commit and description can close issues when merged: a
+// "fixes #12" in an error message must not. The commit names the alert's
+// issue only, and in the title and the description closing keywords are
+// broken.
+func TestAlertNamesNoIssueToClose(t *testing.T) {
+	h, f, src := alertHarness(t, flowRecordings, config.AlertSource{}, nil)
+	a := anAlert("101")
+	a.Title = "AssertionError: fixes #12 and closes acme/adder#13"
+	require.NoError(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"))
+	h.drain()
+	ses := onlySession(t, h)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+
+	commits := calls(f, "CommitFiles")
+	require.Len(t, commits, 1)
+	assert.Equal(t, "Fix Sentry issue ADDER-101\n\nkōjō session "+ses.ID, commits[0].Text)
+	prs := calls(f, "OpenPR")
+	require.Len(t, prs, 1)
+	closing := `(?i)\b(fix(es)?|closes?)\b[\\:]*\s+\S*#\d`
+	assert.NotRegexp(t, closing, prs[0].PR.Title)
+	assert.NotRegexp(t, closing, prs[0].PR.Body)
+	assert.Contains(t, prs[0].PR.Title, "f\u200bixes #12")
+}
+
 // The request's title is one line of plain text, at most 200 characters,
 // when the request is made: the error's message is whatever the
 // application wrote.
