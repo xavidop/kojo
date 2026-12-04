@@ -39,6 +39,7 @@ const (
 type env struct {
 	t      *testing.T
 	srv    *httptest.Server
+	dash   *dashboard.Server
 	store  *memory.Store
 	cfg    *config.Manager
 	forge  *forgetest.Fake
@@ -106,7 +107,7 @@ func newEnv(t *testing.T, mutate func(*config.Boot)) *env {
 	require.NoError(t, err)
 	srv := httptest.NewServer(dash.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, store: st, cfg: cfg, forge: f, evals: ev, engine: engine}
+	return &env{t: t, srv: srv, dash: dash, store: st, cfg: cfg, forge: f, evals: ev, engine: engine}
 }
 
 // call makes an API request and decodes the JSON answer into out.
