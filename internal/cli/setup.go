@@ -163,11 +163,11 @@ secret is printed.`,
 			}
 			keyFile := filepath.Join(outDir, "github-app.pem")
 			envFile := filepath.Join(outDir, "github-app.env")
-			if err := os.WriteFile(keyFile, []byte(c.PrivateKey), 0o600); err != nil {
+			if err := writePrivate(keyFile, []byte(c.PrivateKey)); err != nil {
 				return failed("%v", err)
 			}
 			envBody := fmt.Sprintf("GITHUB_APP_ID=%s\nGITHUB_WEBHOOK_SECRET=%s\n", c.AppID, c.WebhookSecret)
-			if err := os.WriteFile(envFile, []byte(envBody), 0o600); err != nil {
+			if err := writePrivate(envFile, []byte(envBody)); err != nil {
 				return failed("%v", err)
 			}
 			g.printf(`
@@ -315,4 +315,32 @@ and no privileged gateway intent.`,
 	cmd.Flags().StringVar(&applicationID, "application-id", "", "the Discord application's ID")
 	cmd.Flags().StringVar(&guildID, "guild-id", "", "preselect this server on Discord's page")
 	return cmd
+}
+
+// writePrivate writes a file only its owner can read: a private key, a
+// webhook secret, a report. os.WriteFile keeps the mode of a file it
+// replaces, so a file someone left readable by everyone would stay that way
+// with the secret in it. The data goes into a new file of mode 0600 in the
+// same directory, which is then renamed over the old one.
+func writePrivate(path string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if err = f.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
