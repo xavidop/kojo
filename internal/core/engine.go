@@ -93,6 +93,10 @@ type Engine struct {
 	// spent keeps the month's older spend for the monthly limits (limits.go).
 	spent spendCache
 
+	// feeding lets one campaign update of this process feed at a time
+	// (campaigns.go).
+	feeding sync.Mutex
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
@@ -243,6 +247,8 @@ func (e *Engine) runClaimed(ctx context.Context, ses *store.Session) {
 		// The session's status says it is over, so no message can be added
 		// any more: the ones no model read are closed (messages.go).
 		e.closeMessages(rctx, ses)
+		// A campaign starts its next repository now (campaign_run.go).
+		e.campaignSessionEnded(rctx, ses)
 	}
 }
 

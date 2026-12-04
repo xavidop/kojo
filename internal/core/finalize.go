@@ -805,6 +805,8 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	}
 	// The tracker's ticket the request came from (tickets.go).
 	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
+	// The campaign the session is part of (campaign_run.go).
+	b.WriteString(r.campaignLine())
 	b.WriteString(r.changeSet(parts, i))
 	b.WriteString(r.referenceLinks())
 	fmt.Fprintf(&b, "Requested by %s via %s.%s\n\n%s", req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))

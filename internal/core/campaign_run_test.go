@@ -1,0 +1,485 @@
+package core_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// engine is another replica of the fixture's factory: its own engine on
+// the same store, config, models, driver and forge.
+func (cf *campaignFixture) engine(st store.Store) *core.Engine {
+	e := cf.h.engine
+	return &core.Engine{Store: st, Config: e.Config, Skills: e.Skills, Models: e.Models, Driver: e.Driver, Forges: e.Forges,
+		DefaultImage: e.DefaultImage, PublicURL: e.PublicURL, Log: e.Log}
+}
+
+// confirm creates a campaign over the first n repositories and confirms
+// it at its estimate.
+func (cf *campaignFixture) confirm(t *testing.T, spec core.CampaignSpec) *store.Campaign {
+	t.Helper()
+	if spec.Title == "" {
+		spec.Title = "Logger v3"
+	}
+	if spec.Skill == "" {
+		spec.Skill = "bump"
+	}
+	if len(spec.Repos) == 0 && spec.Team == "" && spec.Match == "" {
+		spec.Match = "forgejo/acme/r*"
+	}
+	c := cf.create(t, spec)
+	c, err := cf.h.engine.ConfirmCampaign(context.Background(), c.ID, c.Estimate.MaxCostUSD, operator)
+	require.NoError(t, err)
+	return c
+}
+
+// running stores a campaign as confirmed without starting anything, for
+// the tests that drive the feeder themselves.
+func (cf *campaignFixture) running(t *testing.T, spec core.CampaignSpec) *store.Campaign {
+	t.Helper()
+	spec.Title, spec.Skill, spec.Match = "Logger v3", "bump", "forgejo/acme/r*"
+	c := cf.create(t, spec)
+	c, err := cf.h.store.UpdateCampaign(context.Background(), c.ID, func(c *store.Campaign) error {
+		c.Status, c.MaxCostUSD, c.ConfirmedBy = store.CampaignRunning, c.Estimate.MaxCostUSD, operator.ID
+		return nil
+	})
+	require.NoError(t, err)
+	return c
+}
+
+func (cf *campaignFixture) campaign(t *testing.T, id string) *store.Campaign {
+	t.Helper()
+	c, err := cf.h.store.GetCampaign(context.Background(), id)
+	require.NoError(t, err)
+	return c
+}
+
+func (cf *campaignFixture) sessions(t *testing.T, id string) []store.Session {
+	t.Helper()
+	list, err := cf.h.store.ListSessions(context.Background(), store.SessionFilter{Campaign: id, Limit: 1000})
+	require.NoError(t, err)
+	return list
+}
+
+func (cf *campaignFixture) open(t *testing.T, id string) int {
+	t.Helper()
+	list, err := cf.h.store.ListSessions(context.Background(), store.SessionFilter{Campaign: id, Open: true, Limit: 1000})
+	require.NoError(t, err)
+	return len(list)
+}
+
+// settle feeds campaigns and runs their sessions on e until nothing moves,
+// calling check after every step.
+func (cf *campaignFixture) settle(t *testing.T, e *core.Engine, check func()) {
+	t.Helper()
+	ctx := context.Background()
+	if check == nil {
+		check = func() {}
+	}
+	for i := 0; i < 200; i++ {
+		require.NoError(t, e.FeedCampaigns(ctx))
+		check()
+		ran, err := e.RunOne(ctx)
+		require.NoError(t, err)
+		check()
+		if !ran {
+			return
+		}
+	}
+	t.Fatal("the campaign did not settle")
+}
+
+func reposOf(list []store.Session) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, s.Repo)
+	}
+	return out
+}
+
+func TestCampaignPilotPauses(t *testing.T) {
+	cf := newCampaignFixture(t, 7)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{})
+	assert.Equal(t, 3, cf.open(t, c.ID), "confirming starts the pilot at once")
+
+	cf.settle(t, cf.h.engine, nil)
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignPaused, c.Status)
+	assert.Equal(t, store.PausedPilot, c.Paused)
+	list := cf.sessions(t, c.ID)
+	require.Len(t, list, 3, "the pilot is the first three repositories, and nothing else starts")
+	assert.ElementsMatch(t, []string{campaignRepo(1), campaignRepo(2), campaignRepo(3)}, reposOf(list))
+	for _, s := range list {
+		assert.Equal(t, store.SessionSucceeded, s.Status, s.Error)
+		assert.Equal(t, store.KindCampaign, s.Trigger)
+		assert.Equal(t, "campaign", s.Surface)
+		assert.Equal(t, c.ID, s.Request.Campaign)
+		assert.Equal(t, "bump", s.Request.Skill)
+		assert.Equal(t, "Logger v3", s.Title)
+		assert.Equal(t, fmt.Sprintf("campaign:%s:%s:1", c.ID, s.Repo), s.Request.DedupeKey)
+		assert.True(t, s.Request.Actor.Trusted)
+		assert.Equal(t, "ana@example.com", s.Request.Actor.Email)
+		require.NotNil(t, s.Result)
+		assert.Equal(t, "draft_pr_opened", s.Result.Outcome)
+	}
+	for _, it := range c.Items[:3] {
+		assert.Equal(t, store.ItemDone, it.State)
+	}
+	for _, it := range c.Items[3:] {
+		assert.Equal(t, store.ItemPending, it.State)
+	}
+
+	// Nothing starts while it is paused, whoever feeds it.
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	assert.Len(t, cf.sessions(t, c.ID), 3)
+
+	c, err := cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
+	require.NoError(t, err)
+	assert.Equal(t, store.CampaignRunning, c.Status)
+	assert.True(t, c.PilotPassed)
+	assert.Equal(t, 4, cf.open(t, c.ID), "the other four start, within max_parallel 5")
+	cf.settle(t, cf.h.engine, nil)
+
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	assert.False(t, c.EndedAt.IsZero())
+	list = cf.sessions(t, c.ID)
+	require.Len(t, list, 7, "one session per repository")
+	assert.ElementsMatch(t, c.Repos, reposOf(list))
+	assert.Equal(t, []string{"campaign.create", "campaign.confirm", "campaign.pause", "campaign.continue", "campaign.done"},
+		auditActions(t, cf.h, c.ID))
+
+	_, err = cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
+	require.ErrorIs(t, err, core.ErrRejected, "only a paused campaign is continued")
+}
+
+func TestCampaignPilotLargerThanRepos(t *testing.T) {
+	cf := newCampaignFixture(t, 2)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(10)})
+	paused := false
+	cf.settle(t, cf.h.engine, func() { paused = paused || cf.campaign(t, c.ID).Status == store.CampaignPaused })
+	assert.False(t, paused, "a pilot of every repository never pauses")
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	assert.Len(t, cf.sessions(t, c.ID), 2)
+}
+
+func TestCampaignMaxParallel(t *testing.T) {
+	cf := newCampaignFixture(t, 4)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	most := 0
+	cf.settle(t, cf.h.engine, func() { most = max(most, cf.open(t, c.ID)) })
+	assert.Equal(t, 2, most, "never more than max_parallel sessions open, and as many as it allows")
+	assert.Equal(t, store.CampaignDone, cf.campaign(t, c.ID).Status)
+	assert.Len(t, cf.sessions(t, c.ID), 4)
+}
+
+// Two replicas feed the same campaign at once, and a pass that enqueued a
+// session but did not save the campaign (it crashed) left one behind: each
+// repository still gets one session.
+func TestCampaignTwoEngines(t *testing.T) {
+	cf := newCampaignFixture(t, 7)
+	ctx := context.Background()
+	c := cf.running(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(7)})
+	left, err := cf.h.store.Enqueue(ctx, store.Request{Surface: "campaign", Kind: store.KindCampaign, Repo: campaignRepo(3),
+		Skill: "bump", Text: c.Task, Campaign: c.ID, DedupeKey: fmt.Sprintf("campaign:%s:%s:1", c.ID, campaignRepo(3)),
+		Actor: store.Actor{ID: operator.ID, Trusted: true}})
+	require.NoError(t, err)
+
+	engines := []*core.Engine{cf.h.engine, cf.engine(cf.h.store)}
+	var wg sync.WaitGroup
+	for _, e := range engines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, e.FeedCampaigns(ctx))
+		}()
+	}
+	wg.Wait()
+	list := cf.sessions(t, c.ID)
+	require.Len(t, list, 7)
+	assert.ElementsMatch(t, c.Repos, reposOf(list), "one session per repository")
+	got := cf.campaign(t, c.ID)
+	assert.Equal(t, []string{left.ID}, got.Items[2].Sessions, "the session left behind is the repository's")
+
+	cf.settle(t, engines[1], nil)
+	assert.Equal(t, store.CampaignDone, cf.campaign(t, c.ID).Status)
+	assert.Len(t, cf.sessions(t, c.ID), 7)
+}
+
+// A new process on the same store carries on where the old one stopped.
+func TestCampaignRestart(t *testing.T) {
+	cf := newCampaignFixture(t, 4)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	ran, err := cf.h.engine.RunOne(ctx)
+	require.NoError(t, err)
+	require.True(t, ran)
+	assert.Len(t, cf.sessions(t, c.ID), 3, "a session that ends starts the next one")
+
+	restarted := cf.engine(cf.h.store)
+	cf.settle(t, restarted, nil)
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	list := cf.sessions(t, c.ID)
+	require.Len(t, list, 4)
+	assert.ElementsMatch(t, c.Repos, reposOf(list))
+}
+
+func TestCampaignCostPause(t *testing.T) {
+	cf := newCampaignFixture(t, 4)
+	ctx := context.Background()
+	// A replayed call costs $0.12 and a session makes two: each session
+	// goes past the $0.20 it is budgeted, so the campaign spends what was
+	// confirmed before every repository has run.
+	cf.budget(t, 0.2)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	assert.InDelta(t, 0.8, c.MaxCostUSD, 1e-9)
+	cf.settle(t, cf.h.engine, nil)
+
+	c = cf.campaign(t, c.ID)
+	require.Equal(t, store.CampaignPaused, c.Status)
+	assert.Equal(t, store.PausedCost, c.Paused)
+	list := cf.sessions(t, c.ID)
+	assert.Less(t, len(list), 4, "the bound stops the campaign before the last repositories")
+	spent := 0.0
+	for _, s := range list {
+		spent += s.CostUSD
+	}
+	assert.Greater(t, spent+0.2, c.MaxCostUSD, "no room for one more session")
+	assert.LessOrEqual(t, spent, c.MaxCostUSD+0.2, "and no session started past it")
+
+	_, err := cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
+	require.ErrorIs(t, err, core.ErrRejected, "continuing after a cost pause needs a higher bound")
+	_, err = cf.h.engine.ContinueCampaign(ctx, c.ID, spent, operator)
+	require.ErrorIs(t, err, core.ErrRejected, "one that covers what was spent and one more session")
+	assert.Contains(t, err.Error(), "at least")
+	assert.Equal(t, store.CampaignPaused, cf.campaign(t, c.ID).Status)
+
+	c, err = cf.h.engine.ContinueCampaign(ctx, c.ID, 10, operator)
+	require.NoError(t, err)
+	assert.InDelta(t, 10, c.MaxCostUSD, 1e-9)
+	cf.settle(t, cf.h.engine, nil)
+	assert.Equal(t, store.CampaignDone, cf.campaign(t, c.ID).Status)
+	assert.Len(t, cf.sessions(t, c.ID), 4)
+}
+
+func TestCampaignCancel(t *testing.T) {
+	cf := newCampaignFixture(t, 5)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	// One of the two is running on some worker.
+	claimed, err := cf.h.store.Claim(ctx, "elsewhere", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, c.ID, claimed.Request.Campaign)
+
+	c, err = cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	assert.Equal(t, store.CampaignCancelled, c.Status)
+	assert.False(t, c.EndedAt.IsZero())
+	var states []string
+	for _, it := range c.Items {
+		states = append(states, it.State)
+	}
+	assert.Equal(t, []string{store.ItemStarted, store.ItemStarted, store.ItemCancelled, store.ItemCancelled, store.ItemCancelled}, states)
+	for _, s := range cf.sessions(t, c.ID) {
+		assert.True(t, s.CancelRequested || s.Status == store.SessionCancelled, "%s: %s", s.ID, s.Status)
+	}
+	assert.True(t, cf.session(t, claimed.ID).CancelRequested, "the running one is asked to stop")
+
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	assert.Len(t, cf.sessions(t, c.ID), 2, "nothing starts after a cancel")
+	_, err = cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, auditActions(t, cf.h, c.ID), "campaign.cancel")
+}
+
+func (cf *campaignFixture) session(t *testing.T, id string) *store.Session {
+	t.Helper()
+	return cf.h.session(id)
+}
+
+// slowEnqueue holds the first Enqueue until released: the feeder is then
+// inside the campaign's update, starting a session.
+type slowEnqueue struct {
+	store.Store
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *slowEnqueue) Enqueue(ctx context.Context, req store.Request) (*store.Session, error) {
+	s.once.Do(func() {
+		close(s.entered)
+		<-s.release
+	})
+	return s.Store.Enqueue(ctx, req)
+}
+
+// A cancel that comes while a feeder (on another replica) is starting a
+// session leaves no session of the campaign open.
+func TestCampaignCancelWhileStarting(t *testing.T) {
+	cf := newCampaignFixture(t, 4)
+	ctx := context.Background()
+	c := cf.running(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	slow := &slowEnqueue{Store: cf.h.store, entered: make(chan struct{}), release: make(chan struct{})}
+	feeder := cf.engine(slow)
+
+	done := make(chan error, 2)
+	go func() { done <- feeder.FeedCampaigns(ctx) }()
+	<-slow.entered
+	go func() {
+		_, err := cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the cancel waits for the campaign
+	close(slow.release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+
+	assert.Equal(t, store.CampaignCancelled, cf.campaign(t, c.ID).Status)
+	list := cf.sessions(t, c.ID)
+	assert.Len(t, list, 2, "the feeder's starts are kept")
+	for _, s := range list {
+		assert.Equal(t, store.SessionCancelled, s.Status, "and cancelled")
+	}
+	assert.Zero(t, cf.open(t, c.ID))
+}
+
+func TestCampaignRetry(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0)})
+	cf.settle(t, cf.h.engine, nil)
+	c = cf.campaign(t, c.ID)
+	require.Equal(t, store.CampaignDone, c.Status)
+
+	_, err := cf.h.engine.RetryCampaign(ctx, c.ID, operator)
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "nothing to retry")
+	unchanged := cf.campaign(t, c.ID)
+	assert.Equal(t, c.UpdatedAt, unchanged.UpdatedAt, "a refused retry changes nothing")
+	assert.NotContains(t, auditActions(t, cf.h, c.ID), "campaign.retry")
+
+	// r2's session failed.
+	failed := cf.session(t, c.Items[1].Session())
+	failed.Status, failed.Error = store.SessionFailed, "the sandbox went away"
+	require.NoError(t, cf.h.store.UpdateSession(ctx, failed))
+
+	c, err = cf.h.engine.RetryCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	assert.Equal(t, store.CampaignRunning, c.Status, "a done campaign runs again")
+	require.Len(t, c.Items[1].Sessions, 2, "the retry is the repository's second attempt")
+	retried := cf.session(t, c.Items[1].Sessions[1])
+	assert.Equal(t, fmt.Sprintf("campaign:%s:%s:2", c.ID, campaignRepo(2)), retried.Request.DedupeKey)
+	cf.settle(t, cf.h.engine, nil)
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	assert.Len(t, cf.sessions(t, c.ID), 4)
+	assert.Contains(t, auditActions(t, cf.h, c.ID), "campaign.retry")
+}
+
+// A repository disabled after the campaign was confirmed fails with the
+// reason, and the others go on; retried once it is enabled again, it runs.
+func TestCampaignRepoDisabledLater(t *testing.T) {
+	cf := newCampaignFixture(t, 4)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(1)})
+	repos := map[string]config.RepoEntry{}
+	for i := 1; i <= 4; i++ {
+		repos[campaignRepo(i)] = config.RepoEntry{Enabled: i != 3}
+	}
+	putRepos(t, cf.h, repos)
+	cf.settle(t, cf.h.engine, nil)
+
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	assert.Equal(t, store.ItemFailed, c.Items[2].State)
+	assert.Contains(t, c.Items[2].Error, "is not enabled")
+	assert.Empty(t, c.Items[2].Sessions)
+	for _, i := range []int{0, 1, 3} {
+		assert.Equal(t, store.ItemDone, c.Items[i].State)
+	}
+
+	repos[campaignRepo(3)] = config.RepoEntry{Enabled: true}
+	putRepos(t, cf.h, repos)
+	_, err := cf.h.engine.RetryCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	cf.settle(t, cf.h.engine, nil)
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.CampaignDone, c.Status)
+	assert.Equal(t, store.ItemDone, c.Items[2].State)
+	assert.Len(t, cf.sessions(t, c.ID), 4)
+}
+
+func TestCampaignPRLine(t *testing.T) {
+	cf := newCampaignFixture(t, 1)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), Title: "Logger v3 [all services]"})
+	cf.settle(t, cf.h.engine, nil)
+	var bodies []string
+	for _, call := range cf.f.Calls() {
+		if call.Method == "OpenPR" {
+			bodies = append(bodies, call.PR.Body)
+		}
+	}
+	require.Len(t, bodies, 1)
+	assert.Contains(t, bodies[0], fmt.Sprintf(`Part of campaign [Logger v3 \[all services\]](https://kojo.test/campaigns/%s).`, c.ID))
+}
+
+func TestCampaignView(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0)})
+	cf.settle(t, cf.h.engine, nil)
+
+	v, err := cf.h.engine.CampaignView(ctx, c.ID)
+	require.NoError(t, err)
+	require.Len(t, v.Rows, 3)
+	first := v.Rows[0]
+	require.NotNil(t, first.PR)
+	pr, err := cf.h.store.GetPullRequest(ctx, first.PR.Repo, first.PR.Number)
+	require.NoError(t, err)
+	pr.State = store.PRMerged
+	require.NoError(t, cf.h.store.UpdatePullRequest(ctx, pr))
+
+	v, err = cf.h.engine.CampaignView(ctx, c.ID)
+	require.NoError(t, err)
+	for i, row := range v.Rows {
+		assert.Equal(t, campaignRepo(i+1), row.Repo)
+		assert.Equal(t, string(store.SessionSucceeded), row.Status)
+		assert.Equal(t, "draft_pr_opened", row.Outcome)
+		assert.Equal(t, 1, row.Attempts)
+		assert.NotEmpty(t, row.SessionID)
+		require.NotNil(t, row.PR)
+		assert.Equal(t, row.Repo, row.PR.Repo)
+		assert.True(t, row.PR.Draft)
+		assert.True(t, strings.HasPrefix(row.PR.Branch, "kojo/"), row.PR.Branch)
+	}
+	assert.Equal(t, store.PRMerged, v.Rows[0].PRState)
+	assert.Equal(t, store.PROpen, v.Rows[1].PRState)
+	assert.Equal(t, 3, v.Totals.Repos)
+	assert.Equal(t, 3, v.Totals.Over)
+	assert.Equal(t, 1, v.Totals.Merged)
+	assert.Equal(t, 2, v.Totals.Open)
+	assert.Equal(t, map[string]int{"succeeded": 3}, v.Totals.ByStatus)
+
+	list, err := cf.h.engine.Campaigns(ctx, store.CampaignFilter{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, 3, list[0].Totals.Over)
+	assert.Nil(t, list[0].Rows)
+	assert.InDelta(t, v.Totals.SpentUSD, list[0].Totals.SpentUSD, 1e-9)
+
+	_, err = cf.h.engine.CampaignView(ctx, "cmp_missing")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}

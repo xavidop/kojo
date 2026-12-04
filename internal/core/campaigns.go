@@ -193,7 +193,7 @@ func (e *Engine) ConfirmCampaign(ctx context.Context, id string, maxCostUSD floa
 		return nil, err
 	}
 	e.auditCampaign(ctx, by.ID, "campaign.confirm", c.ID, map[string]any{"max_cost_usd": maxCostUSD})
-	return c, nil
+	return e.fedCampaign(ctx, c), nil
 }
 
 func (e *Engine) auditCampaign(ctx context.Context, actor, action, id string, detail map[string]any) {
