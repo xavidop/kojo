@@ -92,7 +92,7 @@ Once it runs, the page has one row per repository: the status of its newest sess
   <figcaption>After the pilot: look at its pull requests, then continue, retry the failed one, or cancel.</figcaption>
 </figure>
 
-**Retry failed** runs again the repositories whose session failed or could not be started, each as a new session within the bound. **Cancel campaign** stops it: no session starts after that, the open ones are asked to stop, and pull requests already opened stay open. A session's page names its campaign.
+**Retry failed** runs again the repositories whose session failed or could not be started, each as a new session within the bound. **Cancel campaign** stops it: no session starts after that, the open ones are asked to stop, and pull requests already opened stay open. A session that cannot be asked (the database did not answer, say) does not keep the others from being asked: the cancel reports an error (the server log names the session), and cancelling the cancelled campaign again asks its open sessions once more. A session's page names its campaign.
 
 ### CLI
 

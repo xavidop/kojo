@@ -84,7 +84,7 @@ Written by the dashboard and the API:
 | `campaign.create` | Campaign ID | `repos`, `skipped` (how many), `skill`, `max_cost_usd` (the estimate). Nothing runs yet. |
 | `campaign.confirm` | Campaign ID | `max_cost_usd`: the bound the person confirmed. |
 | `campaign.continue` | Campaign ID | `after` (`pilot` or `cost`), `max_cost_usd` |
-| `campaign.cancel` | Campaign ID | `sessions`: the IDs of the open sessions asked to stop. |
+| `campaign.cancel` | Campaign ID | `sessions`: the IDs of the open sessions asked to stop; `failed`: how many could not be asked; `again`: the campaign was cancelled already. |
 | `campaign.retry` | Campaign ID | `repos`: the repositories that run again. |
 
 A session is marked over last. When it ends, its sandboxes are destroyed (`sandbox.destroy`) and `session.end` is written before the terminal status is stored. Once a session shows `succeeded` or `failed`, its `session.end` entry exists and nothing of it is still running.

@@ -411,7 +411,7 @@ kojo campaigns continue "$CAMPAIGN" --max-cost-usd 120
 
 ### kojo campaigns cancel
 
-Cancels a campaign: no session starts after this, and the open ones are asked to stop. Pull requests already opened stay open.
+Cancels a campaign: no session starts after this, and the open ones are asked to stop. Pull requests already opened stay open. On a cancelled campaign it asks the open sessions again, for when the first cancel could not reach them all.
 
 ```text
 kojo campaigns cancel <campaign>

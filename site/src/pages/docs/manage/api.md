@@ -120,14 +120,14 @@ A [campaign](/docs/campaigns/) runs one task as one session per repository.
 | `GET` | `/api/v1/campaigns/{id}` | `viewer` | A campaign and where each of its repositories stands |
 | `POST` | `/api/v1/campaigns/{id}/confirm` | `operator` | Starts a pending campaign. Body: `max_cost_usd`, at least the estimate as it is now |
 | `POST` | `/api/v1/campaigns/{id}/continue` | `operator` | Starts a paused campaign again. Body (optional): `max_cost_usd`, the new bound |
-| `POST` | `/api/v1/campaigns/{id}/cancel` | `operator` | Cancels a campaign and asks its open sessions to stop |
+| `POST` | `/api/v1/campaigns/{id}/cancel` | `operator` | Cancels a campaign and asks its open sessions to stop. On a cancelled campaign, asks its open sessions again |
 | `POST` | `/api/v1/campaigns/{id}/retry` | `operator` | Runs the failed repositories again, each as its next attempt |
 
 The body of `POST /api/v1/campaigns` has `task` (required unless `skill` is given), `title` (one line, at most 200 characters), `skill`, `inputs` (no name may start with `KOJO_`), the repositories as any of `repos` (a list of `forge/owner/name`), `team` (a team of `rbac`) and `match` (a pattern over enabled repositories, where `*` does not cross a `/`), `max_parallel` (1 to 50, default 5) and `pilot` (default 3, 0 for none). The answer is the campaign: `repos` it will run on, `skipped` with a `reason` each, `items` (one per repository: `state`, `sessions`, `error`, `cost_usd`), `estimate` (`per_session_usd`, `max_cost_usd`, and `problem` when the cost cannot be bounded), `status`, `paused` (`pilot` or `cost`), `max_cost_usd` once confirmed, and who created and confirmed it.
 
 `GET /api/v1/campaigns/{id}` adds `rows`, one per repository: `status` (the newest session's, or `pending`, `failed` or `cancelled` when it has none), `session_id`, `cost_usd` (every attempt), `outcome`, `pull_request` (`repo`, `number`, `url`, `branch`, `draft`), `pr_state` (`open`, `merged`, `closed`), `attempts` and `error`; and `totals`: `repos`, `by_status`, `over` (done, failed or cancelled), `spent_usd`, `merged` and `open` pull requests. A listing has `totals` and no `rows`.
 
-Mistakes (a refused selection, a title too long, a bound below the estimate, continuing a campaign that is not paused) answer `400` with the reason; an unknown ID `404`.
+Mistakes (a refused selection, a title too long, a bound below the estimate, continuing a campaign that is not paused) answer `400` with the reason; an unknown ID `404`. A cancel that could not ask every open session to stop answers `500` (the server log names the sessions); the campaign is cancelled all the same, and cancelling it again asks them again.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \

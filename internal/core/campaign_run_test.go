@@ -162,6 +162,8 @@ func TestCampaignPilotPauses(t *testing.T) {
 
 	_, err = cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
 	require.ErrorIs(t, err, core.ErrRejected, "only a paused campaign is continued")
+	_, err = cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+	require.ErrorIs(t, err, core.ErrRejected, "a campaign that is done is not cancelled")
 }
 
 func TestCampaignPilotLargerThanRepos(t *testing.T) {
@@ -300,8 +302,10 @@ func TestCampaignCancel(t *testing.T) {
 
 	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
 	assert.Len(t, cf.sessions(t, c.ID), 2, "nothing starts after a cancel")
-	_, err = cf.h.engine.CancelCampaign(ctx, c.ID, operator)
-	require.ErrorIs(t, err, core.ErrRejected)
+	again, err := cf.h.engine.CancelCampaign(ctx, c.ID, operator)
+	require.NoError(t, err, "cancelling a cancelled campaign asks its open sessions again")
+	assert.Equal(t, store.CampaignCancelled, again.Status)
+	assert.Equal(t, c.EndedAt, again.EndedAt, "and changes nothing else")
 	assert.Contains(t, auditActions(t, cf.h, c.ID), "campaign.cancel")
 }
 
@@ -482,4 +486,70 @@ func TestCampaignView(t *testing.T) {
 
 	_, err = cf.h.engine.CampaignView(ctx, "cmp_missing")
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// failingCancel cannot ask some sessions to stop.
+type failingCancel struct {
+	store.Store
+	mu   sync.Mutex
+	fail map[string]bool
+}
+
+func (s *failingCancel) RequestCancel(ctx context.Context, id string) error {
+	s.mu.Lock()
+	fail := s.fail[id]
+	s.mu.Unlock()
+	if fail {
+		return fmt.Errorf("the database went away")
+	}
+	return s.Store.RequestCancel(ctx, id)
+}
+
+// A session that cannot be asked to stop does not keep the others from
+// being asked, and cancelling again asks it once more.
+func TestCampaignCancelAsksEverySession(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	first, second := c.Items[0].Session(), c.Items[1].Session()
+	flaky := &failingCancel{Store: cf.h.store, fail: map[string]bool{first: true}}
+	e := cf.engine(flaky)
+
+	_, err := e.CancelCampaign(ctx, c.ID, operator)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), first)
+	assert.Contains(t, err.Error(), "cancel it again")
+	assert.Equal(t, store.CampaignCancelled, cf.campaign(t, c.ID).Status)
+	stopping := func(id string) bool {
+		s := cf.session(t, id)
+		return s.CancelRequested || s.Status == store.SessionCancelled
+	}
+	assert.True(t, stopping(second), "the other session is asked to stop")
+	assert.False(t, stopping(first))
+
+	flaky.mu.Lock()
+	flaky.fail = nil
+	flaky.mu.Unlock()
+	again, err := e.CancelCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	assert.Equal(t, store.CampaignCancelled, again.Status)
+	assert.True(t, stopping(first), "cancelling again asks the one left")
+	assert.Equal(t, []string{"campaign.create", "campaign.confirm", "campaign.cancel", "campaign.cancel"}, auditActions(t, cf.h, c.ID))
+}
+
+// A retry notes the sessions that ended since the last pass, so a failure
+// no pass has seen yet is retried.
+func TestCampaignRetryNotesEndedSessionsFirst(t *testing.T) {
+	cf := newCampaignFixture(t, 2)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(1)})
+	failed := cf.session(t, c.Items[0].Session())
+	failed.Status, failed.Error = store.SessionFailed, "the sandbox went away"
+	require.NoError(t, cf.h.store.UpdateSession(ctx, failed))
+
+	c, err := cf.h.engine.RetryCampaign(ctx, c.ID, operator)
+	require.NoError(t, err)
+	require.Len(t, c.Items[0].Sessions, 2, "the failed repository runs its second attempt")
+	assert.Equal(t, store.ItemStarted, c.Items[0].State)
 }

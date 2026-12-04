@@ -316,10 +316,17 @@ func (e *Engine) ContinueCampaign(ctx context.Context, id string, maxCostUSD flo
 
 // CancelCampaign stops a campaign: nothing more starts, the repositories
 // not started are cancelled, and every open session of the campaign is
-// asked to stop.
+// asked to stop. A session that could not be asked does not stop the
+// others: the errors are returned together, and cancelling the cancelled
+// campaign again asks its open sessions once more.
 func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) (*store.Campaign, error) {
 	e.init()
+	again := false
 	c, err := e.Store.UpdateCampaign(ctx, id, func(c *store.Campaign) error {
+		if c.Status == store.CampaignCancelled {
+			again = true
+			return errUnchanged
+		}
 		if !store.CampaignOpen(c.Status) {
 			return rejectf("campaign %s is %s already", c.ID, c.Status)
 		}
@@ -331,6 +338,9 @@ func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) 
 		c.Status, c.Paused, c.EndedAt = store.CampaignCancelled, "", e.now().UTC()
 		return nil
 	})
+	if errors.Is(err, errUnchanged) {
+		c, err = e.Store.GetCampaign(ctx, id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -342,37 +352,54 @@ func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) 
 		return nil, err
 	}
 	stopped := []string{}
+	var errs []error
 	for _, s := range open {
 		if err := e.Store.RequestCancel(ctx, s.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
+			errs = append(errs, fmt.Errorf("ask session %s to stop: %w", s.ID, err))
+			continue
 		}
 		e.CancelledNow(ctx, s.ID)
 		stopped = append(stopped, s.ID)
 	}
-	e.auditCampaign(ctx, by.ID, "campaign.cancel", id, map[string]any{"sessions": stopped})
+	detail := map[string]any{"sessions": stopped}
+	if again {
+		detail["again"] = true
+	}
+	if len(errs) > 0 {
+		detail["failed"] = len(errs)
+	}
+	e.auditCampaign(ctx, by.ID, "campaign.cancel", id, detail)
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("campaign %s is cancelled, but %d of its sessions could not be asked to stop (cancel it again to retry): %w",
+			id, len(errs), errors.Join(errs...))
+	}
 	return c, nil
 }
 
 // RetryCampaign runs again the repositories whose item failed and those
-// whose newest session failed, each as its next attempt. A campaign that
-// was done runs again, as does one paused after its pilot (so a failed
-// pilot is tried again before the rest); one paused at its cost bound
-// stays paused until it is continued.
+// whose newest session failed, each as its next attempt. The sessions that
+// ended since the last pass are noted first, as a pass would. A campaign
+// that was done runs again, as does one paused after its pilot (so a
+// failed pilot is tried again before the rest); one paused at its cost
+// bound stays paused until it is continued.
 func (e *Engine) RetryCampaign(ctx context.Context, id string, by store.Actor) (*store.Campaign, error) {
 	e.init()
-	failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit})
-	if err != nil {
-		return nil, err
-	}
-	failedIDs := map[string]bool{}
-	for _, s := range failed {
-		failedIDs[s.ID] = true
-	}
 	var repos []string
 	c, err := e.Store.UpdateCampaign(ctx, id, func(c *store.Campaign) error {
 		repos = nil
 		if c.Status == store.CampaignPending || c.Status == store.CampaignCancelled {
 			return rejectf("campaign %s is %s: there is nothing to retry", c.ID, c.Status)
+		}
+		if _, _, err := e.refreshItems(ctx, c, e.perSession(c)); err != nil {
+			return err
+		}
+		failed, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Status: store.SessionFailed, Limit: campaignSessionLimit})
+		if err != nil {
+			return err
+		}
+		failedIDs := map[string]bool{}
+		for _, s := range failed {
+			failedIDs[s.ID] = true
 		}
 		for i := range c.Items {
 			it := &c.Items[i]

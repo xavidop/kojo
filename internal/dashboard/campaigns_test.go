@@ -109,6 +109,8 @@ func TestCampaignsThroughTheAPI(t *testing.T) {
 	sessions, err = e.store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true})
 	require.NoError(t, err)
 	assert.Empty(t, sessions, "its queued sessions are cancelled")
+	require.Equal(t, http.StatusOK, e.call(operatorTok, "POST", path+"/cancel", nil, &c), "cancelling again asks its open sessions again")
+	assert.Equal(t, store.CampaignCancelled, c.Status)
 
 	entries, err := e.store.ListAudit(ctx, store.AuditFilter{Action: "campaign."})
 	require.NoError(t, err)
@@ -119,7 +121,7 @@ func TestCampaignsThroughTheAPI(t *testing.T) {
 			assert.Equal(t, "token:operator", en.Actor)
 		}
 	}
-	assert.ElementsMatch(t, []string{"campaign.create", "campaign.confirm", "campaign.cancel"}, actions)
+	assert.ElementsMatch(t, []string{"campaign.create", "campaign.confirm", "campaign.cancel", "campaign.cancel"}, actions)
 }
 
 func TestCampaignsThroughMCP(t *testing.T) {
