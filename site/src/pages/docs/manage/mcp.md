@@ -48,7 +48,7 @@ The server also serves MCP over streamable HTTP at `<public_url>/mcp`. Send the 
 Authorization: Bearer <an API token>
 ```
 
-A request without a bearer token gets `401`. The endpoint is stateless: each request is authenticated on its own. A client that takes a URL and headers needs the URL above and the `Authorization` header.
+A request without a bearer token, or with one that is not an API token of `server.auth.tokens`, gets `401` before any tool is listed or called. The endpoint is stateless: each request is authenticated on its own. A client that takes a URL and headers needs the URL above and the `Authorization` header.
 
 ### Choose the token's role
 
