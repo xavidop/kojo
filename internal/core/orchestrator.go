@@ -88,7 +88,14 @@ How to work:
 		b.WriteString("\nThis is a follow-up, so changes are committed to the existing pull request instead of opening one:\n" + notes +
 			"Tell each subagent which pull request it continues and what the comment or the check asks for.\n")
 	}
-	if !req.Actor.Trusted {
+	switch {
+	case req.Kind == store.KindAlert:
+		// What an alert is, said outside the fence (alerts.go).
+		b.WriteString(alertFraming + "\n")
+		if !req.Actor.Trusted {
+			b.WriteString("The repository takes this alert for a report only: only read-only skills are available and no code will be changed.\n")
+		}
+	case !req.Actor.Trusted:
 		b.WriteString("The request comes from someone who is not a maintainer. Only read-only skills are available and no code will be changed.\n")
 	}
 	b.WriteString("\nSkills you can delegate to:\n")

@@ -169,6 +169,10 @@ func (r *run) finalize(ctx context.Context) error {
 		}
 	}
 	dec := capForSet(parts, Decide(policy, risk, passed, r.chatThread() != nil, prot))
+	if req.Kind == store.KindAlert {
+		// A production alert's change is always a draft (alerts.go).
+		dec = capForAlert(dec)
+	}
 	if loweredBy != "" && passed {
 		dec.Reason += fmt.Sprintf(" (the policy of %s, which the change spans, is %s)", loweredBy, policy.Mode)
 	}
@@ -805,6 +809,8 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	}
 	// The tracker's ticket the request came from (tickets.go).
 	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
+	// The production alert the request came from (alerts.go).
+	b.WriteString(alertLines(req.Alert))
 	b.WriteString(r.changeSet(parts, i))
 	b.WriteString(r.referenceLinks())
 	fmt.Fprintf(&b, "Requested by %s via %s.%s\n\n%s", req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))

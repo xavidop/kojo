@@ -93,6 +93,10 @@ type Engine struct {
 	// spent keeps the month's older spend for the monthly limits (limits.go).
 	spent spendCache
 
+	// alertMu makes the last look at an alert's bounds and its queueing
+	// one step (alerts.go).
+	alertMu sync.Mutex
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
