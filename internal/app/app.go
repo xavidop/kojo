@@ -107,10 +107,14 @@ type App struct {
 
 	// Alerts are the sources of production alerts (alerts.go), by name.
 	Alerts map[string]alerts.Source
-	// alertSlots bounds the alerts handled at once; alertWork waits for them.
-	alertOnce  sync.Once
-	alertSlots chan struct{}
-	alertWork  sync.WaitGroup
+	// alertSlots bounds the alerts handled at once; alertWork is what
+	// StopAlerts waits for at shutdown, after alertsStopped (under
+	// alertMu) ended the taking of new ones.
+	alertOnce     sync.Once
+	alertSlots    chan struct{}
+	alertWork     sync.WaitGroup
+	alertMu       sync.Mutex
+	alertsStopped bool
 
 	closers []func()
 }

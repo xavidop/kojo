@@ -34,6 +34,9 @@ type Fake struct {
 	// Hold, when set, keeps Enrich waiting until it is closed or the
 	// context ends: how a test holds the work behind a webhook.
 	Hold chan struct{}
+	// Panic, when set, is what Enrich panics with: how a test checks that
+	// the work behind a webhook contains a panic.
+	Panic string
 
 	mu       sync.Mutex
 	enriched int
@@ -68,8 +71,11 @@ func (f *Fake) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, err
 func (f *Fake) Enrich(ctx context.Context, a *alerts.Alert) error {
 	f.mu.Lock()
 	f.enriched++
-	hold := f.Hold
+	hold, panicWith := f.Hold, f.Panic
 	f.mu.Unlock()
+	if panicWith != "" {
+		panic(panicWith)
+	}
 	if hold != nil {
 		select {
 		case <-hold:

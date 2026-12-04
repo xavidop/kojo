@@ -1,8 +1,20 @@
 package app
 
+import (
+	"testing"
+	"time"
+)
+
 // WaitAlerts waits for the alerts handed to the engine behind a webhook's
-// answer.
+// answer, and keeps taking new ones.
 func (a *App) WaitAlerts() { a.alertWork.Wait() }
+
+// SetAlertTimeout sets the bound on the work on one alert for one test.
+func SetAlertTimeout(t *testing.T, d time.Duration) {
+	old := alertTimeout
+	alertTimeout = d
+	t.Cleanup(func() { alertTimeout = old })
+}
 
 // BuildAlerts is buildAlerts, which Build calls with the other surfaces.
 func (a *App) BuildAlerts() error { return a.buildAlerts() }
