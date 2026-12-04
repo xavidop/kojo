@@ -381,11 +381,24 @@ func capForAlert(dec decision) decision {
 	return decision{actDraftPR, "a production alert started the session, so its pull request stays a draft for a person to review"}
 }
 
-// closingRef finds a closing keyword followed by what GitHub, GitLab or
-// Forgejo reads as an issue that merging closes: #12, owner/repo#12, GH-12
-// or an address, Markdown-escaped or not.
-var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|closing|fix(?:e[sd]|ing)?|resolve[sd]?|resolving|implement(?:s|ed|ing)?)\b` +
-	`[*_]{0,3}(?:\\?:)?[*_]{0,3}\s+(?:issues?\s+)?(?:\\?#\d|gh-\d|[\w.\\-]+(?:/[\w.\\-]+)*\\?#\d|https?\\?:)`)
+// closingKeywords are the words before a reference that close an issue on
+// GitHub, GitLab, Forgejo or Linear, and Forgejo's words that reopen one.
+const closingKeywords = `close[sd]?|closing|fix(?:e[sd]|ing)?|resolve[sd]?|resolving|implement(?:s|ed|ing)?|` +
+	`complete[sd]?|completing|reopen(?:s|ed)?`
+
+// numberSign is # as written, Markdown-escaped, as an HTML entity or in
+// full width.
+const numberSign = `(?:\\?#|&#0*35;|\x{FF03})`
+
+// closingRef finds a closing keyword followed by a reference: #12,
+// owner/repo#12, an address, or a tracker key such as GH-12, ENG-12 or
+// PROJ-12 (Jira keys through GitLab's integration, Linear's keys). Between
+// them may be a colon, white space of any kind, "issue", Markdown
+// emphasis, a link's bracket, an autolink's < or a code span's backquote,
+// and any of it may be Markdown-escaped.
+var closingRef = regexp.MustCompile(`(?i)\b(?:` + closingKeywords + `)\b` +
+	`[\s\p{Zs}*_:\\]*(?:issues?[\s\p{Zs}]+)?[\[(<*_` + "`" + `]*` +
+	`(?:` + numberSign + `\d|[\w.\\-]+(?:/[\w.\\-]+)*` + numberSign + `\d|https?\\?:|[a-z](?:[a-z0-9_]|\\_)*\\?-\d)`)
 
 // defuseClosing breaks each closing keyword of text with a zero-width space
 // after its first letter. An alert's pull request carries the application's
