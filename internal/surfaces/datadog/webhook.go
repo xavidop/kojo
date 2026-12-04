@@ -52,13 +52,31 @@ var monitorIDRE = regexp.MustCompile(`^[0-9]{1,20}$`)
 // logged.
 const maxWarned = 1000
 
-// ParseWebhook implements alerts.Source. The secret is checked before
-// anything is read. Only an Error Tracking monitor's Triggered and
-// Re-Triggered notifications are alerts; the issue, the service and the
-// environment come from the tags of the group that fired ($ALERT_SCOPE).
-func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, error) {
+// maxBody bounds a delivery's body: the payload, filled in, is under 1 KiB.
+const maxBody = 64 << 10
+
+var _ alerts.Gate = (*Source)(nil)
+
+// Admit implements alerts.Gate: the request carries the webhook's secret.
+// The route calls it before it reads the body.
+func (s *Source) Admit(r *http.Request) error {
 	if !s.validSecret(r.Header.Get(HeaderSecret)) {
-		return nil, alerts.ErrBadSignature
+		return alerts.ErrBadSignature
+	}
+	return nil
+}
+
+// MaxBody implements alerts.Gate.
+func (s *Source) MaxBody() int64 { return maxBody }
+
+// ParseWebhook implements alerts.Source. It checks the secret again, as
+// Admit did before the route read the body, then decodes the payload. Only
+// an Error Tracking monitor's Triggered and Re-Triggered notifications are
+// alerts; the issue, the service and the environment come from the tags of
+// the group that fired ($ALERT_SCOPE).
+func (s *Source) ParseWebhook(r *http.Request, body []byte) (*alerts.Delivery, error) {
+	if err := s.Admit(r); err != nil {
+		return nil, err
 	}
 	var p payload
 	if err := json.Unmarshal(body, &p); err != nil {

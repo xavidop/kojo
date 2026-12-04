@@ -58,7 +58,18 @@ func (a *App) alertWebhook(src alerts.Source) http.HandlerFunc {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": msg})
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhook))
+		// A source that proves its deliveries by a header (Datadog) is
+		// checked before the body is read, and bounds the body itself.
+		limit := int64(maxWebhook)
+		if g, ok := src.(alerts.Gate); ok {
+			if err := g.Admit(r); err != nil {
+				a.Log.Warn("webhook with a bad signature", "source", src.Name(), "remote", r.RemoteAddr)
+				answer(http.StatusUnauthorized, "signature does not verify")
+				return
+			}
+			limit = g.MaxBody()
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			answer(http.StatusRequestEntityTooLarge, "body too large or unreadable")
 			return

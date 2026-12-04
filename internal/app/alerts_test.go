@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -346,4 +347,53 @@ func TestDatadogWebhook(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	waitAlerts(t, a)
 	assert.Equal(t, 1, sessions(), "one session for one delivery")
+}
+
+// countingBody is a request body that counts the bytes read from it.
+type countingBody struct {
+	n, left int
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), c.left)
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	c.n += n
+	c.left -= n
+	return n, nil
+}
+
+// The Datadog route checks the secret header before it reads the body: a
+// request without it is refused without a byte read, however large its
+// body. With the secret, the body is bounded far below other webhooks':
+// the payload is under 1 KiB.
+func TestDatadogSecretBeforeBody(t *testing.T) {
+	_, h, sessions, _ := datadogApp(t)
+	post := func(secret string, body *countingBody) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/webhooks/datadog", body)
+		r.ContentLength = int64(body.left)
+		if secret != "" {
+			r.Header.Set("X-Kojo-Webhook-Secret", secret)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	body := &countingBody{left: 25 << 20}
+	rec := post("", body)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Zero(t, body.n, "the body of a request without the secret is not read")
+	body = &countingBody{left: 25 << 20}
+	assert.Equal(t, http.StatusUnauthorized, post("not the secret", body).Code)
+	assert.Zero(t, body.n)
+
+	body = &countingBody{left: 64<<10 + 1}
+	assert.Equal(t, http.StatusRequestEntityTooLarge, post(ddSecret, body).Code)
+	assert.LessOrEqual(t, body.n, 64<<10+1, "the body is read no further than the bound")
+	assert.Zero(t, sessions())
 }

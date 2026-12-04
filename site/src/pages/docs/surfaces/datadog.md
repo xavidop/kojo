@@ -43,7 +43,7 @@ Datadog's [Webhooks integration](https://docs.datadoghq.com/integrations/webhook
 {"id":"$ID","event_type":"$EVENT_TYPE","alert_id":"$ALERT_ID","transition":"$ALERT_TRANSITION","cycle_key":"$ALERT_CYCLE_KEY","scope":"$ALERT_SCOPE","org_id":"$ORG_ID","date":"$DATE"}
 ```
 
-Datadog does not sign webhooks. The webhook sends a secret instead, in the header `X-Kojo-Webhook-Secret`, from a custom variable hidden from view; it must equal `alerts.datadog.webhook_secret`, compared in constant time. A delivery without it, or with another value, is answered `401` and read no further.
+Datadog does not sign webhooks. The webhook sends a secret instead, in the header `X-Kojo-Webhook-Secret`, from a custom variable hidden from view; it must equal `alerts.datadog.webhook_secret`, compared in constant time. The header is checked before the body is read: a delivery without it, or with another value, is answered `401` and its body is not read.
 
 Then:
 
@@ -158,7 +158,7 @@ Besides Sentry's reasons (see [When an alert starts nothing](/docs/surfaces/sent
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), and `413` when the body is larger than 25 MiB. The answer comes before reading the issue, within Datadog's 15 seconds.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the secret header is missing or wrong, `400` when the body is not one it can read (not JSON; no `event_type` or `transition`; or, for a triggered Error Tracking alert, no `id`, a monitor ID that is not a number, a scope that names a tag twice with different values, or an `issue.id` that is not an issue ID), and `413` when the body is larger than 64 KiB (the payload is under 1 KiB). The answer comes before reading the issue, within Datadog's 15 seconds.
 
 ## Limits
 

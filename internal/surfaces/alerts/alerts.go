@@ -123,3 +123,15 @@ type Source interface {
 	// Check verifies the credentials work. It is what kojo doctor runs.
 	Check(ctx context.Context) error
 }
+
+// Gate is implemented by a source whose deliveries prove themselves by a
+// header and not by a signature of the body (Datadog's secret). The route
+// calls Admit before it reads the body, so a request without the header
+// costs nothing to refuse, and then reads at most MaxBody bytes.
+type Gate interface {
+	// Admit returns ErrBadSignature for a request that does not carry the
+	// source's proof. It reads no body.
+	Admit(r *http.Request) error
+	// MaxBody bounds the body of a delivery, in bytes.
+	MaxBody() int64
+}
