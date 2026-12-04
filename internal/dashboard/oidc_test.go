@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/cookiejar"
@@ -30,13 +31,17 @@ type idp struct {
 	key   *rsa.PrivateKey
 	email string
 	nonce string
+	// verified is the email_verified claim; nil leaves it out.
+	verified any
+	// page is the body of the last callback's answer.
+	page string
 }
 
 func newIDP(t *testing.T) *idp {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	p := &idp{key: key}
+	p := &idp{key: key, verified: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -50,9 +55,13 @@ func newIDP(t *testing.T) *idp {
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-			"iss": p.srv.URL, "aud": "kojo-client", "sub": "sub-" + p.email, "email": p.email, "email_verified": true,
-			"name": "Test User", "nonce": p.nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
+		claims := jwt.MapClaims{
+			"iss": p.srv.URL, "aud": "kojo-client", "sub": "sub-" + p.email, "email": p.email,
+			"name": "Test User", "nonce": p.nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}
+		if p.verified != nil {
+			claims["email_verified"] = p.verified
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		tok.Header["kid"] = "k1"
 		signed, err := tok.SignedString(key)
 		if err != nil {
@@ -94,7 +103,9 @@ func (p *idp) signInTo(t *testing.T, e *env, email, next string) (*http.Client, 
 	p.nonce = q.Get("nonce")
 	resp, err = c.Get(e.srv.URL + "/auth/callback?code=abc&state=" + url.QueryEscape(q.Get("state")))
 	require.NoError(t, err)
+	page, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	p.page = string(page)
 	return c, resp.StatusCode, resp.Header.Get("Location")
 }
 
@@ -220,6 +231,46 @@ func TestSignInEmailIsNotFoldedIntoAnother(t *testing.T) {
 	admin, code := p.signIn(t, e, "Kim@ACME.test")
 	require.Equal(t, http.StatusFound, code)
 	assert.Equal(t, http.StatusOK, status(t, admin, "GET", e.srv.URL+"/api/v1/users"))
+}
+
+// TestSignInNeedsAVerifiedEmail: an ID token must say the email address is
+// verified. A provider that leaves the claim out may let people pick any
+// address, an admin's included, so kōjō refuses it unless an admin says the
+// provider can be trusted without it (trust_unverified_email: some never
+// send the claim). An address the provider says is not verified is refused
+// either way.
+func TestSignInNeedsAVerifiedEmail(t *testing.T) {
+	p := newIDP(t)
+	boot := func(trust bool) func(*config.Boot) {
+		return func(b *config.Boot) {
+			b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}, TrustUnverifiedEmail: trust}
+			b.Server.Auth.Admins = []string{"ana@acme.test"}
+			b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+		}
+	}
+	e := newEnv(t, boot(false))
+	for _, verified := range []any{nil, false} {
+		p.verified = verified
+		c, code := p.signIn(t, e, "ana@acme.test")
+		assert.Equal(t, http.StatusForbidden, code, "email_verified: %v", verified)
+		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/users"), "email_verified: %v", verified)
+	}
+	p.verified = nil
+	_, _ = p.signIn(t, e, "ana@acme.test")
+	assert.Contains(t, p.page, "server.auth.oidc.trust_unverified_email", "the page names the setting")
+	p.verified = true
+	c, code := p.signIn(t, e, "ana@acme.test")
+	require.Equal(t, http.StatusFound, code)
+	assert.Equal(t, http.StatusOK, status(t, c, "GET", e.srv.URL+"/api/v1/users"))
+
+	trusting := newEnv(t, boot(true))
+	p.verified = nil
+	c, code = p.signIn(t, trusting, "ana@acme.test")
+	require.Equal(t, http.StatusFound, code, "an admin trusts the provider without the claim")
+	assert.Equal(t, http.StatusOK, status(t, c, "GET", trusting.srv.URL+"/api/v1/users"))
+	p.verified = false
+	_, code = p.signIn(t, trusting, "ana@acme.test")
+	assert.Equal(t, http.StatusForbidden, code, "an address the provider says is not verified is refused all the same")
 }
 
 // sessionCookie signs a session cookie the way the server does.

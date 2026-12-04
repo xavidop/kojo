@@ -343,6 +343,13 @@ func Run(ctx context.Context, d Deps) *Report {
 		} else {
 			add("session reports", OK, "links are signed with a key derived from server.auth.session_secret; settings/reports decides which sessions get one")
 		}
+		if a.OIDC != nil {
+			if a.OIDC.TrustUnverifiedEmail {
+				add("sign-in email verification", Warn, "server.auth.oidc.trust_unverified_email is on: an ID token without email_verified is trusted, so the provider must only issue addresses your organization assigns")
+			} else {
+				add("sign-in email verification", OK, "an ID token must say its email address is verified")
+			}
+		}
 		if a.OIDC != nil && len(a.Admins) == 0 && d.Config != nil && !hasAdmin(d.Config.Snapshot("").RBAC) {
 			add("dashboard admins", Fail, "nobody has the admin role: set server.auth.admins")
 		}

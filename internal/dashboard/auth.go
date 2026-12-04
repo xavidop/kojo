@@ -267,8 +267,16 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "the identity provider sent no email")
 		return
 	}
-	if claims.EmailVerified != nil && !*claims.EmailVerified {
+	switch {
+	case claims.EmailVerified != nil && !*claims.EmailVerified:
 		fail(http.StatusForbidden, "the email address is not verified")
+		return
+	case claims.EmailVerified == nil && !a.s.d.Boot.Server.Auth.OIDC.TrustUnverifiedEmail:
+		// A provider that does not say an address is verified may let
+		// people choose any address, an admin's included.
+		fail(http.StatusForbidden, "the identity provider did not say whether the email address is verified (the ID token has no email_verified claim). "+
+			"If this provider never sends that claim and only issues addresses your organization assigns, an admin can set "+
+			"server.auth.oidc.trust_unverified_email: true in kojo.yaml")
 		return
 	}
 	if foldsIntoASCII(claims.Email) {

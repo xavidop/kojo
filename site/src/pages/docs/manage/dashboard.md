@@ -21,7 +21,7 @@ The web UI signs people in with OpenID Connect, configured under `server.auth.oi
 
 1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie that lasts 10 minutes.
 2. The identity provider redirects to `<public_url>/auth/callback`. Register that URL as the redirect URI.
-3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused, and so is an address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`): emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
+3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim and an `email_verified` claim that is true (see [verified email addresses](#verified-email-addresses)). An address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`) is refused: emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
 4. The user is recorded and gets a session cookie: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The sign-in is recorded in the audit log as `auth.login`. The browser then goes to the page the login link named in `next` (`/auth/login?next=/sessions`) when that is a path on this site, and to the home page otherwise: a value with a scheme, a host, a second leading slash, a backslash or a control character is not followed.
 5. `GET /auth/logout` clears the cookie.
 
@@ -37,6 +37,31 @@ Other ways in:
 - **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin. Do not expose such a server.
 
 `kojo.yaml` must configure OIDC or at least one token, unless `dev: true` is set.
+
+### Verified email addresses
+
+Roles are given to email addresses, so the address in the ID token decides who someone is. An identity provider that does not vouch for an address may let a person set any address on their account, an admin's included. kōjō therefore signs someone in only when the ID token's `email_verified` claim is `true`:
+
+| `email_verified` | `trust_unverified_email` off (default) | `trust_unverified_email: true` |
+|---|---|---|
+| `true` | Signed in | Signed in |
+| `false` | Refused | Refused |
+| Missing | Refused, with a page that names the setting | Signed in |
+
+Some providers never send the claim; Microsoft Entra ID and AD FS are among them. For such a provider, set `server.auth.oidc.trust_unverified_email: true`, and only when the provider issues addresses your organization assigns (accounts in your own directory, not addresses users type in). `kojo doctor` warns while it is on.
+
+This is a change for providers that leave the claim out: earlier versions accepted a token without `email_verified` and refused only one where it was false. After an upgrade, people of such a provider cannot sign in until an admin sets `trust_unverified_email`; API tokens are not affected. Google sends the claim, so a Google sign-in works as before.
+
+```yaml
+server:
+  auth:
+    oidc:
+      issuer: https://login.microsoftonline.com/<tenant ID>/v2.0
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      allowed_domains: [example.com]
+      trust_unverified_email: true
+```
 
 ## Sessions
 
