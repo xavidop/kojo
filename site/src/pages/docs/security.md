@@ -144,7 +144,7 @@ A driver reports its isolation level. Only a microVM or gVisor counts as secure;
 | `k8s` with a Kata RuntimeClass | A microVM per pod | A NetworkPolicy or CiliumNetworkPolicy that only lets sandbox pods reach kojo-proxy | Yes |
 | `k8s` with a gVisor RuntimeClass | A user-space kernel | The same | No |
 | `e2b` | A microVM per sandbox, at an E2B-compatible service | The service's firewall, set per sandbox: all outbound traffic denied except to kojo-proxy's address | No |
-| `docker` | A plain container on the host's kernel. Development only. | A Docker network created with `--internal` | No |
+| `docker` | A plain container on the host's kernel. Development only. | A Docker network created with `--internal`, on which the host has no address | No |
 
 A skill's `needs_docker` is honoured where the driver can provide a Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so.
 
@@ -179,7 +179,7 @@ With the `e2b` driver the sandboxes run at an E2B-compatible service, which is s
 
 ### docker
 
-The `docker` driver needs `dev: true` in `kojo.yaml`. A container shares the host's kernel, so this driver is not a boundary for code you do not trust. It keeps the rest of the model so that a development setup behaves like a real one: credentials stay outside, egress goes through kojo-proxy on an internal network, and containers run with `no-new-privileges`, without `NET_RAW` and with a PID limit. Sandboxes on the same network can open connections to each other.
+The `docker` driver needs `dev: true` in `kojo.yaml`. A container shares the host's kernel, so this driver is not a boundary for code you do not trust. It keeps the rest of the model so that a development setup behaves like a real one: credentials stay outside, egress goes through kojo-proxy on an internal network on which the host has no address, and containers run with `no-new-privileges`, without `NET_RAW` and with a PID limit. Sandboxes on the same network can open connections to each other.
 
 ## Prompt injection
 

@@ -190,6 +190,12 @@ networks:
     # the network the driver creates for a kōjō that runs on the host.
     name: kojo-dev-sandbox
     internal: true
+    # No address for the host on it: Docker gives an internal network a
+    # gateway on the host otherwise, where a sandbox reaches every service
+    # the host (Docker Desktop's VM) serves on all interfaces. The driver
+    # reports egress as not enforced on a network that has one.
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
 
 volumes:
   docker-cli: {}

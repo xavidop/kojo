@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -19,6 +20,11 @@ const (
 	relayPort = "3128"
 	// relayUplink is the network that gives the relay a route to the host.
 	relayUplink = "bridge"
+	// inhibitIPv4 is the bridge driver option that keeps Docker from giving
+	// the host an address on a network. An internal network still gets one
+	// by default (its gateway), and through it a sandbox reaches every
+	// service of the Docker host that listens on all interfaces.
+	inhibitIPv4 = "com.docker.network.bridge.inhibit_ipv4"
 )
 
 // topology is how sandboxes reach the proxy, decided once per proxy
@@ -30,12 +36,19 @@ const (
 //     kojo container sits on the sandbox network and on the default one, and
 //     sandboxes use its service name. Enforced.
 //   - Internal network, proxy elsewhere (kojo serve on the host). A container
-//     on an internal network cannot reach the host, so the driver starts a
-//     relay container attached to both the sandbox network and the default
+//     on an internal network has no route to the host, so the driver starts
+//     a relay container attached to both the sandbox network and the default
 //     bridge. It forwards one TCP port to the proxy and nothing else, so the
 //     proxy stays the only way out. Enforced.
 //   - A network the operator named that is not internal. Sandboxes have a
 //     route to the internet next to the proxy. Not enforced.
+//
+// Enforced also needs the host to have no address on the network. Docker
+// gives the bridge of an internal network a gateway address unless the
+// network is created with inhibitIPv4, and a sandbox then connects to the
+// host's own services at that address: kōjō's API, Postgres, anything
+// listening on all interfaces. The network the driver creates has none; a
+// configured network that has one is reported as not enforced.
 type topology struct {
 	// endpoint is the proxy URL the Controller advertised when this was
 	// decided. A different one means deciding again.
@@ -110,14 +123,14 @@ func (d *Driver) resolveTopology(ctx context.Context, endpoint string) (*topolog
 	if port == "" {
 		port = "80"
 	}
-	network, internal, err := d.ensureNetwork(ctx)
+	network, info, err := d.ensureNetwork(ctx)
 	if err != nil {
 		return nil, err
 	}
 	t := &topology{endpoint: endpoint, network: network}
 	onHost := isHostAddress(host)
 
-	if !internal {
+	if !info.internal {
 		if onHost {
 			host, t.addHost = hostGatewayName, true
 		}
@@ -126,7 +139,17 @@ func (d *Driver) resolveTopology(ctx context.Context, endpoint string) (*topolog
 		return t, nil
 	}
 
-	t.enforced = true
+	// An internal network where the host has an address is set up as one
+	// without, but not called enforced: sandboxes reach the host there.
+	t.enforced = len(info.gateways) == 0
+	enforcement := "egress enforced"
+	if !t.enforced {
+		enforcement = fmt.Sprintf("egress NOT enforced: internal network %q gives the Docker host the address %s, where sandboxes reach the host's own services without the proxy; the egress allowlist is advisory. Recreate the network with -o %s=true",
+			network, strings.Join(info.gateways, ", "), inhibitIPv4)
+		if d.opts.Network == "" {
+			enforcement += fmt.Sprintf(" (remove it with docker network rm %s while no sandbox runs: kōjō creates it again)", network)
+		}
+	}
 	if !onHost {
 		direct := net.JoinHostPort(host, port)
 		ok, err := d.probe(ctx, network, host, port)
@@ -135,7 +158,7 @@ func (d *Driver) resolveTopology(ctx context.Context, endpoint string) (*topolog
 		}
 		if ok {
 			t.proxyHost = direct
-			t.detail = fmt.Sprintf("egress enforced: internal network %q, proxy reachable on it at %s", network, direct)
+			t.detail = fmt.Sprintf("%s: internal network %q, proxy reachable on it at %s", enforcement, network, direct)
 			return t, nil
 		}
 	} else {
@@ -152,7 +175,7 @@ func (d *Driver) resolveTopology(ctx context.Context, endpoint string) (*topolog
 	}
 	t.relay = relay
 	t.proxyHost = net.JoinHostPort(relayAlias, relayPort)
-	t.detail = fmt.Sprintf("egress enforced: internal network %q, proxy reached through relay container %s (forwards to %s only)", network, relay, target)
+	t.detail = fmt.Sprintf("%s: internal network %q, proxy reached through relay container %s (forwards to %s only)", enforcement, network, relay, target)
 	return t, nil
 }
 
@@ -168,30 +191,68 @@ func isHostAddress(host string) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
-// ensureNetwork returns the sandbox network and whether it is internal. The
-// default network is created on first use; a configured one must exist.
-func (d *Driver) ensureNetwork(ctx context.Context) (name string, internal bool, err error) {
+// networkInfo is what the driver reads about the sandbox network.
+type networkInfo struct {
+	// internal: Docker gives the network no route out.
+	internal bool
+	// gateways are the addresses the host has on the network.
+	gateways []string
+}
+
+// ensureNetwork returns the sandbox network and what it is. The default
+// network is created on first use, internal and without an address for the
+// host; a configured one must exist.
+func (d *Driver) ensureNetwork(ctx context.Context) (string, networkInfo, error) {
 	name, managed := d.opts.Network, false
 	if name == "" {
 		name, managed = DefaultNetwork, true
 	}
 	for range 2 {
-		out, err := d.cli.run(ctx, "network", "inspect", "--format", "{{.Internal}}", name)
+		out, err := d.cli.run(ctx, "network", "inspect", "--format", "{{.Internal}}\t{{json .IPAM.Config}}", name)
 		if err == nil {
-			return name, out == "true", nil
+			internal, config, _ := strings.Cut(out, "\t")
+			gateways, err := gatewaysOf(config)
+			if err != nil {
+				return "", networkInfo{}, fmt.Errorf("docker: inspect network %s: %w", name, err)
+			}
+			return name, networkInfo{internal: internal == "true", gateways: gateways}, nil
 		}
 		if !isNotFound(err) {
-			return "", false, fmt.Errorf("docker: inspect network %s: %w", name, err)
+			return "", networkInfo{}, fmt.Errorf("docker: inspect network %s: %w", name, err)
 		}
 		if !managed {
-			return "", false, fmt.Errorf("docker: network %q does not exist: create it (with --internal to enforce egress) or leave sandbox.docker.network empty", name)
+			return "", networkInfo{}, fmt.Errorf("docker: network %q does not exist: create it (with --internal and -o %s=true to enforce egress) or leave sandbox.docker.network empty", name, inhibitIPv4)
 		}
-		_, err = d.cli.run(ctx, "network", "create", "--internal", "--label", labelManaged+"=true", name)
+		_, err = d.cli.run(ctx, "network", "create", "--internal", "--opt", inhibitIPv4+"=true", "--label", labelManaged+"=true", name)
 		if err != nil && !isConflict(err) {
-			return "", false, fmt.Errorf("docker: create network %s: %w", name, err)
+			return "", networkInfo{}, fmt.Errorf("docker: create network %s: %w", name, err)
 		}
 	}
-	return "", false, fmt.Errorf("docker: network %s cannot be created", name)
+	return "", networkInfo{}, fmt.Errorf("docker: network %s cannot be created", name)
+}
+
+// gatewaysOf reads the gateways out of a network's IPAM configuration as
+// `docker network inspect` prints it in JSON. JSON, because the template
+// {{.Gateway}} prints "invalid IP" for a network without one since Docker
+// typed the field as an address.
+func gatewaysOf(config string) ([]string, error) {
+	config = strings.TrimSpace(config)
+	if config == "" {
+		return nil, nil
+	}
+	var pools []struct {
+		Gateway string
+	}
+	if err := json.Unmarshal([]byte(config), &pools); err != nil {
+		return nil, fmt.Errorf("read IPAM configuration: %w", err)
+	}
+	var gateways []string
+	for _, p := range pools {
+		if p.Gateway != "" {
+			gateways = append(gateways, p.Gateway)
+		}
+	}
+	return gateways, nil
 }
 
 // probeScript asks host:port for /healthz and prints the first bytes of the

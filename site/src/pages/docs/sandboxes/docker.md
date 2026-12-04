@@ -12,7 +12,7 @@ The drivers for development: `docker` runs sandboxes as plain containers, and `f
 
 The `docker` driver runs each sandbox as a plain Docker container. It is for development only: a container shares the host's kernel. It needs `dev: true`, and `kojo doctor` fails its isolation check.
 
-It keeps the rest of the security model, so a development setup behaves like a real one: credentials go to kojo-proxy and never into the container, and sandboxes join a Docker network created with `--internal`, which has no route out.
+It keeps the rest of the security model, so a development setup behaves like a real one: credentials go to kojo-proxy and never into the container, and sandboxes join a Docker network created with `--internal` and `-o com.docker.network.bridge.inhibit_ipv4=true`: it has no route out, and the host has no address on it.
 
 ### Configuration
 
@@ -28,9 +28,11 @@ sandbox:
 | Key | Default | Meaning |
 |---|---|---|
 | `sandbox.docker.binary` | `docker` on `PATH` | The docker CLI. |
-| `sandbox.docker.network` | empty | Docker network sandboxes join. When empty, kōjō creates the internal network `kojo-sandbox`. A network named here must exist. When it is not internal, egress is not enforced and `Health` says so. |
+| `sandbox.docker.network` | empty | Docker network sandboxes join. When empty, kōjō creates the internal network `kojo-sandbox`. A network named here must exist. When it is not internal, or the host has an address on it, egress is not enforced and `Health` says so. |
 
 ### How it works
+
+Docker gives an internal network's bridge an address of the host, its gateway, unless the network is created with `-o com.docker.network.bridge.inhibit_ipv4=true`. At that address a container reaches every service of the host that listens on all interfaces, without the proxy: on Linux the machine itself, with Docker Desktop its VM. So the network kōjō creates has no gateway, and on a network named in `sandbox.docker.network` that has one, `Health` and `kojo doctor` report egress as not enforced and say how to recreate it. A `kojo-sandbox` network created by an earlier version has a gateway: remove it with `docker network rm kojo-sandbox` while no sandbox runs, and kōjō creates it again.
 
 How sandboxes reach the proxy depends on where it runs:
 

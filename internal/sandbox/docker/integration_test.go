@@ -496,6 +496,9 @@ func TestDefaultNetworkIsCreatedInternal(t *testing.T) {
 	out, err := exec.Command(bin, "network", "inspect", "--format", "{{.Internal}}", docker.DefaultNetwork).Output()
 	require.NoError(t, err)
 	assert.Equal(t, "true", strings.TrimSpace(string(out)))
+	out, err = exec.Command(bin, "network", "inspect", "--format", "{{json .IPAM.Config}}", docker.DefaultNetwork).Output()
+	require.NoError(t, err)
+	assert.NotRegexp(t, `"Gateway":"[^"]`, string(out), "the host has no address on the sandbox network")
 
 	sb, err := d.Create(ctx, sandbox.SandboxSpec{Image: conformance.DockerImage(), TTL: time.Hour, Policy: sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}}})
 	require.NoError(t, err)
