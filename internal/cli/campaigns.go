@@ -153,11 +153,12 @@ func campaignListCmd(g *globals) *cobra.Command {
 				return json.NewEncoder(g.out).Encode(list)
 			}
 			w := tabwriter.NewWriter(g.out, 0, 4, 2, ' ', 0)
-			rowln(w, "ID\tSTATUS\tREPOS\tOVER\tPRS\tSPENT\tBOUND\tAGE\tTITLE")
+			// A listing has no rows, so no pull request counts: show has them.
+			rowln(w, "ID\tSTATUS\tREPOS\tOVER\tSPENT\tBOUND\tAGE\tTITLE")
 			for i := range list {
 				v := &list[i]
-				row(w, "%s\t%s\t%d\t%d\t%d open, %d merged\t$%.2f\t%s\t%s\t%s\n", v.ID, campaignStatus(v), v.Totals.Repos, v.Totals.Over,
-					v.Totals.Open, v.Totals.Merged, v.Totals.SpentUSD, campaignBound(&v.Campaign),
+				row(w, "%s\t%s\t%d\t%d\t$%.2f\t%s\t%s\t%s\n", v.ID, campaignStatus(v), v.Totals.Repos, v.Totals.Over,
+					v.Totals.SpentUSD, campaignBound(&v.Campaign),
 					time.Since(v.CreatedAt).Round(time.Minute), clipText(v.Title, 50))
 			}
 			return w.Flush()

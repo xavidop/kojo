@@ -364,7 +364,7 @@ kojo campaigns create --task "Turn on the race detector in CI." --team platform 
 
 ### kojo campaigns list
 
-Lists campaigns, newest first, as a table with the columns `ID`, `STATUS`, `REPOS`, `OVER`, `PRS`, `SPENT`, `BOUND`, `AGE` and `TITLE`.
+Lists campaigns, newest first, as a table with the columns `ID`, `STATUS`, `REPOS`, `OVER`, `SPENT`, `BOUND`, `AGE` and `TITLE`.
 
 ```text
 kojo campaigns list [flags]

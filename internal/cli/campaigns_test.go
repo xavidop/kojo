@@ -189,7 +189,7 @@ func TestCampaignsListShowAndOperations(t *testing.T) {
 	require.Equal(t, cli.ExitOK, code, errOut)
 	assert.Contains(t, out, "cmp_1")
 	assert.Contains(t, out, "paused after its pilot")
-	assert.Contains(t, out, "1 open, 0 merged")
+	assert.NotContains(t, out, "merged")
 	assert.Contains(t, out, "$1.25")
 	code, out, _ = run(t, with("list", "--status", "done", "--json")...)
 	require.Equal(t, cli.ExitOK, code)
