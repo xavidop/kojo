@@ -212,7 +212,9 @@ func (f *Forge) BotLogin(ctx context.Context) (string, error) {
 
 // CloneCredentials returns the configured token for bitbucket.org, as the
 // Basic credential Bitbucket documents for git over HTTPS with an API
-// token, and for the API host as a Bearer token. Both are marked ReadOnly.
+// token, and for the API host as a Bearer token. Both are marked ReadOnly;
+// only bitbucket.org is marked GitFetch, so no POST to the API host carries
+// it (POST /2.0/repositories/{workspace}/{slug} creates a repository).
 //
 // The token is neither short-lived nor read-only: Bitbucket cannot mint a
 // narrower one on demand (see the package documentation). Expires is zero
@@ -228,9 +230,10 @@ func (f *Forge) CloneCredentials(_ context.Context, repo forge.Repo) ([]sandbox.
 		Value:       "Basic " + basicAuth(gitUser, f.token),
 		Placeholder: sandbox.Placeholder(Name),
 		ReadOnly:    true,
+		GitFetch:    true,
 	}
 	api := git
-	api.Host, api.Value = f.apiHost, "Bearer "+f.token
+	api.Host, api.Value, api.GitFetch = f.apiHost, "Bearer "+f.token, false
 	return []sandbox.HostCredential{git, api}, nil
 }
 

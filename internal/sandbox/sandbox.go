@@ -164,14 +164,23 @@ type HostCredential struct {
 	Placeholder string    `json:"placeholder"`
 	Expires     time.Time `json:"expires,omitempty"`
 	// ReadOnly limits where the proxy sets the credential to requests that
-	// cannot write: GET, HEAD and OPTIONS, and git's fetch (a POST to
-	// .../<repo>.git/git-upload-pack). Every forge's clone credential sets
-	// it, so a token that could write (GitLab's and Forgejo's are the
-	// configured token) still cannot be used from a sandbox to push or to
-	// call a writing API. Docker Sandboxes' own proxy sets a credential on
-	// every request to its host, so the sbx driver adds deny rules for
-	// writes on those hosts instead (internal/sandbox/sbx readOnlyRules).
+	// cannot write: GET, HEAD and OPTIONS (except the registry token
+	// endpoints .../jwt/auth and .../v2/token, which hand out a token that
+	// can push), and on a GitFetch host git's fetch (a POST to
+	// .../git-upload-pack outside the forges' API routes). Every forge's
+	// clone credential sets it, so a token that could write (GitLab's and
+	// Forgejo's are the configured token) still cannot be used from a
+	// sandbox to push or to call a writing API. Docker Sandboxes' own proxy
+	// sets a credential on every request to its host, so the sbx driver
+	// adds deny rules for writes on those hosts instead
+	// (internal/sandbox/sbx readOnlyRules).
 	ReadOnly bool `json:"read_only,omitempty"`
+	// GitFetch says the host serves git over HTTP (github.com, a GitLab or
+	// Forgejo instance, bitbucket.org), so a read-only credential is also
+	// set on git's fetch there. A host that serves only an API
+	// (api.github.com, api.bitbucket.org) leaves it false: a POST there is
+	// always a write.
+	GitFetch bool `json:"git_fetch,omitempty"`
 }
 
 // CredentialSource resolves credential references into header values. The

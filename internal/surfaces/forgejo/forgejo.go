@@ -154,6 +154,7 @@ func (f *Forge) CloneCredentials(_ context.Context, repo forge.Repo) ([]sandbox.
 		Value:       "Basic " + basicAuth(basicUser, f.token),
 		Placeholder: sandbox.Placeholder(Name),
 		ReadOnly:    true,
+		GitFetch:    true,
 	}}, nil
 }
 

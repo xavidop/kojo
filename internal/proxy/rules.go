@@ -174,25 +174,33 @@ func inject(h headerSetter, c sandbox.HostCredential) bool {
 }
 
 // readOnlyRequest reports whether a request cannot change anything on a
-// forge: a safe HTTP method, or the POST of a git fetch or clone. A push is
-// a POST to git-receive-pack and every writing API call is a POST, PUT,
-// PATCH or DELETE, so neither gets a read-only credential.
+// forge: a safe HTTP method, or, on a host that serves git (gitFetch), the
+// POST of a git fetch or clone. A push is a POST to git-receive-pack and
+// every writing API call is a POST, PUT, PATCH or DELETE, so neither gets a
+// read-only credential.
+//
+// Two GET routes are left out too: GitLab's /jwt/auth and Forgejo's (and
+// Gitea's) /v2/token answer with a container registry token, which can push
+// to the registry when the request asks for that scope.
 //
 // A POST counts as a fetch only when its URL, as forwarded, is exactly
 // git's: no percent-escapes in the path (git does not escape it), a clean
-// path (no empty, "." or ".." segment, no trailing slash), ending in
-// ".git/git-upload-pack" (every forge's clone URL ends in ".git"), with no
-// segment named "api" in any case. That last rule keeps the writing APIs out
-// whose path ends in a file name the caller chooses, such as GitLab's
-// /api/v4/projects/:id/repository/files/:path and Forgejo's
-// /api/v1/repos/:owner/:repo/contents/:path; an owner or group named "api"
-// therefore fetches without the credential.
-func readOnlyRequest(method string, u *url.URL) bool {
+// path (no empty, "." or ".." segment, no trailing slash), whose last
+// segment is "git-upload-pack" after at least one other, and that is not
+// under a forge's API route (see apiRoute). That last rule keeps the writing
+// APIs out whose path ends in a name the caller chooses, such as GitLab's
+// /api/v4/projects/:id/repository/files/:path, Forgejo's
+// /api/v1/repos/:owner/:repo/contents/:path and Bitbucket's
+// /!api/2.0/repositories/:workspace/:slug, which creates a repository.
+func readOnlyRequest(method string, u *url.URL, gitFetch bool) bool {
+	if u == nil {
+		return false
+	}
 	switch method {
 	case "GET", "HEAD", "OPTIONS":
-		return true
+		return !registryTokenPath(u.Path)
 	case "POST":
-		return u != nil && gitFetchPath(u)
+		return gitFetch && gitFetchPath(u)
 	}
 	return false
 }
@@ -204,15 +212,59 @@ func gitFetchPath(u *url.URL) bool {
 	if u.RawPath != "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
 		return false
 	}
-	if !strings.HasSuffix(p, ".git/git-upload-pack") {
+	const fetch = "/git-upload-pack"
+	if !strings.HasSuffix(p, fetch) || len(p) == len(fetch) {
 		return false
 	}
-	for seg := range strings.SplitSeq(p, "/") {
-		if strings.EqualFold(seg, "api") {
+	return !apiRoute(strings.Split(p, "/"))
+}
+
+// apiRoute reports whether a path's segments go through a forge's API: a
+// segment "api" followed by a version ("v1", "v3", "v4", any "v<digits>"),
+// "graphql", "forgejo" or "packages", or Bitbucket's "!api" alias on
+// bitbucket.org; in any case. A group or repository named "api" (GitLab
+// reserves the name only at the top level) is not one.
+func apiRoute(segs []string) bool {
+	for i, seg := range segs {
+		if strings.EqualFold(seg, "!api") {
+			return true
+		}
+		if !strings.EqualFold(seg, "api") || i+1 == len(segs) {
+			continue
+		}
+		switch next := strings.ToLower(segs[i+1]); {
+		case next == "graphql", next == "forgejo", next == "packages", apiVersion(next):
+			return true
+		}
+	}
+	return false
+}
+
+// apiVersion reports whether s is "v" followed by one or more digits.
+func apiVersion(s string) bool {
+	digits, ok := strings.CutPrefix(s, "v")
+	if !ok || digits == "" {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
 			return false
 		}
 	}
 	return true
+}
+
+// registryTokenPath reports whether p, cleaned and in any case, ends in
+// jwt/auth or v2/token, with or without an extension on the last segment
+// (Rails routes /jwt/auth.json to the same action).
+func registryTokenPath(p string) bool {
+	segs := strings.Split(strings.ToLower(path.Clean("/"+p)), "/")
+	if len(segs) < 3 {
+		return false
+	}
+	prev := segs[len(segs)-2]
+	last, _, _ := strings.Cut(segs[len(segs)-1], ".")
+	return prev == "jwt" && last == "auth" || prev == "v2" && last == "token"
 }
 
 // headerSetter is the part of http.Header inject needs.

@@ -113,10 +113,11 @@ type Forge interface {
 	// CloneCredentials returns credentials for cloning repo over HTTPS: one
 	// HostCredential per host the sandbox needs (the git host, the API
 	// host), each marked ReadOnly so the proxy sets it only on requests
-	// that cannot write. Where the forge supports it (GitHub Apps) they are
-	// also short-lived and scoped to the repository; GitLab, Forgejo and
-	// Bitbucket return the configured token. They are handed to the proxy,
-	// never to the sandbox.
+	// that cannot write, and marked GitFetch on a host that serves git
+	// over HTTP (not on an API-only host). Where the forge supports it
+	// (GitHub Apps) they are also short-lived and scoped to the repository;
+	// GitLab, Forgejo and Bitbucket return the configured token. They are
+	// handed to the proxy, never to the sandbox.
 	CloneCredentials(ctx context.Context, repo Repo) ([]sandbox.HostCredential, error)
 	// Check verifies the forge is reachable and the app or token has the
 	// permissions kōjō needs. It is what kojo doctor runs.

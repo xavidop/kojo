@@ -565,7 +565,7 @@ func (s *Server) rewrite(pr *httputil.ProxyRequest) {
 	for _, c := range f.pol.credentialsFor(f.host, time.Now()) {
 		// A read-only credential is not set on a request that could write.
 		// The request still goes out, without it.
-		if c.ReadOnly && !readOnlyRequest(pr.Out.Method, pr.Out.URL) {
+		if c.ReadOnly && !readOnlyRequest(pr.Out.Method, pr.Out.URL, c.GitFetch) {
 			continue
 		}
 		if inject(pr.Out.Header, c) {

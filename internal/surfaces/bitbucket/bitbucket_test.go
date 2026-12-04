@@ -75,6 +75,8 @@ func TestCloneCredentials(t *testing.T) {
 	assert.Equal(t, "x-bitbucket-api-token-auth:"+testToken, string(raw))
 	assert.Equal(t, "127.0.0.1", api.Host, "the API host, here the fake's")
 	assert.Equal(t, "Bearer "+testToken, api.Value)
+	assert.True(t, git.GitFetch, "bitbucket.org serves git")
+	assert.False(t, api.GitFetch, "the API host serves only the API: a POST there is a write")
 	for _, c := range creds {
 		assert.Equal(t, Name, c.Name)
 		assert.Equal(t, sandbox.Placeholder(Name), c.Placeholder)

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 // node is one proxy replica: a Server behind its own admin API on
@@ -672,4 +675,44 @@ func TestAProxyFromBeforeReplicasStillGetsPoliciesBack(t *testing.T) {
 	f.restart()
 	runClient(t, c)
 	require.Eventually(t, held(f, "sb1"), waitFor, tick, "the instance comes from /v1/instance")
+}
+
+// A proxy from before git_fetch refuses the field, as its admin API refuses
+// every unknown one. The client sends the policy again without it, so
+// sandboxes keep starting while the proxy is upgraded (that proxy applies
+// its own read-only rule meanwhile).
+func TestAProxyFromBeforeGitFetchStillGetsThePolicy(t *testing.T) {
+	f := newFixture(t, func(o *Options) { o.AdminToken = "admin-secret" })
+	var refusedBodies atomic.Int32
+	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			if bytes.Contains(body, []byte(`"git_fetch"`)) {
+				refusedBodies.Add(1)
+				adminError(w, http.StatusBadRequest, `invalid policy JSON: json: unknown field "git_fetch"`)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		f.serveAdmin(w, r)
+	}))
+	t.Cleanup(admin.Close)
+	c := recoveryClient(t, admin.URL, nil)
+
+	cred := bearerCredential("a.test")
+	cred.ReadOnly, cred.GitFetch = true, true
+	p := pol("sb1", "a.test")
+	p.Credentials = []sandbox.HostCredential{cred}
+	require.NoError(t, c.Set(context.Background(), p))
+	got := f.current().policy("sb1").credentialsFor("a.test", time.Now())
+	require.Len(t, got, 1)
+	assert.True(t, got[0].ReadOnly)
+	assert.False(t, got[0].GitFetch, "sent without the field")
+	assert.EqualValues(t, 1, refusedBodies.Load())
+
+	f.restart()
+	runClient(t, c)
+	require.Eventually(t, held(f, "sb1"), waitFor, tick, "a restore goes without it too")
+	assert.EqualValues(t, 2, refusedBodies.Load())
 }

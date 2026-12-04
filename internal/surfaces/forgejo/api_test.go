@@ -616,6 +616,7 @@ func TestCloneCredentials(t *testing.T) {
 		Value:       "Basic " + base64.StdEncoding.EncodeToString([]byte("kojo:"+testToken)),
 		Placeholder: sandbox.Placeholder("forgejo"),
 		ReadOnly:    true,
+		GitFetch:    true,
 	}}, creds)
 	assert.True(t, creds[0].Expires.IsZero(), "the token does not expire")
 	assert.Empty(t, api.seen(), "nothing to ask the forge")

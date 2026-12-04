@@ -9,67 +9,100 @@ import (
 )
 
 // readOnlyCases is the request table of the read-only rule: what may carry a
-// read-only credential and what may not. Paths are parsed with url.Parse, so
-// RawPath is set as Go sets it for a request the proxy forwards.
+// read-only credential on a host that serves git (git) and on one that
+// serves only an API (api). Paths are parsed with url.Parse, so RawPath is
+// set as Go sets it for a request the proxy forwards.
 var readOnlyCases = []struct {
 	method, path string
-	want         bool
+	git, api     bool
 }{
 	// Reads.
-	{"GET", "/acme/api.git/info/refs", true},
-	{"GET", "/api/v4/projects/1/repository/files/x", true},
-	{"HEAD", "/api/v4/projects/1", true},
-	{"OPTIONS", "/", true},
+	{"GET", "/acme/api.git/info/refs", true, true},
+	{"GET", "/api/v4/projects/1/repository/files/x", true, true},
+	{"HEAD", "/api/v4/projects/1", true, true},
+	{"OPTIONS", "/", true, true},
+	{"GET", "/acme/jwt/repo.git/info/refs", true, true},
 
-	// Fetches in each forge's clone form.
-	{"POST", "/acme/api.git/git-upload-pack", true},       // GitHub, Forgejo
-	{"POST", "/acme/adder.git/git-upload-pack", true},     // GitHub, Forgejo
-	{"POST", "/group/sub/p.git/git-upload-pack", true},    // GitLab subgroup
-	{"POST", "/scm/proj/repo.git/git-upload-pack", true},  // a forge under a subpath
-	{"POST", "/workspace/repo.git/git-upload-pack", true}, // Bitbucket
+	// Fetches in each forge's clone form, with and without ".git".
+	{"POST", "/acme/api.git/git-upload-pack", true, false},       // GitHub, Forgejo
+	{"POST", "/acme/adder.git/git-upload-pack", true, false},     // GitHub, Forgejo
+	{"POST", "/group/sub/p.git/git-upload-pack", true, false},    // GitLab subgroup
+	{"POST", "/scm/proj/repo.git/git-upload-pack", true, false},  // a forge under a subpath
+	{"POST", "/workspace/repo.git/git-upload-pack", true, false}, // Bitbucket
+	{"POST", "/org/repo/git-upload-pack", true, false},           // Go modules, Cargo, pip
+	{"POST", "/acme/api/users.git/git-upload-pack", true, false}, // a GitLab subgroup named api
+	{"POST", "/acme/api/users/git-upload-pack", true, false},
+	{"POST", "/acme/api/v4.git/git-upload-pack", true, false}, // a project named v4
+	{"POST", "/acme/API/repo/git-upload-pack", true, false},
 
 	// Pushes and writing API calls.
-	{"POST", "/acme/api.git/git-receive-pack", false},
-	{"POST", "/org/repo.git/git-receive-pack", false},
-	{"POST", "/api/v4/projects/1/repository/commits", false},
-	{"POST", "/api/graphql", false},
-	{"PUT", "/api/v1/repos/acme/api/contents/x", false},
-	{"PATCH", "/repos/acme/api/pulls/1", false},
-	{"DELETE", "/repos/acme/api/git/refs/heads/main", false},
-	{"PUT", "/acme/api.git/git-upload-pack", false},
-	{"PATCH", "/acme/api.git/git-upload-pack", false},
-	{"DELETE", "/acme/api.git/git-upload-pack", false},
+	{"POST", "/acme/api.git/git-receive-pack", false, false},
+	{"POST", "/org/repo.git/git-receive-pack", false, false},
+	{"POST", "/api/v4/projects/1/repository/commits", false, false},
+	{"POST", "/api/graphql", false, false},
+	{"POST", "/graphql", false, false},
+	{"PUT", "/api/v1/repos/acme/api/contents/x", false, false},
+	{"PATCH", "/repos/acme/api/pulls/1", false, false},
+	{"DELETE", "/repos/acme/api/git/refs/heads/main", false, false},
+	{"PUT", "/acme/api.git/git-upload-pack", false, false},
+	{"PATCH", "/acme/api.git/git-upload-pack", false, false},
+	{"DELETE", "/acme/api.git/git-upload-pack", false, false},
 
-	// Writing APIs that take a file path the caller chooses.
-	{"POST", "/api/v4/projects/1/repository/files/git-upload-pack", false},
-	{"POST", "/api/v4/projects/1/repository/files/x.git%2Fgit-upload-pack", false},
-	{"POST", "/api/v4/projects/1/repository/files/x.git/git-upload-pack", false},
-	{"POST", "/api/v1/repos/o/r/contents/x.git/git-upload-pack", false},
-	{"POST", "/gitlab/api/v4/x.git/git-upload-pack", false},
-	{"POST", "/org/API/x.git/git-upload-pack", false},
-	{"POST", "/api/x.git/git-upload-pack", false},
+	// API routes whose last segment is a name the caller chooses.
+	{"POST", "/api/v4/projects/1/repository/files/git-upload-pack", false, false},
+	{"POST", "/api/v4/projects/1/repository/files/x.git%2Fgit-upload-pack", false, false},
+	{"POST", "/api/v4/projects/1/repository/files/x.git/git-upload-pack", false, false},
+	{"POST", "/api/v1/repos/o/r/contents/x.git/git-upload-pack", false, false},
+	{"POST", "/gitlab/api/v4/x.git/git-upload-pack", false, false},
+	{"POST", "/API/V4/x/git-upload-pack", false, false},
+	{"POST", "/api/v3/repos/o/r/git-upload-pack", false, false}, // GitHub Enterprise Server
+	{"POST", "/api/v12/x/git-upload-pack", false, false},
+	{"POST", "/api/graphql/git-upload-pack", false, false},
+	{"POST", "/api/forgejo/v1/x/git-upload-pack", false, false},
+	{"POST", "/api/packages/o/generic/p/1/git-upload-pack", false, false},
+	{"POST", "/!api/2.0/repositories/ws/git-upload-pack", false, false}, // Bitbucket's alias
+	{"POST", "/!API/internal/git-upload-pack", false, false},
+	{"POST", "/2.0/repositories/ws/git-upload-pack", true, false}, // api.bitbucket.org creates a repository
 
 	// Escapes and paths that are not clean.
-	{"POST", "/a/b.git%2Fgit-upload-pack", false},
-	{"POST", "/a/b%2egit/git-upload-pack", false},
-	{"POST", "/org/repo.git//git-upload-pack", false},
-	{"POST", "/org/./repo.git/git-upload-pack", false},
-	{"POST", "/org/x/../repo.git/git-upload-pack", false},
-	{"POST", "/org/repo.git/git-upload-pack/", false},
-	{"POST", "/git-upload-pack/../git-receive-pack", false},
+	{"POST", "/a/b.git%2Fgit-upload-pack", false, false},
+	{"POST", "/a/b%2egit/git-upload-pack", false, false},
+	{"POST", "/a/b/git-upload-p%61ck", false, false},
+	{"POST", "/org/repo.git//git-upload-pack", false, false},
+	{"POST", "/org/./repo.git/git-upload-pack", false, false},
+	{"POST", "/org/x/../repo.git/git-upload-pack", false, false},
+	{"POST", "/org/repo.git/git-upload-pack/", false, false},
+	{"POST", "/git-upload-pack/../git-receive-pack", false, false},
 
 	// Not a fetch.
-	{"POST", "/org/repo/git-upload-pack", false},
-	{"POST", "/git-upload-pack", false},
-	{"POST", "/org/repo.git/git-upload-packs", false},
-	{"POST", "/org/repo.git/info/lfs/objects/batch", false},
+	{"POST", "/git-upload-pack", false, false},
+	{"POST", "/org/repo.git/git-upload-packs", false, false},
+	{"POST", "/org/repo.git/xgit-upload-pack", false, false},
+	{"POST", "/org/repo.git/info/lfs/objects/batch", false, false},
+
+	// Registry token endpoints, which answer a GET with a token that can
+	// push: GitLab's and Forgejo's.
+	{"GET", "/jwt/auth", false, false},
+	{"GET", "/jwt/auth.json", false, false},
+	{"GET", "/gitlab/JWT/Auth", false, false},
+	{"GET", "/jwt/%61uth", false, false},
+	{"GET", "/jwt/auth/", false, false},
+	{"GET", "/v2/token", false, false},
+	{"HEAD", "/v2/token", false, false},
+	{"GET", "/forgejo/v2/token", false, false},
+	{"POST", "/x/v2/token", false, false},
+	{"GET", "/jwt/authors", true, true},
+	{"GET", "/v2/tokens", true, true},
+	{"GET", "/v2/x/token", true, true},
 }
 
 func TestReadOnlyRequest(t *testing.T) {
 	for _, c := range readOnlyCases {
 		u, err := url.Parse("https://forge.test" + c.path)
 		require.NoError(t, err)
-		assert.Equal(t, c.want, readOnlyRequest(c.method, u), "%s %s", c.method, c.path)
+		assert.Equal(t, c.git, readOnlyRequest(c.method, u, true), "%s %s on a git host", c.method, c.path)
+		assert.Equal(t, c.api, readOnlyRequest(c.method, u, false), "%s %s on an API host", c.method, c.path)
 	}
-	assert.False(t, readOnlyRequest("POST", nil), "no URL, no credential")
+	assert.False(t, readOnlyRequest("POST", nil, true), "no URL, no credential")
+	assert.False(t, readOnlyRequest("GET", nil, true), "no URL, no credential")
 }

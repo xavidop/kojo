@@ -172,24 +172,28 @@ In kojo-proxy, `*.example.com` matches any subdomain at any depth and does not m
 
 A kit never carries a secret. It names a credential, and optionally the hosts to use it on. Each host must also be in the kit's `egress.allow`.
 
-A name resolves only when it is the forge of the session's own repository (`github`, `gitlab` or `forgejo`), and only to that repository's clone credentials. Any other name fails when the sandbox is created.
+A name resolves only when it is the forge of the session's own repository (`github`, `gitlab`, `forgejo` or `bitbucket`), and only to that repository's clone credentials. Any other name fails when the sandbox is created.
 
 | Credential | Hosts | Header the proxy sets | Lifetime and scope |
 |---|---|---|---|
 | `github` | the git host, and the API host when it differs (`github.com`, `api.github.com`) | `Authorization` (Basic on the git host, Bearer on the API host) | A GitHub App installation token for that one repository with `contents: read` and `metadata: read`. Short-lived. |
 | `gitlab` | the GitLab host | `Authorization` (Basic) and `PRIVATE-TOKEN` | The configured token. Not short-lived, and the token itself can write. |
 | `forgejo` | the Forgejo host | `Authorization` (Basic) | The configured token. Not short-lived, and the token itself can write. |
+| `bitbucket` | `bitbucket.org` and `api.bitbucket.org` | `Authorization` (Basic on `bitbucket.org`, Bearer on the API host) | The configured API token. Not short-lived, and the token itself can write. |
 
-Every forge credential is read-only at kojo-proxy, whatever the token behind it could do. The proxy sets it only on requests that cannot write:
+Every forge credential is read-only at kojo-proxy, whatever the token behind it could do. Each forge marks the host it serves git from as a git host: `github.com` or the Enterprise Server host, the GitLab and Forgejo hosts, `bitbucket.org`. `api.github.com` and `api.bitbucket.org` serve only an API. The proxy sets the credential only on requests that cannot write:
 
-| Request | Credential set |
-|---|---|
-| `GET`, `HEAD`, `OPTIONS` | yes |
-| `POST` to git's fetch path (git fetch and clone): see below | yes |
-| `POST` to `/git-receive-pack` (git push) | no |
-| Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no |
+| Request | Git host | API-only host |
+|---|---|---|
+| `GET`, `HEAD`, `OPTIONS`, except the registry token paths below | yes | yes |
+| `GET …/jwt/auth` (GitLab) and `GET …/v2/token` (Forgejo, Gitea) | no | no |
+| `POST` to git's fetch path (git fetch and clone): see below | yes | no |
+| `POST` to `/git-receive-pack` (git push) | no | no |
+| Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no | no |
 
-git's fetch path is matched exactly. The path must end in `.git/git-upload-pack` (every forge's clone URL ends in `.git`), be clean (no `//`, no `.` or `..` segment, no trailing slash), carry no percent-escapes, and have no segment named `api` in any case. A suffix alone is not enough: GitLab's `POST /api/v4/projects/:id/repository/files/:path` and Forgejo's `POST /api/v1/repos/:owner/:repo/contents/:path` create a file at a path the caller chooses, so a path ending in `git-upload-pack` can be a write. A fetch from an owner or group named `api` goes out without the credential.
+git's fetch path is matched exactly. Its last segment must be `git-upload-pack`, after at least one other segment, with or without `.git` before it: Go modules fetched through `GOPRIVATE`, Cargo and pip fetch from URLs without `.git`. The path must also be clean (no `//`, no `.` or `..` segment, no trailing slash), carry no percent-escapes, and not be under a forge's API route: a segment `api` followed by a version (`v1`, `v3`, `v4`, any `v` and digits), `graphql`, `forgejo` or `packages`, or a segment `!api` (Bitbucket's alias for its API on `bitbucket.org`), in any case. A suffix alone is not enough: GitLab's `POST /api/v4/projects/:id/repository/files/:path` and Forgejo's `POST /api/v1/repos/:owner/:repo/contents/:path` create a file at a path the caller chooses, and Bitbucket's `POST /2.0/repositories/:workspace/:slug` creates a repository, so a path ending in `git-upload-pack` can be a write. A group named `api` below the top level (`/acme/api/users.git`) is not an API route, and fetches with the credential.
+
+GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` exchange the credential for a container registry token, which can push when the request asks for that scope. Neither gets the credential, with or without an extension on the last segment, so the forge's container registry cannot be used with the clone credential from a sandbox.
 
 A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 

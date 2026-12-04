@@ -197,7 +197,9 @@ func (f *Forge) CloneCredentials(ctx context.Context, repo forge.Repo) ([]sandbo
 		Placeholder: sandbox.Placeholder(Name),
 		Expires:     expires,
 		ReadOnly:    true,
+		GitFetch:    true,
 	}
+	// The same host serves git and the API.
 	api := git
 	api.Header = "PRIVATE-TOKEN"
 	api.Value = f.token

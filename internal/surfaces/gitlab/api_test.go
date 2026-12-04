@@ -846,8 +846,8 @@ func TestCloneCredentials(t *testing.T) {
 	require.NoError(t, err)
 	expires := time.Date(2027, 6, 30, 0, 0, 0, 0, time.UTC)
 	assert.Equal(t, []sandbox.HostCredential{
-		{Name: "gitlab", Host: "127.0.0.1", Header: "Authorization", Value: basic, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true},
-		{Name: "gitlab", Host: "127.0.0.1", Header: "PRIVATE-TOKEN", Value: testToken, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true},
+		{Name: "gitlab", Host: "127.0.0.1", Header: "Authorization", Value: basic, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true, GitFetch: true},
+		{Name: "gitlab", Host: "127.0.0.1", Header: "PRIVATE-TOKEN", Value: testToken, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true, GitFetch: true},
 	}, creds)
 
 	_, err = f.CloneCredentials(t.Context(), testRepo)

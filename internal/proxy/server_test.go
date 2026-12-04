@@ -710,12 +710,17 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 	up := f.newUpstream("forge.test", true)
 	cred := bearerCredential("forge.test")
 	cred.ReadOnly = true
+	cred.GitFetch = true
 	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"forge.test"}, Credentials: []sandbox.HostCredential{cred}})
 	c := f.client("sb1", "tok", false)
 
 	status, _ := get(t, c, up.URL+"/acme/api.git/info/refs?service=git-upload-pack")
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "Bearer "+testSecret, up.last(t).Header.Get("Authorization"), "reading refs is authenticated")
+	_, _ = get(t, c, up.URL+"/jwt/auth?service=container_registry&scope=repository:acme/api:push")
+	assert.Empty(t, up.last(t).Header.Get("Authorization"), "a registry token is not asked for with it")
+	_, _ = get(t, c, up.URL+"/v2/token")
+	assert.Empty(t, up.last(t).Header.Get("Authorization"), "on Forgejo either")
 
 	post := func(path string) string {
 		t.Helper()
@@ -726,6 +731,8 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 	}
 	assert.Equal(t, "Bearer "+testSecret, post("/acme/api.git/git-upload-pack"), "a fetch is authenticated")
 	assert.Equal(t, "Bearer "+testSecret, post("/group/sub/p.git/git-upload-pack"), "so is a fetch from a subgroup")
+	assert.Equal(t, "Bearer "+testSecret, post("/acme/repo/git-upload-pack"), "and one from a URL without .git")
+	assert.Equal(t, "Bearer "+testSecret, post("/acme/api/users.git/git-upload-pack"), "and one from a subgroup named api")
 	assert.Empty(t, post("/acme/api.git/git-receive-pack"), "a push goes out without the credential")
 	assert.Empty(t, post("/api/v4/projects/1/repository/commits"), "so does a writing API call")
 	assert.Empty(t, post("/api/v4/projects/1/repository/files/git-upload-pack"), "a file named like a fetch is a write")
@@ -741,4 +748,24 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.NotContains(t, up.last(t).Header.Get("Authorization"), testSecret)
+}
+
+// A read-only credential on a host that serves only an API is set on reads
+// alone: a POST there is a write, whatever its path.
+func TestReadOnlyCredentialOnAnAPIHost(t *testing.T) {
+	f := newFixture(t, nil)
+	up := f.newUpstream("api.forge.test", true)
+	cred := bearerCredential("api.forge.test")
+	cred.ReadOnly = true
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	c := f.client("sb1", "tok", false)
+
+	status, _ := get(t, c, up.URL+"/2.0/repositories/ws/repo")
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer "+testSecret, up.last(t).Header.Get("Authorization"), "a read is authenticated")
+
+	resp, err := c.Post(up.URL+"/2.0/repositories/ws/git-upload-pack", "application/json", strings.NewReader("{}"))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Empty(t, up.last(t).Header.Get("Authorization"), "creating a repository named git-upload-pack is a write")
 }
