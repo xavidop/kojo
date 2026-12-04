@@ -22,6 +22,7 @@ import (
 	"github.com/xavidop/kojo/internal/surfaces/asana"
 	"github.com/xavidop/kojo/internal/surfaces/bitbucket"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
+	"github.com/xavidop/kojo/internal/surfaces/datadog"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	"github.com/xavidop/kojo/internal/surfaces/forgejo"
 	"github.com/xavidop/kojo/internal/surfaces/github"
@@ -37,7 +38,9 @@ import (
 // TestUnsignedRequestsAreRefused builds the server with the real adapter
 // of every surface that takes requests over HTTP (Teams' JWT check is
 // covered in its own package: it fetches Microsoft's keys), and sends each
-// of their routes a delivery with no signature and one with a wrong one.
+// of their routes a delivery with no signature and one with a wrong one
+// (Datadog signs nothing: its webhook carries a secret header, sent
+// missing and with a near miss).
 // Each is refused before anything is read, and nothing is queued.
 func TestUnsignedRequestsAreRefused(t *testing.T) {
 	ctx := context.Background()
@@ -67,7 +70,9 @@ func TestUnsignedRequestsAreRefused(t *testing.T) {
 
 	se, err := sentry.New(config.Sentry{Org: "acme", ClientSecret: secret, Token: "t"})
 	require.NoError(t, err)
-	a.Alerts = map[string]alerts.Source{se.Name(): se}
+	dd, err := datadog.New(config.Datadog{APIKey: "k", AppKey: "k", WebhookSecret: secret + "-0123456789"})
+	require.NoError(t, err)
+	a.Alerts = map[string]alerts.Source{se.Name(): se, dd.Name(): dd}
 
 	sl, err := slack.New(config.Slack{Mode: slack.ModeHTTP, BotToken: "xoxb-t", SigningSecret: secret})
 	require.NoError(t, err)
@@ -97,6 +102,7 @@ func TestUnsignedRequestsAreRefused(t *testing.T) {
 		"/webhooks/jira":       {"X-Hub-Signature": {"sha256=00"}},
 		"/webhooks/asana":      {"X-Hook-Signature": {"00"}},
 		"/webhooks/sentry":     {"Sentry-Hook-Signature": {"00"}, "Sentry-Hook-Resource": {"event_alert"}},
+		"/webhooks/datadog":    {datadog.HeaderSecret: {secret}},
 		slack.EventsPath:       {"X-Slack-Signature": {"v0=00"}, "X-Slack-Request-Timestamp": {now}},
 		slack.InteractivePath:  {"X-Slack-Signature": {"v0=00"}, "X-Slack-Request-Timestamp": {now}},
 		mattermost.ActionsPath: {},
