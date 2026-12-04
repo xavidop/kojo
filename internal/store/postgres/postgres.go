@@ -838,15 +838,15 @@ func (s *Store) PutDraft(ctx context.Context, d *store.SkillDraft) error {
 		d.Version = 1
 		d.CreatedAt, d.UpdatedAt = now, now
 		_, err := s.pool.Exec(ctx, `INSERT INTO skill_drafts
-			(id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $10, $11)`,
-			d.ID, d.Scope, d.Name, d.BaseRevision, d.BaseSHA, jsonb(d.Files), d.Author, jsonb(d.Tests), d.EvalRunID, now, d.ProposalID)
+			(id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id, editors)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $10, $11, $12)`,
+			d.ID, d.Scope, d.Name, d.BaseRevision, d.BaseSHA, jsonb(d.Files), d.Author, jsonb(d.Tests), d.EvalRunID, now, d.ProposalID, jsonb(d.Editors))
 		return err
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE skill_drafts SET name = $2, files = $3, tests = $4, eval_run_id = $5,
-			version = version + 1, updated_at = $6
+			version = version + 1, updated_at = $6, editors = $8
 		WHERE id = $1 AND version = $7`,
-		d.ID, d.Name, jsonb(d.Files), jsonb(d.Tests), d.EvalRunID, now, d.Version)
+		d.ID, d.Name, jsonb(d.Files), jsonb(d.Tests), d.EvalRunID, now, d.Version, jsonb(d.Editors))
 	if err != nil {
 		return err
 	}
@@ -861,19 +861,20 @@ func (s *Store) PutDraft(ctx context.Context, d *store.SkillDraft) error {
 	return nil
 }
 
-const draftCols = `id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id`
+const draftCols = `id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id, editors`
 
 func scanDraft(row pgx.Row) (*store.SkillDraft, error) {
 	var (
-		d            store.SkillDraft
-		files, tests []byte
+		d                     store.SkillDraft
+		files, tests, editors []byte
 	)
 	if err := row.Scan(&d.ID, &d.Scope, &d.Name, &d.BaseRevision, &d.BaseSHA, &files, &d.Author, &d.Version,
-		&tests, &d.EvalRunID, &d.CreatedAt, &d.UpdatedAt, &d.ProposalID); err != nil {
+		&tests, &d.EvalRunID, &d.CreatedAt, &d.UpdatedAt, &d.ProposalID, &editors); err != nil {
 		return nil, notFound(err)
 	}
 	unjson(files, &d.Files)
 	unjson(tests, &d.Tests)
+	unjson(editors, &d.Editors)
 	return &d, nil
 }
 

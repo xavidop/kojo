@@ -115,7 +115,7 @@ Only a person. Approving a proposal activates its draft through the [activation 
 
 - The caller must be a person signed in to the dashboard with the `operator` role. An API token is refused with 403 whatever its role, so no script, CLI, MCP client or automation acting for someone can approve one, neither through the proposal nor by activating its draft. Sessions and schedules have no way to activate anything.
 - The proposal must be `ready`, and its files must still not widen the skill as it is in use at that moment.
-- kōjō wrote the proposal, so for `require_second_reviewer` the person who approves is the second reviewer, unless they edited the proposal themselves.
+- kōjō wrote the proposal, so for `require_second_reviewer` the person who approves is the second reviewer, unless they edited the proposal themselves, last or at any time before.
 
 A person may edit a ready proposal in the Skills studio before approving it. The edit is held to the same limits: saving files that would widen the skill is refused. The proposal then records who edited it and what it loosens now, and the eval it was measured with no longer counts: run an eval of the draft again. A proposal's draft cannot be deleted; reject the proposal instead. Rejecting takes an optional reason, which the next proposal for the skill is shown, and the same files are not proposed again.
 

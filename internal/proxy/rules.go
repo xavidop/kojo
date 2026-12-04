@@ -179,9 +179,8 @@ func inject(h headerSetter, c sandbox.HostCredential) bool {
 // every writing API call is a POST, PUT, PATCH or DELETE, so neither gets a
 // read-only credential.
 //
-// Two GET routes are left out too: GitLab's /jwt/auth and Forgejo's (and
-// Gitea's) /v2/token answer with a container registry token, which can push
-// to the registry when the request asks for that scope.
+// Reads that hand out a token which can write are left out too (see
+// tokenPath): registry tokens and Actions runner registration tokens.
 //
 // A POST counts as a fetch only when its URL, as forwarded, is exactly
 // git's: no percent-escapes in the path (git does not escape it), a clean
@@ -198,7 +197,7 @@ func readOnlyRequest(method string, u *url.URL, gitFetch bool) bool {
 	}
 	switch method {
 	case "GET", "HEAD", "OPTIONS":
-		return !registryTokenPath(u.Path)
+		return !tokenPath(u.Path)
 	case "POST":
 		return gitFetch && gitFetchPath(u)
 	}
@@ -263,17 +262,37 @@ func digits(s string) bool {
 	return true
 }
 
-// registryTokenPath reports whether p, cleaned and in any case, ends in
-// jwt/auth or v2/token, with or without an extension on the last segment
-// (Rails routes /jwt/auth.json to the same action).
-func registryTokenPath(p string) bool {
+// tokenPath reports whether p, cleaned and in any case, with or without an
+// extension on the last segment (Rails routes /jwt/auth.json to the same
+// action), is a route that answers a read with a token that can write:
+//
+//   - .../jwt/auth (GitLab) and .../v2/token (Forgejo, Gitea): a container
+//     registry token, which can push when the request asks for that scope;
+//   - .../conan/<version>/users/authenticate (GitLab, Forgejo, Gitea): a
+//     Conan registry token, which uploads packages;
+//   - .../runners/registration-token (Forgejo and Gitea Actions, for a
+//     repository, an organization, a user or the instance): Forgejo creates
+//     the token on the first read, and a runner registered with it is sent
+//     the repository's jobs, each with a token that can push and with the
+//     workflow's secrets. Forgejo answers it to a repository administrator,
+//     which kōjō's bot is on every enabled repository.
+func tokenPath(p string) bool {
 	segs := strings.Split(strings.ToLower(path.Clean("/"+p)), "/")
-	if len(segs) < 3 {
+	n := len(segs)
+	if n < 3 {
 		return false
 	}
-	prev := segs[len(segs)-2]
-	last, _, _ := strings.Cut(segs[len(segs)-1], ".")
-	return prev == "jwt" && last == "auth" || prev == "v2" && last == "token"
+	prev := segs[n-2]
+	last, _, _ := strings.Cut(segs[n-1], ".")
+	switch {
+	case prev == "jwt" && last == "auth", prev == "v2" && last == "token":
+		return true
+	case prev == "runners" && last == "registration-token":
+		return true
+	case prev == "users" && last == "authenticate":
+		return n >= 5 && segs[n-4] == "conan"
+	}
+	return false
 }
 
 // headerSetter is the part of http.Header inject needs.

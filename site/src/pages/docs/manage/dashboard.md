@@ -19,10 +19,10 @@ Everything a screen does goes through the [HTTP API](/docs/manage/api/), so anyt
 
 The web UI signs people in with OpenID Connect, configured under `server.auth.oidc` in `kojo.yaml`.
 
-1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie that lasts 10 minutes.
+1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie, `__Host-kojo_oidc`, whose signed value also holds when it expires, 10 minutes later: the callback refuses it after that, even from a client that sends it again.
 2. The identity provider redirects to `<public_url>/auth/callback`. Register that URL as the redirect URI.
-3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused, and so is an address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`): emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
-4. The user is recorded and gets a session cookie: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The sign-in is recorded in the audit log as `auth.login`. The browser then goes to the page the login link named in `next` (`/auth/login?next=/sessions`) when that is a path on this site, and to the home page otherwise: a value with a scheme, a host, a second leading slash, a backslash or a control character is not followed.
+3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim and an `email_verified` claim that is true (see [verified email addresses](#verified-email-addresses)). An address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`) is refused: emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
+4. The user is recorded and gets a session cookie, `__Host-kojo_session`: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax` and `Secure`. The `__Host-` prefix makes a browser keep a cookie only when it is `Secure` and set by this host for the whole site, so a sibling subdomain cannot plant a sign-in cookie of its own. When the public URL is http (development), the cookies are named `kojo_oidc` and `kojo_session`, without `Secure`. The sign-in is recorded in the audit log as `auth.login`. The browser then goes to the page the login link named in `next` (`/auth/login?next=/sessions`) when that is a path on this site, and to the home page otherwise: a value with a scheme, a host, a second leading slash, a backslash or a control character is not followed.
 5. `GET /auth/logout` clears the cookie.
 
 Set `server.auth.session_secret`. Without it kōjō generates a random secret at start, which signs everyone out on a restart and does not work with more than one replica.
@@ -34,9 +34,34 @@ A signed-in user whom `rbac` does not name gets `viewer` only when `server.auth.
 Other ways in:
 
 - **API tokens.** `server.auth.tokens` in `kojo.yaml` lists static tokens, each with a `name`, a `token` of at least 16 characters and a `role` (default `operator`). Send one as `Authorization: Bearer <token>`. The CLI and MCP clients use tokens (`--token` or `KOJO_TOKEN`). The web UI has no token sign-in: it works with the session cookie only.
-- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin. Do not expose such a server.
+- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin, when it is made to `localhost`, a loopback address (`127.0.0.1`, `[::1]`, any port) or the host of `server.public_url`. A request to any other name gets `421`: a web page can point its own name at your machine (DNS rebinding) and reach kōjō from your browser, and the name it was made to is what tells it apart. Do not expose such a server.
 
 `kojo.yaml` must configure OIDC or at least one token, unless `dev: true` is set.
+
+### Verified email addresses
+
+Roles are given to email addresses, so the address in the ID token decides who someone is. An identity provider that does not vouch for an address may let a person set any address on their account, an admin's included. kōjō therefore signs someone in only when the ID token's `email_verified` claim is `true`:
+
+| `email_verified` | `trust_unverified_email` off (default) | `trust_unverified_email: true` |
+|---|---|---|
+| `true` | Signed in | Signed in |
+| `false` | Refused | Refused |
+| Missing | Refused, with a page that names the setting | Signed in |
+
+Some providers never send the claim; Microsoft Entra ID and AD FS are among them. For such a provider, set `server.auth.oidc.trust_unverified_email: true`, and only when the provider issues addresses your organization assigns (accounts in your own directory, not addresses users type in). `kojo doctor` warns while it is on.
+
+This is a change for providers that leave the claim out: earlier versions accepted a token without `email_verified` and refused only one where it was false. After an upgrade, people of such a provider cannot sign in until an admin sets `trust_unverified_email`; API tokens are not affected. Google sends the claim, so a Google sign-in works as before.
+
+```yaml
+server:
+  auth:
+    oidc:
+      issuer: https://login.microsoftonline.com/<tenant ID>/v2.0
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      allowed_domains: [example.com]
+      trust_unverified_email: true
+```
 
 ## Sessions
 
@@ -156,7 +181,7 @@ Activation checks, in order:
 1. The files validate.
 2. The kit stays inside the scope's `settings/egress`.
 3. `SKILL.md` names the same skill as the draft.
-4. With `require_second_reviewer`: the person activating is not the draft's author.
+4. With `require_second_reviewer`: the person activating wrote none of the draft. Its author and everyone who saved its files since are its editors, listed in the draft's `editors`, and none of them may activate it.
 5. With `require_eval`: the draft has an eval run that finished, with a pass rate of at least `min_eval_pass_rate`. A skill that has no eval fixtures cannot be measured that way. It needs a test run of this draft that the goal critic accepted instead. Saving a draft forgets its earlier tests, so the proof is always of the current content.
 
 What happens next depends on the scope's skills source:

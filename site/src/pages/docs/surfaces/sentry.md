@@ -184,7 +184,7 @@ The actor is `alert:sentry:<project>` and the target `sentry:<issue ID>`. A rede
 
 ## Webhook
 
-kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the signature does not verify, `400` when the body is not an alert it can read (not JSON, no project in the event's address, no issue ID), and `413` when the body is larger than 25 MiB. The JSON body's `status` says `accepted`, `ignored` or `dropped`. The answer comes before the checks above, so an alert that starts nothing is still answered `200` and `accepted`.
+kōjō answers `200` to a delivery it accepted, ignored or dropped, `401` when the signature does not verify, `400` when the body is not an alert it can read (not JSON, no project in the event's address, no issue ID), `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled. The JSON body's `status` says `accepted`, `ignored` or `dropped`. The answer comes before the checks above, so an alert that starts nothing is still answered `200` and `accepted`.
 
 ## Limits
 

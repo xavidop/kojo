@@ -562,9 +562,9 @@ Activation is checked on the server against the activation policy, the `settings
 |---|---|---|---|
 | `require_eval` | boolean | `seed.activation.require_eval`, default false | The draft must be proven on its current content: by a finished eval, or by an accepted test run when the skill has no fixtures. |
 | `min_eval_pass_rate` | number, 0 to 1 | `seed.activation.min_eval_pass_rate`, default 0 | That eval's pass rate must be at least this. Also the default `--min-pass-rate` of `kojo eval`. |
-| `require_second_reviewer` | boolean | no seed key; starts false | The person who activates must not be the draft's author. |
+| `require_second_reviewer` | boolean | no seed key; starts false | The person who activates must have written none of the draft: not its author, nor anyone who edited it. |
 
-A draft is refused, with the reason, when its files do not validate, when its kit asks for more than the scope's egress limits, or when `require_second_reviewer` is set and its author tries to activate it. Only an admin changes the policy.
+A draft is refused, with the reason, when its files do not validate, when its kit asks for more than the scope's egress limits, or when `require_second_reviewer` is set and someone who wrote it, its author or an editor, tries to activate it. Only an admin changes the policy.
 
 What the server checks when someone activates a draft, and what activation then does:
 
@@ -572,7 +572,7 @@ What the server checks when someone activates a draft, and what activation then 
 flowchart TD
     A["Activate a draft"] --> V{"Files validate, kit inside the egress limits?"}
     V -- no --> X["Refused, with the reason"]
-    V -- yes --> S{"require_second_reviewer set, and the author activates?"}
+    V -- yes --> S{"require_second_reviewer set, and the author or an editor activates?"}
     S -- yes --> X
     S -- no --> E{"require_eval set?"}
     E -- no --> W{"Where the scope's skills are edited"}

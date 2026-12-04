@@ -95,8 +95,9 @@ The same responses apply to every forge:
 | `401` | The signature or token does not verify. |
 | `202` | The delivery was accepted, ignored, or rejected by the trigger rules. The body says which. A forge does not retry or disable the hook for an event kōjō has no use for. |
 | `400` | The payload could not be decoded. |
-| `413` | The body is larger than 25 MiB or could not be read. |
+| `413` | The body is larger than 25 MiB or could not be read, for example because it did not arrive within 30 seconds. |
 | `500` | The event could not be handled, for example because the forge API did not answer. |
+| `503` | kōjō is already reading or handling 64 deliveries. The answer comes at once, with `Retry-After`. Not every forge sends a refused delivery again by itself; its webhook settings list recent deliveries and can redeliver one. |
 
 Redeliveries are de-duplicated by the forge's delivery ID.
 
@@ -156,7 +157,7 @@ The paths are below `server.public_url`. A tracker's route exists only when it i
 
 A ticket that maps to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket. A ticket that already has a session at work does not start another when it is assigned or labelled again; a comment that mentions kōjō from someone with the operator role goes to that session as a message. A ticket's session has no chat thread, so an approval the [merge policy](/docs/merge-policy/) would ask for in chat takes the more careful outcome. A ticket's text is not known to be public, so its session gets no [shareable report](/docs/observability/reports/), and the report of a confidential skill is never posted on a ticket.
 
-kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB, and `500` when it could not handle it, which each of them retries. The same change delivered twice is handled once.
+kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, `500` when it could not handle it, and `503` when 64 deliveries are already being read or handled, which each of them retries. The same change delivered twice is handled once.
 
 ## Error tracking
 
@@ -174,7 +175,7 @@ The path is below `server.public_url`, and a route exists only when its source (
 - **What the model sees**: the error, its stack trace and the source lines of the application's frames, as data inside the fence. The user, the request, breadcrumbs and other personal data of an event (on Datadog, a sample's RUM session, trace and event) are never read.
 - **Repeated alerts**: one session at a time and one open pull request per issue, three sessions per issue, and `max_per_day` per mapping (default 10).
 
-kōjō answers a delivery as soon as it is verified, since Sentry allows one second (Datadog fifteen): `200` when it accepted, ignored or dropped it, `401` when the signature or the secret does not verify, `400` when it cannot read the alert, and `413` when the body is larger than 25 MiB.
+kōjō answers a delivery as soon as it is verified, since Sentry allows one second (Datadog fifteen): `200` when it accepted, ignored or dropped it, `401` when the signature or the secret does not verify, `400` when it cannot read the alert, `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled.
 
 ## Tools
 

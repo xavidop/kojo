@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
 )
 
@@ -275,6 +276,21 @@ func TestMCPRefusesAnUnknownTokenFirst(t *testing.T) {
 	}
 	rec := call(viewerTok, initialize)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// In dev mode without OIDC, MCP without a token is the local admin, at
+	// a local name only: the tools' calls carry the request's Host.
+	dev := newEnv(t, func(b *config.Boot) { b.Dev = true })
+	devMCP := mcp.Handler(dev.srv.Config.Handler, "test")
+	for host, want := range map[string]int{"localhost:8080": http.StatusOK, "evil.example:8080": http.StatusUnauthorized} {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(initialize))
+		r.Host = host
+		r.Header.Set("Authorization", "Bearer ")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		devMCP.ServeHTTP(rec, r)
+		assert.Equal(t, want, rec.Code, "%s: %s", host, rec.Body.String())
+	}
 
 	allocs := testing.AllocsPerRun(20, func() { call("not-a-token-0123456789", list) })
 	assert.Less(t, allocs, 5000.0, "an unknown token costs no more than the API's own check")

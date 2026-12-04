@@ -80,6 +80,16 @@ func TestDoctor(t *testing.T) {
 	assert.Equal(t, doctor.Fail, status(r, "trigger permissions "+guarded.String()),
 		"a bot that cannot read user permissions cannot authorize any mention")
 
+	// An identity provider trusted without email_verified is called out.
+	assert.Equal(t, "(missing)", status(r, "sign-in email verification"))
+	oidcBoot := *boot
+	oidcBoot.Server.Auth.OIDC = &config.OIDC{Issuer: "https://login.example.test", ClientID: "kojo"}
+	r = doctor.Run(ctx, doctor.Deps{Boot: &oidcBoot, Store: st, Config: cfg, Driver: fake.New(), SkipProbe: true})
+	assert.Equal(t, doctor.OK, status(r, "sign-in email verification"))
+	oidcBoot.Server.Auth.OIDC.TrustUnverifiedEmail = true
+	r = doctor.Run(ctx, doctor.Deps{Boot: &oidcBoot, Store: st, Config: cfg, Driver: fake.New(), SkipProbe: true})
+	assert.Equal(t, doctor.Warn, status(r, "sign-in email verification"))
+
 	// Nothing configured: the report still comes back, with what is missing.
 	r = doctor.Run(ctx, doctor.Deps{})
 	assert.Equal(t, doctor.Skip, status(r, "database"))

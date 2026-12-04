@@ -70,7 +70,9 @@ func DockerHostNames(t *testing.T, bin string) []string {
 
 // NewDockerNetwork creates a Docker network with a random name for one test
 // and removes it, with every container still attached to it and their
-// workspace volumes, when the test ends.
+// workspace volumes, when the test ends. An internal one is made the way
+// the docker driver makes its own: no route out, and no address for the
+// host on it.
 func NewDockerNetwork(t *testing.T, bin string, internal bool) string {
 	t.Helper()
 	raw := make([]byte, 4)
@@ -79,7 +81,7 @@ func NewDockerNetwork(t *testing.T, bin string, internal bool) string {
 	name := "kojo-test-" + hex.EncodeToString(raw)
 	args := []string{"network", "create", "--label", "kojo.test=true"}
 	if internal {
-		args = append(args, "--internal")
+		args = append(args, "--internal", "--opt", "com.docker.network.bridge.inhibit_ipv4=true")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

@@ -85,6 +85,14 @@ type OIDC struct {
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 	// AllowedDomains restricts sign-in to these email domains.
 	AllowedDomains []string `yaml:"allowed_domains,omitempty" json:"allowed_domains,omitempty"`
+	// TrustUnverifiedEmail accepts an ID token that has no email_verified
+	// claim, for identity providers that never send it (Microsoft Entra ID
+	// and AD FS among them). Without it, such a token is refused: a
+	// provider that does not vouch for an address may let a person pick
+	// anyone's, an admin's included. Turn it on only for a provider whose
+	// addresses your organization assigns. A token whose email_verified is
+	// false is refused either way.
+	TrustUnverifiedEmail bool `yaml:"trust_unverified_email,omitempty" json:"trust_unverified_email,omitempty"`
 }
 
 // APIToken is a static bearer token.
@@ -532,11 +540,18 @@ type ProxySettings struct {
 	// hosts the proxy injects credentials on. Generated when empty.
 	CACertFile string `yaml:"ca_cert_file,omitempty" json:"ca_cert_file,omitempty"`
 	CAKeyFile  string `yaml:"ca_key_file,omitempty" json:"ca_key_file,omitempty"`
-	// AllowPrivate lets sandboxes reach allowlisted hosts on loopback,
+	// AllowPrivate lets sandboxes reach every allowlisted host on loopback,
 	// link-local and private addresses. It is off by default, which stops a
 	// sandbox from using the proxy to reach the cluster's or the cloud's
-	// internal services; turn it on for a forge on a private network.
+	// internal services. For a forge on a private network, name it in
+	// PrivateHosts instead.
 	AllowPrivate bool `yaml:"allow_private,omitempty" json:"allow_private,omitempty"`
+	// PrivateHosts are the hostnames, or "*.domain" patterns, that may
+	// resolve to loopback, link-local and private addresses: a forge or a
+	// registry on a private network. Every other allowlisted host must still
+	// resolve to public addresses only. A host here is reachable only when a
+	// sandbox's allowlist names it too.
+	PrivateHosts []string `yaml:"private_hosts,omitempty" json:"private_hosts,omitempty"`
 	// UpstreamCAFile holds extra root certificates (PEM) the proxy trusts
 	// when it connects to a host it injects credentials on: a forge with a
 	// private CA.

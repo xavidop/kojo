@@ -32,6 +32,17 @@ import (
 // maxWebhook bounds a webhook delivery's body.
 const maxWebhook = 25 << 20
 
+// The webhook and chat routes take requests from anyone, and read a body of
+// up to maxWebhook before its signature can be checked. These bound what an
+// unsigned sender can hold: the time to send a body (the server has no
+// ReadTimeout, which would also cut MCP and the API short), and how many
+// deliveries are read and handled at once. Variables so tests can shorten
+// them.
+var (
+	inboundReadTimeout = 30 * time.Second
+	maxInbound         = 64
+)
+
 // MetricsHandler serves the Prometheus registry. It runs on
 // server.metrics_listen, never on the main port.
 func (a *App) MetricsHandler() http.Handler {
@@ -68,23 +79,69 @@ func (a *App) Handler(ctx context.Context) (http.Handler, error) {
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "metrics are served on server.metrics_listen, not on this port", http.StatusNotFound)
 	})
+	slots := make(chan struct{}, maxInbound)
 	for name, f := range a.Forges {
-		mux.HandleFunc("POST /webhooks/"+name, a.webhook(f))
+		mux.Handle("POST /webhooks/"+name, inbound(slots, a.webhook(f)))
 	}
 	for name, t := range a.Trackers {
-		mux.HandleFunc("POST /webhooks/"+name, a.trackerWebhook(t))
+		mux.Handle("POST /webhooks/"+name, inbound(slots, a.trackerWebhook(t)))
 	}
 	for name, src := range a.Alerts {
-		mux.HandleFunc("POST /webhooks/"+name, a.alertWebhook(src))
+		mux.Handle("POST /webhooks/"+name, inbound(slots, a.alertWebhook(src)))
 	}
 	for _, ad := range a.Chats {
 		for path, h := range ad.Routes(a.Engine) {
-			mux.Handle(path, h)
+			mux.Handle(path, inbound(slots, h))
 		}
 	}
 	mux.Handle("/mcp", mcp.Handler(dash.Handler(), version.Version))
 	mux.Handle("/", dash.Handler())
 	return mux, nil
+}
+
+// inbound guards a route that takes deliveries from outside. The body must
+// arrive within inboundReadTimeout; and when maxInbound deliveries are
+// already being read or handled, the request is answered 503 with
+// Retry-After at once, and the connection is closed. The deadline is set
+// first, so even a refused request's body, which the server may read to
+// reuse the connection, cannot hold it longer. It is lifted once the whole
+// body has been read: a handler still at work after it would otherwise see
+// its request's context cancelled. A body that failed, cut off or too
+// large, keeps it, so what is left of it is not waited for either.
+func inbound(slots chan struct{}, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.SetReadDeadline(time.Now().Add(inboundReadTimeout)); err == nil {
+			r.Body = &deadlineBody{ReadCloser: r.Body, lift: func() { _ = rc.SetReadDeadline(time.Time{}) }}
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			w.Header().Set("Connection", "close")
+			http.Error(w, "too many deliveries at once, try again", http.StatusServiceUnavailable)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody lifts the read deadline when the body has been read to its
+// end.
+type deadlineBody struct {
+	io.ReadCloser
+	lift   func()
+	lifted bool
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) && !b.lifted {
+		b.lifted = true
+		b.lift()
+	}
+	return n, err
 }
 
 // webhook receives a forge's deliveries. The forge verifies the signature;

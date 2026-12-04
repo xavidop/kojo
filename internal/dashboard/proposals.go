@@ -3,6 +3,7 @@ package dashboard
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/xavidop/kojo/internal/core"
@@ -213,8 +214,8 @@ func (s *Server) proposalGate(r *http.Request, d *store.SkillDraft, secondReview
 		return nil, bad("the proposal is " + strings.ReplaceAll(p.Status, "_", " ") + ": only a proposal that is ready can be approved")
 	}
 	// kōjō wrote the proposal, so whoever approves it is its second pair
-	// of eyes, unless they changed it themselves.
-	if secondReviewer && p.EditedBy == id.Actor() {
+	// of eyes, unless they changed it themselves, last or before.
+	if secondReviewer && (p.EditedBy == id.Actor() || slices.Contains(p.Editors, id.Actor())) {
 		return nil, bad("the activation policy needs a second reviewer: you edited this proposal, so someone else must approve it")
 	}
 	// The skill in use may have changed since the proposal was written: it

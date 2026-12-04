@@ -183,10 +183,19 @@ func ServeStdio(ctx context.Context, c *client.Client, version string) error {
 	return NewServer(c, version).Run(ctx, &sdk.StdioTransport{})
 }
 
-// handlerTransport sends a request straight into an http.Handler.
-type handlerTransport struct{ h http.Handler }
+// handlerTransport sends a request straight into an http.Handler, with
+// the Host of the MCP request it serves: in dev mode the API answers a
+// request without a token only at a local name.
+type handlerTransport struct {
+	h    http.Handler
+	host string
+}
 
 func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.host != "" {
+		r = r.Clone(r.Context())
+		r.Host = t.host
+	}
 	rec := newRecorder()
 	t.h.ServeHTTP(rec, r)
 	return rec.response(r), nil
@@ -219,7 +228,7 @@ func Handler(api http.Handler, version string) http.Handler {
 // apiClient is a client of api with the request's bearer token.
 func apiClient(api http.Handler, r *http.Request) (*client.Client, error) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return client.New("http://kojo.internal", token, client.WithTransport(handlerTransport{h: api}), client.WithSurface("mcp"))
+	return client.New("http://kojo.internal", token, client.WithTransport(handlerTransport{h: api, host: r.Host}), client.WithSurface("mcp"))
 }
 
 // signedIn asks the API who the request's token is, as a tool would.

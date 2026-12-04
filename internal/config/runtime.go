@@ -122,7 +122,8 @@ type EgressLimits struct {
 type ActivationPolicy struct {
 	RequireEval     bool    `json:"require_eval" yaml:"require_eval"`
 	MinEvalPassRate float64 `json:"min_eval_pass_rate" yaml:"min_eval_pass_rate"`
-	// RequireSecondReviewer refuses activation by the draft's own author.
+	// RequireSecondReviewer refuses activation by anyone who wrote the
+	// draft: its author or anyone who edited it.
 	RequireSecondReviewer bool `json:"require_second_reviewer" yaml:"require_second_reviewer"`
 }
 
