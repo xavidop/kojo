@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -216,10 +217,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	next := r.URL.Query().Get("next")
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
-		next = "/" // never redirect off-site after sign-in
-	}
+	next := safeNext(r.URL.Query().Get("next"))
 	f := flowCookie{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(), Next: next}
 	b, _ := json.Marshal(f)
 	a.setCookie(w, cookieFlow, a.sign(b), 10*time.Minute)
@@ -286,7 +284,27 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(sessionCookie{Subject: idt.Subject, Email: email, Name: claims.Name, Expires: time.Now().Add(sessionTTL).Unix()})
 	a.setCookie(w, cookieSession, a.sign(b), sessionTTL)
 	_ = a.s.d.Store.AppendAudit(r.Context(), store.AuditEntry{Actor: email, Action: "auth.login"})
-	http.Redirect(w, r, f.Next, http.StatusFound)
+	// Checked again: a flow cookie made by an earlier version still verifies.
+	http.Redirect(w, r, safeNext(f.Next), http.StatusFound)
+}
+
+// safeNext is where the browser goes after signing in: a path on this site,
+// never another site. Anything a browser could read as another site's
+// address leads to the home page: a second slash or a backslash after the
+// first (browsers read "\" as "/"), a control character (browsers drop tabs
+// and newlines from a URL, so "/\t/evil.example" is "//evil.example"), a
+// scheme or a host.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return "/"
+	}
+	if strings.ContainsFunc(next, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return "/"
+	}
+	if u, err := url.Parse(next); err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return "/"
+	}
+	return next
 }
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {

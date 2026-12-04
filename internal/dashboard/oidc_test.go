@@ -68,11 +68,19 @@ func newIDP(t *testing.T) *idp {
 // holds the session cookie.
 func (p *idp) signIn(t *testing.T, e *env, email string) (*http.Client, int) {
 	t.Helper()
+	c, code, _ := p.signInTo(t, e, email, "/sessions")
+	return c, code
+}
+
+// signInTo signs in from a login link that names next, and returns where
+// the callback sends the browser.
+func (p *idp) signInTo(t *testing.T, e *env, email, next string) (*http.Client, int, string) {
+	t.Helper()
 	p.email = email
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
 	c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(e.srv.URL + "/auth/login?next=/sessions")
+	resp, err := c.Get(e.srv.URL + "/auth/login?next=" + url.QueryEscape(next))
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusFound, resp.StatusCode)
@@ -84,7 +92,7 @@ func (p *idp) signIn(t *testing.T, e *env, email string) (*http.Client, int) {
 	resp, err = c.Get(e.srv.URL + "/auth/callback?code=abc&state=" + url.QueryEscape(q.Get("state")))
 	require.NoError(t, err)
 	_ = resp.Body.Close()
-	return c, resp.StatusCode
+	return c, resp.StatusCode, resp.Header.Get("Location")
 }
 
 func status(t *testing.T, c *http.Client, method, u string) int {
@@ -155,4 +163,36 @@ func TestOIDCSignIn(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "a callback without the flow's cookie and state is refused")
 		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/sessions"))
 	})
+}
+
+// TestSignInStaysOnSite checks where the callback sends the browser. The
+// login link's next is a path on this site; anything a browser could read
+// as another site (a backslash, which browsers take for a slash, a tab or
+// a newline, which they drop, a scheme or a host) leads to the home page.
+func TestSignInStaysOnSite(t *testing.T) {
+	p := newIDP(t)
+	e := newEnv(t, func(b *config.Boot) {
+		b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}}
+		b.Server.Auth.Admins = []string{"ana@acme.test"}
+		b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+	})
+	for next, want := range map[string]string{
+		"/sessions":                 "/sessions",
+		"/sessions/ses_1?step=st_2": "/sessions/ses_1?step=st_2",
+		"/":                         "/",
+		"":                          "/",
+		"//evil.example":            "/",
+		`/\evil.example`:            "/",
+		`/\/evil.example`:           "/",
+		"/\t/evil.example":          "/",
+		"/\n/evil.example":          "/",
+		"/\r/evil.example":          "/",
+		"https://evil.example/":     "/",
+		"javascript:alert(1)":       "/",
+		"sessions":                  "/",
+	} {
+		_, code, loc := p.signInTo(t, e, "ana@acme.test", next)
+		require.Equal(t, http.StatusFound, code, "next %q", next)
+		assert.Equal(t, want, loc, "next %q", next)
+	}
 }
