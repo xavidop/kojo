@@ -14,7 +14,7 @@ Guidance for agents working in this repository.
 - `internal/skills` parses and layers skills; the built-in ones are the directories of `skills/`, embedded by `skills/embed.go` (package `builtin`).
 - `internal/models` is the model gateway on Genkit Go. Nothing else imports Genkit.
 - `internal/sandbox` is the driver contract; `sandbox/{sbx,k8s,e2b,docker,fake}` are the drivers; `internal/proxy` is kojo-proxy. Every driver must pass `test/conformance`.
-- `internal/surfaces/forge`, `internal/surfaces/chat`, `internal/surfaces/tracker` and `internal/surfaces/alerts` are the surface contracts; `surfaces/{linear,jira,asana}` implement the tracker one, `surfaces/sentry` the alerts one (`alerts/alertstest` is its fake); `surfaces/{github,gitlab,forgejo,bitbucket,slack,mattermost,discord,teams,mcp}` implement them; `surfaces/forge/forgetest` is the in-memory forge the core's tests use.
+- `internal/surfaces/forge`, `internal/surfaces/chat`, `internal/surfaces/tracker` and `internal/surfaces/alerts` are the surface contracts; `surfaces/{linear,jira,asana}` implement the tracker one, `surfaces/{sentry,datadog}` the alerts one (`alerts/alertstest` is its fake); `surfaces/{github,gitlab,forgejo,bitbucket,slack,mattermost,discord,teams,mcp}` implement them; `surfaces/forge/forgetest` is the in-memory forge the core's tests use.
 - `internal/dashboard` is the API and the embedded web UI (`web/`, plain ES modules, no build step). `internal/app` assembles everything from `kojo.yaml`; `internal/cli` is the cobra command tree.
 
 ## Build, test, run
