@@ -164,9 +164,11 @@ type HostCredential struct {
 	Placeholder string    `json:"placeholder"`
 	Expires     time.Time `json:"expires,omitempty"`
 	// ReadOnly limits where the proxy sets the credential to requests that
-	// cannot write: GET, HEAD and OPTIONS (except the registry token
-	// endpoints .../jwt/auth and .../v2/token, which hand out a token that
-	// can push), and on a GitFetch host git's fetch (a POST to
+	// cannot write: GET, HEAD and OPTIONS (except the routes that hand out a
+	// token that can write: the registry token endpoints .../jwt/auth and
+	// .../v2/token, Conan's .../conan/<version>/users/authenticate, and
+	// Actions' .../runners/registration-token), and on a GitFetch host git's
+	// fetch (a POST to
 	// .../git-upload-pack outside the forges' API routes). Every forge's
 	// clone credential sets it, so a token that could write (GitLab's and
 	// Forgejo's are the configured token) still cannot be used from a

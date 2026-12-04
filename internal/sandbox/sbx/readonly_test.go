@@ -205,6 +205,10 @@ var readOnlySamples = []struct{ method, path string }{
 	{"GET", "/jwt/auth.json"}, // the same, with a format
 	{"GET", "/v2/token"},      // Forgejo's and Gitea's
 	{"GET", "/v2/token.json"},
+	{"GET", "/api/v4/packages/conan/v1/users/authenticate"}, // Conan registries'
+	{"GET", "/api/packages/acme/conan/v2/users/authenticate.json"},
+	{"GET", "/api/v1/repos/acme/api/actions/runners/registration-token"}, // Actions runner registration
+	{"GET", "/api/v1/admin/runners/registration-token.json"},
 }
 
 func TestReadOnlyRulesEachBlockTheirSample(t *testing.T) {

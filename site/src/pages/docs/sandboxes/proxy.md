@@ -185,8 +185,8 @@ Every forge credential is read-only at kojo-proxy, whatever the token behind it 
 
 | Request | Git host | API-only host |
 |---|---|---|
-| `GET`, `HEAD`, `OPTIONS`, except the registry token paths below | yes | yes |
-| `GET …/jwt/auth` (GitLab) and `GET …/v2/token` (Forgejo, Gitea) | no | no |
+| `GET`, `HEAD`, `OPTIONS`, except the token paths below | yes | yes |
+| `GET …/jwt/auth` (GitLab), `GET …/v2/token` (Forgejo, Gitea), `GET …/conan/<version>/users/authenticate` (GitLab, Forgejo, Gitea), `GET …/runners/registration-token` (Forgejo, Gitea) | no | no |
 | `POST` to git's fetch path (git fetch and clone): see below | yes | no |
 | `POST` to `/git-receive-pack` (git push) | no | no |
 | Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no | no |
@@ -195,7 +195,7 @@ git's fetch path is matched exactly. Its last segment must be `git-upload-pack`,
 
 > **A GitLab subgroup named like an API route.** A fetch from a path such as `/acme/api/v4/project.git`, `/acme/api/2.0/project.git` or `/acme/api/graphql/project.git` (a subgroup `api` with a subgroup `v1`, `v4`, `2.0`, `graphql`, `packages` or `forgejo` under it) goes out without the credential on kojo-proxy, and is refused by sbx. A public project still clones; a private one does not.
 
-GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` exchange the credential for a container registry token, which can push when the request asks for that scope. Neither gets the credential, with or without an extension on the last segment, so the forge's container registry cannot be used with the clone credential from a sandbox.
+The token paths exchange the credential for a token that can write: GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` for a container registry token, which can push when the request asks for that scope; `GET …/conan/<version>/users/authenticate` for a Conan registry token, which uploads packages; Forgejo's and Gitea's `GET …/actions/runners/registration-token` (repository, organization, user or instance) for a runner registration token, which Forgejo creates on that read. A runner registered with it is sent the repository's jobs, each with a token that can push. None of them gets the credential, in any case and with or without an extension on the last segment, so the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox.
 
 A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 

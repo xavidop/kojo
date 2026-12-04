@@ -35,9 +35,11 @@ const anyChar = "[!/]"
 // was measured, so the versions forges use are listed.
 var apiRoutes = []string{"api/v1", "api/v3", "api/v4", "api/1.0", "api/2.0", "api/graphql", "api/forgejo", "api/packages", "!api"}
 
-// registryTokenPaths answer a GET with a container registry token that can
-// push: GitLab's /jwt/auth and Forgejo's (and Gitea's) /v2/token.
-var registryTokenPaths = []string{"jwt/auth", "v2/token"}
+// tokenPaths answer a GET with a token that can write: GitLab's /jwt/auth
+// and Forgejo's (and Gitea's) /v2/token (container registries), GitLab's
+// and Forgejo's Conan registries, and Forgejo's and Gitea's Actions runner
+// registration token (kojo-proxy's tokenPath).
+var tokenPaths = []string{"jwt/auth", "v2/token", "conan/*/users/authenticate", "runners/registration-token"}
 
 // readOnlyRules returns the deny rules that make a credential read-only on
 // sbx, for a host that serves git (gitFetch) or only an API. sbx's own
@@ -48,7 +50,7 @@ var registryTokenPaths = []string{"jwt/auth", "v2/token"}
 //
 // On an API-only host one rule refuses every POST, PUT, PATCH and DELETE.
 // On a git host what gets through is GET, HEAD and OPTIONS (and methods no
-// forge writes with) except a GET of a registry token, and a POST whose
+// forge writes with) except a GET of a token that can write, and a POST whose
 // last segment starts with "git-u" after at least one other segment, outside
 // the API routes. kojo-proxy's rule (internal/proxy readOnlyRequest) is the
 // exact one; this one is wider by paths that are git's fetch written another
@@ -73,7 +75,7 @@ func readOnlyRules(gitFetch bool) []httpRule {
 		rules = append(rules, post("/**/"+strings.Repeat(anyChar, n)))
 	}
 	// Rails routes /jwt/auth.json to /jwt/auth, so an extension is denied too.
-	for _, p := range registryTokenPaths {
+	for _, p := range tokenPaths {
 		rules = append(rules,
 			httpRule{Methods: []string{"GET"}, Path: "/**/" + p},
 			httpRule{Methods: []string{"GET"}, Path: "/**/" + p + ".*"})
