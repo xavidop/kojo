@@ -167,6 +167,31 @@ func TestDatadogConfig(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	// An error names the base_url without its user information, which may
+	// be a credential, for both sources, whether or not the URL parses.
+	t.Run("a base_url's user information is not shown", func(t *testing.T) {
+		for _, block := range []string{
+			`
+  datadog: { base_url: "http://ops:hunter2pass@dd.acme.example", api_key: a, app_key: b, webhook_secret: ` + ddSecret + ` }`,
+			`
+  datadog: { base_url: "https://ops:hunter2pass@dd.acme.example/?x=1", api_key: a, app_key: b, webhook_secret: ` + ddSecret + ` }`,
+			`
+  datadog: { base_url: "ht tp://ops:hunter2pass@dd.acme.example", api_key: a, app_key: b, webhook_secret: ` + ddSecret + ` }`,
+			`
+  datadog: { base_url: "ops:hunter2pass@dd.acme.example", api_key: a, app_key: b, webhook_secret: ` + ddSecret + ` }`,
+			`
+  datadog: { base_url: "https://ops:hunter2pass/x@y@dd.acme.example/?x=1", api_key: a, app_key: b, webhook_secret: ` + ddSecret + ` }`,
+			`
+  sentry: { org: acme, client_secret: s, token: t, base_url: "http://ops:hunter2pass@sentry.acme.example" }`,
+		} {
+			_, err := config.Parse(alertsDoc("https://k.example", "", block), env)
+			require.Error(t, err, block)
+			assert.NotContains(t, err.Error(), "hunter2pass", block)
+			assert.NotContains(t, err.Error(), "ops:", block)
+			assert.Contains(t, err.Error(), "acme.example", "the host is still named")
+		}
+	})
+
 	t.Run("with Sentry", func(t *testing.T) {
 		b, err := config.Parse(alertsDoc("https://k.example", "", `
   sentry: { org: acme, client_secret: s, token: t }

@@ -310,7 +310,10 @@ func alertText(a alerts.Alert) string {
 	// The last exception is the one that was raised last: the error itself.
 	for i := len(a.Exceptions) - 1; i >= 0; i-- {
 		x := a.Exceptions[i]
-		fmt.Fprintf(&b, "\n%s: %s\n", firstNonEmpty(x.Type, "Error"), clipText(strings.TrimSpace(x.Value), maxAlertValue))
+		// The type is a name, one line like the others; the value is the
+		// message, which may span lines.
+		fmt.Fprintf(&b, "\n%s: %s\n", firstNonEmpty(clipText(flatten(x.Type), maxAlertLine), "Error"),
+			clipText(strings.TrimSpace(x.Value), maxAlertValue))
 		if len(x.Frames) == 0 {
 			continue
 		}

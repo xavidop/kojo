@@ -185,7 +185,7 @@ func (b *Boot) validateAlerts() []error {
 		}
 		// The token goes to base_url on every call.
 		if msg := b.badAlertURL(s.BaseURL); msg != "" {
-			bad("alerts.sentry.base_url %q %s", s.BaseURL, msg)
+			bad("alerts.sentry.base_url %q %s", shownURL(s.BaseURL), msg)
 		}
 	}
 	if d := b.Alerts.Datadog; d != nil {
@@ -204,7 +204,7 @@ func (b *Boot) validateAlerts() []error {
 		// The keys go to base_url on every call.
 		if d.BaseURL != "" {
 			if msg := b.badAlertURL(d.BaseURL); msg != "" {
-				bad("alerts.datadog.base_url %q %s", d.BaseURL, msg)
+				bad("alerts.datadog.base_url %q %s", shownURL(d.BaseURL), msg)
 			}
 		}
 	}
@@ -214,6 +214,21 @@ func (b *Boot) validateAlerts() []error {
 		}
 	}
 	return errs
+}
+
+// schemeRE is a URL's scheme and //, as written.
+var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// shownURL is a base_url as an error names it: without its user
+// information, which may be a credential, whether or not it parses.
+// Everything between the scheme and the last @ goes, so a password with
+// an @ or a / in it, or a URL without a scheme, shows none of it.
+func shownURL(raw string) string {
+	at := strings.LastIndex(raw, "@")
+	if at < 0 {
+		return raw
+	}
+	return schemeRE.FindString(raw[:at]) + "…@" + raw[at+1:]
 }
 
 // badAlertURL says what is wrong with a source's base_url, or "".
