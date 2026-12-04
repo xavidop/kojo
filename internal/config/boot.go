@@ -28,8 +28,11 @@ type Boot struct {
 	// Trackers are the issue trackers kōjō takes work from: Linear, Jira
 	// Cloud and Asana.
 	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	Models   Models   `yaml:"models" json:"models"`
-	Sandbox  Sandbox  `yaml:"sandbox" json:"sandbox"`
+	// Alerts are the sources of production alerts kōjō takes work from:
+	// Sentry.
+	Alerts  Alerts  `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	Models  Models  `yaml:"models" json:"models"`
+	Sandbox Sandbox `yaml:"sandbox" json:"sandbox"`
 	// Defaults are initial values only: after install they are managed in
 	// the dashboard and stored as config revisions.
 	Defaults Defaults `yaml:"defaults,omitempty" json:"defaults,omitempty"`

@@ -182,6 +182,10 @@ type RepoEntry struct {
 	// sources of no repository, or of several, starts nothing: kōjō says
 	// so on the ticket.
 	Tickets []TicketSource `json:"tickets,omitempty" yaml:"tickets,omitempty"`
+	// Alerts are the projects of production alert sources (Sentry) whose
+	// errors are work on this repository (alerts.go). An alert that matches
+	// the sources of no repository, or of several, starts nothing.
+	Alerts []AlertSource `json:"alerts,omitempty" yaml:"alerts,omitempty"`
 }
 
 // FollowUps is the repository's follow-up setting, the defaults when it has
@@ -794,6 +798,9 @@ func DecodeObject(object string, content []byte) (any, error) {
 				return nil, err
 			}
 			if err := validateTickets(id, e.Tickets); err != nil {
+				return nil, err
+			}
+			if err := validateAlertSources(id, e.Alerts); err != nil {
 				return nil, err
 			}
 			if r := e.FollowUps().MaxRounds; r < 0 || r > MaxFollowUpRounds {

@@ -67,10 +67,10 @@ Label values:
 
 | Label | Values |
 |---|---|
-| `surface` | Where the request came from: `github`, `gitlab`, `forgejo`, `slack`, `cli`, `mcp`, `dashboard`, `schedule`, `eval`. |
-| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
+| `surface` | Where the request came from: `github`, `gitlab`, `forgejo`, `slack`, `sentry`, `cli`, `mcp`, `dashboard`, `schedule`, `eval`. |
+| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills), `alert` (a [production alert from Sentry](/docs/surfaces/sentry/)). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
 | `status` | `succeeded`, `failed` or `cancelled`. |
-| `reason` | The refusal as text: `repository is not enabled`, `the author lacks the permission to trigger kōjō`, `the author lacks the permission to teach kōjō`, `the user lacks the operator role`. |
+| `reason` | The refusal, as written in the `request.reject` audit entry: a sentence such as `repository is not enabled`, `the author lacks the permission to trigger kōjō`, `the user lacks the operator role` or `the ticket maps to no repository`, or for a production alert a code such as `alert_unmapped` or `alert_daily_limit` (the list is on [Sentry](/docs/surfaces/sentry/#when-an-alert-starts-nothing)). |
 | `repo` | The repository as `forge/owner/name`. |
 | `skill` | The skill name. On the pull request and lesson counters it is the skill whose change the pull request carries: the last skill of the session that changed files. It is empty for a pull request opened before kōjō recorded it. |
 | `outcome` | `merged`, or `closed` for a pull request closed without merging. On `kojo_skill_proposal_outcomes_total`: `ready` (measured and left for a person), `approved`, `rejected`, `did_not_hold_up`, `refused`, `nothing_to_propose` or `failed`. A proposal counts under `ready`, then again under what a person decided. |
@@ -98,7 +98,7 @@ Things to know when reading them:
 - `kojo_sessions_total`, `kojo_session_duration_seconds` and `kojo_session_cost_usd_total` are recorded by the worker that ends a session. A session cancelled while it is still `queued` or `waiting` is closed in the database without a worker and is not counted.
 - `kojo_session_duration_seconds` includes the time a session spent waiting for an approval.
 - `kojo_requests_total` counts every accepted request, including dry runs and eval cases.
-- `kojo_requests_rejected_total` counts only the four refusals listed above. Webhook events kōjō ignores for other reasons (an unhandled event type, a repeated delivery, no automatic skill configured) are not counted, and neither are requests the API refuses.
+- `kojo_requests_rejected_total` counts the refusals that are written to the audit log as `request.reject`. Webhook events kōjō ignores for other reasons (an unhandled event type, a repeated delivery, no automatic skill configured) are not counted, and neither are requests the API refuses.
 - `kojo_session_cost_usd_total` and `kojo_model_cost_usd_total` stay at zero for a tier without a configured price. kōjō ships no price table, see [Models](/docs/models/).
 - `kojo_model_tokens_total` and `kojo_model_cost_usd_total` are recorded per model call, as it happens. `kojo_session_cost_usd_total` is recorded once, when the session ends.
 - `kojo_budget_waits_total` counts each time a waiting session is looked at again and still waits, so one session that waits an hour counts six times. A session held by a cap on running sessions is passed over by the queue without a worker taking it, and is not counted: `GET /api/v1/limits` shows how many each cap holds.

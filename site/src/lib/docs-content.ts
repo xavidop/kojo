@@ -112,6 +112,7 @@ const ORDER = [
   "/docs/surfaces/linear",
   "/docs/surfaces/jira",
   "/docs/surfaces/asana",
+  "/docs/surfaces/sentry",
   "/docs/manage",
   "/docs/manage/dashboard",
   "/docs/manage/cli",

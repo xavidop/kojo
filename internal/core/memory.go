@@ -160,7 +160,7 @@ func (r *run) saveMemory(ctx context.Context, scope, topic, content, skill strin
 		m.Person = person
 		note = "Saved to the personal memory of the person who asked. Only their own later requests see it."
 	} else {
-		if !r.ses.Request.Actor.Trusted {
+		if !operatorTrusted(r.ses.Request) {
 			return nil, errors.New("team memory is read-only in this session")
 		}
 		m.Repo, m.Skill = r.ses.Repo, skill

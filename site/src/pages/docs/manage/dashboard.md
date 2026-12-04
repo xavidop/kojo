@@ -72,6 +72,8 @@ When kōjō continued one of the session's pull requests, **Follow-ups on #N** l
   <figcaption>A finished session: the summary, the critic's report, the follow-ups on its pull request, the risk score and the revisions it ran with.</figcaption>
 </figure>
 
+A session a [production alert](/docs/surfaces/sentry/) started has the trigger `alert via sentry`. Its Request panel links the Sentry issue, with its project, environment and how often it happened, and folds the error report the session was given.
+
 A session that wrote a [plan](/docs/plan-first/) before changing code shows it under **Plan**: what asked for it, the approach, the files likely to change, the risks, the tests, what the work leaves alone, the rough cost, the revision, and what writing it cost. While the plan waits, a banner says so, the panel shows the deadline, and an operator can **Approve plan** or **Decline** it there; a message from **Messages** asks for a revised plan instead. Once decided, the panel says who decided and when.
 
 <figure>

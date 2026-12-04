@@ -1,19 +1,20 @@
 ---
 layout: ../../layouts/DocsLayout.astro
 title: Surfaces
-description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo, Bitbucket), chat platforms (Slack, Mattermost, Discord, Microsoft Teams), issue trackers (Linear, Jira, Asana) and tools (the CLI, MCP), compared kind by kind."
+description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo, Bitbucket), chat platforms (Slack, Mattermost, Discord, Microsoft Teams), issue trackers (Linear, Jira, Asana), error tracking (Sentry) and tools (the CLI, MCP), compared kind by kind."
 ---
 
 # Surfaces
 
-A surface is a place where a request reaches kōjō and where the answer goes back. There are four kinds:
+A surface is a place where a request reaches kōjō and where the answer goes back. There are five kinds:
 
 - **Code platforms**: GitHub, GitLab, Forgejo or Gitea, and Bitbucket Cloud, where the code lives and, except on Bitbucket, the issues. A webhook brings kōjō the mentions in issues and pull requests, and the events (a new issue, a new or updated pull request, a failed check) that can run a configured skill without a mention. kōjō answers in comments and opens pull requests there.
 - **Chat platforms**: Slack, Mattermost, Discord and Microsoft Teams. People ask in a direct message or with a mention, kōjō answers in the conversation, and asks there for approvals.
 - **Issue trackers**: Linear, Jira Cloud and Asana. A ticket assigned to kōjō's account, labelled for it, or a comment that mentions it starts work on the repository the ticket maps to. kōjō answers in comments on the ticket, and the pull request it opens names the ticket.
+- **Error tracking**: Sentry. An alert rule that fires for an error in production starts a session on the repository the error's project maps to, which ends in a draft pull request kōjō never merges. Nothing is answered in Sentry; the outcome can go to a chat channel.
 - **Tools**: the CLI and MCP. They call kōjō's API with an API token, can name the skill to run and make a dry run, and can follow, message and cancel a session.
 
-This page compares the surfaces of each kind and covers the CLI and MCP. Each code platform, chat platform and issue tracker has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
+This page compares the surfaces of each kind and covers the CLI and MCP. Each code platform, chat platform, issue tracker and error tracker has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
 
 <figure class="art">
   <img class="only-light" src="/illustrations/surfaces-light.webp" alt="Square chutes carrying parcels and round tubes carrying envelopes all feed one orange intake hopper on a conveyor." width="1584" height="672" />
@@ -157,6 +158,23 @@ A ticket that maps to no enabled repository, or to several, starts nothing, and 
 
 kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB, and `500` when it could not handle it, which each of them retries. The same change delivered twice is handled once.
 
+## Error tracking
+
+Teams that run Sentry hear of an error in production before anyone files an issue. An issue alert rule whose action is kōjō's internal integration sends kōjō the error each time it fires, and the session reproduces it and fixes it in the repository the `repos` object maps the error's project to.
+
+| Surface | Inbound | Authentication of the caller | Answer goes to |
+|---|---|---|---|
+| [Sentry](/docs/surfaces/sentry/) | `POST /webhooks/sentry` | Hex HMAC-SHA256 of the body (`Sentry-Hook-Signature`), keyed with the integration's Client Secret | A chat channel, when the mapping names one (`notify`); nothing is posted in Sentry |
+
+The path is below `server.public_url`, and the route exists only when `alerts.sentry` is configured in `kojo.yaml`.
+
+- **Which repository**: `repos.<id>.alerts`, by the Sentry project's slug and optionally its environment. An alert that maps to no enabled repository, or to several, starts nothing.
+- **What it may do**: an entry in `fix` mode (the default) lets the session change code; its pull request is always a draft that kōjō never merges, whatever the [merge policy](/docs/merge-policy/), because whoever can make the application fail chooses the error's message. An entry in `report` mode runs a read-only session.
+- **What the model sees**: the error, its stack trace and the source lines of the application's frames, as data inside the fence. The user, the request, breadcrumbs and other personal data of the event are never read.
+- **Repeated alerts**: one session at a time and one open pull request per Sentry issue, three sessions per issue, and `max_per_day` per mapping (default 10).
+
+kōjō answers a delivery as soon as it is verified, since Sentry allows one second: `200` when it accepted, ignored or dropped it, `401` when the signature does not verify, `400` when it cannot read the alert, and `413` when the body is larger than 25 MiB.
+
 ## Tools
 
 The CLI and MCP call kōjō's API with an API token.
@@ -259,6 +277,10 @@ Issue trackers:
 - [Linear](/docs/surfaces/linear/): a Linear user with an API key, a signed webhook, and teams or projects mapped to repositories.
 - [Jira](/docs/surfaces/jira/): an Atlassian account with an API token, a webhook with a secret, and projects mapped to repositories.
 - [Asana](/docs/surfaces/asana/): a user or service account with a token, webhooks per project with their handshake, and projects mapped to repositories.
+
+Error tracking:
+
+- [Sentry](/docs/surfaces/sentry/): an internal integration whose alert rule action sends errors to kōjō, projects mapped to repositories, draft pull requests and report mode.
 
 For every kind:
 

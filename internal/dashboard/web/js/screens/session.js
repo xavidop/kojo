@@ -17,7 +17,7 @@ import { provenanceView } from '../components/provenance.js';
 import { planPanel } from '../components/plan.js';
 import { shareButton } from '../components/share.js';
 import { outcomeKind, sessionTitle } from '../components/sessiontable.js';
-import { dateTime, duration, money, relative, shortId, span, time, tokens, words } from '../format.js';
+import { dateTime, duration, money, relative, shortDateTime, shortId, span, time, tokens, words } from '../format.js';
 
 // The settings page that edits each config object a session records.
 const OBJECT_PAGE = {
@@ -25,6 +25,16 @@ const OBJECT_PAGE = {
   'settings/activation': 'activation', 'settings/skills_source': 'skills-source', repos: 'repos', rbac: 'access',
   'settings/memory': 'memory', 'settings/improvement': 'self-improvement', 'settings/plan': 'plan',
 };
+
+// The production alert a session came from (request.alert): its issue in
+// the error tracker, where, and how often it happened.
+function alertRef(a) {
+  const source = a.source === 'sentry' ? 'Sentry' : a.source;
+  const where = [a.project && `project ${a.project}`, a.environment].filter(Boolean).join(', ');
+  const often = a.count ? `${a.count} events${a.first_seen ? ` since ${shortDateTime(a.first_seen)}` : ''}` : '';
+  return h('span', null, externalLink(a.url, `${source} issue ${a.short_id || a.issue_id}`),
+    where ? ` in ${where}` : '', often ? `: ${often}` : '');
+}
 
 // How the merge policy's question in chat ended (result.approval).
 const APPROVAL = {
@@ -157,9 +167,13 @@ function summary(ses, steps, active, refresh) {
     pullRequests(res.pull_requests),
     followUps(ses),
     panel('Request', null, kv([
-      ['Asked', req.text && h('span', null, req.text)],
+      // An alert's text is an error report with its stack trace: folded.
+      ['Asked', req.text && (req.alert
+        ? h('details', null, h('summary', null, req.title || 'The error report'), h('pre', { class: 'code code--plain' }, req.text))
+        : h('span', null, req.text))],
       ['By', ses.actor || req.actor?.id],
       ['Trigger', `${words(ses.trigger)}${ses.surface ? ` via ${ses.surface}` : ''}`],
+      ['Alert', req.alert && alertRef(req.alert)],
       ['Repository', ses.repo && h('span', { class: 'mono' }, ses.repo)],
       ['Target', req.number ? `${req.is_pr ? 'Pull request' : 'Issue'} #${req.number}` : null],
       ['Follow-up of', req.follow_up && h('span', null, 'the pull request of session ',

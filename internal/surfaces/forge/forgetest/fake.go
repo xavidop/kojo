@@ -365,6 +365,14 @@ func (f *Fake) addPR(r *repo, pr forge.PullRequest) int {
 	return pr.Number
 }
 
+// SetDraft marks a pull request a draft, or ready for review, as a person
+// does in the forge's interface.
+func (f *Fake) SetDraft(repo forge.Repo, number int, draft bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mustRepo(repo).prs[number].Draft = draft
+}
+
 // SetPermission sets a user's access level on a repository. Users without
 // one have forge.PermissionNone.
 func (f *Fake) SetPermission(repo forge.Repo, user string, p forge.Permission) {

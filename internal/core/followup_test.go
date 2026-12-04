@@ -840,6 +840,84 @@ func TestAFollowUpMergesOnlyTheCommitItPushed(t *testing.T) {
 	}
 }
 
+// The pull request of a production alert keeps the alert's cap through its
+// follow-ups. A person marked the draft ready and a maintainer asked for
+// more: kōjō pushes the round but neither merges the pull request nor asks
+// to, whatever the merge policy says. A failed check starts nothing, since
+// nobody asked for the pull request.
+func TestFollowUpsOnAnAlertsPullRequest(t *testing.T) {
+	const recordings = `
+- purpose: subagent:change
+  match: "continues pull request"
+  turns:
+    - tool_calls:
+        - { name: write_file, input: { path: notes.txt, content: "reviewed\n" } }
+    - text: "Wrote notes.txt."
+- purpose: orchestrator
+  turns:
+    - tool_calls:
+        - { name: delegate, input: { skill: change, task: "Address the review of the pull request." } }
+    - text: "Wrote the notes; fixes #1."
+- purpose: subagent:change
+  turns:
+    - tool_calls:
+        - { name: write_file, input: { path: greeting.txt, content: "hello\n" } }
+    - text: "Wrote greeting.txt."
+`
+	ctx := context.Background()
+	alert := store.Request{Surface: "sentry", Kind: store.KindAlert,
+		Actor: store.Actor{ID: "alert:sentry:adder", Name: "Sentry alert", Trusted: true},
+		Alert: &store.AlertRef{Source: "sentry", IssueID: "101", ShortID: "ADDER-101", Project: "adder", Entry: "adder/"}}
+	x := newFollowUpFixtureWith(t, recordings, config.RepoEntry{AllowAutoMerge: true, FollowUp: &config.PRFollowUp{Checks: true}}, nil, alert,
+		func(h *harness) {
+			_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+				config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+			require.NoError(t, err)
+		}, func(f *gitForge, repo forge.Repo) {
+			f.SetProtection(repo, "main", forge.Protection{Protected: true, RequiredChecks: []string{"ci"}})
+		})
+	require.Equal(t, store.SessionSucceeded, x.opener.Status, x.opener.Error)
+	pr, err := x.f.GetPR(ctx, x.repo, x.pr)
+	require.NoError(t, err)
+	require.True(t, pr.Draft, "an alert's pull request is a draft")
+
+	err = x.h.engine.HandleForgeEvent(ctx, x.f, &forge.Event{Kind: forge.EventCheckFailed, Repo: x.repo,
+		Actor: "github-actions[bot]", Number: x.pr, IsPR: true, SHA: x.f.head(x.repo, x.branch), Title: "unit", DeliveryID: "c-1"})
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "production alert")
+	assert.Empty(t, x.followUps(t))
+
+	x.f.SetDraft(x.repo, x.pr, false)
+	require.NoError(t, x.mention("bob", "@kojo-bot add notes", "d-1"))
+	x.h.drain()
+	fus := x.followUps(t)
+	require.Len(t, fus, 1)
+	fu := fus[0]
+	require.Equal(t, store.SessionSucceeded, fu.Status, "it does not wait for the checks to merge: %s", fu.Error)
+	assert.Equal(t, "pushed", fu.Result.Outcome)
+	assert.Equal(t, "low", fu.Result.Risk.Level, "the policy alone would merge it")
+	decided := auditOf(t, x.h, fu.ID, "merge.decide")
+	require.Len(t, decided, 1)
+	assert.Contains(t, string(decided[0].Detail), `"action":"ready_pr"`)
+	assert.Contains(t, string(decided[0].Detail), "production alert")
+	pr, err = x.f.GetPR(ctx, x.repo, x.pr)
+	require.NoError(t, err)
+	assert.Equal(t, forge.PROpen, pr.State)
+	assert.False(t, pr.Draft)
+	assert.Empty(t, x.f.merged)
+
+	// The round's commit and the description written again close nothing.
+	closing := `(?i)\bfixes\s+#\d`
+	commits := x.f.callsOf("CommitFiles")
+	require.Len(t, commits, 2)
+	assert.Contains(t, commits[1].Text, "f\u200bixes #1")
+	assert.NotRegexp(t, closing, commits[1].Text)
+	updates := x.f.callsOf("UpdatePR")
+	require.Len(t, updates, 1)
+	assert.Contains(t, updates[0].PR.Body, "f\u200bixes #1")
+	assert.NotRegexp(t, closing, updates[0].PR.Body)
+}
+
 // In a change across linked repositories, a follow-up changes only the pull
 // request it was asked on. The others are cloned read-only, at their pull
 // requests' branches, and the set is never merged.

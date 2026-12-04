@@ -74,6 +74,9 @@ func (a *App) Handler(ctx context.Context) (http.Handler, error) {
 	for name, t := range a.Trackers {
 		mux.HandleFunc("POST /webhooks/"+name, a.trackerWebhook(t))
 	}
+	for name, src := range a.Alerts {
+		mux.HandleFunc("POST /webhooks/"+name, a.alertWebhook(src))
+	}
 	for _, ad := range a.Chats {
 		for path, h := range ad.Routes(a.Engine) {
 			mux.Handle(path, h)
@@ -240,6 +243,10 @@ func (a *App) Serve(ctx context.Context) error {
 	_ = srv.Shutdown(sctx)
 	if msrv != nil {
 		_ = msrv.Shutdown(sctx)
+	}
+	// Alerts answered before the listener closed are still being queued.
+	if !a.StopAlerts(sctx) {
+		a.Log.Warn("stopped with alerts still being handled: Sentry sends them again the next time their rules fire")
 	}
 	wg.Wait()
 	_ = shutdownTracing(sctx)

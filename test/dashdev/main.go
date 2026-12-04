@@ -136,7 +136,8 @@ func raw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	repo := "github/acme/api"
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
-		repo:               {Enabled: true, Auto: map[string]string{"pr_opened": "review-pr"}, Linked: []string{"github/acme/web"}},
+		repo: {Enabled: true, Auto: map[string]string{"pr_opened": "review-pr"}, Linked: []string{"github/acme/web"},
+			Alerts: []config.AlertSource{{Source: config.AlertSentry, Project: "api", Environment: "production", Notify: "C0ENG"}}},
 		"github/acme/web":  {Enabled: true},
 		"github/acme/docs": {Enabled: false},
 	}}, "dev@localhost", "enable the demo repositories"); err != nil {
@@ -308,6 +309,10 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	}
 	draft.EvalRunID = run.ID
 	if err := st.PutDraft(ctx, draft); err != nil {
+		return err
+	}
+	// A session a Sentry alert started (alerts.go).
+	if err := seedAlert(ctx, st, repo, snap.Revisions); err != nil {
 		return err
 	}
 	if err := seedHistory(ctx, st); err != nil {

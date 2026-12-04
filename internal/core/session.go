@@ -517,6 +517,9 @@ func (r *run) taskText() string {
 		fmt.Fprintf(&b, "Pull request #%d.\n\n", req.Number)
 	case req.Number > 0:
 		fmt.Fprintf(&b, "Issue #%d.\n\n", req.Number)
+	case req.Kind == store.KindAlert:
+		// What an alert is, said outside the fence (alerts.go).
+		b.WriteString(alertFraming + "\n\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString(untrusted("request", body))
