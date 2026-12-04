@@ -1,12 +1,15 @@
 // Package compose_test reads the development stack's compose files and its
 // kojo.yaml and checks what keeps a sandbox inside on the docker driver: the
-// sandbox network has no way out and no address of the host, and kojo-proxy
-// is the only service on it.
+// sandbox network has no way out and no address of the host, kojo-proxy is
+// the only service on it, and the proxy's admin API does not listen there.
 package compose_test
 
 import (
 	"maps"
+	"net"
 	"os"
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +37,8 @@ type network struct {
 
 type compose struct {
 	Services map[string]struct {
-		Networks yaml.Node `yaml:"networks"`
+		ContainerName string    `yaml:"container_name"`
+		Networks      yaml.Node `yaml:"networks"`
 	} `yaml:"services"`
 	Networks map[string]network `yaml:"networks"`
 }
@@ -44,7 +48,9 @@ type stack struct {
 	// services maps a service to the networks it is attached to, and those
 	// to the aliases it has there.
 	services map[string]map[string][]string
-	networks map[string]network
+	// containerNames are the services' container_name.
+	containerNames map[string]string
+	networks       map[string]network
 }
 
 type devConfig struct {
@@ -52,12 +58,16 @@ type devConfig struct {
 		Docker struct {
 			Network string `yaml:"network"`
 		} `yaml:"docker"`
+		Proxy struct {
+			AdminListen string `yaml:"admin_listen"`
+			AdminURL    string `yaml:"admin_url"`
+		} `yaml:"proxy"`
 	} `yaml:"sandbox"`
 }
 
 func load(t *testing.T) (stack, devConfig) {
 	t.Helper()
-	st := stack{services: map[string]map[string][]string{}, networks: map[string]network{}}
+	st := stack{services: map[string]map[string][]string{}, containerNames: map[string]string{}, networks: map[string]network{}}
 	for _, file := range composeFiles {
 		b, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -68,6 +78,9 @@ func load(t *testing.T) (stack, devConfig) {
 				st.services[name] = map[string][]string{}
 			}
 			maps.Copy(st.services[name], attachments(t, s.Networks))
+			if s.ContainerName != "" {
+				st.containerNames[name] = s.ContainerName
+			}
 		}
 		maps.Copy(st.networks, c.Networks)
 	}
@@ -146,4 +159,43 @@ func TestOnlyTheProxyIsOnTheSandboxNetwork(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{proxy}, on)
+}
+
+var interpolated = regexp.MustCompile(`^\$\{[A-Z0-9_]+:-(.*)\}$`)
+
+// The proxy's admin API changes any sandbox's allowlist, and its token is
+// in dev.env for anyone to read. It must not listen on the sandbox network:
+// admin_listen names an alias the proxy has on another network only, never
+// a wildcard address, the service name or the container name (those resolve
+// on every network the proxy is on), and the server uses the same name.
+func TestProxyAdminIsOffTheSandboxNetwork(t *testing.T) {
+	st, cfg := load(t)
+	key := sandboxNetwork(t, st, cfg)
+	nets, ok := st.services[proxy]
+	require.True(t, ok, "the stack has a %s service", proxy)
+
+	host, port, err := net.SplitHostPort(cfg.Sandbox.Proxy.AdminListen)
+	require.NoError(t, err, "admin_listen %q", cfg.Sandbox.Proxy.AdminListen)
+	require.NotEmpty(t, port)
+	require.NotEmpty(t, host, "admin_listen without a host listens on every network, the sandbox network included")
+	assert.Nil(t, net.ParseIP(host), "admin_listen names an alias, not an address: compose assigns addresses")
+	assert.NotEqual(t, proxy, host, "the service name resolves on the sandbox network too")
+	if name := st.containerNames[proxy]; name != "" {
+		assert.NotEqual(t, name, host, "the container name resolves on the sandbox network too")
+	}
+
+	assert.NotContains(t, nets[key], host, "the admin alias is not on the sandbox network")
+	var elsewhere bool
+	for n, aliases := range nets {
+		if n != key && slices.Contains(aliases, host) {
+			elsewhere = true
+		}
+	}
+	assert.True(t, elsewhere, "%s has the alias %q on a network other than the sandbox network", proxy, host)
+
+	url := cfg.Sandbox.Proxy.AdminURL
+	if m := interpolated.FindStringSubmatch(url); m != nil {
+		url = m[1]
+	}
+	assert.Equal(t, "http://"+net.JoinHostPort(host, port), url, "the server reaches the admin API where it listens")
 }

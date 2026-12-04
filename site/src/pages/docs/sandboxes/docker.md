@@ -36,7 +36,7 @@ Docker gives an internal network's bridge an address of the host, its gateway, u
 
 How sandboxes reach the proxy depends on where it runs:
 
-- The proxy is attached to the sandbox network (docker compose): sandboxes use its service name.
+- The proxy is attached to the sandbox network (docker compose): sandboxes use its service name. In `remote` mode its admin API must not listen on that network, since whoever has the admin token can change any sandbox's allowlist: set `sandbox.proxy.admin_listen` to a name only the server's network has. The development stack gives the proxy the alias `kojo-proxy-admin` on its default network and sets `admin_listen: "kojo-proxy-admin:3129"`, so the admin API listens on that address only.
 - The proxy is on the host (`kojo serve` on a laptop): the driver starts a relay container (`alpine/socat`) attached to the sandbox network and the default bridge. It forwards one TCP port to the proxy and nothing else.
 
 Containers run with `no-new-privileges`, without the `NET_RAW` capability, and with a limit of 4096 processes.
