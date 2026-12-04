@@ -1,8 +1,11 @@
 package dashboard_test
 
 import (
+	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -68,11 +71,19 @@ func newIDP(t *testing.T) *idp {
 // holds the session cookie.
 func (p *idp) signIn(t *testing.T, e *env, email string) (*http.Client, int) {
 	t.Helper()
+	c, code, _ := p.signInTo(t, e, email, "/sessions")
+	return c, code
+}
+
+// signInTo signs in from a login link that names next, and returns where
+// the callback sends the browser.
+func (p *idp) signInTo(t *testing.T, e *env, email, next string) (*http.Client, int, string) {
+	t.Helper()
 	p.email = email
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
 	c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(e.srv.URL + "/auth/login?next=/sessions")
+	resp, err := c.Get(e.srv.URL + "/auth/login?next=" + url.QueryEscape(next))
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusFound, resp.StatusCode)
@@ -84,7 +95,7 @@ func (p *idp) signIn(t *testing.T, e *env, email string) (*http.Client, int) {
 	resp, err = c.Get(e.srv.URL + "/auth/callback?code=abc&state=" + url.QueryEscape(q.Get("state")))
 	require.NoError(t, err)
 	_ = resp.Body.Close()
-	return c, resp.StatusCode
+	return c, resp.StatusCode, resp.Header.Get("Location")
 }
 
 func status(t *testing.T, c *http.Client, method, u string) int {
@@ -155,4 +166,91 @@ func TestOIDCSignIn(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "a callback without the flow's cookie and state is refused")
 		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/sessions"))
 	})
+}
+
+// TestSignInStaysOnSite checks where the callback sends the browser. The
+// login link's next is a path on this site; anything a browser could read
+// as another site (a backslash, which browsers take for a slash, a tab or
+// a newline, which they drop, a scheme or a host) leads to the home page.
+func TestSignInStaysOnSite(t *testing.T) {
+	p := newIDP(t)
+	e := newEnv(t, func(b *config.Boot) {
+		b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}}
+		b.Server.Auth.Admins = []string{"ana@acme.test"}
+		b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+	})
+	for next, want := range map[string]string{
+		"/sessions":                 "/sessions",
+		"/sessions/ses_1?step=st_2": "/sessions/ses_1?step=st_2",
+		"/":                         "/",
+		"":                          "/",
+		"//evil.example":            "/",
+		`/\evil.example`:            "/",
+		`/\/evil.example`:           "/",
+		"/\t/evil.example":          "/",
+		"/\n/evil.example":          "/",
+		"/\r/evil.example":          "/",
+		"https://evil.example/":     "/",
+		"javascript:alert(1)":       "/",
+		"sessions":                  "/",
+	} {
+		_, code, loc := p.signInTo(t, e, "ana@acme.test", next)
+		require.Equal(t, http.StatusFound, code, "next %q", next)
+		assert.Equal(t, want, loc, "next %q", next)
+	}
+}
+
+// TestSignInEmailIsNotFoldedIntoAnother checks that an email address whose
+// lowercase turns a character that is not ASCII into one that is (the
+// Kelvin sign into k, a dotted capital I into i) is refused: the access
+// settings would read it as the address of the person it imitates.
+func TestSignInEmailIsNotFoldedIntoAnother(t *testing.T) {
+	p := newIDP(t)
+	e := newEnv(t, func(b *config.Boot) {
+		b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}}
+		b.Server.Auth.Admins = []string{"kim@acme.test", "liv@acme.test"}
+		b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+	})
+	for _, email := range []string{"Kim@acme.test", "lİv@acme.test"} {
+		c, code := p.signIn(t, e, email)
+		assert.Equal(t, http.StatusForbidden, code, email)
+		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/users"), email)
+	}
+	// The people themselves, in any ASCII case, sign in as before.
+	admin, code := p.signIn(t, e, "Kim@ACME.test")
+	require.Equal(t, http.StatusFound, code)
+	assert.Equal(t, http.StatusOK, status(t, admin, "GET", e.srv.URL+"/api/v1/users"))
+}
+
+// sessionCookie signs a session cookie the way the server does.
+func sessionCookie(t *testing.T, secret, email string) *http.Cookie {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"sub": "sub-" + email, "email": email, "name": "", "exp": time.Now().Add(time.Hour).Unix()})
+	require.NoError(t, err)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	return &http.Cookie{Name: "kojo_session", Value: base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+}
+
+// TestSessionCookieWithoutOIDC covers a session cookie that still verifies
+// after OIDC was removed from kojo.yaml (the session secret stays, as it
+// signs report links): its holder gets the roles rbac gives, and one with
+// none is refused, not a crash on the missing OIDC settings.
+func TestSessionCookieWithoutOIDC(t *testing.T) {
+	const secret = "a-session-secret-for-the-test"
+	e := newEnv(t, func(b *config.Boot) { b.Server.Auth.SessionSecret = secret })
+	_, err := e.cfg.Put(context.Background(), "org", config.ObjRBAC, config.RBAC{Users: map[string][]string{
+		"ana@acme.test": {config.RoleAdmin}, "bo@acme.test": {config.RoleViewer}}}, "test", "")
+	require.NoError(t, err)
+	get := func(email string) int {
+		req, err := http.NewRequest(http.MethodGet, e.srv.URL+"/api/v1/sessions", nil)
+		require.NoError(t, err)
+		req.AddCookie(sessionCookie(t, secret, email))
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err, email)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusOK, get("bo@acme.test"))
+	assert.Equal(t, http.StatusForbidden, get("nobody@acme.test"))
 }
