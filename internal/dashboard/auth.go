@@ -373,7 +373,7 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(sessionCookie{Subject: idt.Subject, Email: email, Name: claims.Name, Expires: time.Now().Add(sessionTTL).Unix()})
 	a.setCookie(w, cookieSession, a.sign(purposeSession, b), sessionTTL)
 	_ = a.s.d.Store.AppendAudit(r.Context(), store.AuditEntry{Actor: email, Action: "auth.login"})
-	// Checked again: a flow cookie made by an earlier version still verifies.
+	// Checked again where it is used, not only where it was written.
 	http.Redirect(w, r, safeNext(f.Next), http.StatusFound)
 }
 
