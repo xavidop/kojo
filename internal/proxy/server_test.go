@@ -725,8 +725,12 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 		return up.last(t).Header.Get("Authorization")
 	}
 	assert.Equal(t, "Bearer "+testSecret, post("/acme/api.git/git-upload-pack"), "a fetch is authenticated")
+	assert.Equal(t, "Bearer "+testSecret, post("/group/sub/p.git/git-upload-pack"), "so is a fetch from a subgroup")
 	assert.Empty(t, post("/acme/api.git/git-receive-pack"), "a push goes out without the credential")
 	assert.Empty(t, post("/api/v4/projects/1/repository/commits"), "so does a writing API call")
+	assert.Empty(t, post("/api/v4/projects/1/repository/files/git-upload-pack"), "a file named like a fetch is a write")
+	assert.Empty(t, post("/api/v4/projects/1/repository/files/x.git%2Fgit-upload-pack"), "escaped too")
+	assert.Empty(t, post("/api/v1/repos/acme/api/contents/x.git/git-upload-pack"), "on Forgejo too")
 	assert.Empty(t, f.lastDecision().Injected)
 
 	// Even naming the placeholder does not get the secret onto a write.

@@ -165,10 +165,10 @@ type HostCredential struct {
 	Expires     time.Time `json:"expires,omitempty"`
 	// ReadOnly limits where the proxy sets the credential to requests that
 	// cannot write: GET, HEAD and OPTIONS, and git's fetch (a POST to
-	// .../git-upload-pack). Every forge's clone credential sets it, so a
-	// token that could write (GitLab's and Forgejo's are the configured
-	// token) still cannot be used from a sandbox to push or to call a
-	// writing API. Docker Sandboxes' own proxy cannot enforce it.
+	// .../<repo>.git/git-upload-pack). Every forge's clone credential sets
+	// it, so a token that could write (GitLab's and Forgejo's are the
+	// configured token) still cannot be used from a sandbox to push or to
+	// call a writing API. Docker Sandboxes' own proxy cannot enforce it.
 	ReadOnly bool `json:"read_only,omitempty"`
 }
 

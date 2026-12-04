@@ -62,7 +62,7 @@ On a merge request kōjō opened, a mention, or a failed pipeline where the repo
 
 > **Not short-lived.** GitLab has no equivalent of an installation token. For clones, kōjō hands the proxy the configured token itself. The token is not scoped to one repository, it can write, and it lives until its own expiry date.
 
-The token never enters the sandbox: the [proxy](/docs/sandboxes/proxy/#credential-injection) injects it. kojo-proxy treats it as read-only. It sets the token only on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch (`POST .../git-upload-pack`). A push or a writing API call goes out without the token, so a sandbox cannot use it to write.
+The token never enters the sandbox: the [proxy](/docs/sandboxes/proxy/#credential-injection) injects it. kojo-proxy treats it as read-only. It sets the token only on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch (`POST .../<project>.git/git-upload-pack`, outside `/api/`). A push or a writing API call goes out without the token, so a sandbox cannot use it to write.
 
 > **Not with sbx.** Docker Sandboxes' own proxy cannot enforce the read-only rule. With the `sbx` driver the token is set on every request to the GitLab host, and a sandbox can use it to push or to call a writing API. The egress allowlist does not prevent that, because the GitLab host is always on it.
 

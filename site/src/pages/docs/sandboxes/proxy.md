@@ -185,9 +185,11 @@ Every forge credential is read-only at kojo-proxy, whatever the token behind it 
 | Request | Credential set |
 |---|---|
 | `GET`, `HEAD`, `OPTIONS` | yes |
-| `POST` to a path ending in `/git-upload-pack` (git fetch and clone) | yes |
+| `POST` to git's fetch path (git fetch and clone): see below | yes |
 | `POST` to `/git-receive-pack` (git push) | no |
 | Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no |
+
+git's fetch path is matched exactly. The path must end in `.git/git-upload-pack` (every forge's clone URL ends in `.git`), be clean (no `//`, no `.` or `..` segment, no trailing slash), carry no percent-escapes, and have no segment named `api` in any case. A suffix alone is not enough: GitLab's `POST /api/v4/projects/:id/repository/files/:path` and Forgejo's `POST /api/v1/repos/:owner/:repo/contents/:path` create a file at a path the caller chooses, so a path ending in `git-upload-pack` can be a write. A fetch from an owner or group named `api` goes out without the credential.
 
 A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
 

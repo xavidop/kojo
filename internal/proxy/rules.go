@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -172,18 +174,45 @@ func inject(h headerSetter, c sandbox.HostCredential) bool {
 }
 
 // readOnlyRequest reports whether a request cannot change anything on a
-// forge: a safe HTTP method, or the POST of a git fetch or clone
-// (git-upload-pack). A push is a POST to git-receive-pack and every writing
-// API call is a POST, PUT, PATCH or DELETE, so neither gets a read-only
-// credential.
-func readOnlyRequest(method, path string) bool {
+// forge: a safe HTTP method, or the POST of a git fetch or clone. A push is
+// a POST to git-receive-pack and every writing API call is a POST, PUT,
+// PATCH or DELETE, so neither gets a read-only credential.
+//
+// A POST counts as a fetch only when its URL, as forwarded, is exactly
+// git's: no percent-escapes in the path (git does not escape it), a clean
+// path (no empty, "." or ".." segment, no trailing slash), ending in
+// ".git/git-upload-pack" (every forge's clone URL ends in ".git"), with no
+// segment named "api" in any case. That last rule keeps the writing APIs out
+// whose path ends in a file name the caller chooses, such as GitLab's
+// /api/v4/projects/:id/repository/files/:path and Forgejo's
+// /api/v1/repos/:owner/:repo/contents/:path; an owner or group named "api"
+// therefore fetches without the credential.
+func readOnlyRequest(method string, u *url.URL) bool {
 	switch method {
 	case "GET", "HEAD", "OPTIONS":
 		return true
 	case "POST":
-		return strings.HasSuffix(path, "/git-upload-pack")
+		return u != nil && gitFetchPath(u)
 	}
 	return false
+}
+
+// gitFetchPath reports whether u is the path of git's fetch (see
+// readOnlyRequest).
+func gitFetchPath(u *url.URL) bool {
+	p := u.Path
+	if u.RawPath != "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
+		return false
+	}
+	if !strings.HasSuffix(p, ".git/git-upload-pack") {
+		return false
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if strings.EqualFold(seg, "api") {
+			return false
+		}
+	}
+	return true
 }
 
 // headerSetter is the part of http.Header inject needs.
