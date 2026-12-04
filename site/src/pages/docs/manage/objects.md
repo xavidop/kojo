@@ -563,7 +563,7 @@ An object named `skill/` plus the skill's name, for example `skill/fix-bug`. It 
 | Key | Default | Meaning |
 |---|---|---|
 | `files` | None | A map from file name to content: `SKILL.md`, `goals.yaml`, `kit.yaml`. The formats are described in [Skills](/docs/skills/). |
-| `deleted` | `false` | `true` marks the dashboard copy as removed from this scope: resolution uses the scope's git-backed skill of that name, if any, and otherwise falls through to the next layer |
+| `deleted` | `false` | `true` marks the dashboard copy as removed from this scope: resolution uses the scope's git-backed skill of that name, if any, and otherwise falls through to the next layer. It does not hide a git skill (in 0.3.0 and earlier it did); to keep one from running, remove it from git |
 
 Validation: `files` must hold a `SKILL.md` unless `deleted` is `true`.
 

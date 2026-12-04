@@ -183,6 +183,8 @@ A proposal's page (`/skills/proposals/<id>`) is where it is decided. It shows, f
 
 Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then uses the git-backed skill of that name in the same scope, if there is one, and otherwise falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
 
+> **Changed after 0.3.0.** In 0.3.0 and earlier, a deleted dashboard copy also hid the git-backed skill of its name in that scope. It no longer does: deleting the copy hands the name back to git. If you deleted a copy to keep a git skill from running, remove the skill from git (`.factory/skills/<name>/` in the repository, or in the org's skills repository), or leave it out of the repository's `skills` list in `repos`.
+
 ## Evals
 
 **Evals** lists the eval runs, newest first, with the skill, the pass rate, the cost, who started each run and when; a run of a draft says so, and so does a run on the history of a repository. Filter it by skill. **Cases** opens a run: its models and duration, and each case with its result, its attempts, its cost and how close its diff is to the human fix. **Run an eval** evaluates a skill's active version and needs `skill:edit`; to evaluate a draft, run the eval from the studio. See [Evals](/docs/evals/).
