@@ -88,7 +88,7 @@ A tool the role does not cover answers with the API's `403` and changes nothing.
 | `kojo_skills` | `repo` | Lists the skills a repository (or the org) resolves to. | `viewer` |
 | `kojo_skill` | `name` (required), `repo` | Returns one skill: its files, the layer it comes from and the layers it overrides. | `viewer` |
 | `kojo_skill_validate` | `files` (required), `scope` | Checks skill files against the schemas and the scope's egress limits. Saves nothing. | `viewer` |
-| `kojo_skill_delete` | `name` (required), `scope` | Deletes a dashboard-managed skill. Resolution falls back to the next layer. | `operator` |
+| `kojo_skill_delete` | `name` (required), `scope` | Deletes a dashboard-managed skill. Resolution falls back to the scope's git-backed skill of that name, or the next layer. | `operator` |
 | `kojo_skill_tools` | `repo` | Lists the tools a skill may give its subagent. | `viewer` |
 | `kojo_schema` | `name` (required) | Returns a JSON Schema: `kojo`, `skill`, `goals`, `kit`, `factory`, `schedules` or `config-export`. | `viewer` |
 

@@ -552,7 +552,8 @@ func (s *Server) openSkillPR(r *http.Request, repoID string, d *store.SkillDraft
 }
 
 // deleteSkill removes a dashboard-managed skill from a scope; resolution
-// then falls through to the next layer. Built-in skills cannot be deleted.
+// then uses the scope's git-backed skill of that name, or falls through to
+// the next layer. Built-in and git-backed skills cannot be deleted.
 func (s *Server) deleteSkill(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 	if scope == "" {

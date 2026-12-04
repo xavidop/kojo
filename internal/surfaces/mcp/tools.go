@@ -343,7 +343,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in SkillFilesInput) call {
 			return call{method: "POST", path: "/skills/validate", body: map[string]any{"scope": scopeOr(in.Scope), "files": in.Files}}
 		})
-	add(s, c, "kojo_skill_delete", "Delete a skill", "Delete a dashboard-managed skill from a scope. Resolution falls back to the next layer (the org's skill or the built-in one). Needs the operator role.", changes,
+	add(s, c, "kojo_skill_delete", "Delete a skill", "Delete a dashboard-managed skill from a scope. Resolution falls back to the scope's git-backed skill of that name, or else the next layer (the org's skill or the built-in one). Needs the operator role.", changes,
 		func(in ScopedSkillInput) call {
 			return call{method: "DELETE", path: "/skills/" + seg(in.Name), query: query("scope", scopeOr(in.Scope))}
 		})

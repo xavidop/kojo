@@ -364,13 +364,16 @@ func (r *Resolver) Resolve(ctx context.Context, repoID string, snap *config.Snap
 	return set, nil
 }
 
+// addDashboard puts the dashboard-managed skills of scope into a layer that
+// holds the scope's git skills: a dashboard copy shadows the git skill of its
+// name. A deleted copy shadows nothing, so the git skill of that name, if
+// any, applies again; git-backed skills cannot be deleted from the dashboard.
 func (r *Resolver) addDashboard(scope, layer string, into map[string]*Skill, set *Set) {
 	if r.cfg == nil {
 		return
 	}
 	for name, ds := range r.cfg.Skills(scope) {
 		if ds.Deleted {
-			delete(into, name)
 			continue
 		}
 		s, err := Parse(ds.Files)

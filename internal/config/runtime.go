@@ -644,8 +644,9 @@ var CronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month 
 type SkillFiles struct {
 	// Files are the skill's files by name: SKILL.md, goals.yaml, kit.yaml.
 	Files map[string]string `json:"files" yaml:"files"`
-	// Deleted marks a skill removed from this scope: resolution falls
-	// through to the next layer.
+	// Deleted marks the dashboard copy removed from this scope: resolution
+	// uses the scope's git-backed skill of that name, if any, and otherwise
+	// falls through to the next layer.
 	Deleted bool `json:"deleted,omitempty" yaml:"deleted,omitempty"`
 }
 

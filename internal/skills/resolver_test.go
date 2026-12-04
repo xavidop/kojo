@@ -89,6 +89,43 @@ func TestLayering(t *testing.T) {
 	assert.Equal(t, []string{"review-pr", "triage"}, limited.Names())
 }
 
+// A dashboard copy shadows the git skill of its scope while it is there;
+// deleting it hands the name back to git, as moving a scope to .factory/
+// files needs. Without a git skill the name falls through to the next layer.
+func TestDeletingADashboardCopyHandsTheNameBackToGit(t *testing.T) {
+	r, cfg, _, _, repo := newResolver(t, map[string]string{".factory/skills/triage/SKILL.md": repoSkill})
+	ctx := context.Background()
+	id := repo.String()
+	dashboard := func(name string, files config.SkillFiles) {
+		t.Helper()
+		_, err := cfg.Put(ctx, store.RepoScope(id), config.ObjSkillPrefix+name, files, "ana", "")
+		require.NoError(t, err)
+	}
+	resolve := func() *skills.Set {
+		t.Helper()
+		set, err := r.Resolve(ctx, id, cfg.Snapshot(id))
+		require.NoError(t, err)
+		return set
+	}
+	copyOf := func(name string) config.SkillFiles {
+		return config.SkillFiles{Files: map[string]string{"SKILL.md": "---\nname: " + name + "\ndescription: The dashboard's copy.\ntools: [get_issue]\n---\nbody"}}
+	}
+
+	dashboard("triage", copyOf("triage"))
+	dashboard("review-pr", copyOf("review-pr"))
+	set := resolve()
+	assert.Equal(t, "The dashboard's copy.", set.Skills["triage"].Description, "the dashboard copy wins within its layer")
+	assert.Equal(t, "The dashboard's copy.", set.Skills["review-pr"].Description)
+
+	dashboard("triage", config.SkillFiles{Deleted: true})
+	dashboard("review-pr", config.SkillFiles{Deleted: true})
+	set = resolve()
+	assert.Equal(t, "This repository's own triage.", set.Skills["triage"].Description, "the git skill applies again")
+	assert.Equal(t, skills.LayerRepo, set.Skills["triage"].Layer)
+	assert.NotEmpty(t, set.Skills["triage"].SHA)
+	assert.Equal(t, skills.LayerBuiltin, set.Skills["review-pr"].Layer, "without a git skill the name falls through")
+}
+
 func TestSyncRepoAppliesFactoryFilesWithinLimits(t *testing.T) {
 	r, cfg, st, f, repo := newResolver(t, map[string]string{
 		"README.md": "api",

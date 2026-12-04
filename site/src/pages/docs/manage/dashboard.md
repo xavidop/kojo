@@ -181,7 +181,7 @@ A proposal's page (`/skills/proposals/<id>`) is where it is decided. It shows, f
 
 #### Deleting a skill
 
-Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
+Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then uses the git-backed skill of that name in the same scope, if there is one, and otherwise falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
 
 ## Evals
 
