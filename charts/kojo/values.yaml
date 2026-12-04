@@ -304,13 +304,17 @@ networkPolicy:
   egress: []
   sandboxEgress:
     # -- Create the NetworkPolicy that locks sandbox pods down: no ingress,
-    # and egress only to kojo-proxy on port 3128 and to DNS. It selects the
-    # pods labelled kojo.dev/sandbox: "true" and needs a CNI that enforces
+    # and egress only to kojo-proxy on port 3128. It selects the pods
+    # labelled kojo.dev/sandbox: "true" and needs a CNI that enforces
     # NetworkPolicy. `kojo doctor` reports egress as not enforced without it.
     enabled: true
     dns:
-      # -- Let sandboxes resolve names (they need it to find kojo-proxy).
-      enabled: true
+      # -- Let sandboxes resolve names. They do not need it: kōjō gives them
+      # kojo-proxy's address. Turn it on only when kōjō cannot resolve the
+      # proxy's name (it runs outside the cluster). It is a way out of a
+      # sandbox: the cluster's resolver forwards any name it is asked for, so
+      # a sandbox can send data to any domain's name servers.
+      enabled: false
       # -- Where DNS runs (NetworkPolicyPeer list). With NodeLocal DNSCache,
       # add {ipBlock: {cidr: 169.254.20.10/32}}.
       peers:
@@ -329,11 +333,14 @@ networkPolicy:
     extraEgress: []
   cilium:
     # -- Also create the equivalent CiliumNetworkPolicy (cilium.io/v2), for
-    # clusters where Cilium is the CNI. Its DNS rule goes through Cilium's
-    # DNS proxy, so dnsPatterns can narrow what a sandbox may look up.
+    # clusters where Cilium is the CNI. With sandboxEgress.dns.enabled, its
+    # DNS rule goes through Cilium's DNS proxy, so dnsPatterns can narrow
+    # what a sandbox may look up, and the NetworkPolicy has none.
     enabled: false
-    # -- Names a sandbox may resolve (Cilium matchPattern list). ["*"] allows
-    # every name, as the NetworkPolicy does.
+    # -- Names a sandbox may resolve when sandboxEgress.dns.enabled is on
+    # (Cilium matchPattern list). ["*"] allows every name. In a pattern, `*`
+    # stands for one label, and Cilium refuses the names of the resolver's
+    # search list that no pattern matches.
     dnsPatterns:
       - "*"
     # -- Labels of the DNS pods, in Cilium's endpoint selector form.

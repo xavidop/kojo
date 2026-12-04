@@ -197,19 +197,37 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // the API's authentication and roles apply unchanged.
 func Handler(api http.Handler, version string) http.Handler {
 	h := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		c, err := client.New("http://kojo.internal", token, client.WithTransport(handlerTransport{h: api}), client.WithSurface("mcp"))
+		c, err := apiClient(api, r)
 		if err != nil {
 			return nil
 		}
 		return NewServer(c, version)
 	}, &sdk.StreamableHTTPOptions{Stateless: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		// The token is checked before the request gets a server: building
+		// one with every tool costs far more than the API's own check, and
+		// would answer the tool list to anyone with any bearer value.
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || !signedIn(api, r) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="kojo"`)
 			http.Error(w, "an API token is required: Authorization: Bearer <token>", http.StatusUnauthorized)
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// apiClient is a client of api with the request's bearer token.
+func apiClient(api http.Handler, r *http.Request) (*client.Client, error) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return client.New("http://kojo.internal", token, client.WithTransport(handlerTransport{h: api}), client.WithSurface("mcp"))
+}
+
+// signedIn asks the API who the request's token is, as a tool would.
+func signedIn(api http.Handler, r *http.Request) bool {
+	c, err := apiClient(api, r)
+	if err != nil {
+		return false
+	}
+	_, err = c.Call(r.Context(), http.MethodGet, "/me", nil, nil)
+	return err == nil
 }

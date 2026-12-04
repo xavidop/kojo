@@ -16,9 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -161,7 +163,8 @@ func (a *auth) identify(r *http.Request) *Identity {
 				// only when sign-in is restricted to the organization's own
 				// email domains. With an open identity provider (any Google
 				// account can sign in) an unknown user gets nothing.
-				if len(roles) == 0 && len(a.s.d.Boot.Server.Auth.OIDC.AllowedDomains) > 0 {
+				// A cookie can outlive the OIDC settings that made it.
+				if o := a.s.d.Boot.Server.Auth.OIDC; len(roles) == 0 && o != nil && len(o.AllowedDomains) > 0 {
 					roles = []string{config.RoleViewer}
 				}
 				return &Identity{Subject: sc.Subject, Email: sc.Email, Name: sc.Name, Roles: roles}
@@ -216,10 +219,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	next := r.URL.Query().Get("next")
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
-		next = "/" // never redirect off-site after sign-in
-	}
+	next := safeNext(r.URL.Query().Get("next"))
 	f := flowCookie{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(), Next: next}
 	b, _ := json.Marshal(f)
 	a.setCookie(w, cookieFlow, a.sign(b), 10*time.Minute)
@@ -271,6 +271,10 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "the email address is not verified")
 		return
 	}
+	if foldsIntoASCII(claims.Email) {
+		fail(http.StatusForbidden, "the email address has a character that reads as another once lowercased")
+		return
+	}
 	email := strings.ToLower(claims.Email)
 	if domains := a.s.d.Boot.Server.Auth.OIDC.AllowedDomains; len(domains) > 0 {
 		_, domain, _ := strings.Cut(email, "@")
@@ -286,7 +290,44 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(sessionCookie{Subject: idt.Subject, Email: email, Name: claims.Name, Expires: time.Now().Add(sessionTTL).Unix()})
 	a.setCookie(w, cookieSession, a.sign(b), sessionTTL)
 	_ = a.s.d.Store.AppendAudit(r.Context(), store.AuditEntry{Actor: email, Action: "auth.login"})
-	http.Redirect(w, r, f.Next, http.StatusFound)
+	// Checked again: a flow cookie made by an earlier version still verifies.
+	http.Redirect(w, r, safeNext(f.Next), http.StatusFound)
+}
+
+// foldsIntoASCII reports whether lowercasing s turns a character that is
+// not ASCII into one that is: the Kelvin sign into k, a dotted capital I
+// into i. Emails are compared lowercased (here, in rbac, in personal memory
+// keys), so "Kim@example.com", a different address at the identity
+// provider, would be read as kim@example.com and get her roles.
+func foldsIntoASCII(s string) bool {
+	ascii := func(s string) (n int) {
+		for _, c := range s {
+			if c < utf8.RuneSelf {
+				n++
+			}
+		}
+		return n
+	}
+	return ascii(strings.ToLower(s)) != ascii(s)
+}
+
+// safeNext is where the browser goes after signing in: a path on this site,
+// never another site. Anything a browser could read as another site's
+// address leads to the home page: a second slash or a backslash after the
+// first (browsers read "\" as "/"), a control character (browsers drop tabs
+// and newlines from a URL, so "/\t/evil.example" is "//evil.example"), a
+// scheme or a host.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return "/"
+	}
+	if strings.ContainsFunc(next, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return "/"
+	}
+	if u, err := url.Parse(next); err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return "/"
+	}
+	return next
 }
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {

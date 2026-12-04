@@ -182,8 +182,9 @@ type RepoEntry struct {
 	// sources of no repository, or of several, starts nothing: kōjō says
 	// so on the ticket.
 	Tickets []TicketSource `json:"tickets,omitempty" yaml:"tickets,omitempty"`
-	// Alerts are the projects of production alert sources (Sentry) whose
-	// errors are work on this repository (alerts.go). An alert that matches
+	// Alerts are the projects of production alert sources (Sentry projects,
+	// Datadog services) whose errors are work on this repository
+	// (alerts.go). An alert that matches
 	// the sources of no repository, or of several, starts nothing.
 	Alerts []AlertSource `json:"alerts,omitempty" yaml:"alerts,omitempty"`
 }

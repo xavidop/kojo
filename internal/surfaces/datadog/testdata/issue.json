@@ -1,0 +1,120 @@
+{
+  "data": {
+    "id": "c1726a66-1f64-11ee-b338-da7ad0900002",
+    "type": "issue",
+    "attributes": {
+      "error_message": "object of type 'NoneType' has no len()",
+      "error_type": "builtins.TypeError",
+      "file_path": "/django-email/conduit/apps/core/utils.py",
+      "first_seen": 1671612804001,
+      "first_seen_version": "aaf65cd0",
+      "function_name": "filter_forbidden_tags",
+      "is_crash": false,
+      "languages": ["PYTHON"],
+      "last_seen": 1671620003100,
+      "last_seen_version": "b6199f80",
+      "platform": "BACKEND",
+      "regression": {
+        "regressed_at": "2024-01-03T08:00:00Z",
+        "regressed_at_version": "v2.5.2",
+        "resolved_at": "2024-01-01T10:00:00Z"
+      },
+      "service": "email-api-py",
+      "state": "OPEN"
+    },
+    "relationships": {
+      "samples": {
+        "data": [
+          {"id": "AwAAAZPHnBVMDCSmFgAAABhBWlBIbkJWTUFBRDVnUkhKTmY0WmhRQUEAAAAkMDE5M2M3OWMtMTg1OC00ZTE1LWFhMmItOTQ1N2ZkOGVlMzQyAAAAAA", "type": "error_tracking_issue_sample"},
+          {"id": "AwAAAZPHnBVMDCSmFgAAABhBWlBIbkJWTUFBRDVnUkhKTmY0WmhRQUEAAAAkMDE5M2M3OWMtMTg1OC00ZTE1LWFhMmItOTQ1N2ZkOGVlMzQzAAAAAA", "type": "error_tracking_issue_sample"}
+        ]
+      }
+    }
+  },
+  "included": [
+    {
+      "id": "AwAAAZPHnBVMDCSmFgAAABhBWlBIbkJWTUFBRDVnUkhKTmY0WmhRQUEAAAAkMDE5M2M3OWMtMTg1OC00ZTE1LWFhMmItOTQ1N2ZkOGVlMzQzAAAAAA",
+      "type": "error_tracking_issue_sample",
+      "attributes": {
+        "biases": ["latest"],
+        "data_source": "RUM",
+        "application_id": "40d8ca4b-2ac0-481f-b16e-f110699ecff6",
+        "session_id": "72d11fa0-7f59-408a-95ff-9af7d4f8d7db",
+        "session_replay_url": "https://app.datadoghq.com/rum/replay/sessions/72d11fa0-7f59-408a-95ff-9af7d4f8d7db",
+        "has_session_replay": true,
+        "view_id": "c5c02423-c03a-400a-993f-731bebf1732b",
+        "os_name": "iOS",
+        "error_source_type": "browser",
+        "error_stack": {"language": "python"},
+        "event": {"usr": {"email": "ana@acme.test", "ip": "203.0.113.7"}, "http": {"url": "https://shop.test/cart?token=s3cr3t"}},
+        "service": "email-api-py",
+        "timestamp": "2024-01-02T10:00:00Z",
+        "version": "1.2.4"
+      }
+    },
+    {
+      "id": "AwAAAZPHnBVMDCSmFgAAABhBWlBIbkJWTUFBRDVnUkhKTmY0WmhRQUEAAAAkMDE5M2M3OWMtMTg1OC00ZTE1LWFhMmItOTQ1N2ZkOGVlMzQyAAAAAA",
+      "type": "error_tracking_issue_sample",
+      "attributes": {
+        "biases": ["git_metadata"],
+        "data_source": "APM",
+        "debug_info_captured": false,
+        "error_stack": {
+          "language": "python",
+          "frames": [
+            {
+              "text": "File \"/django-email/conduit/apps/core/utils.py\", line 42, in filter_forbidden_tags\n    return len(tags)",
+              "git_file_location": {
+                "column": 12,
+                "filepath": "conduit/apps/core/utils.py",
+                "first_line": 42,
+                "last_line": 42,
+                "ref": "b6199f80b6199f80b6199f80b6199f80b6199f80",
+                "repo_id": "github.com/company/email-api-py"
+              },
+              "code_snippet": {
+                "lines": ["", "def filter_forbidden_tags(tags):", "    return len(tags)", "", ""],
+                "offset": 40
+              }
+            },
+            {
+              "text": "File \"/django-email/conduit/apps/articles/views.py\", line 88, in list",
+              "git_file_location": {},
+              "code_snippet": {
+                "lines": ["    def list(self, request):", "        tags = request.data.get('tags')", "        return filter_forbidden_tags(tags)"],
+                "offset": 86
+              }
+            },
+            {
+              "text": "File \"/usr/local/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response",
+              "git_file_location": {},
+              "code_snippet": {}
+            }
+          ]
+        },
+        "links": [
+          {
+            "frame_id": 1,
+            "code_location": {
+              "filepath": "conduit/apps/articles/views.py",
+              "first_line": 88,
+              "last_line": 88,
+              "ref": "b6199f80b6199f80b6199f80b6199f80b6199f80",
+              "repo_id": "github.com/company/email-api-py"
+            }
+          }
+        ],
+        "git_commit_sha": "b6199f80b6199f80b6199f80b6199f80b6199f80",
+        "git_repository_id": "github.com/company/email-api-py",
+        "git_repository_url": "https://github.com/company/email-api-py",
+        "language": "python",
+        "service": "email-api-py",
+        "span_id": "3906394766563720946",
+        "trace_id": "6730183925457637287",
+        "event": {"usr": {"email": "bo@acme.test"}, "meta": {"http.useragent": "Mozilla/5.0"}},
+        "timestamp": "2024-01-01T10:00:00Z",
+        "version": "1.2.3"
+      }
+    }
+  ]
+}

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/xavidop/kojo/internal/sandbox"
 )
@@ -31,7 +34,7 @@ func TestEnsureTemplateWritesTemplateWarmPoolAndCA(t *testing.T) {
 
 	name, err := e.d.EnsureTemplate(ctx, testSpec())
 	require.NoError(t, err)
-	assert.Equal(t, "kojo-fix-bug", name)
+	assert.Regexp(t, `^kojo-fix-bug-[0-9a-f]{10}$`, name, "the skill and the hash of its kit's template")
 
 	// The ConfigMap is the trust bundle: system roots, then the proxy CA.
 	cm, err := e.kube.CoreV1().ConfigMaps(testNamespace).Get(ctx, caConfigMap, metav1.GetOptions{})
@@ -100,7 +103,7 @@ func TestEnsureTemplateWritesTemplateWarmPoolAndCA(t *testing.T) {
 	assert.Equal(t, "SandboxWarmPool", pool.GetKind())
 	assert.Equal(t, map[string]any{
 		"replicas":           int64(2),
-		"sandboxTemplateRef": map[string]any{"name": "kojo-fix-bug"},
+		"sandboxTemplateRef": map[string]any{"name": name},
 		"updateStrategy":     map[string]any{"type": "Recreate"},
 	}, pool.Object["spec"])
 }
@@ -116,16 +119,21 @@ func TestEnsureTemplateOnlyWritesWhatChanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, e.writes("sandboxtemplates")+e.writes("sandboxwarmpools")+e.writes("configmaps"), "nothing changed, nothing is written")
 
-	// A new revision of the skill's kit replaces the template in place. The
-	// warm pool does not change.
+	// A new revision of the skill's kit gets a template and a warm pool of
+	// its own, next to the previous one, which is left as it was.
+	first, err := e.d.EnsureTemplate(ctx, spec)
+	require.NoError(t, err)
 	spec.Image = "ghcr.io/kojo-dev/toolchain-go:1.26"
 	e.clearActions()
-	_, err = e.d.EnsureTemplate(ctx, spec)
+	second, err := e.d.EnsureTemplate(ctx, spec)
 	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
 	assert.Equal(t, 1, e.writes("sandboxtemplates"))
-	assert.Zero(t, e.writes("sandboxwarmpools"))
-	image, _, _ := unstructured.NestedSlice(e.object(t, templateGVR, "kojo-fix-bug").Object, "spec", "podTemplate", "spec", "containers")
+	assert.Equal(t, 1, e.writes("sandboxwarmpools"))
+	image, _, _ := unstructured.NestedSlice(e.object(t, templateGVR, second).Object, "spec", "podTemplate", "spec", "containers")
 	assert.Equal(t, "ghcr.io/kojo-dev/toolchain-go:1.26", image[0].(map[string]any)["image"])
+	image, _, _ = unstructured.NestedSlice(e.object(t, templateGVR, first).Object, "spec", "podTemplate", "spec", "containers")
+	assert.Equal(t, "ghcr.io/kojo-dev/toolchain-go:1.25", image[0].(map[string]any)["image"])
 
 	// A rotated proxy CA reaches the ConfigMap.
 	e.proxy.ca = "-----BEGIN CERTIFICATE-----\nROTATED\n-----END CERTIFICATE-----\n"
@@ -137,6 +145,57 @@ func TestEnsureTemplateOnlyWritesWhatChanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, cm.Data[caBundleKey], "ROTATED")
 	assert.Contains(t, cm.Data[caBundleKey], "SYSTEMROOT")
+}
+
+// templateOf returns the image and the whole pod spec of the template a
+// claim's warm pool points at now, which is what the controller builds the
+// claim's pod from.
+func templateOf(t *testing.T, e *harness, id string) (string, map[string]any) {
+	t.Helper()
+	pool, _, _ := unstructured.NestedString(e.object(t, claimGVR, id).Object, "spec", "warmPoolRef", "name")
+	name, _, _ := unstructured.NestedString(e.object(t, warmPoolGVR, pool).Object, "spec", "sandboxTemplateRef", "name")
+	spec, _, _ := unstructured.NestedMap(e.object(t, templateGVR, name).Object, "spec", "podTemplate", "spec")
+	containers, _ := spec["containers"].([]any)
+	require.NotEmpty(t, containers)
+	image, _ := containers[0].(map[string]any)["image"].(string)
+	return image, spec
+}
+
+// Two kits of one skill, such as a repository's override and the built-in
+// kit, or the kits of two repositories that override it, never share a
+// template. The controller builds a claim's pod from whatever template the
+// claim's warm pool points at when it gets to the claim, so with one template
+// per skill a session could start in a pod made from another repository's
+// kit: its image, its privileges.
+func TestKitsOfOneSkillNeverShareATemplate(t *testing.T) {
+	e := newHarness(t, withRuntimeClass("kata", "kata-qemu", nil))
+	ours := testSpec()
+	theirs := testSpec()
+	theirs.Image = "registry.example/someone-elses-image:1"
+	theirs.NeedsDocker = true
+
+	sb, err := e.d.Create(ctx, ours)
+	require.NoError(t, err)
+	// Another repository starts a session of the same skill while our claim
+	// is still waiting for the controller.
+	_, err = e.d.EnsureTemplate(ctx, theirs)
+	require.NoError(t, err)
+
+	image, spec := templateOf(t, e, sb.ID())
+	assert.Equal(t, ours.Image, image, "our claim's pod is made from our kit")
+	assert.NotContains(t, spec["containers"].([]any)[0], "securityContext", "and is not privileged because their kit needs Docker")
+
+	// Both templates exist side by side, and writing either again changes
+	// nothing.
+	ourName, err := e.d.EnsureTemplate(ctx, ours)
+	require.NoError(t, err)
+	theirName, err := e.d.EnsureTemplate(ctx, theirs)
+	require.NoError(t, err)
+	assert.NotEqual(t, ourName, theirName)
+	e.clearActions()
+	_, err = e.d.EnsureTemplate(ctx, ours)
+	require.NoError(t, err)
+	assert.Zero(t, e.writes("sandboxtemplates")+e.writes("sandboxwarmpools"))
 }
 
 func TestEnsureTemplateValidates(t *testing.T) {
@@ -164,9 +223,9 @@ func TestEnsureTemplateValidates(t *testing.T) {
 	// Defaults: workspace size falls back to 10Gi, the workspace size wins
 	// over the disk size, and no resources means no requests.
 	spec := sandbox.SandboxSpec{Skill: "plain", Image: "alpine:3"}
-	_, err := e.d.EnsureTemplate(ctx, spec)
+	name, err := e.d.EnsureTemplate(ctx, spec)
 	require.NoError(t, err)
-	tpl := e.object(t, templateGVR, "kojo-plain")
+	tpl := e.object(t, templateGVR, name)
 	vct, _, _ := unstructured.NestedSlice(tpl.Object, "spec", "volumeClaimTemplates")
 	assert.Equal(t, map[string]any{"accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": "10Gi"}}}, vct[0].(map[string]any)["spec"])
 	containers, _, _ := unstructured.NestedSlice(tpl.Object, "spec", "podTemplate", "spec", "containers")
@@ -220,7 +279,8 @@ func TestIsolationRules(t *testing.T) {
 
 			// Docker in the sandbox is a privileged container inside the
 			// pod's VM, and only there.
-			containers, _, _ := unstructured.NestedSlice(e.object(t, templateGVR, "kojo-fix-bug").Object, "spec", "podTemplate", "spec", "containers")
+			_, podSpec := templateOf(t, e, sb.ID())
+			containers := podSpec["containers"].([]any)
 			if tt.needsDocker {
 				assert.Equal(t, map[string]any{"privileged": true}, containers[0].(map[string]any)["securityContext"])
 			} else {
@@ -381,8 +441,10 @@ func TestCreate(t *testing.T) {
 	assert.Equal(t, "/workspace", ann[annWorkspace])
 	assert.JSONEq(t, `{"CI":"true"}`, ann[annEnv])
 	assert.Equal(t, "github", ann[annCredentials])
+	pool, err := e.d.EnsureTemplate(ctx, testSpec())
+	require.NoError(t, err)
 	assert.Equal(t, map[string]any{
-		"warmPoolRef": map[string]any{"name": "kojo-fix-bug"},
+		"warmPoolRef": map[string]any{"name": pool},
 		// The controller's own deadline is a backstop behind Reap.
 		"lifecycle":             map[string]any{"shutdownTime": "2026-12-02T11:10:00Z", "shutdownPolicy": "Delete"},
 		"additionalPodMetadata": map[string]any{"annotations": map[string]any{"kojo.dev/session": "01JSESSIONULID", "kojo.dev/sandbox-id": id}},
@@ -505,6 +567,70 @@ func TestCreateFailures(t *testing.T) {
 		_, err := New(Options{Proxy: &fakeProxy{}, Kubeconfig: t.TempDir() + "/missing"})
 		assert.ErrorIs(t, err, sandbox.ErrUnavailable)
 	})
+}
+
+// A sandbox gets kojo-proxy's address, not its name, so it needs no DNS. The
+// sandbox egress policy can then leave DNS out, and with it a way out of the
+// sandbox: the cluster's resolver forwards any name it is asked for, so a
+// lookup of <data>.<a domain someone owns> carries the data to that domain's
+// name servers.
+func TestExecGivesTheProxyByAddress(t *testing.T) {
+	answers := map[string][]string{"kojo-proxy.kojo.svc": {"10.96.158.61"}}
+	var lookups []string
+	var mu sync.Mutex
+	lookup := func(_ context.Context, host string) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		lookups = append(lookups, host)
+		if a, ok := answers[host]; ok {
+			return a, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) { o.LookupHost = lookup }))
+	now := time.Now()
+	e.d.now = func() time.Time { return now }
+	sb, err := e.d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	token := e.object(t, claimGVR, sb.ID()).GetAnnotations()[annProxyToken]
+
+	proxyOf := func() string {
+		t.Helper()
+		e.exec.reset()
+		_, err := sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"true"}})
+		require.NoError(t, err)
+		call := e.exec.recorded()[0]
+		assert.Equal(t, call.envValue("HTTP_PROXY"), call.envValue("HTTPS_PROXY"))
+		assert.Equal(t, call.envValue("http_proxy"), call.envValue("HTTPS_PROXY"))
+		return call.envValue("HTTPS_PROXY")
+	}
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.158.61:3128", proxyOf())
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.158.61:3128", proxyOf())
+	assert.Len(t, lookups, 1, "the address is kept for a while")
+
+	// A Service that was replaced gets a new address.
+	answers["kojo-proxy.kojo.svc"] = []string{"10.96.200.7"}
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.200.7:3128", proxyOf())
+	answers["kojo-proxy.kojo.svc"] = []string{"fd00::3128"}
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@[fd00::3128]:3128", proxyOf())
+
+	// A lookup that fails later keeps the last address.
+	delete(answers, "kojo-proxy.kojo.svc")
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@[fd00::3128]:3128", proxyOf())
+
+	// A name kōjō never resolved, as when it runs outside the cluster, is
+	// left as it is: the sandbox then needs DNS.
+	outside := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) { o.LookupHost = lookup }))
+	sb2, err := outside.d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	token2 := outside.object(t, claimGVR, sb2.ID()).GetAnnotations()[annProxyToken]
+	outside.exec.reset()
+	_, err = sb2.Exec(ctx, sandbox.ExecRequest{Command: []string{"true"}})
+	require.NoError(t, err)
+	assert.Equal(t, "http://"+sb2.ID()+":"+token2+"@kojo-proxy.kojo.svc:3128", outside.exec.recorded()[0].envValue("HTTPS_PROXY"))
 }
 
 func TestExec(t *testing.T) {
@@ -894,6 +1020,66 @@ func TestReap(t *testing.T) {
 	mustGet(t, e, noTTL.ID())
 }
 
+func TestReapDeletesTemplatesNoClaimUses(t *testing.T) {
+	e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) { o.WarmPoolSize = 1 }))
+	now := time.Now()
+	e.d.now = func() time.Time { return now }
+
+	inUse := testSpec()
+	inUse.TTL = 0 // Reap must not destroy the sandbox itself here
+	sb, err := e.d.Create(ctx, inUse)
+	require.NoError(t, err)
+	used, err := e.d.EnsureTemplate(ctx, inUse)
+	require.NoError(t, err)
+	old := testSpec()
+	old.Image = "ghcr.io/kojo-dev/toolchain-go:1.24"
+	unused, err := e.d.EnsureTemplate(ctx, old)
+	require.NoError(t, err)
+	// The per-skill template of an earlier version: no claim, no time.
+	legacy := e.object(t, templateGVR, used).DeepCopy()
+	legacy.SetName("kojo-fix-bug")
+	legacy.SetResourceVersion("")
+	legacy.SetAnnotations(map[string]string{annSpecHash: "0000000000000000"})
+	_, err = e.dyn.Resource(templateGVR).Namespace(testNamespace).Create(ctx, legacy, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	exists := func(gvr schema.GroupVersionResource, name string) bool {
+		_, err := e.dyn.Resource(gvr).Namespace(testNamespace).Get(ctx, name, metav1.GetOptions{})
+		return err == nil
+	}
+
+	// Within the hour, only the legacy template goes.
+	now = now.Add(30 * time.Minute)
+	_, err = e.d.Reap(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists(templateGVR, unused), "ensured half an hour ago")
+	assert.False(t, exists(templateGVR, "kojo-fix-bug"), "an earlier version's template no claim uses")
+
+	// An EnsureTemplate keeps a template alive.
+	now = now.Add(20 * time.Minute)
+	_, err = e.d.EnsureTemplate(ctx, old)
+	require.NoError(t, err)
+	now = now.Add(50 * time.Minute)
+	_, err = e.d.Reap(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists(templateGVR, unused), "ensured 50 minutes ago")
+
+	// An hour after it was last ensured, a template no claim uses goes with
+	// its warm pool; the template of a live claim stays.
+	now = now.Add(11 * time.Minute)
+	_, err = e.d.Reap(ctx)
+	require.NoError(t, err)
+	assert.False(t, exists(templateGVR, unused))
+	assert.False(t, exists(warmPoolGVR, unused))
+	assert.True(t, exists(templateGVR, used), "a claim uses it")
+	assert.True(t, exists(warmPoolGVR, used))
+
+	require.NoError(t, e.d.Destroy(ctx, sb.ID()))
+	_, err = e.d.Reap(ctx)
+	require.NoError(t, err)
+	assert.False(t, exists(templateGVR, used), "no claim uses it once the sandbox is gone")
+}
+
 func TestHealth(t *testing.T) {
 	egressPolicy := func(name string, mutate func(*networkingv1.NetworkPolicy)) *networkingv1.NetworkPolicy {
 		p := &networkingv1.NetworkPolicy{
@@ -1022,13 +1208,14 @@ func TestHealth(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	assert.Equal(t, "kojo-fix-bug", templateName("fix-bug"))
-	assert.Equal(t, "kojo-my-org-skill-v2", templateName("My_Org/Skill v2"))
-	assert.Equal(t, "kojo-default", templateName(""))
-	long := templateName(strings.Repeat("very-long-skill-name-", 10))
+	const hash = "0123456789abcdef"
+	assert.Equal(t, "kojo-fix-bug-0123456789", templateName("fix-bug", hash))
+	assert.Equal(t, "kojo-my-org-skill-v2-0123456789", templateName("My_Org/Skill v2", hash))
+	assert.Equal(t, "kojo-default-0123456789", templateName("", hash))
+	long := templateName(strings.Repeat("very-long-skill-name-", 10), hash)
 	assert.LessOrEqual(t, len(long), 63)
-	assert.Regexp(t, `^kojo-[a-z0-9-]+-[0-9a-f]{8}$`, long)
-	assert.NotEqual(t, long, templateName(strings.Repeat("very-long-skill-name-", 11)), "long names stay distinct")
+	assert.Regexp(t, `^kojo-[a-z0-9-]+[a-z0-9]-0123456789$`, long)
+	assert.NotEqual(t, long, templateName(strings.Repeat("very-long-skill-name-", 10), "fedcba9876543210"), "the hash keeps two kits apart")
 
 	assert.Equal(t, "01JSESSIONULID", labelValue("01JSESSIONULID"))
 	assert.Equal(t, "repo-owner-name-42", labelValue("repo:owner/name#42"))

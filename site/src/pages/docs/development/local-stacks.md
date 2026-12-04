@@ -1,12 +1,12 @@
 ---
 layout: ../../../layouts/DocsLayout.astro
 title: Local stacks
-description: "Run the whole factory on your machine with a throwaway Forgejo, a Slack mock and mock models: the compose stack, a first session, live models and the kind stack."
+description: "Run the whole factory on your machine with a throwaway Forgejo, Slack and Sentry mocks and mock models: the compose stack, a first session, live models and the kind stack."
 ---
 
 # Local stacks
 
-The local stacks run the whole factory on your machine: kōjō, Postgres, a throwaway Forgejo with a demo repository, a Slack mock, and a mock provider that answers model calls from recordings. They need no cloud account and no model key. Use them to develop kōjō, to run the end-to-end scenarios, or to watch a session without setting anything up. They are not an install: for that, see the [quick start](/docs/quickstart/).
+The local stacks run the whole factory on your machine: kōjō, Postgres, a throwaway Forgejo with a demo repository, a Slack mock, a Sentry mock, and a mock provider that answers model calls from recordings. They need no cloud account and no model key. Use them to develop kōjō, to run the end-to-end scenarios, or to watch a session without setting anything up. They are not an install: for that, see the [quick start](/docs/quickstart/).
 
 | Command | Stack |
 |---|---|
@@ -25,7 +25,7 @@ The local stacks run the whole factory on your machine: kōjō, Postgres, a thro
 | `sbx` (Docker Sandboxes), signed in | optional: microVM sandboxes with `make dev-sbx` |
 | `kind`, `kubectl`, `helm` | only for `make dev-kind` |
 
-The compose stack publishes four ports on loopback: 8080 (kōjō), 3000 (Forgejo), 8090 (the Slack mock) and 5432 (Postgres). They must be free.
+The compose stack publishes five ports on loopback: 8080 (kōjō), 3000 (Forgejo), 8090 (the Slack mock), 8092 (the Sentry mock) and 5432 (Postgres). They must be free.
 
 ## The compose stack
 
@@ -39,8 +39,8 @@ It runs `scripts/dev-sbx.sh`, which does this:
 
 1. Checks that Docker runs and that `curl` and `jq` are installed.
 2. Picks the sandbox driver. With `sbx` installed it uses Docker Sandboxes; without it, plain containers.
-3. Starts Postgres, Forgejo and the Slack mock with Docker Compose (`deploy/compose/docker-compose.yml` plus the overlay `docker-compose.dev.yml`) and waits until they are healthy.
-4. Seeds Forgejo with `scripts/dev-seed-forgejo.sh` and writes the two access tokens it creates to `deploy/compose/.env.dev`, which git ignores.
+3. Starts Postgres, Forgejo, the Slack mock and the Sentry mock with Docker Compose (`deploy/compose/docker-compose.yml` plus the overlay `docker-compose.dev.yml`) and waits until they are healthy.
+4. Seeds Forgejo with `scripts/dev-seed-forgejo.sh` and writes the two access tokens it creates to `deploy/compose/.env.dev`, which git ignores, with a Sentry client secret it generates at every start.
 5. Starts kōjō, waits for `/readyz`, and enables the demo repository in it.
 6. Prints where everything is, and writes `.kojo/e2e.env` for `make e2e`.
 
@@ -68,10 +68,11 @@ The `sbx` mode needs `sbx login` and `sbx policy init deny-all` once. It starts 
 | kōjō: dashboard, API, webhooks | `http://localhost:8080` | API token `dev-admin-token-not-a-secret`, role `admin`. The dashboard needs no sign-in in this stack. |
 | Forgejo | `http://localhost:3000` | maintainer `kojo-dev` / `kojo-dev-password`; bot `kojo-bot` / `kojo-bot-password` |
 | Slack mock | `http://localhost:8090` | none |
+| Sentry mock | `http://localhost:8092` | API token `dev-sentry-token-not-a-secret`; webhooks to kōjō are signed with the client secret in `deploy/compose/.env.dev` |
 | Postgres | `127.0.0.1:5432` | database `kojo`, user `kojo`, password `kojodev` |
 | kojo-proxy (`docker` mode) | not published | the egress proxy of the sandboxes, on the compose networks only |
 
-Every value above is a fixed development value from `deploy/compose/dev.env`. None is a secret; do not reuse any of them in a real install.
+Every value above is a fixed development value from `deploy/compose/dev.env`, except the Sentry client secret, which the script generates. None is a secret; do not reuse any of them in a real install.
 
 The seed script puts this into Forgejo:
 
@@ -83,7 +84,7 @@ The seed script puts this into Forgejo:
 
 In kōjō, the repository's ID is `forgejo/kojo-dev/demo`. The script enables it; on a real install you do that yourself, as [Install](/docs/install/#enable-a-repository) describes. Outside development mode kōjō refuses to enable a repository whose default branch is not protected; `dev: true` skips that check, which is why the unprotected demo repository works here.
 
-The stack's `kojo.yaml` is `deploy/compose/kojo.dev.yaml`. It sets `dev: true`, the Forgejo forge, Slack in HTTP mode against the mock, the `docker` driver with the image `alpine/git`, a separate proxy, and the merge policy `draft_only`.
+The stack's `kojo.yaml` is `deploy/compose/kojo.dev.yaml`. It sets `dev: true`, the Forgejo forge, Slack in HTTP mode against the mock, [Sentry alerts](/docs/surfaces/sentry/) read from the Sentry mock (organization `test-org`), the `docker` driver with the image `alpine/git`, a separate proxy, and the merge policy `draft_only`.
 
 ## Mock models produce canned output
 
@@ -91,11 +92,14 @@ No model is called in this stack. `kojo.dev.yaml` sets `models.recordings`, and 
 
 So the "agent" you watch below does not read your issue and think. It replays a scripted conversation that happens to fix the bug of the demo repository. Everything around the model is real: the webhook, the queue, the sandbox, the commands that run in it, the goal critic's checks, the merge policy, the branch and the pull request on Forgejo.
 
-The recordings script three conversations:
+The recordings script these conversations:
 
 | Prompt contains | What is replayed |
 |---|---|
 | `mean crashes when it gets no numbers` | The orchestrator delegates to `fix-bug`; the subagent edits `lib/mean.sh`, adds a test case and runs the tests; the judge accepts. |
+| `lib/mean.sh` (a `fix-bug` run) | The same subagent and judge, for a request that runs `fix-bug` directly: a campaign over copies of the demo repository, or a Sentry alert mapped to `fix-bug`. |
+| `kojo-e2e-slow` (a `fix-bug` run) | The subagent runs `sleep 300` first, so that a session is busy long enough to be cancelled (`campaigns.yaml`). |
+| `in project kojo-e2e-report` | The orchestrator answers a report-mode alert in one message, changing nothing (`alerts.yaml`). |
 | `what can you do` | The orchestrator answers in one message, without a skill. |
 | anything (the `risk` purpose) | The risk classifier rates the change as low. |
 
@@ -154,6 +158,10 @@ curl -fsS 'http://localhost:8090/mock/messages?channel=C1'
 ```
 
 The mock accepts any channel and user ID. kōjō answers in the thread of the message. In chat, the sender's role in kōjō decides what a request may do: an unknown Slack user, as here, gets read-only answers. See [Who may trigger what](/docs/surfaces/triggers/). The mock's whole control API is under [Fakes and mocks](/docs/development/testing/#fakes-and-mocks).
+
+### From a Sentry alert
+
+The Sentry mock is the issue API kōjō reads an alert's issue from, not a sender: a delivery to `/webhooks/sentry` comes from whoever signs it with the client secret. No project is mapped to the demo repository until you add an `alerts` entry to it in the `repos` object, as [Mapping projects to repositories](/docs/surfaces/sentry/#mapping-projects-to-repositories) describes. The `TestSentryAlert` scenario of `test/e2e/alerts_test.go` maps two projects, builds `event_alert` deliveries from Sentry's documented example, and signs them with the secret from `.kojo/e2e.env`; it is the worked example of a delivery.
 
 ### Follow the session
 
@@ -247,8 +255,8 @@ make dev-kind
 `scripts/dev-kind.sh` does this:
 
 1. `test/kind/up.sh`: a one-node kind cluster with Cilium as the CNI, a node image with gVisor, the Agent Sandbox release pinned in `test/kind/versions.env`, and the RuntimeClasses `gvisor` and `runc`.
-2. Builds `ghcr.io/xavidop/kojo:dev`, adds `testdata/recordings` to it as `ghcr.io/xavidop/kojo:dev-kind`, builds the Slack mock and the sandbox toolchain image `ghcr.io/xavidop/kojo-toolchain:dev`, and loads them into the cluster.
-3. Runs Forgejo and the Slack mock in the namespace `kojo` and seeds Forgejo.
+2. Builds `ghcr.io/xavidop/kojo:dev`, adds `testdata/recordings` to it as `ghcr.io/xavidop/kojo:dev-kind`, builds the Slack mock, the Sentry mock and the sandbox toolchain image `ghcr.io/xavidop/kojo-toolchain:dev`, and loads them into the cluster.
+3. Runs Forgejo, the Slack mock and the Sentry mock in the namespace `kojo`, seeds Forgejo, and generates the Sentry client secret.
 4. Installs `charts/kojo` with `charts/kojo/ci/render/dev-kind-values.yaml`: the `k8s` driver on gVisor, kojo-proxy, the bundled Postgres, the NetworkPolicy and CiliumNetworkPolicy lock-down, mock models, and `sandbox.max_resources` of 1 CPU and 2Gi. The cluster is one node with the Docker host's CPUs, 4 on a CI runner, and the built-in kits ask for up to 8; the cap lets a sandbox fit next to everything else on the node.
 5. Enables the demo repository in kōjō through a short-lived port-forward.
 
@@ -259,6 +267,7 @@ export KUBECONFIG=$PWD/test/kind/.kubeconfig
 kubectl -n kojo port-forward svc/kojo 8080:8080
 kubectl -n kojo port-forward svc/forgejo 3000:3000
 kubectl -n kojo port-forward svc/slackmock 8090:8090
+kubectl -n kojo port-forward svc/sentrymock 8092:8092
 ```
 
 The API token and the Forgejo accounts are the same as in the compose stack. Run the script again after a change to rebuild and redeploy.

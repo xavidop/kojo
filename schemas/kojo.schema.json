@@ -37,11 +37,14 @@
       "properties": {
         "sentry": {
           "$ref": "#/$defs/Sentry"
+        },
+        "datadog": {
+          "$ref": "#/$defs/Datadog"
         }
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "Alerts are the sources of production alerts kōjō takes work from: an alert rule that fires for an error starts a session on the repository the repos object maps the error's project to (alerts), which reproduces the error and fixes it in a draft pull request."
+      "description": "Alerts are the sources of production alerts kōjō takes work from: an alert rule (a Sentry issue alert, a Datadog Error Tracking monitor) that fires for an error starts a session on the repository the repos object maps the error's project or service to (alerts), which reproduces the error and fixes it in a draft pull request."
     },
     "Asana": {
       "properties": {
@@ -181,7 +184,7 @@
         },
         "alerts": {
           "$ref": "#/$defs/Alerts",
-          "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry."
+          "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry and Datadog Error Tracking."
         },
         "models": {
           "$ref": "#/$defs/Models"
@@ -250,6 +253,33 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Database is the Postgres connection."
+    },
+    "Datadog": {
+      "properties": {
+        "site": {
+          "type": "string",
+          "description": "Site is the organization's Datadog site: datadoghq.com (the\ndefault), us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu,\nap1.datadoghq.com, ap2.datadoghq.com, uk1.datadoghq.com,\nddog-gov.com or us2.ddog-gov.com. The API is at api.\u003csite\u003e."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "APIKey is an API key of the organization, sent as DD-API-KEY."
+        },
+        "app_key": {
+          "type": "string",
+          "description": "AppKey is an application key with the error_tracking_read\npermission, sent as DD-APPLICATION-KEY. kōjō reads issues with it\nand writes nothing."
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is what the webhook sends in its\nX-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not\nsign webhooks: a delivery without this value is refused."
+        },
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL replaces https://api.\u003csite\u003e, for a proxy or a test."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Datadog is a Datadog organization's Error Tracking, on one of Datadog's sites."
     },
     "Defaults": {
       "properties": {

@@ -17,9 +17,10 @@ import (
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
 )
 
-// Production alerts (Sentry) are a surface of their own: an alert rule that
-// fires for an error starts a session on the repository the error's project
-// maps to (the repos object's alerts). The session reproduces the error and
+// Production alerts (Sentry, Datadog Error Tracking) are a surface of their
+// own: an alert rule or monitor that fires for an error starts a session on
+// the repository the error's project or service maps to (the repos object's
+// alerts). The session reproduces the error and
 // fixes it, and its pull request is always a draft that kōjō never merges:
 // whoever can make the application fail chose the error's message, so the
 // change waits for a person (finalize.go). A mapping in report mode runs a
@@ -38,6 +39,14 @@ const (
 	rejectAlertRoundLimit = "alert_round_limit"
 	rejectAlertDailyLimit = "alert_daily_limit"
 	rejectAlertResolved   = "alert_resolved"
+	// rejectAlertMismatch: the source read the issue and found it is not
+	// what the alert said (a Datadog issue of another service than the
+	// monitor's group named).
+	rejectAlertMismatch = "alert_mismatch"
+	// rejectAlertUnread: the issue could not be read, and the alert
+	// carries no error of its own to work from (a Datadog webhook carries
+	// IDs only).
+	rejectAlertUnread = "alert_unread"
 )
 
 // Bounds of alerts and of what one puts into a request.
@@ -93,9 +102,20 @@ func (e *Engine) HandleAlert(ctx context.Context, src alerts.Source, a alerts.Al
 		return err
 	}
 
-	// The issue's status and counts. Sentry may be slow or down; the alert
-	// carries enough to work from without them.
+	// The issue's status and counts, and for a source whose webhook carries
+	// IDs only (Datadog), the error itself. Sentry may be slow or down, and
+	// its alert carries enough to work from without the issue; an alert
+	// that carries no error does not.
 	if err := src.Enrich(ctx, &a); err != nil {
+		switch {
+		case errors.Is(err, alerts.ErrIgnored):
+			e.Log.Warn("an alert's issue is not what the alert said; nothing starts", "source", a.Source, "issue", a.IssueID, "err", err)
+			return e.reject(ctx, actor, target, rejectAlertMismatch, about(map[string]any{"error": err.Error()}))
+		case a.Title == "" && len(a.Exceptions) == 0:
+			e.Log.Warn("read an alert's issue; the alert carries no error of its own, so nothing starts", "source", a.Source,
+				"issue", a.IssueID, "err", err)
+			return e.reject(ctx, actor, target, rejectAlertUnread, about(map[string]any{"error": err.Error()}))
+		}
 		e.Log.Warn("read an alert's issue; going on with the alert's own data", "source", a.Source, "issue", a.IssueID, "err", err)
 	} else if a.Status == alerts.StatusResolved || a.Status == alerts.StatusIgnored {
 		return e.reject(ctx, actor, target, rejectAlertResolved, about(map[string]any{"status": a.Status}))
@@ -258,7 +278,7 @@ func alertEntry(m config.AlertSource) string {
 // line each. All of it travels inside the untrusted fence (requestBody).
 func alertText(a alerts.Alert) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s issue %s in project %s", a.Source, firstNonEmpty(a.ShortID, a.IssueID), a.Project)
+	fmt.Fprintf(&b, "%s issue %s in %s %s", a.Source, firstNonEmpty(a.ShortID, a.IssueID), projectWord(a.Source), a.Project)
 	if a.URL != "" {
 		b.WriteString(": " + a.URL)
 	}
@@ -433,9 +453,24 @@ func operatorTrusted(req store.Request) bool {
 	return req.Actor.Trusted && req.Kind != store.KindAlert
 }
 
+// sourceTitle is a source's name as its maker writes it, for the texts a
+// person reads: the commit message, the description's alert line, the
+// actor's name.
 func sourceTitle(name string) string {
-	if name == config.AlertSentry {
+	switch name {
+	case config.AlertSentry:
 		return "Sentry"
+	case config.AlertDatadog:
+		return "Datadog"
 	}
 	return name
+}
+
+// projectWord is what a source calls what an alert's Project names: a
+// Sentry project, a Datadog service.
+func projectWord(name string) string {
+	if name == config.AlertDatadog {
+		return "service"
+	}
+	return "project"
 }

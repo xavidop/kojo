@@ -166,6 +166,28 @@ func TestAlertCommitMessage(t *testing.T) {
 	assert.Equal(t, "Fix Sentry issue 101", alertCommitMessage(&store.AlertRef{Source: "sentry", IssueID: "101"}))
 	assert.Equal(t, "Fix Sentry issue X12closesa", alertCommitMessage(&store.AlertRef{Source: "sentry", IssueID: "101", ShortID: "X#12 closes\na"}),
 		"only letters, digits and - _ . are kept")
+	assert.Equal(t, "Fix Datadog issue c1726a66", alertCommitMessage(&store.AlertRef{Source: "datadog",
+		IssueID: "c1726a66-1f64-11ee-b338-da7ad0900002", ShortID: "c1726a66"}))
+}
+
+// A Datadog alert's texts name Datadog, and its project as the service it
+// is; a Sentry alert's stay as they were.
+func TestAlertTextsNameTheSource(t *testing.T) {
+	text := alertText(alerts.Alert{Source: "datadog", IssueID: "c1726a66-1f64-11ee-b338-da7ad0900002", ShortID: "c1726a66", Project: "checkout",
+		URL: "https://app.datadoghq.com/monitors/1234567", Title: "TypeError: x", Rule: "monitor 1234567"})
+	assert.True(t, strings.HasPrefix(text, "datadog issue c1726a66 in service checkout: https://app.datadoghq.com/monitors/1234567\n"), text)
+	assert.Contains(t, text, "Alert rule: monitor 1234567\n")
+	text = alertText(alerts.Alert{Source: "sentry", IssueID: "7", ShortID: "API-7", Project: "api"})
+	assert.True(t, strings.HasPrefix(text, "sentry issue API-7 in project api\n"), text)
+
+	got := alertLines(&store.AlertRef{Source: "datadog", IssueID: "c1726a66-1f64-11ee-b338-da7ad0900002", ShortID: "c1726a66",
+		URL: "https://app.datadoghq.com/monitors/1234567", Title: "builtins.TypeError: object of type 'NoneType' has no len()"})
+	assert.Equal(t, "Datadog issue [c1726a66](https://app.datadoghq.com/monitors/1234567): builtins\\.TypeError\\: object of type 'NoneType' has no len\\(\\)\n"+
+		"A production alert started this change, so it stays a draft for a person to review.\n\n", got, "no event count: Datadog's is not read")
+
+	assert.Equal(t, "Datadog", sourceTitle("datadog"))
+	assert.Equal(t, "Sentry", sourceTitle("sentry"))
+	assert.Equal(t, "pagerduty", sourceTitle("pagerduty"), "a source without a title of its own keeps its name")
 }
 
 func TestCapForAlert(t *testing.T) {

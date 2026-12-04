@@ -68,7 +68,7 @@ The core holds the credentials and never runs a repository command. Everything a
 | **Code platforms** | GitHub (App), GitLab, Forgejo and Gitea, Bitbucket Cloud |
 | **Chat** | Slack, Mattermost, Discord, Microsoft Teams |
 | **Trackers** | Linear, Jira Cloud, Asana: a ticket assigned to kōjō, labelled for it or mentioning it starts work on the repository the ticket maps to, and the result comes back to the ticket |
-| **Error tracking** | Sentry: an alert rule that fires for an error in production starts a session on the repository the project maps to, which ends in a draft pull request a person reviews |
+| **Error tracking** | Sentry and Datadog Error Tracking: an alert rule or monitor that fires for an error in production starts a session on the repository the project or service maps to, which ends in a draft pull request a person reviews |
 | **Clients** | The `kojo` CLI, MCP for editors and coding agents, the HTTP API, the dashboard |
 | **Models** | Anthropic, OpenAI, Google Gemini (API key or Vertex AI), Azure OpenAI and Microsoft Foundry, Amazon Bedrock, OpenRouter, Ollama, or any OpenAI-compatible gateway such as [hikyaku](https://github.com/xavidop/hikyaku) |
 | **Sandboxes** | Docker Sandboxes (`sbx`) on one VM, Kubernetes Agent Sandbox with gVisor or Kata, E2B; plain Docker for development |
@@ -105,8 +105,9 @@ To check your own skills on every pull request that changes them, add the GitHub
 git clone https://github.com/xavidop/kojo && cd kojo
 make build
 make eval          # every skill against its fixtures, in real sandboxes, on recorded model responses
-make dev-sbx       # Postgres, a throwaway Forgejo, a Slack mock and kōjō on http://localhost:8080
-make e2e           # issue → draft pull request, Slack mention → reply, live config change → rollback
+make dev-sbx       # Postgres, a throwaway Forgejo, Slack and Sentry mocks and kōjō on http://localhost:8080
+make e2e           # issue → draft pull request, Slack mention → reply, live config change → rollback,
+                   # a campaign over four repositories, a Sentry alert → draft pull request, config export
 ```
 
 Then comment `@kojo-bot fix this` on the demo repository's issue in Forgejo (http://localhost:3000), or use the CLI:

@@ -247,7 +247,7 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	// Alerts answered before the listener closed are still being queued.
 	if !a.StopAlerts(sctx) {
-		a.Log.Warn("stopped with alerts still being handled: Sentry sends them again the next time their rules fire")
+		a.Log.Warn("stopped with alerts still being handled: their sources send them again the next time their rules or monitors fire")
 	}
 	wg.Wait()
 	_ = shutdownTracing(sctx)

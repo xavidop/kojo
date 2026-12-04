@@ -5,6 +5,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/surfaces/datadog"
 )
 
 // alertHook checks --public-url and returns the webhook address of an alert
@@ -76,5 +79,78 @@ kojo doctor checks the token and that a repository takes the alerts.
 		},
 	}
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "kōjō's public URL (server.public_url), where Sentry sends webhooks")
+	return cmd
+}
+
+func setupDatadogCmd(g *globals) *cobra.Command {
+	var publicURL string
+	cmd := &cobra.Command{
+		Use: "datadog", Args: cobra.NoArgs,
+		Short: "Print what to configure in Datadog and kojo.yaml for Error Tracking alerts",
+		Long: `Print the steps that connect kōjō to Datadog Error Tracking: the keys kōjō
+reads issues with, the webhook (its address, the hidden custom variable that
+holds the secret, the header that sends it, and the payload), the kojo.yaml
+section, how a service maps to a repository, and the monitor that sends
+errors to kōjō.
+
+Nothing is sent anywhere: the webhook and the monitor are made in Datadog by
+someone who may edit integrations and monitors.`,
+		Example: `  kojo setup datadog --public-url https://kojo.example.com`,
+		RunE: func(*cobra.Command, []string) error {
+			hook, err := alertHook(publicURL, "Datadog")
+			if err != nil {
+				return err
+			}
+			g.printf(`1. In Datadog, create an application key with the error_tracking_read
+   permission (Organization Settings → Application Keys; a scoped key needs
+   no other scope), and pick an API key of the organization
+   (Organization Settings → API Keys).
+2. Make a webhook secret of at least %d bytes:
+
+     openssl rand -hex 32
+
+3. In Integrations → Webhooks, add a custom variable, then a webhook:
+     Custom variable:      KOJO_WEBHOOK_SECRET, the secret as its value,
+                           "hide from view" ticked
+     Webhook name:         kojo
+     URL:                  %s
+     Payload:              %s
+     Custom headers:       {"%s": "$KOJO_WEBHOOK_SECRET"}
+     Encode as form:       off
+4. Add to kojo.yaml:
+
+  alerts:
+    datadog:
+      site: %s   # the site of your Datadog organization, one of
+      #   %s
+      api_key: ${DD_API_KEY}
+      app_key: ${DD_APP_KEY}
+      webhook_secret: ${KOJO_DATADOG_WEBHOOK_SECRET}
+
+5. Map each service to the repository of its code, in the repos object
+   (PUT /api/v1/config/object, or kojo config apply):
+
+  repos:
+    github/acme/api:
+      enabled: true
+      alerts:
+        - { source: datadog, project: checkout-api, environment: prod }
+
+6. Create an Error Tracking monitor (Monitors → New Monitor → Error
+   Tracking), a Multi Alert grouped by issue.id, service and env, and put
+   @webhook-kojo in its message. Through the API or Terraform, its query is:
+
+  error-tracking("service:checkout-api").source("backend").new().rollup("count").by("issue.id,service,env").last("1d") > 0
+
+   Each time a group fires, kōjō reads the issue, reproduces the error and
+   opens a draft pull request.
+
+kojo doctor checks the keys and that a repository takes the alerts.
+`, config.MinWebhookSecret, hook, datadog.Payload, datadog.HeaderSecret,
+				config.DefaultDatadogSite, strings.Join(config.DatadogSites(), ", "))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&publicURL, "public-url", "", "kōjō's public URL (server.public_url), where Datadog sends webhooks")
 	return cmd
 }

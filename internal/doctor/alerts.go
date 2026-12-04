@@ -7,9 +7,10 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 )
 
-// checkAlerts checks each source of production alerts: its token reads the
-// organization, and an enabled repository takes its alerts, without which
-// every alert starts nothing.
+// checkAlerts checks each source of production alerts: its credentials work
+// (Sentry's token reads the organization; Datadog's API key is valid and
+// its application key can read Error Tracking), and an enabled repository
+// takes its alerts, without which every alert starts nothing.
 func checkAlerts(ctx context.Context, d Deps, add func(name, status, format string, a ...any)) {
 	for _, name := range sortedKeys(d.Alerts) {
 		check := "alerts " + name
@@ -17,8 +18,12 @@ func checkAlerts(ctx context.Context, d Deps, add func(name, status, format stri
 			add(check, Fail, "%v", err)
 			continue
 		}
+		works := "the token works"
+		if name == config.AlertDatadog {
+			works = "the keys work"
+		}
 		if d.Config == nil {
-			add(check, OK, "the token works")
+			add(check, OK, "%s", works)
 			continue
 		}
 		var repos int
@@ -28,9 +33,17 @@ func checkAlerts(ctx context.Context, d Deps, add func(name, status, format stri
 			}
 		}
 		if repos == 0 {
-			add(check, Warn, "the token works, but no enabled repository takes its alerts: map a project in the repos object (alerts)")
+			add(check, Warn, "%s, but no enabled repository takes its alerts: map a %s in the repos object (alerts)", works, mapped(name))
 			continue
 		}
-		add(check, OK, "the token works; %d enabled repositories take its alerts", repos)
+		add(check, OK, "%s; %d enabled repositories take its alerts", works, repos)
 	}
+}
+
+// mapped is what a repos entry of a source names.
+func mapped(source string) string {
+	if source == config.AlertDatadog {
+		return "service"
+	}
+	return "project"
 }

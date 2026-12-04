@@ -124,13 +124,16 @@ To evaluate on a running server instead, call `kojo eval fix-bug` with `KOJO_SER
 
 ### End-to-end scenarios
 
-`test/e2e` holds whole flows through a running kōjō, its forge and its chat surface, asserted on from the outside. The tests build only with the `e2e` tag and run against a stack that is already up:
+`test/e2e` holds whole flows through a running kōjō, its forge, its chat surface and its alert source, asserted on from the outside. The tests build only with the `e2e` tag and run against a stack that is already up:
 
 | Scenario | What it checks |
 |---|---|
 | `TestIssueToDraftPullRequest` | A maintainer mentions the bot on an issue; the session succeeds; a draft pull request from a `kojo/` branch changes `lib/mean.sh` and `tests/mean_test.sh`; the bot comments on the issue; every step and audit entry is there. |
 | `TestSlackMentionGetsThreadedReply` | A mention through the Slack mock gets one reply, in the thread. |
 | `TestDayTwoChangeAppliesLiveAndRollsBack` | A budget change through the API is active at once and rolls back, without a restart. |
+| `TestCampaignAcrossRepositories` | A [campaign](/docs/campaigns/) over four copies of the demo repository, with a pilot of 2 and 2 at once: a confirmation below the estimate is refused; it pauses after the pilot and ends `done` once continued, never with more than two sessions open; each repository gets a draft pull request that links the campaign's page, and the campaign shows each pull request's state. A second campaign is cancelled while its sessions run, and they stop. A repository that could not start fails, and a retry runs it. |
+| `TestSentryAlert` | A signed `event_alert` delivery from [Sentry](/docs/surfaces/sentry/) starts a session with trigger `alert`, which reads the issue from the Sentry mock and opens a draft pull request whose commit is `Fix Sentry issue <short ID>`, never merged although the repository's merge policy is `auto_merge`. The same delivery again starts nothing, a wrong signature gets 401, and a project in `report` mode opens no pull request. |
+| `TestConfigExportToFactory` | `kojo config export --factory` writes a repository's dashboard skill, merge policy and schedule as `.factory/` files with their modes, leaves `trigger_permission` out of `factory.yaml`, reports a second run unchanged, and refuses to overwrite a hand edit without `--force`. It builds the `kojo` binary of the working tree. |
 
 ```sh
 make dev-sbx
@@ -139,7 +142,7 @@ make e2e
 
 `make e2e` runs `scripts/e2e.sh`, which runs `go test -tags e2e -count=1 -timeout 20m ./test/e2e/...`. The tests find the stack through the `KOJO_E2E_*` variables that the dev scripts write to `.kojo/e2e.env`. For the kind stack the file also names the cluster, and the script forwards the three services to local ports while the tests run. Arguments to the script go to `go test`, for example `bash scripts/e2e.sh -run Slack -v`. The script fails when the stack is not described, when a scenario skipped itself and when none ran.
 
-Models in these runs are the recordings of `testdata/recordings/dev`.
+Models in these runs are the recordings of `testdata/recordings/dev`. With live models the campaign that is cancelled is cancelled at once, since no recording keeps its sessions busy.
 
 CI runs the scenarios on every pull request, against the compose stack in the `docker` mode and against the kind stack, where sandboxes are Agent Sandbox pods on gVisor behind the Cilium egress policies. The nightly workflow runs them on the kind stack with live models.
 
@@ -151,6 +154,7 @@ CI runs the scenarios on every pull request, against the compose stack in the `d
 | In-memory forge | `internal/surfaces/forge/forgetest` | Repositories, issues, pull requests, permissions, branch protection and checks, for the core's tests. |
 | In-memory store | `internal/store/memory` | Unit tests and `kojo eval --local`. Nothing is persisted. |
 | Slack mock | `test/slackmock` | Serves the part of the Slack Web API the adapter calls under `/api/`, plays users, and has a control API under `/mock/`. |
+| Sentry mock | `test/sentrymock` | Serves the two calls of Sentry's API that kōjō makes, the organization and an issue, for one organization and token. Every numeric issue ID exists, unresolved, with 3 events from 2 users and the short ID `E2E-<id>`. |
 | Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address. |
 | Mock model provider | `internal/models` | Replays recordings. See below. |
 | Cloud model APIs | `internal/models/modelstest` | HTTP fakes of Azure OpenAI's v1 API, Bedrock's Converse and InvokeModel, and Vertex AI's generateContent with a token endpoint for a generated service account key, for the tests of the `azure`, `bedrock` and `vertexai` providers and their doctor checks. |

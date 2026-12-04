@@ -24,15 +24,18 @@
 #            the mode CI and `make e2e` use.
 #
 # Either way kōjō ends up on http://localhost:8080, Forgejo on :3000, the
-# Slack mock on :8090, and the repository <maintainer>/demo is enabled in
-# kōjō: comment "@kojo-bot fix this" on its issue and watch the session.
+# Slack mock on :8090, the fake Sentry API on :8092, and the repository
+# <maintainer>/demo is enabled in kōjō: comment "@kojo-bot fix this" on its
+# issue and watch the session.
 # Model calls are answered from testdata/recordings/dev; KOJO_LIVE_MODELS=1
 # calls the real providers instead: export their API keys first when kōjō
 # runs on the host (sbx mode); in --docker mode put them in
 # deploy/compose/.env.dev, which the kojo container reads.
 #
 # The script writes .kojo/e2e.env: where the stack is and the tokens to use
-# it, which is what `make e2e` reads.
+# it, which is what `make e2e` reads. That includes the Sentry client secret
+# kōjō checks alert deliveries with, which the script generates at every
+# start: a throwaway value of this stack, never a real Sentry secret.
 #
 # Needs docker (running), curl and jq; go for the sbx mode and to build the image.
 set -euo pipefail
@@ -129,6 +132,7 @@ set +a
 kojo_url="http://localhost:${KOJO_DEV_PORT:-8080}"
 forgejo_url="http://localhost:${KOJO_DEV_FORGEJO_PORT:-3000}"
 slackmock_url="http://localhost:${KOJO_DEV_SLACKMOCK_PORT:-8090}"
+sentrymock_url="http://localhost:${KOJO_DEV_SENTRYMOCK_PORT:-8092}"
 repo="forgejo/$FORGEJO_ADMIN_USER/demo"
 
 if [ "$mode" = sbx ]; then
@@ -141,13 +145,17 @@ else
 	export KOJO_DEV_FORGEJO_ROOT_URL=http://forgejo.kojo.internal:3000/
 fi
 
-echo "==> start Postgres, Forgejo and the Slack mock"
-dc up -d --wait postgres forgejo slackmock
+echo "==> start Postgres, Forgejo, the Slack mock and the Sentry mock"
+dc up -d --wait postgres forgejo slackmock sentrymock
 
 echo "==> seed Forgejo"
 tokens="$(FORGEJO_EXEC="docker compose --project-directory $compose_dir --env-file $compose_dir/dev.env --env-file $generated -f $compose_dir/docker-compose.yml -f $compose_dir/docker-compose.dev.yml exec -T forgejo" \
 	bash scripts/dev-seed-forgejo.sh "$KOJO_DEV_BASE_URL/webhooks/forgejo")"
-printf '%s\n' "$tokens" >"$generated"
+# The secret that signs Sentry's alert deliveries (alerts.sentry.client_secret):
+# new at every start, like the Forgejo tokens.
+sentry_secret="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+[ ${#sentry_secret} -eq 64 ] || die "could not generate the Sentry client secret"
+printf '%s\nSENTRY_CLIENT_SECRET=%s\n' "$tokens" "$sentry_secret" >"$generated"
 bot_token="$(sed -n 's/^FORGEJO_TOKEN=//p' <<<"$tokens")"
 maintainer_token="$(sed -n 's/^FORGEJO_MAINTAINER_TOKEN=//p' <<<"$tokens")"
 [ -n "$bot_token" ] && [ -n "$maintainer_token" ] || die "the seed script printed no tokens"
@@ -162,6 +170,7 @@ KOJO_E2E_FORGEJO_URL=$forgejo_url
 KOJO_E2E_FORGEJO_TOKEN=$maintainer_token
 KOJO_E2E_BOT=$FORGEJO_BOT_USER
 KOJO_E2E_SLACKMOCK_URL=$slackmock_url
+KOJO_E2E_SENTRY_SECRET=$sentry_secret
 EOF
 
 # enable_repo: waits for kōjō, then enables the demo repository in it, which
@@ -186,6 +195,7 @@ kōjō       $kojo_url   (API token: $KOJO_ADMIN_TOKEN)
 Forgejo    $forgejo_url   ($FORGEJO_ADMIN_USER / $FORGEJO_ADMIN_PASSWORD), repository $FORGEJO_ADMIN_USER/demo with one open issue
            comment "@$FORGEJO_BOT_USER fix this" on the issue to start a session
 Slack mock $slackmock_url   (POST /mock/mention, GET /mock/messages)
+Sentry     $sentrymock_url   (the fake API; alerts go to $kojo_url/webhooks/sentry, signed with SENTRY_CLIENT_SECRET of deploy/compose/.env.dev)
 Models     $([ "${KOJO_LIVE_MODELS:-}" = 1 ] && echo "live providers (KOJO_LIVE_MODELS=1)" || echo "recorded responses from testdata/recordings/dev")
 Tests      make e2e
 Stop       make dev-down
@@ -213,6 +223,8 @@ export KOJO_SANDBOX_DRIVER=sbx
 export KOJO_DEV_SBX_KITS="$sbx_kits"
 export KOJO_DEV_FORGEJO_URL="$forgejo_url"
 export KOJO_DEV_SLACK_API_URL="$slackmock_url/api/"
+export KOJO_DEV_SENTRY_URL="$sentrymock_url"
+export SENTRY_CLIENT_SECRET="$sentry_secret"
 export KOJO_DEV_RECORDINGS="$root/testdata/recordings/dev"
 # sbx needs an image that meets its contract (bash, git, an `agent` user with
 # uid 1000): the toolchain image, not the bare one of the docker mode.

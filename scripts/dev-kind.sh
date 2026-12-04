@@ -11,10 +11,11 @@
 #      the Agent Sandbox release pinned in test/kind/versions.env;
 #   2. builds ghcr.io/xavidop/kojo:dev (scripts/docker-build.sh), adds
 #      testdata/recordings to it as ghcr.io/xavidop/kojo:dev-kind, builds the
-#      Slack mock of test/slackmock and the sandbox toolchain image
-#      (deploy/toolchain), and loads them into the cluster;
-#   3. runs a throwaway Forgejo and the Slack mock in the namespace kojo, and
-#      seeds Forgejo (scripts/dev-seed-forgejo.sh);
+#      Slack mock of test/slackmock, the Sentry mock of test/sentrymock and
+#      the sandbox toolchain image (deploy/toolchain), and loads them into
+#      the cluster;
+#   3. runs a throwaway Forgejo, the Slack mock and the Sentry mock in the
+#      namespace kojo, and seeds Forgejo (scripts/dev-seed-forgejo.sh);
 #   4. installs charts/kojo with charts/kojo/ci/render/dev-kind-values.yaml:
 #      the k8s driver on gVisor, kojo-proxy, the bundled Postgres, the
 #      NetworkPolicy and CiliumNetworkPolicy lock-down, mock models, and
@@ -84,7 +85,7 @@ bash scripts/docker-build.sh ghcr.io/xavidop/kojo:dev
 # too small for them and flat, and a kind node has no view of the repository.
 ctx="$(mktemp -d)"
 trap 'rm -rf "$ctx"' EXIT
-mkdir -p "$ctx/recordings" "$ctx/slackmock"
+mkdir -p "$ctx/recordings" "$ctx/slackmock" "$ctx/sentrymock"
 if [ -d testdata/recordings ]; then cp -R testdata/recordings/. "$ctx/recordings/"; fi
 docker build -q -t ghcr.io/xavidop/kojo:dev-kind -f - "$ctx" >/dev/null <<'DOCKERFILE'
 FROM ghcr.io/xavidop/kojo:dev
@@ -97,14 +98,21 @@ COPY slackmock /usr/local/bin/slackmock
 USER 65532:65532
 ENTRYPOINT ["slackmock"]
 DOCKERFILE
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$ctx/sentrymock/sentrymock" ./test/sentrymock/cmd/sentrymock
+docker build -q -t kojo-sentrymock:dev -f - "$ctx/sentrymock" >/dev/null <<'DOCKERFILE'
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+COPY sentrymock /usr/local/bin/sentrymock
+USER 65532:65532
+ENTRYPOINT ["sentrymock"]
+DOCKERFILE
 
 # What a sandbox runs when a skill's kit names no image.
 bash scripts/toolchain-build.sh ghcr.io/xavidop/kojo-toolchain:dev
 
 echo "==> load the images into kind cluster $KIND_CLUSTER_NAME"
-kind load docker-image ghcr.io/xavidop/kojo:dev-kind kojo-slackmock:dev ghcr.io/xavidop/kojo-toolchain:dev --name "$KIND_CLUSTER_NAME"
+kind load docker-image ghcr.io/xavidop/kojo:dev-kind kojo-slackmock:dev kojo-sentrymock:dev ghcr.io/xavidop/kojo-toolchain:dev --name "$KIND_CLUSTER_NAME"
 
-echo "==> Forgejo and the Slack mock (namespace $ns)"
+echo "==> Forgejo, the Slack mock and the Sentry mock (namespace $ns)"
 k create namespace "$ns" --dry-run=client -o yaml | k apply -f - >/dev/null
 k -n "$ns" apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
@@ -204,11 +212,56 @@ spec:
   selector: {app.kubernetes.io/name: slackmock}
   ports:
     - {name: http, port: 8090, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentrymock
+  labels: {app.kubernetes.io/name: sentrymock, app.kubernetes.io/part-of: kojo-dev}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: sentrymock}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: sentrymock, app.kubernetes.io/part-of: kojo-dev}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532}
+      containers:
+        - name: sentrymock
+          image: kojo-sentrymock:dev
+          imagePullPolicy: Never
+          args:
+            - -listen=:8092
+            - -org=test-org
+            - -token=$SENTRY_TOKEN
+          ports:
+            - {name: http, containerPort: 8092}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 3
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentrymock
+  labels: {app.kubernetes.io/name: sentrymock, app.kubernetes.io/part-of: kojo-dev}
+spec:
+  selector: {app.kubernetes.io/name: sentrymock}
+  ports:
+    - {name: http, port: 8092, targetPort: http}
 YAML
-# The slackmock image tag does not change between builds: restart to pick up a new one.
-k -n "$ns" rollout restart deployment/slackmock >/dev/null
+# The mock images' tags do not change between builds: restart to pick up new ones.
+k -n "$ns" rollout restart deployment/slackmock deployment/sentrymock >/dev/null
 k -n "$ns" rollout status deployment/forgejo --timeout 5m
 k -n "$ns" rollout status deployment/slackmock --timeout 5m
+k -n "$ns" rollout status deployment/sentrymock --timeout 5m
 
 echo "==> seed Forgejo"
 tokens="$(FORGEJO_EXEC="kubectl --kubeconfig $kubeconfig --context $context -n $ns exec deploy/forgejo --" \
@@ -217,8 +270,13 @@ token="$(sed -n 's/^FORGEJO_TOKEN=//p' <<<"$tokens")"
 maintainer_token="$(sed -n 's/^FORGEJO_MAINTAINER_TOKEN=//p' <<<"$tokens")"
 [ -n "$token" ] && [ -n "$maintainer_token" ] || die "the seed script printed no tokens"
 
+# The client secret that signs the Sentry mock's alerts, made for this
+# install as the compose stack makes its own: test-only, never a real one.
+sentry_secret="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+[ ${#sentry_secret} -eq 64 ] || die "could not generate the Sentry client secret"
+
 echo "==> helm upgrade --install kojo charts/kojo"
-args=(--set-string "secrets.create.FORGEJO_TOKEN=$token")
+args=(--set-string "secrets.create.FORGEJO_TOKEN=$token" --set-string "secrets.create.SENTRY_CLIENT_SECRET=$sentry_secret")
 if [ "${KOJO_LIVE_MODELS:-}" = 1 ]; then
 	args+=(--set-string "extraEnv[0].name=KOJO_LIVE_MODELS" --set-string "extraEnv[0].value=1")
 	for key in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY; do
@@ -270,6 +328,7 @@ KOJO_E2E_FORGEJO_URL=http://localhost:${KOJO_DEV_FORGEJO_PORT:-3000}
 KOJO_E2E_FORGEJO_TOKEN=$maintainer_token
 KOJO_E2E_BOT=$FORGEJO_BOT_USER
 KOJO_E2E_SLACKMOCK_URL=http://localhost:${KOJO_DEV_SLACKMOCK_PORT:-8090}
+KOJO_E2E_SENTRY_SECRET=$sentry_secret
 EOF
 
 cat <<EOF
@@ -280,6 +339,7 @@ kōjō runs in namespace $ns of kind cluster $KIND_CLUSTER_NAME.
   kubectl -n $ns port-forward svc/kojo 8080:8080          # dashboard and API (token: $KOJO_ADMIN_TOKEN)
   kubectl -n $ns port-forward svc/forgejo 3000:3000       # Forgejo ($FORGEJO_ADMIN_USER / $FORGEJO_ADMIN_PASSWORD), repository $FORGEJO_ADMIN_USER/demo
   kubectl -n $ns port-forward svc/slackmock 8090:8090     # Slack mock (POST /mock/mention, GET /mock/messages)
+  kubectl -n $ns port-forward svc/sentrymock 8092:8092   # Sentry mock (the issue API kōjō reads)
   kubectl -n $ns exec deploy/kojo -- kojo doctor -f /etc/kojo/kojo.yaml
 
 Comment "@$FORGEJO_BOT_USER fix this" on the issue of the demo repository to start a session.
