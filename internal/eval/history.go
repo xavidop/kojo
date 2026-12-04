@@ -290,7 +290,7 @@ func (r *Runner) estimate(ctx context.Context, run *store.EvalRun) *store.Histor
 		}
 	}
 	if b.PerSessionUSD <= 0 {
-		est.Problem = "settings/models sets no per-session budget (budgets.per_session_usd): without one nothing bounds what a case costs"
+		est.Problem = snap.Models.BoundProblem()
 		return est
 	}
 	sk, err := r.historySkill(ctx, run.Skill, run.History.Repo)
@@ -302,17 +302,7 @@ func (r *Runner) estimate(ctx context.Context, run *store.EvalRun) *store.Histor
 	if sk.Goals.Judge != nil {
 		tiers = append(tiers, firstNonEmpty(sk.Goals.Judge.ModelTier, "strong"))
 	}
-	for _, name := range tiers {
-		t, ok := snap.Models.Tiers[name]
-		switch {
-		case !ok:
-			est.Problem = fmt.Sprintf("the skill uses the tier %s, which settings/models does not define", name)
-			return est
-		case t.Price == nil:
-			est.Problem = fmt.Sprintf("the tier %s has no price: its calls cost 0, so the per-session budget does not bound them", name)
-			return est
-		}
-	}
+	est.Problem = snap.Models.BoundProblem(tiers...)
 	return est
 }
 
