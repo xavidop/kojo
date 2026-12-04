@@ -37,6 +37,7 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo setup teams` | locally | the bot's Microsoft App ID |
 | `kojo setup linear`, `jira` | locally | nothing |
 | `kojo setup asana` | locally | with `--project`: `ASANA_TOKEN`, access to Asana, and kōjō serving at its public URL |
+| `kojo setup sentry` | locally | nothing |
 | `kojo schema`, `kojo version`, `kojo completion` | locally | nothing |
 
 The client commands send the token as a `Bearer` token to the server's API under `/api/v1`. Tokens and their roles are set in `server.auth.tokens` of `kojo.yaml`; see the [kojo.yaml reference](/docs/config-reference/) and [Managing kōjō](/docs/manage/) for roles.
@@ -701,6 +702,22 @@ A project ID that is not a number, or a missing `ASANA_TOKEN`, exits with code 2
 ```sh
 kojo setup asana --public-url https://kojo.example.com
 ASANA_TOKEN=... kojo setup asana --public-url https://kojo.example.com --project 1209876543210
+```
+
+### kojo setup sentry
+
+Prints the steps that connect kōjō to a Sentry organization: the internal integration (its webhook address, the alert rule action, its permissions, its Client Secret and token), the `alerts.sentry` block for `kojo.yaml`, how a project maps to a repository, and the alert rule that sends errors to kōjō. Nothing is sent anywhere: an organization owner or manager creates the integration in Sentry's settings.
+
+```text
+kojo setup sentry [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Sentry sends webhooks to `/webhooks/sentry` under it. Must be `https`. Required. |
+
+```sh
+kojo setup sentry --public-url https://kojo.example.com
 ```
 
 ## kojo schema

@@ -19,6 +19,7 @@ import (
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/alerts"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	"github.com/xavidop/kojo/internal/surfaces/tracker"
@@ -63,6 +64,8 @@ type Deps struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the issue trackers (trackers.go).
 	Trackers map[string]tracker.Tracker
+	// Alerts are the sources of production alerts (alerts.go).
+	Alerts map[string]alerts.Source
 	// Proxy is the client of a remote kojo-proxy; nil when the proxy is
 	// embedded or not used.
 	Proxy ProxyReplicas
@@ -317,6 +320,8 @@ func Run(ctx context.Context, d Deps) *Report {
 
 	// Issue trackers.
 	checkTrackers(ctx, d, add)
+	// Sources of production alerts.
+	checkAlerts(ctx, d, add)
 
 	// Sign-in.
 	if d.Boot != nil {

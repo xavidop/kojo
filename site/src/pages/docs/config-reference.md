@@ -565,7 +565,7 @@ trackers:
 |---|---|---|
 | `sentry` | object |  |
 
-Production alerts: a Sentry alert rule whose action is kōjō's internal integration starts a session on the repository the repos object maps the error's project to (`alerts`). Sentry sends the webhooks to `<public_url>/webhooks/sentry`.
+Production alerts: a Sentry alert rule whose action is kōjō's internal integration starts a session on the repository the repos object maps the error's project to (`alerts`). Sentry sends the webhooks to `<public_url>/webhooks/sentry`; `kojo setup sentry` prints what to configure.
 
 ```yaml
 alerts:

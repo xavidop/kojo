@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -36,6 +37,7 @@ import (
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
 	"github.com/xavidop/kojo/internal/store/postgres"
+	"github.com/xavidop/kojo/internal/surfaces/alerts"
 	"github.com/xavidop/kojo/internal/surfaces/bitbucket"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/discord"
@@ -103,6 +105,13 @@ type App struct {
 	// Its Run sends sandbox policies again after the proxy restarts.
 	ProxyClient *proxy.Client
 
+	// Alerts are the sources of production alerts (alerts.go), by name.
+	Alerts map[string]alerts.Source
+	// alertSlots bounds the alerts handled at once; alertWork waits for them.
+	alertOnce  sync.Once
+	alertSlots chan struct{}
+	alertWork  sync.WaitGroup
+
 	closers []func()
 }
 
@@ -121,7 +130,7 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 		log = slog.Default()
 	}
 	a := &App{Boot: boot, Log: log, Registry: prometheus.NewRegistry(), Forges: map[string]forge.Forge{}, Chats: map[string]chat.Adapter{},
-		Trackers: map[string]tracker.Tracker{}}
+		Trackers: map[string]tracker.Tracker{}, Alerts: map[string]alerts.Source{}}
 	a.Registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	defer func() {
 		if err != nil {
@@ -314,6 +323,9 @@ func (a *App) buildSurfaces() ([]string, error) {
 	if err := a.buildTrackers(); err != nil { // trackers.go
 		return nil, err
 	}
+	if err := a.buildAlerts(); err != nil { // alerts.go
+		return nil, err
+	}
 	return hosts, nil
 }
 
@@ -468,7 +480,7 @@ func (a *App) Doctor(ctx context.Context, skipProbe bool) *doctor.Report {
 		replicas = a.ProxyClient
 	}
 	return doctor.Run(ctx, doctor.Deps{Boot: a.Boot, Store: a.Store, Config: a.Config, Models: a.Models, Driver: a.Driver,
-		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe})
+		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Alerts: a.Alerts, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe})
 }
 
 // FixturesFS exposes the embedded eval fixtures.
