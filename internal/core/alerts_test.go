@@ -565,6 +565,40 @@ func TestDatadogAlert(t *testing.T) {
 	assert.NotContains(t, prs[0].PR.Body, " events since", "Datadog's counts are not read")
 }
 
+// Every viewer reads the audit log, so it says why an issue could not be
+// read in fixed words with the HTTP status. The API's own text, which may
+// hold anything (here a token and an address), stays in the server log.
+func TestUnreadAlertAuditsNoTextOfTheAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"errors":["upstream refused token sk_live_51HxQ2bL9xY for ops@acme.example"]}`))
+	}))
+	defer srv.Close()
+	src, err := datadog.New(config.Datadog{Site: "datadoghq.com", BaseURL: srv.URL, APIKey: "api-key", AppKey: "app-key",
+		WebhookSecret: strings.Repeat("s", 32)})
+	require.NoError(t, err)
+	h, _ := ddHarness(t, noChange)
+	a := ddAlert(t, src, "issue.id:"+ddIssueID+", service:adder, env:prod")
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, a, "7412589630"), core.ErrRejected)
+	require.Equal(t, []string{"alert_unread"}, rejections(t, h))
+	detail := string(audits(t, h, "request.reject")[0].Detail)
+	assert.Contains(t, detail, `"error":"issue could not be read: HTTP 502"`)
+	assert.NotContains(t, detail, "sk_live")
+	assert.NotContains(t, detail, "acme.example")
+	assert.NotContains(t, detail, "upstream")
+
+	// An issue of another service: the audit names the case, not the
+	// service the API reported.
+	h, _ = ddHarness(t, noChange)
+	other := ddSource(t, ddIssue("billing-secret-name"), 0)
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), other, ddAlert(t, other, "issue.id:"+ddIssueID+", service:adder, env:prod"),
+		"7412589630"), core.ErrRejected)
+	detail = string(audits(t, h, "request.reject")[0].Detail)
+	assert.Contains(t, detail, "alert_mismatch")
+	assert.NotContains(t, detail, "billing-secret-name")
+}
+
 // The issue Datadog's API returns must be of the service the monitor's
 // group named, and an issue that cannot be read starts nothing: the
 // webhook carried no error.

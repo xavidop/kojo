@@ -106,15 +106,17 @@ func (e *Engine) HandleAlert(ctx context.Context, src alerts.Source, a alerts.Al
 	// IDs only (Datadog), the error itself. Sentry may be slow or down, and
 	// its alert carries enough to work from without the issue; an alert
 	// that carries no error does not.
+	// The audit log, which every viewer reads, gets fixed words; the error,
+	// which may quote the source's answer, goes to the server log only.
 	if err := src.Enrich(ctx, &a); err != nil {
 		switch {
 		case errors.Is(err, alerts.ErrIgnored):
 			e.Log.Warn("an alert's issue is not what the alert said; nothing starts", "source", a.Source, "issue", a.IssueID, "err", err)
-			return e.reject(ctx, actor, target, rejectAlertMismatch, about(map[string]any{"error": err.Error()}))
+			return e.reject(ctx, actor, target, rejectAlertMismatch, about(map[string]any{"error": "the issue is not the one the alert named"}))
 		case a.Title == "" && len(a.Exceptions) == 0:
 			e.Log.Warn("read an alert's issue; the alert carries no error of its own, so nothing starts", "source", a.Source,
 				"issue", a.IssueID, "err", err)
-			return e.reject(ctx, actor, target, rejectAlertUnread, about(map[string]any{"error": err.Error()}))
+			return e.reject(ctx, actor, target, rejectAlertUnread, about(map[string]any{"error": alerts.Unread(err)}))
 		}
 		e.Log.Warn("read an alert's issue; going on with the alert's own data", "source", a.Source, "issue", a.IssueID, "err", err)
 	} else if a.Status == alerts.StatusResolved || a.Status == alerts.StatusIgnored {

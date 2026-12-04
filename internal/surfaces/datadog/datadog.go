@@ -136,6 +136,11 @@ type apiError struct {
 	Detail string
 }
 
+var _ alerts.StatusError = (*apiError)(nil)
+
+// HTTPStatus implements alerts.StatusError.
+func (e *apiError) HTTPStatus() int { return e.Status }
+
 func (e *apiError) Error() string {
 	msg := fmt.Sprintf("datadog: %s: HTTP %d", e.Path, e.Status)
 	switch e.Status {

@@ -154,6 +154,8 @@ Besides Sentry's reasons (see [When an alert starts nothing](/docs/surfaces/sent
 | `alert_mismatch` | The issue belongs to another service than the one the monitor's group named |
 | `alert_unread` | Datadog's API did not answer or refused the keys, and the delivery carries no error of its own |
 
+The audit entry's `error` says which, in fixed words and with the HTTP status (`issue could not be read: HTTP 403`), never with what Datadog's API answered: that goes to the server's log.
+
 `alert_resolved` means the issue is resolved or ignored in Datadog.
 
 ## Webhook
