@@ -159,9 +159,15 @@ func (e *Engine) alertBounds(ctx context.Context, a alerts.Alert, deliveryID, re
 	if len(list) >= maxAlertRounds {
 		return 0, e.reject(ctx, actor, target, rejectAlertRoundLimit, about(map[string]any{"sessions": len(list)}))
 	}
+	// The day's sessions of the mapping, by the project and environment
+	// the alerts carry (the mapping matched them without case; the store
+	// compares exactly).
 	max := m.MaxPerDayOrDefault()
-	day, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repo, Since: e.now().Add(-24 * time.Hour), Limit: max,
-		Alert: &store.AlertRef{Source: a.Source, Project: m.Project, Environment: m.Environment}})
+	of := &store.AlertRef{Source: a.Source, Project: a.Project}
+	if m.Environment != "" {
+		of.Environment = a.Environment
+	}
+	day, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repo, Since: e.now().Add(-24 * time.Hour), Limit: max, Alert: of})
 	if err != nil {
 		return 0, err
 	}

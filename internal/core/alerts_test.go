@@ -245,6 +245,15 @@ func TestAlertLimits(t *testing.T) {
 		assert.Len(t, sessions(t, h), 2)
 		assert.Equal(t, 2, src.Enriched(), "an alert over the limit costs no call to Sentry")
 	})
+	// The mapping matches without case, and so does its count of the day.
+	t.Run("max_per_day, the mapping in other case", func(t *testing.T) {
+		h, _, src := alertHarness(t, noChange, config.AlertSource{Project: "Adder", Environment: "Production", MaxPerDay: 1}, nil)
+		ctx := context.Background()
+		require.NoError(t, h.engine.HandleAlert(ctx, src, anAlert("101"), "d-1"))
+		require.ErrorIs(t, h.engine.HandleAlert(ctx, src, anAlert("102"), "d-2"), core.ErrRejected)
+		assert.Equal(t, []string{"alert_daily_limit"}, rejections(t, h))
+		assert.Len(t, sessions(t, h), 1)
+	})
 }
 
 // An issue already resolved or ignored in Sentry starts nothing.
