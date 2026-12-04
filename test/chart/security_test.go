@@ -194,6 +194,17 @@ func TestMetricsOnlyFromTheNamedPeers(t *testing.T) {
 	assert.Equal(t, "monitoring", get(from[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"))
 }
 
+// kōjō is told whether the chart's NetworkPolicies are on, so `kojo doctor`
+// can warn that Postgres, the proxy's admin port and the metrics port are
+// open to every pod when they are not.
+func TestKojoKnowsWhetherNetworkPoliciesAreOn(t *testing.T) {
+	assert.Equal(t, false, get(kojoYAML(t, mustRender(t)), "server", "network_policy"), "off by default")
+	assert.Equal(t, true, get(kojoYAML(t, mustRender(t, "networkPolicy.enabled=true")), "server", "network_policy"))
+	_, err := render(t, "config.server.network_policy=true")
+	require.Error(t, err, "the chart owns the key")
+	assert.Contains(t, err.Error(), "server.network_policy")
+}
+
 // podSpecs returns the pod spec of every workload and pod the chart renders,
 // by kind/name.
 func podSpecs(objs []object) map[string]map[string]any {

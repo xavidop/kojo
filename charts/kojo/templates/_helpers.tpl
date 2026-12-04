@@ -251,6 +251,7 @@ values and `config` may not set them.
 server:
   listen: ":8080"
   metrics_listen: ":9090"
+  network_policy: {{ .Values.networkPolicy.enabled }}
 database:
   url: ${DATABASE_URL}
 sandbox:
@@ -545,7 +546,7 @@ Fails on values that would render a broken release.
 {{- $owned := include "kojo.ownedConfig" . | fromYaml }}
 {{- $conflicts := include "kojo.ownedConflicts" (dict "owned" $owned "user" $user "prefix" "") | trim }}
 {{- if $conflicts }}
-{{- fail (printf "config sets keys the chart owns: %s. Remove them from config and use the chart's values instead: sandbox.driver, sandbox.namespace and sandbox.runtimeClassName for sandbox.*, proxy.* for sandbox.proxy.*, database.* or postgresql.* for database.url (server.listen is always :8080 and server.metrics_listen :9090)" (splitList "\n" $conflicts | join ", ")) }}
+{{- fail (printf "config sets keys the chart owns: %s. Remove them from config and use the chart's values instead: sandbox.driver, sandbox.namespace and sandbox.runtimeClassName for sandbox.*, proxy.* for sandbox.proxy.*, database.* or postgresql.* for database.url (server.listen is always :8080 and server.metrics_listen :9090), networkPolicy.enabled for server.network_policy" (splitList "\n" $conflicts | join ", ")) }}
 {{- end }}
 {{- $cfg := include "kojo.configDict" . | fromJson }}
 {{- $dev := get $cfg "dev" | default false }}

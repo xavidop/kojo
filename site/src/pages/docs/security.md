@@ -377,6 +377,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `session reports` | | `server.auth.session_secret` is not set, so no link to a [shareable report](/docs/observability/reports/) is made |
 | `dashboard admins` | OIDC is configured and nobody has the `admin` role | |
 | `public URL` | | `server.public_url` is not HTTPS |
+| `network policies` | | The Helm chart runs with `networkPolicy.enabled: false` (`server.network_policy: false`), so any pod in the cluster can reach Postgres, kojo-proxy's admin port and the metrics port. Installs that do not set `server.network_policy` get no line. |
 
 The egress probe is skipped when `sandbox.image` is not set, because there is no image to create the probe sandbox from.
 

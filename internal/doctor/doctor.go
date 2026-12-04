@@ -349,6 +349,15 @@ func Run(ctx context.Context, d Deps) *Report {
 		if !strings.HasPrefix(d.Boot.Server.PublicURL, "https://") && !dev {
 			add("public URL", Warn, "%s is not https: session cookies and webhooks travel unencrypted", d.Boot.Server.PublicURL)
 		}
+		// Set by the Helm chart (server.network_policy); other installs do
+		// not say, and are not checked.
+		if np := d.Boot.Server.NetworkPolicy; np != nil {
+			if *np {
+				add("network policies", OK, "Postgres, kojo-proxy's admin port and the metrics port take connections only from the pods the chart names")
+			} else {
+				add("network policies", Warn, "the Helm chart's networkPolicy.enabled is false: any pod in the cluster can reach Postgres, kojo-proxy's admin port (its token is the only check) and the metrics port (no check at all). Set networkPolicy.enabled, with networkPolicy.ingressFrom for your ingress controller")
+			}
+		}
 	}
 	return r
 }

@@ -224,6 +224,7 @@ telemetry:
 | `metrics_listen` | string | MetricsListen is the address /metrics is served on, apart from the dashboard, the API and the webhooks, so that putting Listen on a public network does not publish the metrics. "off" serves none. Default "127.0.0.1:9090"; the Helm chart sets ":9090". |
 | `auth` | object |  |
 | `workers` | integer | Workers is how many sessions this replica runs at once. Default 4. |
+| `network_policy` | boolean | NetworkPolicy says whether NetworkPolicies limit who reaches Postgres, kojo-proxy's admin port and the metrics port. The Helm chart sets it from networkPolicy.enabled, and `kojo doctor` warns when it is false. Unset, kōjō does not know and doctor does not check. |
 
 OIDC sign-in for people, one admin seeded on the first start, and a static API token for CI.
 
