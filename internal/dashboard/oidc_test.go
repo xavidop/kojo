@@ -1,8 +1,11 @@
 package dashboard_test
 
 import (
+	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -217,4 +220,37 @@ func TestSignInEmailIsNotFoldedIntoAnother(t *testing.T) {
 	admin, code := p.signIn(t, e, "Kim@ACME.test")
 	require.Equal(t, http.StatusFound, code)
 	assert.Equal(t, http.StatusOK, status(t, admin, "GET", e.srv.URL+"/api/v1/users"))
+}
+
+// sessionCookie signs a session cookie the way the server does.
+func sessionCookie(t *testing.T, secret, email string) *http.Cookie {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"sub": "sub-" + email, "email": email, "name": "", "exp": time.Now().Add(time.Hour).Unix()})
+	require.NoError(t, err)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	return &http.Cookie{Name: "kojo_session", Value: base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+}
+
+// TestSessionCookieWithoutOIDC covers a session cookie that still verifies
+// after OIDC was removed from kojo.yaml (the session secret stays, as it
+// signs report links): its holder gets the roles rbac gives, and one with
+// none is refused, not a crash on the missing OIDC settings.
+func TestSessionCookieWithoutOIDC(t *testing.T) {
+	const secret = "a-session-secret-for-the-test"
+	e := newEnv(t, func(b *config.Boot) { b.Server.Auth.SessionSecret = secret })
+	_, err := e.cfg.Put(context.Background(), "org", config.ObjRBAC, config.RBAC{Users: map[string][]string{
+		"ana@acme.test": {config.RoleAdmin}, "bo@acme.test": {config.RoleViewer}}}, "test", "")
+	require.NoError(t, err)
+	get := func(email string) int {
+		req, err := http.NewRequest(http.MethodGet, e.srv.URL+"/api/v1/sessions", nil)
+		require.NoError(t, err)
+		req.AddCookie(sessionCookie(t, secret, email))
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err, email)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusOK, get("bo@acme.test"))
+	assert.Equal(t, http.StatusForbidden, get("nobody@acme.test"))
 }

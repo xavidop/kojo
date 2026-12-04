@@ -163,7 +163,8 @@ func (a *auth) identify(r *http.Request) *Identity {
 				// only when sign-in is restricted to the organization's own
 				// email domains. With an open identity provider (any Google
 				// account can sign in) an unknown user gets nothing.
-				if len(roles) == 0 && len(a.s.d.Boot.Server.Auth.OIDC.AllowedDomains) > 0 {
+				// A cookie can outlive the OIDC settings that made it.
+				if o := a.s.d.Boot.Server.Auth.OIDC; len(roles) == 0 && o != nil && len(o.AllowedDomains) > 0 {
 					roles = []string{config.RoleViewer}
 				}
 				return &Identity{Subject: sc.Subject, Email: sc.Email, Name: sc.Name, Roles: roles}
