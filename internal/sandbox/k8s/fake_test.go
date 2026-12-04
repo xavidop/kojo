@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -206,6 +207,11 @@ func newHarness(t *testing.T, opts ...harnessOption) *harness {
 		ReadyTimeout:   5 * time.Second,
 		PollInterval:   5 * time.Millisecond,
 		SystemRootsPEM: []byte(testRoots),
+		// The proxy's name does not resolve, as outside a cluster: the
+		// sandbox gets the name. Tests of the address set their own.
+		LookupHost: func(context.Context, string) ([]string, error) {
+			return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+		},
 	}
 	objs := []runtime.Object{
 		&appsv1.Deployment{

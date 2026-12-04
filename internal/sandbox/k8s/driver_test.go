@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -565,6 +567,70 @@ func TestCreateFailures(t *testing.T) {
 		_, err := New(Options{Proxy: &fakeProxy{}, Kubeconfig: t.TempDir() + "/missing"})
 		assert.ErrorIs(t, err, sandbox.ErrUnavailable)
 	})
+}
+
+// A sandbox gets kojo-proxy's address, not its name, so it needs no DNS. The
+// sandbox egress policy can then leave DNS out, and with it a way out of the
+// sandbox: the cluster's resolver forwards any name it is asked for, so a
+// lookup of <data>.<a domain someone owns> carries the data to that domain's
+// name servers.
+func TestExecGivesTheProxyByAddress(t *testing.T) {
+	answers := map[string][]string{"kojo-proxy.kojo.svc": {"10.96.158.61"}}
+	var lookups []string
+	var mu sync.Mutex
+	lookup := func(_ context.Context, host string) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		lookups = append(lookups, host)
+		if a, ok := answers[host]; ok {
+			return a, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	e := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) { o.LookupHost = lookup }))
+	now := time.Now()
+	e.d.now = func() time.Time { return now }
+	sb, err := e.d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	token := e.object(t, claimGVR, sb.ID()).GetAnnotations()[annProxyToken]
+
+	proxyOf := func() string {
+		t.Helper()
+		e.exec.reset()
+		_, err := sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"true"}})
+		require.NoError(t, err)
+		call := e.exec.recorded()[0]
+		assert.Equal(t, call.envValue("HTTP_PROXY"), call.envValue("HTTPS_PROXY"))
+		assert.Equal(t, call.envValue("http_proxy"), call.envValue("HTTPS_PROXY"))
+		return call.envValue("HTTPS_PROXY")
+	}
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.158.61:3128", proxyOf())
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.158.61:3128", proxyOf())
+	assert.Len(t, lookups, 1, "the address is kept for a while")
+
+	// A Service that was replaced gets a new address.
+	answers["kojo-proxy.kojo.svc"] = []string{"10.96.200.7"}
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.200.7:3128", proxyOf())
+	answers["kojo-proxy.kojo.svc"] = []string{"fd00::3128"}
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@[fd00::3128]:3128", proxyOf())
+
+	// A lookup that fails later keeps the last address.
+	delete(answers, "kojo-proxy.kojo.svc")
+	now = now.Add(time.Minute)
+	assert.Equal(t, "http://"+sb.ID()+":"+token+"@[fd00::3128]:3128", proxyOf())
+
+	// A name kōjō never resolved, as when it runs outside the cluster, is
+	// left as it is: the sandbox then needs DNS.
+	outside := newHarness(t, withRuntimeClass("gvisor", "runsc", nil), withOptions(func(o *Options) { o.LookupHost = lookup }))
+	sb2, err := outside.d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	token2 := outside.object(t, claimGVR, sb2.ID()).GetAnnotations()[annProxyToken]
+	outside.exec.reset()
+	_, err = sb2.Exec(ctx, sandbox.ExecRequest{Command: []string{"true"}})
+	require.NoError(t, err)
+	assert.Equal(t, "http://"+sb2.ID()+":"+token2+"@kojo-proxy.kojo.svc:3128", outside.exec.recorded()[0].envValue("HTTPS_PROXY"))
 }
 
 func TestExec(t *testing.T) {

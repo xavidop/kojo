@@ -72,6 +72,46 @@ func TestSandboxEgressOnlyToTheProxy(t *testing.T) {
 	}
 }
 
+// ports53 returns the egress rules of a NetworkPolicy or CiliumNetworkPolicy
+// that open port 53.
+func ports53(o object) int {
+	n := 0
+	rules, _ := get(o, "spec", "egress").([]any)
+	for _, r := range rules {
+		for _, ports := range []any{get(r, "ports"), get(r, "toPorts", "0", "ports")} {
+			list, _ := ports.([]any)
+			for _, p := range list {
+				if port := get(p, "port"); port == 53 || port == "53" {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+// Sandboxes reach kojo-proxy by address (the k8s driver resolves its name),
+// so by default they get no DNS: the cluster's resolver forwards any name it
+// is asked for, which would let a sandbox send data to any domain's name
+// servers. With Cilium, DNS turned on is the CiliumNetworkPolicy's alone: a
+// NetworkPolicy rule for port 53 has no L7 part, and Cilium then lets every
+// name through whatever networkPolicy.cilium.dnsPatterns says.
+func TestSandboxDNS(t *testing.T) {
+	objs := mustRender(t, "networkPolicy.cilium.enabled=true")
+	assert.Zero(t, ports53(sandboxEgressNP(t, objs)), "no DNS by default")
+	assert.Zero(t, ports53(find(t, objs, "CiliumNetworkPolicy", "kojo-sandbox-egress")), "no DNS by default")
+
+	objs = mustRender(t, "networkPolicy.sandboxEgress.dns.enabled=true")
+	assert.Equal(t, 2, ports53(sandboxEgressNP(t, objs)), "DNS over UDP and TCP when asked for")
+
+	objs = mustRender(t, "networkPolicy.sandboxEgress.dns.enabled=true", "networkPolicy.cilium.enabled=true",
+		"networkPolicy.cilium.dnsPatterns={*.*.svc.cluster.local}")
+	assert.Zero(t, ports53(sandboxEgressNP(t, objs)), "with Cilium, the NetworkPolicy leaves DNS to the CiliumNetworkPolicy")
+	cnp := find(t, objs, "CiliumNetworkPolicy", "kojo-sandbox-egress")
+	assert.Equal(t, 1, ports53(cnp))
+	assert.Equal(t, []any{map[string]any{"matchPattern": "*.*.svc.cluster.local"}}, get(cnp, "spec", "egress", "1", "toPorts", "0", "rules", "dns"))
+}
+
 func TestSandboxEgressCiliumPolicy(t *testing.T) {
 	objs := mustRender(t, "networkPolicy.cilium.enabled=true")
 	cnp := find(t, objs, "CiliumNetworkPolicy", "kojo-sandbox-egress")

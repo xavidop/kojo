@@ -87,6 +87,7 @@ To fit the sandboxes to your nodes, lower the kits' resources (a repository's [k
 
 - No real credential is written to the cluster. The pod spec, the claim and the ConfigMap `kojo-proxy-ca` hold the proxy's CA certificate and placeholders.
 - Sandbox pods carry the label `kojo.dev/sandbox=true`, which the chart's network policies select. Their service account token is not mounted.
+- A sandbox is given the proxy by address: kōjō resolves the host of `advertise_url` (again after 30 seconds) and puts the address it got into `HTTP_PROXY` and `HTTPS_PROXY`. So a sandbox needs no DNS, and the chart allows it none, because a resolver that forwards any name lets code in the sandbox send data out as the names it looks up. When kōjō cannot resolve the name, which is when it runs outside the cluster, the sandbox gets the name and needs DNS (`networkPolicy.sandboxEgress.dns.enabled`); kōjō logs a warning.
 
 ## Limits
 

@@ -161,11 +161,13 @@ The sandbox egress policy (`networkPolicy.sandboxEgress.enabled`, on by default)
 
 - no ingress at all; kōjō reaches a sandbox through the Kubernetes API, not over the pod network;
 - egress to the kojo-proxy pods on port 3128;
-- egress to DNS (`networkPolicy.sandboxEgress.dns.peers`, by default the `kube-dns` pods in `kube-system`), to resolve the proxy's name.
+- no DNS: the k8s driver gives sandboxes the proxy's address, not its name.
 
-Everything else is dropped: the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
+Everything else is dropped: DNS, the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
 
-`networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy. DNS then goes through Cilium's DNS proxy, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) can narrow the names a sandbox may resolve; `["*.svc.cluster.local"]` is enough to find the proxy.
+DNS stays closed because it is a way out of a sandbox: the cluster's resolver forwards any name it is asked for, so code in a sandbox that looks up `<data>.<a domain its author owns>` sends the data to that domain's name servers, and reads answers back. `networkPolicy.sandboxEgress.dns.enabled` opens it, to the peers in `networkPolicy.sandboxEgress.dns.peers` (by default the `kube-dns` pods in `kube-system`). Turn it on only when kōjō cannot resolve the proxy's name itself, which is when it runs outside the cluster: the sandboxes then get the name.
+
+`networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy, for clusters where Cilium is the CNI. With DNS on, DNS then goes through Cilium's DNS proxy and is allowed by the CiliumNetworkPolicy only, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) narrows the names a sandbox may resolve. In a pattern `*` stands for one label, and Cilium refuses a name no pattern matches, which ends the resolver's walk through its search list: `["*.svc.cluster.local"]` does not match `kojo-proxy.kojo.svc.cluster.local`, and the patterns have to match the search-list names the resolver tries before the proxy's.
 
 Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 

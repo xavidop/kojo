@@ -46,6 +46,11 @@
 //     sandbox's own ID and token, a CA bundle of system roots plus the proxy
 //     CA, and a KOJO_CRED_<NAME> placeholder per credential. They are set per
 //     Exec, not in the pod spec, so a pod from a warm pool works unchanged.
+//   - The proxy is given by address: the driver resolves the host of the
+//     proxy URL (Options.LookupHost, cached 30 seconds), so a sandbox needs
+//     no DNS and the chart allows it none. DNS would let code in a sandbox
+//     send data out as the names it looks up. When the name does not
+//     resolve, the sandbox gets the name.
 //   - A command that times out is killed in the pod, with every process it
 //     started, and reported with exit code 124.
 //   - A pod that stays unschedulable (PodScheduled False, reason

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"regexp"
 	"strings"
@@ -93,6 +94,10 @@ type Options struct {
 	// SystemRootsPEM is the CA bundle sandboxes trust besides the proxy CA.
 	// Default: SystemRootsPEM(), the bundle of the machine kōjō runs on.
 	SystemRootsPEM []byte
+	// LookupHost resolves the host of the proxy's URL, so that sandboxes get
+	// its address and need no DNS. Default: net.DefaultResolver.LookupHost.
+	// When it fails (kōjō outside the cluster), sandboxes get the name.
+	LookupHost func(ctx context.Context, host string) ([]string, error)
 
 	// Kube, Dynamic and Exec replace the clients built from Kubeconfig.
 	// When all three are set no cluster configuration is loaded; tests set
@@ -124,6 +129,8 @@ type Driver struct {
 	maxResources        sandbox.Resources
 	pollInterval        time.Duration
 	systemRoots         []byte
+	lookupHost          func(ctx context.Context, host string) ([]string, error)
+	proxyAddr           proxyAddress
 	now                 func() time.Time
 	// killGrace is how long a killed command's stream gets to end before it
 	// is closed.
@@ -161,6 +168,7 @@ func New(opts Options) (*Driver, error) {
 		maxResources:        opts.MaxResources,
 		pollInterval:        opts.PollInterval,
 		systemRoots:         opts.SystemRootsPEM,
+		lookupHost:          opts.LookupHost,
 		now:                 opts.Now,
 		kube:                opts.Kube,
 		dyn:                 opts.Dynamic,
@@ -192,6 +200,9 @@ func New(opts Options) (*Driver, error) {
 	}
 	if d.now == nil {
 		d.now = time.Now
+	}
+	if d.lookupHost == nil {
+		d.lookupHost = net.DefaultResolver.LookupHost
 	}
 
 	if d.kube == nil || d.dyn == nil || d.exec == nil {
