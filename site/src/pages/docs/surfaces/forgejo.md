@@ -70,9 +70,9 @@ On a pull request kōjō opened, a mention, or a failed check where the reposito
 
 > **Not short-lived.** The forge has no equivalent of an installation token. For clones, kōjō hands the proxy the configured token itself. The token is not scoped to one repository, it can write and it does not expire.
 
-As with [GitLab](/docs/surfaces/gitlab/#clone-credentials), the token stays at the [proxy](/docs/sandboxes/proxy/#credential-injection), and kojo-proxy sets it only on requests that cannot write: `GET`, `HEAD`, `OPTIONS` and git's fetch. A sandbox cannot use it to push or to call a writing API.
+As with [GitLab](/docs/surfaces/gitlab/#clone-credentials), the token stays at the [proxy](/docs/sandboxes/proxy/#credential-injection), and kojo-proxy sets it only on requests that cannot write: `GET`, `HEAD`, `OPTIONS` and git's fetch, outside `/api/v1`, `/api/forgejo` and `/api/packages`. A sandbox cannot use it to push or to call a writing API. `GET /v2/token` does not get it either: it answers with a container registry token that can push, so the forge's container registry cannot be used with the clone credential from a sandbox.
 
-> **With sbx.** Docker Sandboxes' own proxy sets the token, and the `sbx` driver adds deny rules that refuse a push or a writing API call with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)).
+> **With sbx.** Docker Sandboxes' own proxy sets the token, and the `sbx` driver adds deny rules that refuse a push, a writing API call or a registry token request with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)).
 
 ## Limits
 

@@ -54,29 +54,34 @@ Skill kits and the runtime config name credentials; they do not hold them. A cre
 | Forgejo and Gitea | The configured access token of the bot user | The same configured token. It does not expire and is not scoped down. kojo-proxy sets it only on requests that cannot write. |
 | Bitbucket Cloud | The configured API token of the bot account, with the scopes listed on [Bitbucket](/docs/surfaces/bitbucket/#set-up) | The same configured token, for `bitbucket.org` and `api.bitbucket.org`. It lasts until the expiry date chosen when it was created and is not scoped down to the repository. kojo-proxy sets it only on requests that cannot write. |
 
-Every forge's clone credential is marked read-only. kojo-proxy sets a read-only credential only on requests that cannot change anything on a forge: `GET`, `HEAD` and `OPTIONS`, and the `POST` of a git fetch or clone (a clean path ending in `.git/git-upload-pack`, with no percent-escapes and no segment named `api`; the [proxy page](/docs/sandboxes/proxy/#credential-injection) has the exact rule). A push is a `POST` to `git-receive-pack`, and a writing API call is a `POST`, `PUT`, `PATCH` or `DELETE`: those requests still go out, but without the credential, so the forge treats them as anonymous.
+Every forge's clone credential is marked read-only, and each forge marks the host it serves git from (`github.com` or the Enterprise Server host, the GitLab and Forgejo hosts, `bitbucket.org`); `api.github.com` and `api.bitbucket.org` serve only an API. kojo-proxy sets a read-only credential only on requests that cannot change anything on a forge: `GET`, `HEAD` and `OPTIONS`, and on a git host the `POST` of a git fetch or clone (a clean path whose last segment is `git-upload-pack`, with or without `.git` before it, with no percent-escapes, outside the forges' API routes such as `/api/v4` and `/!api`; the [proxy page](/docs/sandboxes/proxy/#credential-injection) has the exact rule). A push is a `POST` to `git-receive-pack`, and a writing API call is a `POST`, `PUT`, `PATCH` or `DELETE`: those requests still go out, but without the credential, so the forge treats them as anonymous.
+
+Two reads are left out: GitLab's `GET /jwt/auth` and Forgejo's and Gitea's `GET /v2/token` answer with a container registry token, which can push when the request asks for that scope. Neither gets the clone credential, so the forge's container registry cannot be used with it from a sandbox.
 
 GitLab, Forgejo and Bitbucket have no equivalent of an installation token, so on those forges the credential behind the proxy is the configured token itself: not short-lived, and able to write. With kojo-proxy (the `k8s`, `e2b` and `docker` drivers) a sandbox cannot use it to write. It can still use it to read whatever that token can read on the forge host.
 
-With the `sbx` driver, Docker Sandboxes' own proxy sets the credential, on every request to its host. There the driver adds sandbox-scoped deny rules for each host of a read-only credential, before the credential's value is stored: `PUT`, `PATCH` and `DELETE` on any path, and every `POST` except git's fetch. sbx's proxy answers a request they match with its own `403` and does not send it. sbx cannot express kojo-proxy's exact rule (a deny always beats an allow, and its path globs cannot say "not this suffix"), so its rules are a little wider: they let through git's fetch path written another way, which no forge writes on. The [sbx page](/docs/sandboxes/sbx/#read-only-credentials) lists them.
+With the `sbx` driver, Docker Sandboxes' own proxy sets the credential, on every request to its host. There the driver adds sandbox-scoped deny rules for each host of a read-only credential, before the credential's value is stored: on a host that serves only an API every `POST`, `PUT`, `PATCH` and `DELETE`; on a git host `PUT`, `PATCH` and `DELETE`, every `POST` except git's fetch, and the two registry token reads. sbx's proxy answers a request they match with its own `403` and does not send it. sbx matches the path after decoding its escapes and cleaning it, and refuses a path with a `..` segment outright. It cannot express kojo-proxy's exact rule (a deny always beats an allow, and its path globs cannot say "not this suffix"), so its rules are a little wider: they let through git's fetch path written another way, and API versions no forge uses, where no forge writes. The [sbx page](/docs/sandboxes/sbx/#read-only-credentials) lists them.
 
 What each driver does with a read-only credential:
 
 ```mermaid
 flowchart TD
-    R["Request from a sandbox to a forge host with a read-only clone credential"] --> M{"Method"}
-    M -- "GET, HEAD, OPTIONS" --> SET["Credential set, kojo-proxy and sbx"]
-    M -- "PUT, PATCH, DELETE" --> NO["kojo-proxy: sent without the credential. sbx: refused with its 403"]
-    M -- POST --> A{"A path segment named api, in any case?"}
+    R["Request from a sandbox to a forge host with a read-only clone credential"] --> H{"What the host serves"}
+    H -- "an API only: api.github.com, api.bitbucket.org" --> AM{"Method"}
+    AM -- "GET, HEAD, OPTIONS" --> SET["Credential set, kojo-proxy and sbx"]
+    AM -- "POST, PUT, PATCH, DELETE" --> NO["kojo-proxy: sent without the credential. sbx: refused with its 403"]
+    H -- git --> M{"Method"}
+    M -- "GET of …/jwt/auth or …/v2/token: a registry token" --> NO
+    M -- "any other GET, HEAD, OPTIONS" --> SET
+    M -- "PUT, PATCH, DELETE" --> NO
+    M -- POST --> A{"Under an API route: /api/v1, v3, v4, graphql, forgejo, packages, or /!api?"}
     A -- yes --> NO
-    A -- no --> G{"Last segment starts with git-u, right after a segment ending in .git?"}
-    G -- "no: git-receive-pack, LFS, any other POST" --> NO
-    G -- yes --> C{"Exactly …/name.git/git-upload-pack: clean, no percent-escapes, that case?"}
+    A -- no --> G{"Last segment starts with git-u, after another segment?"}
+    G -- "no: git-receive-pack, LFS batch, any other POST" --> NO
+    G -- yes --> C{"Exactly …/git-upload-pack, with or without .git: clean, no percent-escapes?"}
     C -- yes --> SET
-    C -- "no: dot or empty segments, escapes, another case, a longer last segment" --> X["kojo-proxy: sent without the credential. sbx: not matched by its rules, credential set"]
+    C -- "no: another case, a longer last segment, a path sbx cleans or decodes into one" --> X["kojo-proxy: sent without the credential. sbx: credential set"]
 ```
-
-Whether sbx matches a percent-escaped path as sent or decoded was not measured. Either way a path with an `api` segment is refused, and what gets through is git's fetch path.
 
 The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy.
 
@@ -105,7 +110,7 @@ With the `k8s`, `e2b` and `docker` drivers this is **kojo-proxy**, part of the k
 - For a host that has a credential, the proxy terminates TLS with a certificate signed by its own CA and sets the credential header. The sandbox trusts that CA; the CA's private key stays with the proxy.
 - Every other allowlisted host gets a blind tunnel that the proxy cannot read.
 - The header is set when the request has none, or when it carries the placeholder (plainly, or inside a Basic value, which is how git sends tokens). A header the sandbox filled with something else is left alone. An expired credential is not injected.
-- A credential marked read-only, which every forge clone credential is, is set only on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch `POST`. Other requests to that host go out without it.
+- A credential marked read-only, which every forge clone credential is, is set only on `GET`, `HEAD` and `OPTIONS` requests (except the two registry token reads) and, on a host that serves git, on git's fetch `POST`. Other requests to that host go out without it.
 - The proxy never logs a header value or a token. It does not chain through another proxy from its environment.
 - In remote mode the core drives the proxy through an admin API protected by `sandbox.proxy.admin_token`. The admin API does not start without a token.
 - In remote mode the core also keeps, in its own memory, the last policy it sent for each sandbox it has not destroyed, credential values included, so that it can send it again to a proxy replica that restarted, appeared or missed it. It resolves the credentials again before it does, and never sends a value that has expired. Nothing of it is written to disk, the database or a log.
@@ -387,7 +392,8 @@ These are the places where the build is weaker than the model above reads.
 ### Limits of the forge credentials
 
 - GitLab, Forgejo and Bitbucket clone credentials are the configured token: not short-lived and not scoped to one repository. kojo-proxy sets it only on requests that cannot write, so with the `k8s`, `e2b` and `docker` drivers a sandbox cannot push or call a writing API with it; with `sbx`, deny rules refuse those requests. Code in a sandbox can still read with it: anything that token can read on the forge host, not only the session's repository. This includes code from a pull request by an untrusted author, when a skill that runs commands is configured to run automatically on pull requests. Give that token the narrowest role and scope that works.
-- With the `sbx` driver the read-only rule is a set of deny rules in sbx's proxy, not kojo-proxy's exact match. A `POST` whose path is git's fetch path written another way (another case, a longer last segment that starts with `git-u`, and by the measured glob matching dot or empty segments) carries the credential there; no forge has a writing endpoint at such a path. A method other than `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH` and `DELETE` also carries it. The rules are per host, so a credential that may write, set on the same host as a read-only one, is held to them too. sbx refuses a write instead of sending it without the credential, so a `POST` that works anonymously, such as Git LFS's batch request on a public repository, fails there. Each rule takes about 0.4 seconds to add: a sandbox with GitHub's credential (two hosts) takes about 16 seconds longer to create.
+- With the `sbx` driver the read-only rule is a set of deny rules in sbx's proxy, not kojo-proxy's exact match. On a git host a `POST` whose path sbx reads as git's fetch path written another way (another case, a longer last segment that starts with `git-u`, empty or `.` segments, a trailing slash or percent-escapes, which sbx cleans and decodes) carries the credential there, as does one under an API version no forge uses (`/api/v2`); no forge has a writing endpoint at such a path. A method other than `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH` and `DELETE` also carries it. The rules are per host, so a credential that may write, set on the same host as a read-only one, is held to them too. sbx refuses a write instead of sending it without the credential, so a `POST` that works anonymously, such as Git LFS's batch request on a public repository, fails there. Each rule takes about 0.4 seconds to add: a sandbox with GitHub's credential (one git host with 22 rules, one API host with 1) takes about 10 seconds longer to create.
+- The forge's container registry cannot be used with the clone credential from a sandbox, on any driver: GitLab's `/jwt/auth` and Forgejo's `/v2/token` never get it.
 - kojo-proxy keeps sandbox policies in memory. A restarted replica holds none until the kōjō server that set a policy sends it again, a few seconds; with several replicas it is not ready until then, and a single replica answers 407 meanwhile. If that kōjō server restarted as well, the sandbox gets 407 from a restarted replica until its session runs its next skill, which applies the policy again.
 - A proxy replica that kōjō cannot reach, while sandboxes still can, keeps its policies as they were until kōjō reaches it again: a policy replaced or deleted in the meantime still applies there, so a deleted sandbox's token still selects its policy on that replica. kōjō retries every 2 seconds, gives up on a replica only when it restarts or is no longer discovered, and `kojo doctor` fails on a ready replica that lacks policies or deletes. A single `admin_url` with a load balancer in front of several replicas would leave all but one behind: kōjō logs it at error level and `kojo doctor` fails.
 - Branch protection is read when a repository is enabled, by `kojo doctor`, and before an auto-merge. It is not watched in between: protection removed on the forge later is found by the next doctor run, not at once.

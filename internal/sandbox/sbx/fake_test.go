@@ -51,7 +51,11 @@ type fakeSBX struct {
 	nextRule  int
 	// failHTTPDenyAt makes the nth HTTP deny rule (counted from 1) fail.
 	failHTTPDenyAt int
-	httpDenies     int
+	// failRemoveAt makes the nth removal of a rule by ID since the last
+	// reset (counted from 1) fail.
+	failRemoveAt int
+	removes      int
+	httpDenies   int
 }
 
 // httpRuleOf is one HTTP rule the fake holds.
@@ -158,6 +162,11 @@ func (f *fakeSBX) policyRule(cmd Command, args []string) (int, error) {
 		f.httpRules[id] = httpRuleOf{Sandbox: flags["--sandbox"], Host: resource, Method: flags["--method"], Path: flags["--path"]}
 		_, _ = fmt.Fprintf(cmd.Stdout, "Added rule %s to policy local (sandbox %s)\n", id, flags["--sandbox"])
 	case args[1] == "rm" && flags["--id"] != "":
+		f.removes++
+		if f.removes == f.failRemoveAt {
+			_, _ = fmt.Fprintln(cmd.Stderr, "ERROR: simulated failure")
+			return 1, nil
+		}
 		r, ok := f.httpRules[flags["--id"]]
 		if !ok || r.Sandbox != flags["--sandbox"] {
 			_, _ = fmt.Fprintf(cmd.Stderr, "error: no rule with ID %s\n", flags["--id"])
@@ -199,6 +208,7 @@ func (f *fakeSBX) commands(prefix string) []call {
 func (f *fakeSBX) reset() {
 	f.mu.Lock()
 	f.calls = nil
+	f.removes, f.failRemoveAt = 0, 0
 	f.mu.Unlock()
 }
 

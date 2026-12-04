@@ -45,7 +45,15 @@ import (
 //     exception. In a path glob "?" is refused, a trailing "/" and dot
 //     segments are refused, "**" is zero or more segments, "*" does not
 //     cross "/", a negated class such as "[!a]" matches "/" unless it lists
-//     it, and matching ignores case (the help says so for paths).
+//     it, "!" outside a class and "." are plain characters, and matching
+//     ignores case (the help says so for paths). sbx matches a rule against
+//     the request's path after decoding percent-escapes and dropping empty
+//     and "." segments and a trailing "/": "/post/", "/post//",
+//     "//api/x", "/post/./x", "/api//v4/..." and "/%61pi/..." meet the
+//     rules for the clean paths. It refuses a path with a ".." segment
+//     before any rule, with a 403 whose body says "Denied due to an invalid
+//     authorization request", and does not send it (a reviewer's probe,
+//     then TestRealReadOnlyCredential, both on sbx 0.55.0, 2026-12-04).
 //  10. `policy deny network` prints "Added rule <ID> ..." with the new
 //     rule's ID, a UUID (addedRuleID), and `policy rm network --sandbox ID
 //     --id RULE_ID` removes that one rule (removing by --resource left HTTP
