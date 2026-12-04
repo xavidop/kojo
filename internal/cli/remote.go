@@ -651,14 +651,34 @@ func printEval(g *globals, r *store.EvalRun) {
 
 func configCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{Use: "config", GroupID: "use", Short: "Export, apply and validate configuration"}
-	var outFile string
+	var outFile, factoryDir, scope string
+	var force bool
 	export := &cobra.Command{
 		Use: "export", Args: cobra.NoArgs,
 		Short: "Write the full runtime config (skills, repositories, schedules, models, policies, access) as YAML",
 		Long: `Dump everything that is changed live in the dashboard as one YAML document:
 keep it in a repository for GitOps, or seed a new install from it with
-kojo config apply. It holds no secrets: the dashboard never has any.`,
+kojo config apply. It holds no secrets: the dashboard never has any.
+
+With --factory DIR --scope SCOPE it writes one scope as the .factory/ files
+kōjō reads from git instead: skills/<name>/ for each dashboard-managed skill,
+and for a repository factory.yaml (its merge policy) and schedules.yaml. A
+file that exists with other content stops it before anything is written,
+unless --force. It then lists what stays in the dashboard and the next steps.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if factoryDir != "" {
+				if outFile != "" {
+					return usage("--factory and --output are exclusive")
+				}
+				if scope == "" {
+					return usage("--factory needs --scope: org or repo:<forge/owner/name>")
+				}
+				if err := checkFactoryScope(scope); err != nil {
+					return err
+				}
+			} else if scope != "" || force {
+				return usage("--scope and --force go with --factory")
+			}
 			c, err := g.client()
 			if err != nil {
 				return err
@@ -666,6 +686,9 @@ kojo config apply. It holds no secrets: the dashboard never has any.`,
 			doc, err := c.ExportConfig(cmd.Context())
 			if err != nil {
 				return remoteErr(err)
+			}
+			if factoryDir != "" {
+				return exportFactory(doc, scope, factoryDir, force, g.out)
 			}
 			if outFile == "" || outFile == "-" {
 				_, err = g.out.Write(doc)
@@ -675,6 +698,9 @@ kojo config apply. It holds no secrets: the dashboard never has any.`,
 		},
 	}
 	export.Flags().StringVarP(&outFile, "output", "o", "", "write to this file instead of stdout")
+	export.Flags().StringVar(&factoryDir, "factory", "", "write one scope as .factory/ files into this directory")
+	export.Flags().StringVar(&scope, "scope", "", "with --factory: org or repo:<forge/owner/name>")
+	export.Flags().BoolVar(&force, "force", false, "with --factory: replace files whose content differs")
 
 	var inFile string
 	var dryRun bool
