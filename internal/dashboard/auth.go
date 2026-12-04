@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -202,16 +203,50 @@ func (a *auth) identify(r *http.Request) *Identity {
 			}
 		}
 	}
-	if a.oauth == nil && a.s.d.Boot.Dev {
+	if a.devOpen() && a.localName(r.Host) {
 		return &Identity{Subject: "dev", Email: "dev@localhost", Name: "Developer", Roles: []string{config.RoleAdmin}}
 	}
 	return nil
+}
+
+// devOpen reports whether a request without a token or a session is the
+// local admin: dev mode without OIDC.
+func (a *auth) devOpen() bool { return a.oauth == nil && a.s.d.Boot.Dev }
+
+// localName reports whether a Host header names a loopback address
+// (localhost, 127.0.0.0/8, ::1, any port) or the public URL's host. In dev
+// mode without OIDC only these get the local admin: a web page whose name
+// its owner points at 127.0.0.1 (DNS rebinding) reaches a developer's kōjō
+// from their browser as same-origin, with any header it likes, and its own
+// name in Host is the one thing that tells it apart.
+func (a *auth) localName(host string) bool {
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
+	switch {
+	case name == "":
+		return false
+	case strings.EqualFold(name, "localhost"):
+		return true
+	}
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.IsLoopback()
+	}
+	u, err := url.Parse(a.s.d.Boot.Server.PublicURL)
+	return err == nil && u.Hostname() != "" && strings.EqualFold(name, u.Hostname())
 }
 
 // require wraps a handler with authentication, the CSRF check and a role.
 func (a *auth) require(role string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := a.identify(r)
+		if id == nil && a.devOpen() && !a.localName(r.Host) {
+			writeError(w, http.StatusMisdirectedRequest, "in development mode without OIDC, a request without a token is answered only at localhost, "+
+				"a loopback address or the host of server.public_url")
+			return
+		}
 		if id == nil {
 			writeError(w, http.StatusUnauthorized, "sign in, or send an API token as a Bearer token")
 			return

@@ -34,7 +34,7 @@ A signed-in user whom `rbac` does not name gets `viewer` only when `server.auth.
 Other ways in:
 
 - **API tokens.** `server.auth.tokens` in `kojo.yaml` lists static tokens, each with a `name`, a `token` of at least 16 characters and a `role` (default `operator`). Send one as `Authorization: Bearer <token>`. The CLI and MCP clients use tokens (`--token` or `KOJO_TOKEN`). The web UI has no token sign-in: it works with the session cookie only.
-- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin. Do not expose such a server.
+- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin, when it is made to `localhost`, a loopback address (`127.0.0.1`, `[::1]`, any port) or the host of `server.public_url`. A request to any other name gets `421`: a web page can point its own name at your machine (DNS rebinding) and reach kōjō from your browser, and the name it was made to is what tells it apart. Do not expose such a server.
 
 `kojo.yaml` must configure OIDC or at least one token, unless `dev: true` is set.
 

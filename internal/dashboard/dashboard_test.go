@@ -192,6 +192,48 @@ func TestCookieSessionsNeedTheCSRFHeader(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
 }
 
+// TestDevModeAnswersLocalNamesOnly: dev mode without OIDC makes every
+// request without a token a local admin. A web page whose name its owner
+// points at 127.0.0.1 (DNS rebinding) reaches a developer's kōjō from their
+// browser as same-origin, CSRF header and all; only the Host header tells it
+// apart. So the local admin is given only to requests made to a loopback
+// name or to the public URL's host. Tokens and cookies are not affected:
+// such a page has neither.
+func TestDevModeAnswersLocalNamesOnly(t *testing.T) {
+	e := newEnv(t, func(b *config.Boot) { b.Dev = true }) // public_url https://kojo.test
+	do := func(method, path, host, token string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(`{"text":"x"}`))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Kojo-Csrf", "1")
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		e.dash.Handler().ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+	for _, host := range []string{"localhost", "localhost:8080", "LocalHost:8080", "127.0.0.1:9", "127.1.2.3", "[::1]:8080", "::1", "kojo.test", "KOJO.test:443"} {
+		code, body := do("GET", "/api/v1/me", host, "")
+		assert.Equal(t, http.StatusOK, code, "%s: %s", host, body)
+	}
+	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", ""} {
+		code, body := do("GET", "/api/v1/me", host, "")
+		assert.Equal(t, http.StatusMisdirectedRequest, code, host)
+		assert.Contains(t, body, "public_url", host)
+		code, _ = do("POST", "/api/v1/sessions", host, "")
+		assert.Equal(t, http.StatusMisdirectedRequest, code, "%s: no session is started", host)
+		code, body = do("GET", "/api/v1/auth", host, "")
+		assert.Equal(t, http.StatusOK, code)
+		assert.Contains(t, body, `"signed_in":false`, host)
+	}
+	code, _ := do("GET", "/api/v1/me", "evil.example", adminTok)
+	assert.Equal(t, http.StatusOK, code, "a token works whatever the name")
+	list, err := e.store.ListSessions(context.Background(), store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Empty(t, list)
+}
+
 func TestUIIsServedWithSecurityHeaders(t *testing.T) {
 	e := newEnv(t, nil)
 	for _, path := range []string{"/", "/sessions/ses_123", "/settings/models"} {
