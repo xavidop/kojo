@@ -199,7 +199,7 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 The driver maps a RuntimeClass to an isolation level by its handler: `kata*` is a microVM, `runsc` is gVisor, anything else is a plain container. `kojo doctor` refuses a RuntimeClass that does not isolate outside development mode.
 
-A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so.
+A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so. On Kata it runs in a privileged container, so the nodes' containerd or CRI-O must set `privileged_without_host_devices = true` for the Kata handler, or Kata passes every device of the node into the VM. kata-deploy sets it; see [the k8s driver](/docs/sandboxes/k8s/#isolation).
 
 ## Sandbox sizes
 

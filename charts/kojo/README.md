@@ -155,7 +155,7 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 - **`sandbox.namespace`** is where sandboxes run. Empty means the release namespace. Another namespace must exist; the chart puts the Role, the RoleBinding and the egress policies there.
 - **`sandbox.runtimeClassName`** is the RuntimeClass of the sandbox pods. The chart does not install a runtime: the RuntimeClass must exist.
-  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization.
+  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization. A session with its own Docker daemon runs in a privileged container, so the nodes' containerd or CRI-O must set `privileged_without_host_devices = true` for the Kata handler (kata-deploy sets it); otherwise Kata passes every device of the node into the VM.
   - `gvisor` runs sandboxes on a user-space kernel, for nodes that cannot run VMs. A session cannot run Docker inside it.
   - `kojo doctor` refuses a RuntimeClass that does not isolate (plain `runc`) outside development mode.
 - **The sandbox image** is the skill's: its kit names it. A kit that names none runs `config.sandbox.image`, which defaults to `ghcr.io/xavidop/kojo-toolchain` at the version of kōjō: a Debian with git, a C toolchain, Python, Node.js and Go, running as the user `agent` (uid 1000) in `/workspace`. An image of your own needs sh, git, tar and the usual coreutils, and that same user.

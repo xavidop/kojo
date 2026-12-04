@@ -82,6 +82,7 @@ To fit the sandboxes to your nodes, lower the kits' resources (a repository's [k
 
 - The isolation level comes from the RuntimeClass handler: a handler that starts with `kata` is `microvm`; `runsc` or a handler containing `gvisor` is `gvisor`; anything else is `container`.
 - A `container` RuntimeClass is refused, unless `dev: true` is set and the RuntimeClass carries the label `kojo.dev/insecure-dev=true`. That is how runc is used on kind.
+- A skill with `needs_docker` gets a privileged container, and only on a `microvm` RuntimeClass, where the privilege is that of the VM. Kata then passes every device of the node into the VM, unless the container runtime sets `privileged_without_host_devices = true` for the Kata runtime handler (containerd and CRI-O both have the option; Kata's own installer, kata-deploy, sets it). kōjō cannot read the node's runtime configuration, so check it before you run such skills: a repository can declare `needs_docker` in its own skills' kits.
 
 ## Egress and credentials
 
