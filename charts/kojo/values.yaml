@@ -297,7 +297,9 @@ networkPolicy:
   # -- Peers allowed to reach kōjō's HTTP port (NetworkPolicyPeer list). Empty allows any peer.
   ingressFrom: []
   # -- Peers allowed to scrape kōjō's metrics port, 9090 (NetworkPolicyPeer
-  # list), such as your Prometheus's namespace. Empty allows any peer.
+  # list), such as your Prometheus's namespace. The port takes no
+  # credentials, so empty allows no peer: name Prometheus here for the
+  # ServiceMonitor to work.
   metricsFrom: []
   # -- Egress rules of the kōjō pods (NetworkPolicyEgressRule list). Empty
   # allows all egress: forges, Slack and model providers can be anywhere.

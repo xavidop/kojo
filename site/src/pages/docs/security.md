@@ -425,7 +425,7 @@ These are the places where the build is weaker than the model above reads.
 - The session cookie is stateless. Signing out clears it in the browser; there is no server-side revocation. A person removed from the access settings loses their roles at once. Where `allowed_domains` is set they stay a `viewer` until the cookie expires, at most 12 hours later.
 - API tokens are static and do not expire. Rotating one means editing `kojo.yaml` and restarting.
 - A [shareable report](/docs/observability/reports/) link is a bearer link: it is tied to no person, so whoever has it, a forwarded copy included, can read the report until it expires or an admin revokes the session's links.
-- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks.
+- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks. The Helm chart serves it on `:9090`; with `networkPolicy.enabled` only the peers in `networkPolicy.metricsFrom` reach it, and with none named, no pod does.
 
 ### Limits of the audit log and budgets
 

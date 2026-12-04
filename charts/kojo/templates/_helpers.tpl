@@ -584,6 +584,9 @@ Warnings for NOTES.txt, one per line.
 {{- if and $k8s (not $v.rbac.create) }}
 - rbac.create is false: bind the ServiceAccount {{ include "kojo.serviceAccountName" . }} to the permissions the chart README lists, in namespace {{ include "kojo.sandboxNamespace" . }}.
 {{- end }}
+{{- if and $v.networkPolicy.enabled $v.serviceMonitor.enabled (not $v.networkPolicy.metricsFrom) }}
+- serviceMonitor.enabled with an empty networkPolicy.metricsFrom: the NetworkPolicy lets no pod reach the metrics port, Prometheus included. Name Prometheus's namespace or pods in networkPolicy.metricsFrom.
+{{- end }}
 {{- if and $v.pdb.enabled (lt (int $v.replicaCount) 2) }}
 - pdb is enabled with replicaCount {{ int $v.replicaCount }}: it blocks node drains until there are more replicas.
 {{- end }}

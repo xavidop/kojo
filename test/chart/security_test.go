@@ -167,6 +167,33 @@ func TestProxyAndDatabaseOnlyForKojo(t *testing.T) {
 	}
 }
 
+// The metrics port is unauthenticated, so with the network policies on it is
+// open to the peers networkPolicy.metricsFrom names and to nothing else. A
+// rule with no `from` would let every pod in the cluster read it.
+func TestMetricsOnlyFromTheNamedPeers(t *testing.T) {
+	metricsRules := func(objs []object) []any {
+		var out []any
+		for _, r := range get(find(t, objs, "NetworkPolicy", "kojo"), "spec", "ingress").([]any) {
+			for _, p := range get(r, "ports").([]any) {
+				if get(p, "port") == 9090 {
+					out = append(out, r)
+				}
+			}
+		}
+		return out
+	}
+
+	closed := metricsRules(mustRender(t, "networkPolicy.enabled=true"))
+	assert.Empty(t, closed, "no metricsFrom: no pod reaches the metrics port")
+
+	named := metricsRules(mustRender(t, "networkPolicy.enabled=true",
+		"networkPolicy.metricsFrom[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name=monitoring"))
+	require.Len(t, named, 1)
+	from, _ := get(named[0], "from").([]any)
+	require.Len(t, from, 1, "the named peer only")
+	assert.Equal(t, "monitoring", get(from[0], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"))
+}
+
 // podSpecs returns the pod spec of every workload and pod the chart renders,
 // by kind/name.
 func podSpecs(objs []object) map[string]map[string]any {

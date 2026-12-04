@@ -171,7 +171,7 @@ DNS stays closed because it is a way out of a sandbox: the cluster's resolver fo
 
 Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 
-`networkPolicy.enabled` is separate. It adds policies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom` (for example, your Prometheus's namespace), the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only.
+`networkPolicy.enabled` is separate. It adds policies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom` only (for example, your Prometheus's namespace; empty, no pod reaches it, since metrics take no credentials), the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only.
 
 ## Runtime class
 
