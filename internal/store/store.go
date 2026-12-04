@@ -441,6 +441,9 @@ type SessionFilter struct {
 	Ticket *TicketRef
 	// Campaign lists the sessions of one campaign.
 	Campaign string
+	// DedupeKey lists the session whose request has this dedupe key
+	// (unique, so at most one).
+	DedupeKey string
 	// WithoutDiff leaves each result's Diff and Provenance out, the
 	// large part of a session, for listings that do not show them:
 	// Postgres does not send them.
@@ -448,8 +451,8 @@ type SessionFilter struct {
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
-// Ticket and Campaign conditions: the part of the filter both stores read
-// from the request.
+// Ticket, Campaign and DedupeKey conditions: the part of the filter both
+// stores read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -461,6 +464,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
 		return false
 	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
+		return false
+	case f.DedupeKey != "" && s.Request.DedupeKey != f.DedupeKey:
 		return false
 	}
 	return true

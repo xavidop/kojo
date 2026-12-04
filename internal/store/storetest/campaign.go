@@ -248,4 +248,17 @@ func testCampaignSessions(t *testing.T, s store.Store) {
 	none, err := s.ListSessions(ctx, store.SessionFilter{Campaign: "cmp_c"})
 	require.NoError(t, err)
 	assert.Empty(t, none)
+
+	// One attempt's session, by its dedupe key.
+	attempt := req("logger v3, again")
+	attempt.Kind, attempt.Campaign, attempt.DedupeKey = store.KindCampaign, "cmp_a", "campaign:cmp_a:forgejo/acme/api:2"
+	second, err := s.Enqueue(ctx, attempt)
+	require.NoError(t, err)
+	byKey, err := s.ListSessions(ctx, store.SessionFilter{DedupeKey: attempt.DedupeKey})
+	require.NoError(t, err)
+	require.Len(t, byKey, 1)
+	assert.Equal(t, second.ID, byKey[0].ID)
+	other, err := s.ListSessions(ctx, store.SessionFilter{DedupeKey: "campaign:cmp_a:forgejo/acme/api:3"})
+	require.NoError(t, err)
+	assert.Empty(t, other)
 }

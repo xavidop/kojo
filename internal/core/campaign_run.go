@@ -459,16 +459,11 @@ func (e *Engine) startItem(ctx context.Context, c *store.Campaign, it *store.Cam
 // attemptSession finds the session of a campaign's repository that has the
 // dedupe key of one attempt, or nil.
 func (e *Engine) attemptSession(ctx context.Context, id, repo, key string) (*store.Session, error) {
-	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, Limit: campaignSessionLimit, WithoutDiff: true})
-	if err != nil {
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: id, Repo: repo, DedupeKey: key, Limit: 1, WithoutDiff: true})
+	if err != nil || len(list) == 0 {
 		return nil, err
 	}
-	for i := range list {
-		if list[i].Request.DedupeKey == key {
-			return &list[i], nil
-		}
-	}
-	return nil, nil
+	return &list[0], nil
 }
 
 // ContinueCampaign starts a paused campaign again. After its pilot that

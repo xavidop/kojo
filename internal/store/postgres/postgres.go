@@ -407,6 +407,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if f.Campaign != "" {
 		add("r.body->>'campaign' = ?", f.Campaign)
 	}
+	if f.DedupeKey != "" {
+		add("r.dedupe_key = ?", f.DedupeKey)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
