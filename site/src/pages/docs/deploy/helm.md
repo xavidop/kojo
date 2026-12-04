@@ -151,7 +151,7 @@ What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it ap
 | `networking.k8s.io` | `networkpolicies` | get, list, watch |
 | `cilium.io` | `ciliumnetworkpolicies` | get, list, watch |
 
-kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
+kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template and a SandboxClaim per session. It runs commands in a sandbox through `pods/exec`.
 
 `rbac.clusterRole` adds a ClusterRole that reads RuntimeClasses, which are cluster-scoped, so `kojo doctor` can check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
 
@@ -161,11 +161,13 @@ The sandbox egress policy (`networkPolicy.sandboxEgress.enabled`, on by default)
 
 - no ingress at all; kōjō reaches a sandbox through the Kubernetes API, not over the pod network;
 - egress to the kojo-proxy pods on port 3128;
-- egress to DNS (`networkPolicy.sandboxEgress.dns.peers`, by default the `kube-dns` pods in `kube-system`), to resolve the proxy's name.
+- no DNS: the k8s driver gives sandboxes the proxy's address, not its name.
 
-Everything else is dropped: the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
+Everything else is dropped: DNS, the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
 
-`networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy. DNS then goes through Cilium's DNS proxy, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) can narrow the names a sandbox may resolve; `["*.svc.cluster.local"]` is enough to find the proxy.
+DNS stays closed because it is a way out of a sandbox: the cluster's resolver forwards any name it is asked for, so code in a sandbox that looks up `<data>.<a domain its author owns>` sends the data to that domain's name servers, and reads answers back. `networkPolicy.sandboxEgress.dns.enabled` opens it, to the peers in `networkPolicy.sandboxEgress.dns.peers` (by default the `kube-dns` pods in `kube-system`). Turn it on only when kōjō cannot resolve the proxy's name itself, which is when it runs outside the cluster: the sandboxes then get the name.
+
+`networkPolicy.cilium.enabled` adds the same rules as a CiliumNetworkPolicy, for clusters where Cilium is the CNI. With DNS on, DNS then goes through Cilium's DNS proxy and is allowed by the CiliumNetworkPolicy only, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) narrows the names a sandbox may resolve. In a pattern `*` stands for one label, and Cilium refuses a name no pattern matches, which ends the resolver's walk through its search list: `["*.svc.cluster.local"]` does not match `kojo-proxy.kojo.svc.cluster.local`, and the patterns have to match the search-list names the resolver tries before the proxy's.
 
 Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The `k8s` driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it: `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 
@@ -197,7 +199,7 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 The driver maps a RuntimeClass to an isolation level by its handler: `kata*` is a microVM, `runsc` is gVisor, anything else is a plain container. `kojo doctor` refuses a RuntimeClass that does not isolate outside development mode.
 
-A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so.
+A skill's `needs_docker` is honoured where the driver can; otherwise the skill runs without Docker and is told so. On Kata it runs in a privileged container, so the nodes' containerd or CRI-O must set `privileged_without_host_devices = true` for the Kata handler, or Kata passes every device of the node into the VM. kata-deploy sets it; see [the k8s driver](/docs/sandboxes/k8s/#isolation).
 
 ## Sandbox sizes
 

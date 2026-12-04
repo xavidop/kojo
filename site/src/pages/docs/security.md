@@ -146,7 +146,7 @@ A driver reports its isolation level. Only a microVM or gVisor counts as secure;
 | `e2b` | A microVM per sandbox, at an E2B-compatible service | The service's firewall, set per sandbox: all outbound traffic denied except to kojo-proxy's address | No |
 | `docker` | A plain container on the host's kernel. Development only. | A Docker network created with `--internal` | No |
 
-A skill's `needs_docker` is honoured where the driver can provide a Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so.
+A skill's `needs_docker` is honoured where the driver can provide a Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so. On `k8s` it takes a Kata RuntimeClass and a privileged container, whose privilege is the VM's as long as the container runtime keeps the node's devices out of the VM (`privileged_without_host_devices = true`; see [the k8s driver](/docs/sandboxes/k8s/#isolation)).
 
 ### sbx
 

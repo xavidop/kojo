@@ -151,11 +151,11 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 ## Sandboxes
 
-`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
+`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
 
 - **`sandbox.namespace`** is where sandboxes run. Empty means the release namespace. Another namespace must exist; the chart puts the Role, the RoleBinding and the egress policies there.
 - **`sandbox.runtimeClassName`** is the RuntimeClass of the sandbox pods. The chart does not install a runtime: the RuntimeClass must exist.
-  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization.
+  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization. A session with its own Docker daemon runs in a privileged container, so the nodes' containerd or CRI-O must set `privileged_without_host_devices = true` for the Kata handler (kata-deploy sets it); otherwise Kata passes every device of the node into the VM.
   - `gvisor` runs sandboxes on a user-space kernel, for nodes that cannot run VMs. A session cannot run Docker inside it.
   - `kojo doctor` refuses a RuntimeClass that does not isolate (plain `runc`) outside development mode.
 - **The sandbox image** is the skill's: its kit names it. A kit that names none runs `config.sandbox.image`, which defaults to `ghcr.io/xavidop/kojo-toolchain` at the version of kōjō: a Debian with git, a C toolchain, Python, Node.js and Go, running as the user `agent` (uid 1000) in `/workspace`. An image of your own needs sh, git, tar and the usual coreutils, and that same user.
@@ -237,11 +237,13 @@ A sandbox runs untrusted code: the repository's, and what the model writes. Two 
 
 - no ingress at all (kōjō reaches a sandbox through the Kubernetes API, not over the pod network);
 - egress to the kojo-proxy pods on port 3128;
-- egress to DNS (`networkPolicy.sandboxEgress.dns.peers`, by default the `kube-dns` pods in `kube-system`), to resolve the proxy's name.
+- no DNS: the k8s driver gives sandboxes the proxy's address, not its name.
 
-Everything else is dropped: the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
+Everything else is dropped: DNS, the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
 
-`networkPolicy.cilium.enabled` adds the same rules as a `CiliumNetworkPolicy`, for clusters where Cilium is the CNI. DNS then goes through Cilium's DNS proxy, and `networkPolicy.cilium.dnsPatterns` can narrow the names a sandbox may resolve. `["*.svc.cluster.local"]` is enough to find the proxy and closes DNS as a way to leak data.
+DNS stays closed because it is a way out of a sandbox: the cluster's resolver forwards any name it is asked for, so code in a sandbox that looks up `<data>.<a domain its author owns>` sends the data to that domain's name servers, and reads answers back. `networkPolicy.sandboxEgress.dns.enabled` opens it, to the peers in `networkPolicy.sandboxEgress.dns.peers` (by default the `kube-dns` pods in `kube-system`). Turn it on only when kōjō cannot resolve the proxy's name itself, which is when it runs outside the cluster: the sandboxes then get the name.
+
+`networkPolicy.cilium.enabled` adds the same rules as a `CiliumNetworkPolicy`, for clusters where Cilium is the CNI. With DNS on, DNS then goes through Cilium's DNS proxy and is allowed by the `CiliumNetworkPolicy` only, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) narrows the names a sandbox may resolve. In a pattern `*` stands for one label, and Cilium refuses a name no pattern matches, which ends the resolver's walk through its search list: `["*.svc.cluster.local"]` does not match `kojo-proxy.kojo.svc.cluster.local`, and the patterns have to match the search-list names the resolver tries before the proxy's.
 
 Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The k8s driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it; `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 
@@ -373,12 +375,12 @@ Every value the chart accepts, with its default and what it does.
 | `networkPolicy.metricsFrom` | `[]` | Peers allowed to kōjō's metrics port (9090), such as your Prometheus's namespace. Empty allows any peer. |
 | `networkPolicy.egress` | `[]` | Egress rules of the kōjō pods. Empty allows all egress. |
 | `networkPolicy.sandboxEgress.enabled` | `true` | The lock-down of the sandbox pods. |
-| `networkPolicy.sandboxEgress.dns.enabled` | `true` | Let sandboxes reach DNS. |
+| `networkPolicy.sandboxEgress.dns.enabled` | `false` | Let sandboxes reach DNS: only for a kōjō outside the cluster, which cannot resolve the proxy's name. |
 | `networkPolicy.sandboxEgress.dns.peers` | `kube-dns` in `kube-system` | Where DNS runs. |
 | `networkPolicy.sandboxEgress.ingressFrom` | `[]` | Peers allowed to reach sandboxes. Empty denies all ingress. |
 | `networkPolicy.sandboxEgress.extraEgress` | `[]` | Extra egress rules of sandboxes. They bypass the proxy. |
 | `networkPolicy.cilium.enabled` | `false` | Also create the equivalent CiliumNetworkPolicy. |
-| `networkPolicy.cilium.dnsPatterns` | `["*"]` | Names a sandbox may resolve. |
+| `networkPolicy.cilium.dnsPatterns` | `["*"]` | Names a sandbox may resolve, with DNS on. |
 | `networkPolicy.cilium.dnsEndpointLabels` | `kube-dns` in `kube-system` | Labels of the DNS pods, for Cilium. |
 | `service.type` | `ClusterIP` | Service type. |
 | `service.port` | `8080` | Service port. The container listens on 8080. |

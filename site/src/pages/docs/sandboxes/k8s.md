@@ -56,7 +56,8 @@ sandbox:
 
 ## How it works
 
-- Per skill, kōjō writes a `SandboxTemplate` named `kojo-<skill>` (image, resources, RuntimeClass, the workspace volume claim, the proxy's CA) and a `SandboxWarmPool` of the same name. Skills are runtime configuration, so the templates are created at runtime and the chart ships none.
+- Per skill and kit, kōjō writes a `SandboxTemplate` named `kojo-<skill>-<hash>` (image, resources, RuntimeClass, the workspace volume claim, the proxy's CA) and a `SandboxWarmPool` of the same name. The hash is that of the template, so two kits of one skill, such as two repositories' overrides of it, or a repository's override and the built-in kit, get two templates: a session's pod is always made from its own kit. Skills are runtime configuration, so the templates are created at runtime and the chart ships none.
+- A template that no claim uses, and that no session has asked for in the last hour, is deleted with its warm pool by the periodic cleanup that also deletes expired sandboxes.
 - The kit's CPU and memory are the sandbox container's requests and its limits, and its disk is the size of the workspace volume claim (`10Gi` when it names none). When `sandbox.max_resources` is set, each is lowered to it first, the default size included, and the driver logs what it lowered.
 - Per sandbox, kōjō creates a `SandboxClaim` named `kojo-<random>`. The claim's name is the sandbox ID. It carries the labels `kojo.dev/session` and `kojo.dev/skill`.
 - The driver keeps no state outside the cluster, so any kōjō replica finds any sandbox.
@@ -81,16 +82,18 @@ To fit the sandboxes to your nodes, lower the kits' resources (a repository's [k
 
 - The isolation level comes from the RuntimeClass handler: a handler that starts with `kata` is `microvm`; `runsc` or a handler containing `gvisor` is `gvisor`; anything else is `container`.
 - A `container` RuntimeClass is refused, unless `dev: true` is set and the RuntimeClass carries the label `kojo.dev/insecure-dev=true`. That is how runc is used on kind.
+- A skill with `needs_docker` gets a privileged container, and only on a `microvm` RuntimeClass, where the privilege is that of the VM. Kata then passes every device of the node into the VM, unless the container runtime sets `privileged_without_host_devices = true` for the Kata runtime handler (containerd and CRI-O both have the option; Kata's own installer, kata-deploy, sets it). kōjō cannot read the node's runtime configuration, so check it before you run such skills: a repository can declare `needs_docker` in its own skills' kits.
 
 ## Egress and credentials
 
 - No real credential is written to the cluster. The pod spec, the claim and the ConfigMap `kojo-proxy-ca` hold the proxy's CA certificate and placeholders.
 - Sandbox pods carry the label `kojo.dev/sandbox=true`, which the chart's network policies select. Their service account token is not mounted.
+- A sandbox is given the proxy by address: kōjō resolves the host of `advertise_url` (again after 30 seconds) and puts the address it got into `HTTP_PROXY` and `HTTPS_PROXY`. So a sandbox needs no DNS, and the chart allows it none, because a resolver that forwards any name lets code in the sandbox send data out as the names it looks up. When kōjō cannot resolve the name, which is when it runs outside the cluster, the sandbox gets the name and needs DNS (`networkPolicy.sandboxEgress.dns.enabled`); kōjō logs a warning.
 
 ## Limits
 
 - The proxy variables direct traffic; they do not force it. The network policy does. `Health` reports egress as enforced only when a NetworkPolicy or CiliumNetworkPolicy labelled `app.kubernetes.io/component=sandbox-egress` in the sandbox namespace selects the sandbox pods. It does not judge the policy's rules.
 - Proxy settings are set per command, not in the pod spec, so that warm-pool pods work unchanged. A daemon the image starts by itself does not get them.
 - The CA bundle a sandbox trusts is the system roots of the machine kōjō runs on plus the proxy CA, not the roots of the sandbox image.
-- There is one template per skill, replaced in place when the kit changes. Two revisions of one skill's kit used side by side keep replacing each other's template and warm pods.
+- With `warm_pool_size` above zero, every kit in use keeps that many warm pods, until its template has been unused for an hour.
 - With `sandbox.proxy.mode: embedded` the k8s driver needs `sandbox.proxy.advertise_url`, because pods cannot use the address kōjō listens on.

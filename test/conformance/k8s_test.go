@@ -109,6 +109,9 @@ func TestK8s(t *testing.T) {
 			return err
 		},
 	})
+	t.Run("cluster_isolation", func(t *testing.T) {
+		k8sClusterIsolation(t, client, newDriver(t), conformance.DockerImage(), runtimeClass)
+	})
 }
 
 // installProxyOnlyPolicy creates the NetworkPolicy that makes the proxy the
