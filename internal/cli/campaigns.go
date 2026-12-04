@@ -187,6 +187,9 @@ func campaignShowCmd(g *globals) *cobra.Command {
 				return printJSON(g, v)
 			}
 			g.printf("%s  %s  %s\n", v.ID, campaignStatus(v), v.Title)
+			if v.Status == store.CampaignPaused && v.Problem != "" {
+				g.printf("%s. Continue it once settings/models bounds what a session costs.\n", v.Problem)
+			}
 			g.printf("%d repositories, %d over; %d pull request(s) open, %d merged; spent $%.2f of %s\n\n",
 				v.Totals.Repos, v.Totals.Over, v.Totals.Open, v.Totals.Merged, v.Totals.SpentUSD, campaignBound(&v.Campaign))
 			w := tabwriter.NewWriter(g.out, 0, 4, 2, ' ', 0)
@@ -272,6 +275,8 @@ func campaignStatus(v *store.CampaignView) string {
 		return "paused after its pilot"
 	case v.Status == store.CampaignPaused && v.Paused == store.PausedCost:
 		return "paused at its cost bound"
+	case v.Status == store.CampaignPaused && v.Paused == store.PausedBound:
+		return "paused: its cost is not bounded"
 	}
 	return v.Status
 }

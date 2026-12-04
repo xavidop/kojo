@@ -9,7 +9,9 @@ export const CAMPAIGN_STATUSES = ['pending', 'running', 'paused', 'done', 'cance
 /** The status, with why a paused campaign is paused. */
 export function campaignStatusText(c) {
   if (c.status === 'pending') return 'Awaiting confirmation';
-  if (c.status === 'paused') return c.paused === 'cost' ? 'Paused at its bound' : 'Paused after its pilot';
+  if (c.status === 'paused') {
+    return { cost: 'Paused at its bound', bound: 'Paused: cost not bounded' }[c.paused] || 'Paused after its pilot';
+  }
   return { running: 'Running', done: 'Done', cancelled: 'Cancelled' }[c.status] || c.status;
 }
 

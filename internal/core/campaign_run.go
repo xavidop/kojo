@@ -186,6 +186,16 @@ func (e *Engine) perSession(c *store.Campaign) float64 {
 	return c.Estimate.PerSessionUSD
 }
 
+// pinnedPerSession is the per-session budget a session that has started
+// stops at: the one of the settings/models revision it pinned, which may
+// be higher than today's. 0 for a session that has not started.
+func (e *Engine) pinnedPerSession(ctx context.Context, s *store.Session) float64 {
+	if len(s.Revisions) == 0 {
+		return 0
+	}
+	return e.Config.SnapshotAt(ctx, s.Repo, s.Revisions).Models.Budgets.PerSessionUSD
+}
+
 // advance is the feeder's pass, under the campaign's lock. It reports
 // whether it changed the campaign.
 func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campaignEvent) (bool, error) {
@@ -205,7 +215,7 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	}
 	if pending == 0 {
 		if st.open == 0 {
-			c.Status, c.Paused, c.EndedAt = store.CampaignDone, "", e.now().UTC()
+			c.Status, c.Paused, c.Problem, c.EndedAt = store.CampaignDone, "", "", e.now().UTC()
 			*events = append(*events, campaignEvent{"campaign.done", map[string]any{"spent_usd": st.spent}})
 			return true, nil
 		}
@@ -214,13 +224,17 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	if c.Status != store.CampaignRunning {
 		return changed, nil
 	}
-	pause := func(why string) (bool, error) {
+	pause := func(why string, detail map[string]any) (bool, error) {
 		c.Status, c.Paused = store.CampaignPaused, why
-		*events = append(*events, campaignEvent{"campaign.pause", map[string]any{"reason": why, "spent_usd": st.spent}})
+		d := map[string]any{"reason": why, "spent_usd": st.spent}
+		for k, v := range detail {
+			d[k] = v
+		}
+		*events = append(*events, campaignEvent{"campaign.pause", d})
 		return true, nil
 	}
 	if st.spent+1e-9 >= c.MaxCostUSD {
-		return pause(store.PausedCost)
+		return pause(store.PausedCost, nil)
 	}
 	limit := len(c.Items)
 	if c.Pilot > 0 && !c.PilotPassed && c.Pilot < len(c.Items) {
@@ -230,10 +244,17 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 			over = over && itemOver(it.State)
 		}
 		if over {
-			return pause(store.PausedPilot)
+			return pause(store.PausedPilot, nil)
 		}
 	}
 	snap := e.Config.Snapshot("")
+	// The bound counts each session at its budget: when settings/models
+	// no longer bounds what a session costs (no budget, a tier without a
+	// price), nothing more starts until a person has looked.
+	if problem := snap.Models.BoundProblem(); problem != "" {
+		c.Problem = problem
+		return pause(store.PausedBound, map[string]any{"problem": problem})
+	}
 	held := false // by the cost bound
 	for i := 0; i < limit && st.open < c.MaxParallel; i++ {
 		it := &c.Items[i]
@@ -256,12 +277,12 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 		default:
 			it.Sessions, it.State, it.Error = append(it.Sessions, ses.ID), store.ItemStarted, ""
 			st.open++
-			st.committed += per
+			st.committed += max(ses.CostUSD, per, e.pinnedPerSession(ctx, ses))
 			changed = true
 		}
 	}
 	if held && st.open == 0 {
-		return pause(store.PausedCost)
+		return pause(store.PausedCost, nil)
 	}
 	return changed, nil
 }
@@ -269,6 +290,8 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 // refreshItems marks done the items whose session ended, adding what the
 // session cost to the item, and works out the campaign's open sessions and
 // spend. A started item whose session it cannot see yet counts as open.
+// An open session counts at the most it can still cost: its cost so far,
+// today's per-session budget, or the budget it pinned when it started.
 func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float64) (campaignState, bool, error) {
 	var st campaignState
 	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Open: true, Limit: campaignSessionLimit})
@@ -296,7 +319,7 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 			if !s.Status.Terminal() {
 				st.open++
 				st.spent += s.CostUSD
-				st.committed += max(s.CostUSD, per)
+				st.committed += max(s.CostUSD, per, e.pinnedPerSession(ctx, s))
 				continue
 			}
 			it.State, it.CostUSD = store.ItemDone, it.CostUSD+s.CostUSD
@@ -363,7 +386,8 @@ func (e *Engine) attemptSession(ctx context.Context, id, repo, key string) (*sto
 // ContinueCampaign starts a paused campaign again. After its pilot that
 // marks the pilot passed. After it spent what was confirmed, maxCostUSD
 // must raise the bound by enough for one more session; it may raise the
-// bound after a pilot too. 0 keeps the bound.
+// bound after a pilot too. 0 keeps the bound. While settings/models does
+// not bound what a session costs, no campaign continues.
 func (e *Engine) ContinueCampaign(ctx context.Context, id string, maxCostUSD float64, by store.Actor) (*store.Campaign, error) {
 	e.init()
 	if maxCostUSD < 0 {
@@ -373,6 +397,9 @@ func (e *Engine) ContinueCampaign(ctx context.Context, id string, maxCostUSD flo
 	c, err := e.Store.UpdateCampaign(ctx, id, func(c *store.Campaign) error {
 		if c.Status != store.CampaignPaused {
 			return rejectf("campaign %s is %s: only a paused campaign is continued", c.ID, c.Status)
+		}
+		if problem := e.Config.Snapshot("").Models.BoundProblem(); problem != "" {
+			return rejectf("%s: the campaign continues once settings/models bounds what a session costs", problem)
 		}
 		per := e.perSession(c)
 		st, _, err := e.refreshItems(ctx, c, per)
@@ -390,7 +417,7 @@ func (e *Engine) ContinueCampaign(ctx context.Context, id string, maxCostUSD flo
 		if after == store.PausedPilot {
 			c.PilotPassed = true
 		}
-		c.Status, c.Paused = store.CampaignRunning, ""
+		c.Status, c.Paused, c.Problem = store.CampaignRunning, "", ""
 		return nil
 	})
 	if err != nil {
@@ -421,7 +448,7 @@ func (e *Engine) CancelCampaign(ctx context.Context, id string, by store.Actor) 
 				c.Items[i].State = store.ItemCancelled
 			}
 		}
-		c.Status, c.Paused, c.EndedAt = store.CampaignCancelled, "", e.now().UTC()
+		c.Status, c.Paused, c.Problem, c.EndedAt = store.CampaignCancelled, "", "", e.now().UTC()
 		return nil
 	})
 	if errors.Is(err, errUnchanged) {

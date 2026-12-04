@@ -596,6 +596,67 @@ func (s *failingList) ListCampaigns(ctx context.Context, f store.CampaignFilter)
 	return s.Store.ListCampaigns(ctx, f)
 }
 
+// When settings/models stops bounding what a session costs, a running
+// campaign pauses with the reason and starts nothing; it continues once
+// the bound holds again.
+func TestCampaignBoundPause(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(1)})
+	require.Equal(t, 1, cf.count(c.ID))
+
+	cf.budget(t, 0)
+	cf.settle(t, cf.h.engine, nil)
+	c = cf.campaign(t, c.ID)
+	require.Equal(t, store.CampaignPaused, c.Status)
+	assert.Equal(t, store.PausedBound, c.Paused)
+	assert.Contains(t, c.Problem, "no per-session budget")
+	assert.Equal(t, 1, cf.count(c.ID), "the open session ran on, and nothing else started")
+	assert.Equal(t, store.ItemDone, c.Items[0].State)
+
+	_, err := cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
+	require.ErrorIs(t, err, core.ErrRejected, "it does not continue while the problem lasts")
+	assert.Contains(t, err.Error(), "no per-session budget")
+
+	cf.budget(t, 2)
+	c, err = cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
+	require.NoError(t, err)
+	assert.Empty(t, c.Problem)
+	cf.settle(t, cf.h.engine, nil)
+	assert.Equal(t, store.CampaignDone, cf.campaign(t, c.ID).Status)
+	assert.Equal(t, 3, cf.count(c.ID))
+}
+
+// An open session counts at the budget it started with when that is more
+// than today's.
+func TestCampaignCountsTheBudgetASessionPinned(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+	cf.budget(t, 0.5)
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	require.InDelta(t, 1.5, c.MaxCostUSD, 1e-9)
+	require.Equal(t, 2, cf.count(c.ID))
+
+	// r1 runs, pinned to the $0.50 budget; r2 ended at $1.00.
+	r1 := cf.session(t, c.Items[0].Session())
+	r1.Status, r1.Revisions = store.SessionRunning, cf.h.engine.Config.Snapshot(r1.Repo).Revisions
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r1))
+	r2 := cf.session(t, c.Items[1].Session())
+	r2.Status, r2.CostUSD = store.SessionSucceeded, 1.0
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r2))
+
+	cf.budget(t, 0.1)
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	assert.Equal(t, 2, cf.count(c.ID), "$1.00 spent, r1 at the $0.50 it may still cost, and $0.10 more is past $1.50")
+	assert.Equal(t, store.CampaignRunning, cf.campaign(t, c.ID).Status, "held, not paused: a session is open")
+
+	r1 = cf.session(t, r1.ID)
+	r1.Status, r1.CostUSD = store.SessionSucceeded, 0.1
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r1))
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+	assert.Equal(t, 3, cf.count(c.ID), "r1 cost $0.10: the last one fits")
+}
+
 // failingCancel cannot ask some sessions to stop.
 type failingCancel struct {
 	store.Store

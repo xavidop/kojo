@@ -181,6 +181,14 @@ function gate(c, rows, post) {
     return banner('warn', 'Paused at its bound', h('p', null,
       `Another session could take the campaign past the ${money(c.max_cost_usd)} that was confirmed, so no more start. Raise the bound to go on.`), button);
   }
+  if (c.paused === 'bound') {
+    const button = can('operator') && h('button', {
+      class: 'btn btn--primary', type: 'button',
+      on: { click: () => post('continue', null, 'Campaign continued') },
+    }, 'Continue');
+    return banner('warn', 'Paused: the cost is not bounded', h('p', null,
+      `${c.problem || 'settings/models no longer bounds what a session costs'}. No more sessions start; the open ones carry on. Fix settings/models, then continue.`), button);
+  }
   const pilots = rows.filter((r) => r.session_id);
   const prs = pilots.filter((r) => r.pull_request).length;
   const rest = rows.filter((r) => r.status === 'pending').length;

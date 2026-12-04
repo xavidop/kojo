@@ -20,7 +20,7 @@ A campaign goes through these states:
 |---|---|
 | `pending` | Created. Nothing has run; it waits for someone to confirm its cost bound. |
 | `running` | Starts sessions, at most `max_parallel` open at a time, within the bound. |
-| `paused` | Starts nothing until someone continues it: after its pilot (`paused: pilot`), or because another session could pass the bound (`paused: cost`). Sessions already open carry on. |
+| `paused` | Starts nothing until someone continues it: after its pilot (`paused: pilot`), because another session could pass the bound (`paused: cost`), or because `settings/models` no longer bounds what a session costs (`paused: bound`). Sessions already open carry on. |
 | `done` | Every repository is over: its session ended, whatever the outcome, or it could not be started. |
 | `cancelled` | Someone cancelled it. Repositories not started never will be. |
 
@@ -48,7 +48,9 @@ Creating a campaign runs nothing. The answer lists the repositories, the skipped
 
 The campaign starts once someone confirms a bound at least that large. The estimate is worked out again at that moment, so a budget raised in between is not confirmed by accident. A campaign cannot be confirmed when its cost cannot be bounded: with no per-session budget, or with a model tier that has no price (calls without a price cost 0 and no budget counts them). The campaign stays `pending` until that is fixed and it is confirmed.
 
-While it runs, a campaign counts what its ended sessions cost and, for each open session, the larger of what it cost so far and the per-session budget. It starts another session only when that sum plus one more per-session budget fits in the bound. When what it spent reaches the bound, or another session no longer fits and none is open, the campaign pauses at its bound (`paused: cost`). To go on, continue it with a higher bound, at least what it spent plus one more session.
+While it runs, a campaign counts what its ended sessions cost and, for each open session, the most it can still cost: the largest of what it cost so far, the per-session budget now, and the budget the session started with (a session keeps the settings it started with, so lowering the budget does not lower what an open session may spend). It starts another session only when that sum plus one more per-session budget fits in the bound. When what it spent reaches the bound, or another session no longer fits and none is open, the campaign pauses at its bound (`paused: cost`). To go on, continue it with a higher bound, at least what it spent plus one more session.
+
+The bound holds only while `settings/models` bounds each session. If the per-session budget is removed, or a tier loses its price, while a campaign runs, the campaign pauses (`paused: bound`) with the reason and starts nothing more; its open sessions carry on. It cannot be continued until `settings/models` bounds a session again.
 
 ## The pilot and the pace
 
@@ -94,6 +96,8 @@ Once it runs, the page has one row per repository: the status of its newest sess
 
 **Retry failed** runs again the repositories whose session failed or could not be started, each as a new session within the bound. **Cancel campaign** stops it: no session starts after that, the open ones are asked to stop, and pull requests already opened stay open. A session that cannot be asked (the database did not answer, say) does not keep the others from being asked: the cancel reports an error (the server log names the session), and cancelling the cancelled campaign again asks its open sessions once more. A session's page names its campaign.
 
+A campaign paused because its cost is not bounded shows the reason in a banner, with a **Continue** button that works once `settings/models` is fixed.
+
 ### CLI
 
 [`kojo campaigns`](/docs/cli/#kojo-campaigns) does the same from a terminal. `create` prints the repositories, the skipped ones and the bound, and asks before starting:
@@ -125,4 +129,4 @@ Part of campaign [Logger v3](https://kojo.example.com/campaigns/cmp_01m9…).
 
 When [`settings/plan`](/docs/plan-first/) asks for a plan before the skill a campaign runs, each session writes its plan and waits. A campaign session has no issue or chat thread to post it to, so approve each plan on its session page, with `kojo sessions approve` or with MCP `kojo_plan_approve`. A waiting session counts as open, so unapproved plans hold the campaign's pace.
 
-Every step is in the [audit log](/docs/observability/audit-log/): `campaign.create`, `campaign.confirm`, `campaign.continue`, `campaign.retry` and `campaign.cancel` by the person who did it, `campaign.pause` and `campaign.done` by `kojo`.
+Every step is in the [audit log](/docs/observability/audit-log/): `campaign.create`, `campaign.confirm`, `campaign.continue`, `campaign.retry` and `campaign.cancel` by the person who did it, `campaign.pause` (with its `reason`: `pilot`, `cost` or `bound`) and `campaign.done` by `kojo`.

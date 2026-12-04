@@ -56,7 +56,7 @@ Written by the engine:
 | `skill.proposal.reject` | `scope/skill` | `proposal`, `reason`. The actor is who rejected it. |
 | `request.reject` | Repository, approval or session | `reason`. The actor is the author of the refused request, or of a refused message to a session. |
 | `proxy.deny` | Host | none. The actor is `sandbox:<id>`. |
-| `campaign.pause` | Campaign ID | `reason` (`pilot` or `cost`), `spent_usd`. A [campaign](/docs/campaigns/) paused after its pilot or at its cost bound; the actor is `kojo`. |
+| `campaign.pause` | Campaign ID | `reason` (`pilot`, `cost` or `bound`), `spent_usd`, and for `bound` the `problem`. A [campaign](/docs/campaigns/) paused after its pilot, at its cost bound, or because `settings/models` no longer bounds what a session costs; the actor is `kojo`. |
 | `campaign.done` | Campaign ID | `spent_usd`. Every repository of the campaign is over; the actor is `kojo`. |
 
 Written by the dashboard and the API:

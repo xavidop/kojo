@@ -91,7 +91,7 @@ A [campaign](/docs/campaigns/) runs one task as one session per repository.
 | `kojo_campaign` | `id` | Returns a campaign and, per repository, the newest session, its status and cost, the pull request it opened and whether that is open, merged or closed. | `viewer` |
 | `kojo_campaign_create` | `task` (required unless `skill` is given), `title` (one line, at most 200 characters), `skill`, `inputs`, `repos`, `team`, `match`, `max_parallel` (default 5), `pilot` (default 3) | Creates a pending campaign. Nothing runs: the answer lists the repositories, the ones skipped and why, and the most the campaign can cost (`estimate.max_cost_usd`). | `operator` |
 | `kojo_campaign_confirm` | `id`, `max_cost_usd` | Starts a pending campaign. `max_cost_usd` must cover the estimate as it is now. | `operator` |
-| `kojo_campaign_continue` | `id`, `max_cost_usd` | Starts a paused campaign again: after its pilot, the rest of its repositories; after it spent what was confirmed, with a bound that covers what it spent and one more session. | `operator` |
+| `kojo_campaign_continue` | `id`, `max_cost_usd` | Starts a paused campaign again: after its pilot, the rest of its repositories; after it spent what was confirmed, with a bound that covers what it spent and one more session. Refused while `settings/models` does not bound what a session costs. | `operator` |
 | `kojo_campaign_cancel` | `id` | Cancels a campaign: nothing more starts and its open sessions are asked to stop. On a cancelled campaign, asks its open sessions again. | `operator` |
 | `kojo_campaign_retry` | `id` | Runs the repositories that failed again, each as its next attempt. | `operator` |
 

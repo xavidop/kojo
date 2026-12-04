@@ -9,7 +9,8 @@ const (
 	// CampaignRunning starts sessions, a few at a time.
 	CampaignRunning = "running"
 	// CampaignPaused starts nothing until someone continues it: after its
-	// pilot, or when it spent what was confirmed (Campaign.Paused).
+	// pilot, when it spent what was confirmed, or when its sessions' cost
+	// is no longer bounded (Campaign.Paused).
 	CampaignPaused    = "paused"
 	CampaignDone      = "done"
 	CampaignCancelled = "cancelled"
@@ -19,6 +20,9 @@ const (
 const (
 	PausedPilot = "pilot"
 	PausedCost  = "cost"
+	// PausedBound: settings/models no longer bounds what a session costs
+	// (Campaign.Problem says why).
+	PausedBound = "bound"
 )
 
 // Campaign item states.
@@ -63,9 +67,11 @@ type Campaign struct {
 	// pilot.
 	PilotPassed bool `json:"pilot_passed,omitempty"`
 	// Status is pending, running, paused, done or cancelled; Paused says
-	// why a paused campaign is paused (pilot or cost).
-	Status string `json:"status"`
-	Paused string `json:"paused,omitempty"`
+	// why a paused campaign is paused (pilot, cost or bound), and Problem
+	// what keeps the per-session budget from bounding a session (bound).
+	Status  string `json:"status"`
+	Paused  string `json:"paused,omitempty"`
+	Problem string `json:"problem,omitempty"`
 	// Estimate is the most the campaign can cost; MaxCostUSD is the bound
 	// the person confirmed (raised when continued after a cost pause).
 	Estimate   CampaignEstimate `json:"estimate"`

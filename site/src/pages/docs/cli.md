@@ -394,7 +394,7 @@ kojo campaigns show "$CAMPAIGN"
 
 ### kojo campaigns continue
 
-Starts a paused campaign again: after its pilot, or after it reached its bound, with a higher one.
+Starts a paused campaign again: after its pilot, or after it reached its bound, with a higher one. A campaign paused because `settings/models` no longer bounds what a session costs continues once it does again.
 
 ```text
 kojo campaigns continue <campaign> [flags]
