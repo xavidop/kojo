@@ -208,7 +208,7 @@ telemetry:
 | `forges` | object |  |
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
-| `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry. |
+| `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -564,6 +564,7 @@ trackers:
 | Key | Type | Description |
 |---|---|---|
 | `sentry` | object |  |
+| `datadog` | object |  |
 
 Production alerts: a Sentry alert rule whose action is kōjō's internal integration starts a session on the repository the repos object maps the error's project to (`alerts`). Sentry sends the webhooks to `<public_url>/webhooks/sentry`; `kojo setup sentry` prints what to configure.
 
@@ -576,6 +577,17 @@ alerts:
     token: "${SENTRY_TOKEN}"                     # a token of the integration, Issue & Event: Read
 ```
 
+Datadog Error Tracking: a monitor grouped by `issue.id` and `service` notifies a webhook that sends `<public_url>/webhooks/datadog` the monitor's IDs and scope, with the secret in a header; kōjō reads the issue and its stack trace with the keys.
+
+```yaml
+alerts:
+  datadog:
+    site: datadoghq.com                                  # the default; us3.datadoghq.com, datadoghq.eu, ...
+    api_key: "${DD_API_KEY}"
+    app_key: "${DD_APP_KEY}"                             # an application key with error_tracking_read
+    webhook_secret: "${KOJO_DATADOG_WEBHOOK_SECRET}"     # at least 32 bytes: openssl rand -hex 32
+```
+
 #### `alerts.sentry`
 
 | Key | Type | Description |
@@ -584,6 +596,16 @@ alerts:
 | `org` | string | Org is the organization's slug, as in its URLs. Alerts of another organization are ignored. |
 | `client_secret` | string | ClientSecret is the internal integration's Client Secret: Sentry signs every webhook with it. Deliveries whose Sentry-Hook-Signature does not verify are refused. |
 | `token` | string | Token is a token of the internal integration, with Issue & Event: Read. kōjō reads an alert's issue with it (its status and counts). |
+
+#### `alerts.datadog`
+
+| Key | Type | Description |
+|---|---|---|
+| `site` | string | Site is the organization's Datadog site: datadoghq.com (the default), us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com, uk1.datadoghq.com, ddog-gov.com or us2.ddog-gov.com. The API is at api.<site>. |
+| `api_key` | string | APIKey is an API key of the organization, sent as DD-API-KEY. |
+| `app_key` | string | AppKey is an application key with the error_tracking_read permission, sent as DD-APPLICATION-KEY. kōjō reads issues with it and writes nothing. |
+| `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
+| `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
 
 ### `models`
 
