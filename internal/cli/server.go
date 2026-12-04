@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/xavidop/kojo/internal/app"
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
 	"github.com/xavidop/kojo/internal/proxy"
 	"github.com/xavidop/kojo/internal/skills"
@@ -62,11 +63,14 @@ It needs sandbox.proxy.mode: remote with an admin_token; the core drives it
 through the admin API on sandbox.proxy.admin_listen. Run several replicas for
 availability: each answers /readyz on the admin listener once a kōjō server
 has sent it the sandbox policies, or once sandbox.proxy.sync_timeout has
-passed.`,
+passed.
+
+It reads sandbox.proxy and nothing else, so its file may hold that section
+alone, without kōjō's database URL and other credentials.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			boot, err := g.boot()
+			boot, err := config.LoadProxy(g.configPath)
 			if err != nil {
-				return err
+				return &exitError{ExitUsage, err}
 			}
 			if boot.Sandbox.Proxy.Mode != "remote" {
 				return usage("kojo proxy needs sandbox.proxy.mode: remote (with embedded, kojo serve runs the proxy itself)")

@@ -64,7 +64,9 @@ The chart builds the file from three layers, the later ones winning:
    | `sandbox.k8s.proxy_image` | `image.*` |
    | `sandbox.proxy.*` | `proxy.*` (`allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
-The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō and the kojo-proxy pods. A change to it rolls both.
+The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō pods. A change to it rolls them.
+
+The kojo-proxy pods get a file of their own, `<fullname>-proxy-config`, with the `sandbox.proxy` section and nothing else, made from the `proxy.*` values (also when `existingConfigMap` is set). `kojo proxy` reads that section alone, so the proxy needs none of kōjō's credentials.
 
 ```yaml
 config:
@@ -107,7 +109,7 @@ Secret values do not go in `config`. `config` names a variable, and the chart pu
 
 The model providers read their usual variables from the same place: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`.
 
-The kojo-proxy pods run `kojo proxy` on the same `kojo.yaml`, so they get the same environment as the kōjō pods.
+The kojo-proxy pods get none of it: their environment is `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`. A credential the proxy injects into sandbox requests travels from kōjō over the admin API, per sandbox, and is never in the proxy's environment.
 
 ### What the chart generates
 
@@ -251,7 +253,7 @@ Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The
 
 ## Environment variables set by the chart
 
-The chart sets these variables in the kōjō and kojo-proxy containers. The rendered `kojo.yaml` reads the first four; an `existingConfigMap` can read all of them.
+The chart sets these variables in the kōjō container. The rendered `kojo.yaml` reads the first four; an `existingConfigMap` can read all of them. The kojo-proxy container gets `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, nothing else.
 
 | Variable | When | Value |
 |---|---|---|
@@ -423,7 +425,7 @@ Every value the chart accepts, with its default and what it does.
 | `imagePullSecrets` | `[]` | Registry pull secrets. |
 | `extraArgs` | `[]` | Arguments after `serve -f /etc/kojo/kojo.yaml`. |
 | `extraEnv` | `[]` | More environment for the kōjō container. |
-| `extraEnvFrom` | `[]` | More `envFrom` sources, for kōjō and kojo-proxy. |
+| `extraEnvFrom` | `[]` | More `envFrom` sources for the kōjō container (not kojo-proxy). |
 | `extraVolumes` / `extraVolumeMounts` | `[]` | More volumes for the kōjō pods. |
 | `livenessProbe` / `readinessProbe` / `startupProbe` | `/healthz`, `/readyz`, `/healthz` on `http` | Probes. |
 | `lifecycle` | `{}` | Lifecycle hooks, such as `{preStop: {sleep: {seconds: 5}}}`. The image has no shell. |

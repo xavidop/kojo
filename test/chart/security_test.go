@@ -2,10 +2,14 @@ package chart_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/xavidop/kojo/internal/config"
 )
 
 // The security properties of what the chart renders: sandbox pods reach
@@ -203,6 +207,68 @@ func TestKojoKnowsWhetherNetworkPoliciesAreOn(t *testing.T) {
 	_, err := render(t, "config.server.network_policy=true")
 	require.Error(t, err, "the chart owns the key")
 	assert.Contains(t, err.Error(), "server.network_policy")
+}
+
+// kojo-proxy holds the CA's key and the sandboxes' credentials while a
+// request is in flight; it has no use for kōjō's own. Its pods get a
+// kojo.yaml with sandbox.proxy alone and the admin token, not the database
+// URL, the session secret, the bootstrap token or the user's Secrets.
+func TestProxyGetsNoneOfKojosSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  []string
+	}{
+		{"bundled Postgres", []string{"secrets.create.ANTHROPIC_API_KEY=sk-test", "secrets.existingSecret=my-secrets",
+			"extraEnvFrom[0].secretRef.name=more-secrets", "extraEnv[0].name=SERVER_ONLY", "extraEnv[0].value=x",
+			"proxy.extraEnv[0].name=HTTPS_PROXY", "proxy.extraEnv[0].value=http://corp-proxy:3128"}},
+		{"external database", []string{"postgresql.enabled=false", "database.externalUrl=postgres://u:p@db/kojo"}},
+		{"database Secret", []string{"postgresql.enabled=false", "database.existingSecret=db", "database.existingSecretKey=url"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := mustRender(t, tc.set...)
+			deploy := find(t, objs, "Deployment", "kojo-proxy")
+			c := container(t, deploy)
+			assert.Nil(t, c["envFrom"], "no Secret is loaded whole")
+
+			var names []string
+			for _, e := range c["env"].([]any) {
+				names = append(names, get(e, "name").(string))
+				if ref := get(e, "valueFrom", "secretKeyRef"); ref != nil {
+					assert.Equal(t, "KOJO_PROXY_ADMIN_TOKEN", get(e, "name"), "the admin token is the one secret: %v", e)
+				}
+			}
+			for _, secret := range []string{"DATABASE_URL", "KOJO_POSTGRES_PASSWORD", "KOJO_SESSION_SECRET", "KOJO_BOOTSTRAP_TOKEN", "SERVER_ONLY"} {
+				assert.NotContains(t, names, secret)
+			}
+			assert.Contains(t, names, "KOJO_PROXY_ADMIN_TOKEN")
+			if strings.Contains(strings.Join(tc.set, " "), "proxy.extraEnv") {
+				assert.Contains(t, names, "HTTPS_PROXY", "proxy.extraEnv still reaches the proxy")
+			}
+
+			// Its kojo.yaml: the proxy's section, which `kojo proxy` loads
+			// with the admin token and nothing else in the environment.
+			var cm string
+			for _, v := range get(deploy, "spec", "template", "spec", "volumes").([]any) {
+				if get(v, "name") == "config" {
+					cm, _ = get(v, "configMap", "name").(string)
+				}
+			}
+			require.Equal(t, "kojo-proxy-config", cm)
+			raw := get(find(t, objs, "ConfigMap", cm), "data", "kojo.yaml").(string)
+			var doc map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(raw), &doc))
+			assert.Len(t, doc, 1, "sandbox only: %v", doc)
+			assert.Len(t, get(doc, "sandbox").(map[string]any), 1, "sandbox.proxy only")
+			b, err := config.ParseProxy([]byte(raw), func(k string) (string, bool) {
+				return "0123456789abcdef0123", k == "KOJO_PROXY_ADMIN_TOKEN"
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "remote", b.Sandbox.Proxy.Mode)
+			assert.Equal(t, "http://kojo-proxy.kojo.svc:3128", b.Sandbox.Proxy.AdvertiseURL)
+			assert.Equal(t, "/var/run/kojo/proxy-ca/tls.crt", b.Sandbox.Proxy.CACertFile)
+			assert.Empty(t, b.Sandbox.Proxy.AdminURL, "the proxy is not told where its own replicas are")
+		})
+	}
 }
 
 // podSpecs returns the pod spec of every workload and pod the chart renders,

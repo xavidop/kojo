@@ -490,7 +490,8 @@ imagePullSecrets: []
 extraArgs: []
 # -- Extra environment variables of the kōjō container (EnvVar list).
 extraEnv: []
-# -- Extra envFrom sources of the kōjō and kojo-proxy containers (EnvFromSource list).
+# -- Extra envFrom sources of the kōjō container (EnvFromSource list). kojo-proxy
+# gets none: see proxy.extraEnv.
 extraEnvFrom: []
 # -- Extra volumes of the kōjō pods, such as a Secret with the GitHub App key
 # for forges.github.private_key_file.

@@ -97,6 +97,10 @@ The bundled Postgres image: repository:tag, with @digest when one is set.
 {{- printf "%s:%s" $i.repository (toString $i.tag) }}{{ with $i.digest }}@{{ . }}{{ end }}
 {{- end }}
 
+{{- define "kojo.proxyConfigMapName" -}}
+{{- include "kojo.componentName" (dict "root" . "suffix" "proxy-config") }}
+{{- end }}
+
 {{- define "kojo.configMapName" -}}
 {{- if .Values.existingConfigMap }}
 {{- .Values.existingConfigMap }}
@@ -344,6 +348,21 @@ the quotes keep a value with a `#`, a `: ` or a leading `*` a plain string.
 {{- end }}
 
 {{/*
+kojo-proxy's own kojo.yaml: the chart's sandbox.proxy section and nothing
+else, so the proxy pods need none of kōjō's credentials (`kojo proxy` reads
+that section alone). admin_url and admin_discovery are where kōjō finds the
+replicas, which the proxy itself does not need. It comes from the chart's
+values whatever existingConfigMap says.
+*/}}
+{{- define "kojo.proxyConfigYaml" -}}
+{{- $owned := include "kojo.ownedConfig" . | fromYaml }}
+{{- $proxy := include "kojo.mapAt" (dict "map" $owned "path" "sandbox.proxy") | fromJson }}
+{{- $proxy = omit $proxy "admin_url" "admin_discovery" }}
+{{- $yaml := dict "sandbox" (dict "proxy" $proxy) | toYaml }}
+{{- regexReplaceAll "(?m)(: |- )(\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}\"]*)?\\})$" $yaml "${1}\"${2}\"" }}
+{{- end }}
+
+{{/*
 The dotted paths `config` sets although the chart owns them, one per line.
 Call it with (dict "owned" $owned "user" $user "prefix" "").
 */}}
@@ -363,10 +382,10 @@ Call it with (dict "owned" $owned "user" $user "prefix" "").
 {{- end }}
 
 {{/*
-Environment variables of the kōjō and kojo-proxy containers. Both run
-`kojo ... -f /etc/kojo/kojo.yaml` on the same file, and kōjō refuses a file
-that names a variable which is not set, so both get the same set.
-KOJO_POSTGRES_PASSWORD comes before DATABASE_URL, which expands it.
+Environment variables of the kōjō containers. kōjō refuses a file that names
+a variable which is not set. KOJO_POSTGRES_PASSWORD comes before DATABASE_URL,
+which expands it. kojo-proxy gets none of these but the admin token: it has a
+kojo.yaml of its own (kojo.proxyConfigYaml).
 */}}
 {{- define "kojo.env" -}}
 {{- if .Values.postgresql.enabled }}
@@ -420,7 +439,7 @@ KOJO_POSTGRES_PASSWORD comes before DATABASE_URL, which expands it.
 {{- end }}
 
 {{/*
-envFrom of the kōjō and kojo-proxy containers: the user's secrets.
+envFrom of the kōjō containers: the user's secrets. kojo-proxy gets none.
 */}}
 {{- define "kojo.envFrom" -}}
 {{- if .Values.secrets.create }}

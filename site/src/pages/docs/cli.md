@@ -116,7 +116,7 @@ kojo serve -f kojo.yaml --log-format json --log-level debug
 
 ## kojo proxy
 
-Runs kojo-proxy as its own process: the egress and credential proxy of the sandboxes. It needs `sandbox.proxy.mode: remote` with `admin_url` and `admin_token` in `kojo.yaml`; with `embedded`, `kojo serve` runs the proxy itself and this command exits with code 2. The proxy listens on `sandbox.proxy.listen` (default `:3128`) and serves its admin API on `sandbox.proxy.admin_listen` (default `:3129`). The admin listener also answers `GET /readyz`: 503 until a kōjō server has sent the proxy the sandbox policies, or until `sandbox.proxy.sync_timeout` (default 30s) has passed, so that a new replica takes no sandbox traffic before it knows the sandboxes.
+Runs kojo-proxy as its own process: the egress and credential proxy of the sandboxes. It needs `sandbox.proxy.mode: remote` with `admin_token` in `kojo.yaml`; with `embedded`, `kojo serve` runs the proxy itself and this command exits with code 2. It reads the `sandbox.proxy` section and nothing else, so the file may hold that section alone. The proxy listens on `sandbox.proxy.listen` (default `:3128`) and serves its admin API on `sandbox.proxy.admin_listen` (default `:3129`). The admin listener also answers `GET /readyz`: 503 until a kōjō server has sent the proxy the sandbox policies, or until `sandbox.proxy.sync_timeout` (default 30s) has passed, so that a new replica takes no sandbox traffic before it knows the sandboxes.
 
 ```text
 kojo proxy [flags]

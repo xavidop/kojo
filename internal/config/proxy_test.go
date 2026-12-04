@@ -49,3 +49,46 @@ sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123
 		assert.Error(t, err, name)
 	}
 }
+
+// A standalone kojo-proxy reads sandbox.proxy and nothing else, so the file
+// it is given needs nothing else: on Kubernetes it gets one of its own,
+// without the database URL, the session secret or any other credential.
+func TestParseProxyNeedsOnlyTheProxySection(t *testing.T) {
+	const proxyOnly = `
+sandbox:
+  proxy:
+    mode: remote
+    advertise_url: http://kojo-proxy.kojo.svc:3128
+    admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
+    ca_cert_file: /ca/tls.crt
+    ca_key_file: /ca/tls.key
+    allow_private: true
+`
+	env := lookup(map[string]string{"KOJO_PROXY_ADMIN_TOKEN": "0123456789abcdef0123"})
+
+	_, err := config.Parse([]byte(proxyOnly), env)
+	require.Error(t, err, "kojo serve needs the rest of the file")
+
+	b, err := config.ParseProxy([]byte(proxyOnly), env)
+	require.NoError(t, err)
+	p := b.Sandbox.Proxy
+	assert.Equal(t, "remote", p.Mode)
+	assert.Equal(t, ":3128", p.Listen, "defaults apply")
+	assert.Equal(t, ":3129", p.AdminListen)
+	assert.Equal(t, 30*time.Second, p.SyncTimeout.D())
+	assert.Equal(t, "0123456789abcdef0123", p.AdminToken)
+	assert.True(t, p.AllowPrivate)
+
+	_, err = config.ParseProxy([]byte(proxyOnly), lookup(nil))
+	require.Error(t, err, "a variable the file names must still be set")
+	assert.Contains(t, err.Error(), "KOJO_PROXY_ADMIN_TOKEN")
+
+	for name, doc := range map[string]string{
+		"no admin token": "sandbox: { proxy: { mode: remote } }",
+		"half a CA":      "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, ca_cert_file: /ca/tls.crt } }",
+		"an unknown key": "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, admin_tokn: x } }",
+	} {
+		_, err := config.ParseProxy([]byte(doc), lookup(nil))
+		assert.Error(t, err, name)
+	}
+}
