@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -122,6 +123,16 @@ type session struct {
 			Channel  string `json:"channel"`
 			ThreadID string `json:"thread_id"`
 		} `json:"thread"`
+		Campaign string `json:"campaign"`
+		Alert    *struct {
+			Source   string `json:"source"`
+			IssueID  string `json:"issue_id"`
+			ShortID  string `json:"short_id"`
+			URL      string `json:"url"`
+			Project  string `json:"project"`
+			Count    int    `json:"count"`
+			Delivery string `json:"delivery"`
+		} `json:"alert"`
 	} `json:"request"`
 	Revisions map[string]string `json:"revisions"`
 	Result    struct {
@@ -218,25 +229,176 @@ func (s stack) auditActions(t *testing.T, sessionID string) []string {
 // day-2 setting. It keeps the other repositories as they are.
 func (s stack) enableRepo(t *testing.T) {
 	t.Helper()
-	var cur struct {
-		Revision struct {
-			Content struct {
-				Repos map[string]map[string]any `json:"repos"`
-			} `json:"content"`
-		} `json:"revision"`
+	s.enableRepos(t, s.repo)
+}
+
+// enableRepos makes sure each repository is enabled in kōjō, keeping the
+// rest of the repos object as it is.
+func (s stack) enableRepos(t *testing.T, ids ...string) {
+	t.Helper()
+	s.editRepos(t, "e2e: enable "+strings.Join(ids, ", "), func(repos map[string]map[string]any) {
+		for _, id := range ids {
+			if repos[id] == nil {
+				repos[id] = map[string]any{}
+			}
+			repos[id]["enabled"] = true
+		}
+	})
+}
+
+// editRepos changes the org's repos object with edit and saves it when that
+// changed anything. Nothing else of the object changes.
+func (s stack) editRepos(t *testing.T, message string, edit func(map[string]map[string]any)) {
+	t.Helper()
+	var repos map[string]map[string]any
+	if _, content, ok := s.object(t, "org", "repos"); ok {
+		raw, err := json.Marshal(content["repos"])
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &repos))
 	}
-	s.kojo(t, http.MethodGet, "/config/object?scope=org&object=repos", nil, &cur)
-	repos := cur.Revision.Content.Repos
 	if repos == nil {
 		repos = map[string]map[string]any{}
 	}
-	if enabled, _ := repos[s.repo]["enabled"].(bool); enabled {
-		return
+	before, err := json.Marshal(repos)
+	require.NoError(t, err)
+	edit(repos)
+	after, err := json.Marshal(repos)
+	require.NoError(t, err)
+	if !bytes.Equal(before, after) {
+		s.putObject(t, "org", "repos", map[string]any{"repos": repos}, message)
 	}
-	if repos[s.repo] == nil {
-		repos[s.repo] = map[string]any{}
+}
+
+// objectPath is the API path of one day-2 object.
+func objectPath(scope, object string) string {
+	return "/config/object?scope=" + url.QueryEscape(scope) + "&object=" + url.QueryEscape(object)
+}
+
+// object reads the active revision of a day-2 object: its ID and content.
+// ok is false when the scope has none.
+func (s stack) object(t *testing.T, scope, object string) (id string, content map[string]any, ok bool) {
+	t.Helper()
+	var out struct {
+		Revision struct {
+			ID      string         `json:"id"`
+			Content map[string]any `json:"content"`
+		} `json:"revision"`
 	}
-	repos[s.repo]["enabled"] = true
-	s.kojo(t, http.MethodPut, "/config/object?scope=org&object=repos",
-		map[string]any{"content": map[string]any{"repos": repos}, "message": "e2e: enable the demo repository"}, nil)
+	code, raw := call(t, http.MethodGet, s.kojoURL+"/api/v1"+objectPath(scope, object), "Bearer "+s.kojoToken, nil, &out)
+	if code == http.StatusNotFound {
+		return "", nil, false
+	}
+	require.Equal(t, http.StatusOK, code, "GET %s %s: %s", scope, object, raw)
+	return out.Revision.ID, out.Revision.Content, true
+}
+
+// putObject saves a day-2 object, which makes it active at once, and
+// returns the ID of the active revision.
+func (s stack) putObject(t *testing.T, scope, object string, content any, message string) string {
+	t.Helper()
+	var out struct {
+		Revision struct {
+			ID string `json:"id"`
+		} `json:"revision"`
+	}
+	s.kojo(t, http.MethodPut, objectPath(scope, object), map[string]any{"content": content, "message": message}, &out)
+	return out.Revision.ID
+}
+
+// keepObject restores a day-2 object at the end of the test: the revision
+// that is active now becomes active again, or, when the scope has none,
+// reset is saved (the content that means "nothing here").
+func (s stack) keepObject(t *testing.T, scope, object string, reset any) {
+	t.Helper()
+	id, _, ok := s.object(t, scope, object)
+	t.Cleanup(func() {
+		if ok {
+			s.kojo(t, http.MethodPost, "/revisions/"+id+"/activate", nil, nil)
+			return
+		}
+		s.putObject(t, scope, object, reset, "e2e: put back what the test changed")
+	})
+}
+
+// eventually calls check every half second until it returns true or the
+// time is up, and then fails with what describe says about the last state.
+func eventually(t *testing.T, within time.Duration, what string, check func() bool, describe func() string) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		if check() {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.FailNow(t, "timed out waiting for "+what, describe())
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// forgejoRepo makes sure the maintainer has a repository called name with a
+// copy of the demo repository's program, its tests and AGENTS.md on main,
+// administered by the bot, as scripts/dev-seed-forgejo.sh sets up the demo
+// one. It returns the repository's ID in kōjō (forgejo/<owner>/<name>).
+func (s stack) forgejoRepo(t *testing.T, name string) string {
+	t.Helper()
+	path := "/repos/" + s.owner + "/" + name
+	code, raw := call(t, http.MethodGet, s.forgejoURL+"/api/v1"+path, "token "+s.forgejoToken, nil, nil)
+	if code == http.StatusNotFound {
+		s.forgejo(t, http.MethodPost, "/user/repos", map[string]any{
+			"name": name, "auto_init": true, "default_branch": "main", "private": false,
+			"description": "A copy of the demo program, for the campaign scenario of test/e2e.",
+		}, nil)
+		var files []map[string]string
+		for _, f := range []string{"lib/mean.sh", "tests/mean_test.sh", "AGENTS.md"} {
+			var got struct {
+				Content string `json:"content"`
+			}
+			s.forgejo(t, http.MethodGet, s.repoPath()+"/contents/"+f+"?ref=main", nil, &got)
+			require.NotEmpty(t, got.Content, "the demo repository has no %s", f)
+			files = append(files, map[string]string{"operation": "create", "path": f, "content": strings.ReplaceAll(got.Content, "\n", "")})
+		}
+		s.forgejo(t, http.MethodPost, path+"/contents", map[string]any{"branch": "main", "message": "Add mean", "files": files}, nil)
+	} else {
+		require.Equal(t, http.StatusOK, code, "forgejo GET %s: %s", path, raw)
+	}
+	s.forgejo(t, http.MethodPut, path+"/collaborators/"+s.bot, map[string]any{"permission": "admin"}, nil)
+	return "forgejo/" + s.owner + "/" + name
+}
+
+// pullRequest is what the tests read of a Forgejo pull request.
+type pullRequest struct {
+	Number int    `json:"number"`
+	Draft  bool   `json:"draft"`
+	State  string `json:"state"`
+	Merged bool   `json:"merged"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	User   struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Head struct {
+		Ref string `json:"ref"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+}
+
+// closePullRequest closes a pull request kōjō opened in repo (owner/name)
+// and deletes its branch, so the forge is left as it was.
+func (s stack) closePullRequest(t *testing.T, repo string, number int, branch string) {
+	t.Helper()
+	s.forgejo(t, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), map[string]any{"state": "closed"}, nil)
+	if branch != "" {
+		s.forgejo(t, http.MethodDelete, "/repos/"+repo+"/branches/"+url.PathEscape(branch), nil, nil)
+	}
+}
+
+// sessionByID reads one session.
+func (s stack) sessionByID(t *testing.T, id string) session {
+	t.Helper()
+	var out session
+	s.kojo(t, http.MethodGet, "/sessions/"+id, nil, &out)
+	return out
 }

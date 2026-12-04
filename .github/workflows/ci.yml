@@ -366,7 +366,7 @@ jobs:
         run: |
           cd deploy/compose
           docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml ps -a || true
-          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml logs --tail 300 kojo kojo-proxy forgejo slackmock || true
+          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml logs --tail 300 kojo kojo-proxy forgejo slackmock sentrymock || true
 
   # The image a sandbox runs when a skill's kit names none
   # (deploy/toolchain, ghcr.io/xavidop/kojo-toolchain). make toolchain builds

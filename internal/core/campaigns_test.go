@@ -269,3 +269,47 @@ func TestCampaignCostBoundAndConfirm(t *testing.T) {
 	require.NoError(t, json.Unmarshal(entries[0].Detail, &detail))
 	assert.InDelta(t, 6, detail["max_cost_usd"], 1e-9)
 }
+
+// A pending campaign shows the estimate a confirmation is checked against
+// now, not the one of its creation: settings/models may have been fixed or
+// changed since, and the dashboard's start button sends the bound it shows.
+func TestPendingCampaignShowsTheEstimateOfNow(t *testing.T) {
+	cf := newCampaignFixture(t, 3)
+	ctx := context.Background()
+
+	cf.budget(t, 0)
+	c := cf.create(t, core.CampaignSpec{Match: "forgejo/acme/r*", Pilot: intp(0)})
+	require.Contains(t, c.Estimate.Problem, "no per-session budget")
+
+	estimates := func() []store.CampaignEstimate {
+		t.Helper()
+		v, err := cf.h.engine.CampaignView(ctx, c.ID)
+		require.NoError(t, err)
+		list, err := cf.h.engine.Campaigns(ctx, store.CampaignFilter{})
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+		return []store.CampaignEstimate{v.Estimate, list[0].Estimate}
+	}
+
+	// The budget is set after the campaign was made: it can start now.
+	cf.budget(t, 2)
+	for _, est := range estimates() {
+		assert.Empty(t, est.Problem)
+		assert.InDelta(t, 2, est.PerSessionUSD, 1e-9)
+		assert.InDelta(t, 6, est.MaxCostUSD, 1e-9)
+	}
+
+	// The budget went up: the bound shown is the one confirm asks for.
+	cf.budget(t, 3)
+	for _, est := range estimates() {
+		assert.InDelta(t, 9, est.MaxCostUSD, 1e-9)
+	}
+	_, err := cf.h.engine.ConfirmCampaign(ctx, c.ID, estimates()[0].MaxCostUSD, operator)
+	require.NoError(t, err)
+
+	// Once confirmed, the estimate is the one the person agreed to.
+	cf.budget(t, 4)
+	for _, est := range estimates() {
+		assert.InDelta(t, 9, est.MaxCostUSD, 1e-9)
+	}
+}

@@ -10,7 +10,7 @@ These pages are for people who change kōjō itself: how to build it, what is wh
 
 This page covers the build, the make targets, the repository layout, the generated schemas, the docs site, lint and releases. Two pages cover the rest:
 
-- [Local stacks](/docs/development/local-stacks/): the whole factory on your machine, with a throwaway Forgejo, a Slack mock and mock models; a first session, live models, the kind stack.
+- [Local stacks](/docs/development/local-stacks/): the whole factory on your machine, with a throwaway Forgejo, Slack and Sentry mocks and mock models; a first session, live models, the kind stack.
 - [Testing](/docs/development/testing/): the test layers and what each needs, the fakes and mocks, and the model recordings the mock provider replays.
 
 The local stacks are also the way to watch a session without a forge account or a model key. To install kōjō and use it, start at the [quick start](/docs/quickstart/).
@@ -86,7 +86,7 @@ The files of the single-VM install are in `deploy/compose` (`docker-compose.yml`
 | `deploy/compose` | The single-VM install and its development overlay. |
 | `deploy/systemd` | A systemd unit for `kojo serve` on the host. |
 | `deploy/toolchain` | The Dockerfile of `ghcr.io/xavidop/kojo-toolchain`, the image a sandbox runs when a skill's kit names none. |
-| `test/` | `conformance` (the suite every sandbox driver must pass), `e2e` (the end-to-end scenarios), `security` (the adversarial tests), `kind` (the kind cluster), `slackmock` (the Slack mock), `dashdev` (the dashboard on demo data). |
+| `test/` | `conformance` (the suite every sandbox driver must pass), `e2e` (the end-to-end scenarios), `security` (the adversarial tests), `kind` (the kind cluster), `slackmock` (the Slack mock), `sentrymock` (the Sentry mock), `dashdev` (the dashboard on demo data). |
 | `testdata/recordings` | The recorded model responses the mock provider replays. |
 | `site/` | The Astro documentation site. `site/public/install.sh` is the installer. |
 | `scripts/`, `.github/scripts/` | What the Makefile and CI call. |

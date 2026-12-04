@@ -23,6 +23,7 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 		cost[list[i].Repo] += list[i].CostUSD
 	}
 	v := &store.CampaignView{Campaign: *c, Totals: store.CampaignTotals{Repos: len(c.Items), ByStatus: map[string]int{}}}
+	e.estimateNow(&v.Campaign)
 	for _, it := range c.Items {
 		row := store.CampaignRow{Repo: it.Repo, Status: it.State, SessionID: it.Session(), CostUSD: cost[it.Repo],
 			Attempts: len(it.Sessions), Error: it.Error}
@@ -53,7 +54,9 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 				v.Totals.Open++
 			}
 		}
-		if itemOver(it.State) {
+		// A session that ended is over before the feeder notes it, and the
+		// feeder never notes it in a cancelled campaign.
+		if itemOver(it.State) || (it.State == store.ItemStarted && ok && s.Status.Terminal()) {
 			v.Totals.Over++
 		}
 		v.Totals.ByStatus[row.Status]++
@@ -61,6 +64,16 @@ func (e *Engine) CampaignView(ctx context.Context, id string) (*store.CampaignVi
 		v.Rows = append(v.Rows, row)
 	}
 	return v, nil
+}
+
+// estimateNow gives a pending campaign the estimate ConfirmCampaign checks
+// a confirmation against, worked out from settings/models as they are now:
+// the one stored at creation is out of date once they change, and the
+// dashboard offers to start a campaign at the bound it shows.
+func (e *Engine) estimateNow(c *store.Campaign) {
+	if c.Status == store.CampaignPending {
+		c.Estimate = campaignEstimate(e.Config.Snapshot(""), len(c.Repos))
+	}
 }
 
 // primaryPR is the pull request a session opened on repo.
@@ -88,6 +101,7 @@ func (e *Engine) Campaigns(ctx context.Context, f store.CampaignFilter) ([]store
 	for i := range list {
 		c := &list[i]
 		v := store.CampaignView{Campaign: *c, Totals: store.CampaignTotals{Repos: len(c.Items), ByStatus: map[string]int{}}}
+		e.estimateNow(&v.Campaign)
 		for _, it := range c.Items {
 			v.Totals.ByStatus[it.State]++
 			v.Totals.SpentUSD += it.CostUSD
@@ -107,8 +121,22 @@ func (e *Engine) Campaigns(ctx context.Context, f store.CampaignFilter) ([]store
 			if err != nil {
 				return nil, err
 			}
+			ended := map[string]bool{}
 			for _, s := range list {
 				v.Totals.SpentUSD += s.CostUSD
+				ended[s.ID] = s.Status.Terminal()
+			}
+			// For the same reason, a cancelled campaign's items still say
+			// started after their sessions ended: those are done.
+			for _, it := range c.Items {
+				if it.State == store.ItemStarted && ended[it.Session()] {
+					v.Totals.ByStatus[store.ItemStarted]--
+					v.Totals.ByStatus[store.ItemDone]++
+					v.Totals.Over++
+				}
+			}
+			if v.Totals.ByStatus[store.ItemStarted] == 0 {
+				delete(v.Totals.ByStatus, store.ItemStarted)
 			}
 		}
 		out = append(out, v)
