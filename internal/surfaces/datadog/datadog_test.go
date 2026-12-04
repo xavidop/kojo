@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -551,6 +552,47 @@ func TestCheck(t *testing.T) {
 }
 
 // The keys go to the API's address, in headers, and nowhere else.
+// A redirect is not followed: Go's client would send DD-API-KEY and
+// DD-APPLICATION-KEY on to the address the redirect names, whatever its
+// host. The other host gets no request at all, and the answer is an error,
+// with the client the tests pass in as with New's own.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var mu sync.Mutex
+	var got []http.Header
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Header.Clone())
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"valid":true,"data":[]}`))
+	}))
+	defer other.Close()
+	// The other server under another host name than the redirecting one.
+	elsewhere := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere+r.URL.RequestURI(), status)
+		}))
+		ctx := context.Background()
+		for _, s := range []*datadog.Source{
+			newSource(t, redirect.URL),
+			func() *datadog.Source {
+				s, err := datadog.New(config.Datadog{BaseURL: redirect.URL, APIKey: apiKey, AppKey: appKey, WebhookSecret: secret})
+				require.NoError(t, err)
+				return s
+			}(),
+		} {
+			a := newAlert()
+			err := s.Enrich(ctx, &a)
+			require.ErrorContains(t, err, strconv.Itoa(status), "a redirect is an answer kōjō does not take")
+			require.ErrorContains(t, s.Check(ctx), strconv.Itoa(status))
+		}
+		redirect.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, got, "the redirect's target got no request, so no key")
+}
+
 func TestKeysStayInHeaders(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex

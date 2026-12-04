@@ -55,7 +55,8 @@ type Option func(*Source)
 // WithLogger sets the logger.
 func WithLogger(l *slog.Logger) Option { return func(s *Source) { s.log = l } }
 
-// WithHTTPClient sets the HTTP client of API calls.
+// WithHTTPClient sets the HTTP client of API calls. New uses a copy that
+// follows no redirect.
 func WithHTTPClient(c *http.Client) Option { return func(s *Source) { s.http = c } }
 
 // WithClock sets the clock the doctor's search window is read from.
@@ -78,6 +79,13 @@ func New(cfg config.Datadog, opts ...Option) (*Source, error) {
 	for _, o := range opts {
 		o(s)
 	}
+	// Redirects are not followed, whichever client is used: Go's client
+	// sends custom headers, the keys included, on to the address a
+	// redirect names, whatever its host. A 3xx is then an answer like any
+	// other that is not 2xx, an error.
+	c := *s.http
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.http = &c
 	return s, nil
 }
 
