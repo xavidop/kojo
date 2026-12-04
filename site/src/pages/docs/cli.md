@@ -39,7 +39,7 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo setup teams` | locally | the bot's Microsoft App ID |
 | `kojo setup linear`, `jira` | locally | nothing |
 | `kojo setup asana` | locally | with `--project`: `ASANA_TOKEN`, access to Asana, and kōjō serving at its public URL |
-| `kojo setup sentry` | locally | nothing |
+| `kojo setup sentry`, `datadog` | locally | nothing |
 | `kojo schema`, `kojo version`, `kojo completion` | locally | nothing |
 
 The client commands send the token as a `Bearer` token to the server's API under `/api/v1`. Tokens and their roles are set in `server.auth.tokens` of `kojo.yaml`; see the [kojo.yaml reference](/docs/config-reference/) and [Managing kōjō](/docs/manage/) for roles.
@@ -662,7 +662,7 @@ kojo doctor --remote --json
 
 ## kojo setup
 
-Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear, Jira and Sentry, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
+Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear, Jira, Sentry and Datadog, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
 
 ### kojo setup github
 
@@ -822,6 +822,22 @@ kojo setup sentry [flags]
 
 ```sh
 kojo setup sentry --public-url https://kojo.example.com
+```
+
+### kojo setup datadog
+
+Prints the steps that connect kōjō to Datadog Error Tracking: the application key and its `error_tracking_read` permission, the webhook secret, the webhook (its address, the hidden custom variable that holds the secret, the header that sends it, and the payload), the `alerts.datadog` block for `kojo.yaml` with every site, how a service maps to a repository, and the monitor that sends errors to kōjō. Nothing is sent anywhere: someone who may edit Datadog's integrations and monitors makes the webhook and the monitor. [Datadog](/docs/surfaces/datadog/) walks through them.
+
+```text
+kojo setup datadog [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Datadog sends webhooks to `/webhooks/datadog` under it. Must be `https`. Required. |
+
+```sh
+kojo setup datadog --public-url https://kojo.example.com
 ```
 
 ## kojo schema

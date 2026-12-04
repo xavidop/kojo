@@ -27,11 +27,16 @@ const OBJECT_PAGE = {
 };
 
 // The production alert a session came from (request.alert): its issue in
-// the error tracker, where, and how often it happened.
+// the error tracker, where, and how often it happened. A Sentry alert names
+// a project, a Datadog one a service.
+const ALERT_SOURCES = { sentry: ['Sentry', 'project'], datadog: ['Datadog', 'service'] };
+
 function alertRef(a) {
-  const source = a.source === 'sentry' ? 'Sentry' : a.source;
-  const where = [a.project && `project ${a.project}`, a.environment].filter(Boolean).join(', ');
-  const often = a.count ? `${a.count} events${a.first_seen ? ` since ${shortDateTime(a.first_seen)}` : ''}` : '';
+  const [source, place] = ALERT_SOURCES[a.source] || [a.source, 'project'];
+  const where = [a.project && `${place} ${a.project}`, a.environment].filter(Boolean).join(', ');
+  // Datadog reports no event count, only when the issue was first seen.
+  const often = a.count ? `${a.count} events${a.first_seen ? ` since ${shortDateTime(a.first_seen)}` : ''}`
+    : a.first_seen ? `first seen ${shortDateTime(a.first_seen)}` : '';
   return h('span', null, externalLink(a.url, `${source} issue ${a.short_id || a.issue_id}`),
     where ? ` in ${where}` : '', often ? `: ${often}` : '');
 }

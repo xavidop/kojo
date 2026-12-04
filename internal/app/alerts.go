@@ -11,16 +11,17 @@ import (
 
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
+	"github.com/xavidop/kojo/internal/surfaces/datadog"
 	"github.com/xavidop/kojo/internal/surfaces/sentry"
 )
 
 // maxAlertWork bounds the alerts one server works on at once. An alert that
-// finds no room is dropped and logged: Sentry sends another the next time
-// its rule fires.
+// finds no room is dropped and logged: the source sends another the next
+// time its rule or monitor fires.
 const maxAlertWork = 8
 
 // alertTimeout bounds the work on one alert: a few store reads, one call to
-// the source for the issue's status (the Sentry client gives up after 10
+// the source for the issue (the Sentry and Datadog clients give up after 10
 // seconds), and queueing a session, behind at most maxAlertWork-1 others
 // doing the same under the engine's alert lock. Two minutes leaves room for
 // a slow store and the queue, and a call that never answers gives its slot
@@ -36,13 +37,20 @@ func (a *App) buildAlerts() error {
 		}
 		a.Alerts[s.Name()] = s
 	}
+	if c := a.Boot.Alerts.Datadog; c != nil {
+		s, err := datadog.New(*c, datadog.WithLogger(a.Log))
+		if err != nil {
+			return fmt.Errorf("alerts.datadog: %w", err)
+		}
+		a.Alerts[s.Name()] = s
+	}
 	return nil
 }
 
 // alertWebhook receives a source's deliveries at /webhooks/<name>. Sentry
-// gives a webhook one second to answer, so the answer comes before any
-// work: the source verifies and reads the delivery, and each alert is
-// handed to the engine behind the answer.
+// gives a webhook one second to answer (Datadog fifteen), so the answer
+// comes before any work: the source verifies and reads the delivery, and
+// each alert is handed to the engine behind the answer.
 func (a *App) alertWebhook(src alerts.Source) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := func(status int, msg string) {
@@ -121,8 +129,8 @@ func (a *App) startAlert(ctx context.Context, src alerts.Source, al alerts.Alert
 
 // StopAlerts stops taking alerts and waits for those at work until ctx
 // ends. It reports whether they all finished. An alert cut off by the
-// process ending is not lost for good: Sentry sends another the next time
-// its rule fires.
+// process ending is not lost for good: the source sends another the next
+// time its rule or monitor fires.
 func (a *App) StopAlerts(ctx context.Context) bool {
 	a.alertMu.Lock()
 	a.alertsStopped = true

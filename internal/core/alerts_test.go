@@ -1,10 +1,13 @@
 package core_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +22,7 @@ import (
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
 	"github.com/xavidop/kojo/internal/surfaces/alerts/alertstest"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
+	"github.com/xavidop/kojo/internal/surfaces/datadog"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
 
@@ -429,4 +433,163 @@ func TestAlertEnrichFails(t *testing.T) {
 	assert.Equal(t, "101: AssertionError: expected 5, got -1", ses.Request.Title)
 	assert.Empty(t, ses.Request.Alert.ShortID)
 	assert.Equal(t, "https://sentry.test/organizations/acme/issues/101/", ses.Request.Alert.URL)
+}
+
+// An alert that carries no error of its own starts nothing when its issue
+// cannot be read: there is nothing to work from.
+func TestAlertWithoutErrorNeedsItsIssue(t *testing.T) {
+	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	a := anAlert("101")
+	a.Title, a.Culprit, a.Exceptions = "", "", nil
+	src.EnrichErr = errors.New("sentry: the token was refused (HTTP 401)")
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"), core.ErrRejected)
+	assert.Equal(t, []string{"alert_unread"}, rejections(t, h))
+	assert.Empty(t, sessions(t, h))
+
+	// An issue the source finds is not the alert's starts nothing either.
+	src.EnrichErr = fmt.Errorf("%w: issue 101 is of another project", alerts.ErrIgnored)
+	require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, anAlert("101"), "d-2"), core.ErrRejected)
+	assert.Equal(t, []string{"alert_unread", "alert_mismatch"}, rejections(t, h))
+	assert.Empty(t, sessions(t, h))
+}
+
+// ddIssueID is a Datadog Error Tracking issue's ID.
+const ddIssueID = "c1726a66-1f64-11ee-b338-da7ad0900002"
+
+// ddIssue is GET /api/v2/error-tracking/issues/{id}?include=samples for
+// the error add.sh makes, of service, as Datadog's IssueResponse has it:
+// the issue's attributes, and a git_metadata sample whose frames are listed
+// from the top of the stack.
+func ddIssue(service string) string {
+	return `{"data":{"id":"` + ddIssueID + `","type":"issue","attributes":{"error_type":"AssertionError","error_message":"` + injected + `",
+	"file_path":"add.sh","function_name":"add","service":"` + service + `","state":"OPEN","first_seen":1764489600000,"last_seen":1764662400000,
+	"last_seen_version":"adder@1.4.0","platform":"BACKEND"}},
+	"included":[{"id":"s1","type":"error_tracking_issue_sample","attributes":{"biases":["git_metadata"],"timestamp":"2026-12-02T08:00:00Z",
+	"session_id":"72d11fa0-7f59-408a-95ff-9af7d4f8d7db","error_stack":{"language":"python","frames":[
+	{"text":"File \"/srv/add.sh\", line 2, in add","git_file_location":{"filepath":"add.sh","first_line":2},
+	 "code_snippet":{"lines":["#!/bin/sh","echo $(( $1 - $2 ))"],"offset":1}},
+	{"text":"File \"/srv/lib/runtime.sh\", line 10, in main"}]}}}]}`
+}
+
+// ddSource is the Datadog adapter against an API that answers status, or
+// with issue when status is 0.
+func ddSource(t *testing.T, issue string, status int) *datadog.Source {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case status != 0:
+			w.WriteHeader(status)
+		case r.URL.Path == "/api/v2/error-tracking/issues/"+ddIssueID && r.Header.Get("DD-APPLICATION-KEY") == "app-key":
+			_, _ = w.Write([]byte(issue))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s, err := datadog.New(config.Datadog{Site: "datadoghq.com", BaseURL: srv.URL, APIKey: "api-key", AppKey: "app-key",
+		WebhookSecret: strings.Repeat("s", 32)})
+	require.NoError(t, err)
+	return s
+}
+
+// ddAlert is the alert a monitor's webhook gives for the group scope.
+func ddAlert(t *testing.T, src *datadog.Source, scope string) alerts.Alert {
+	t.Helper()
+	body := []byte(`{"id":"7412589630","event_type":"error_tracking_alert","alert_id":"1234567","transition":"Triggered","scope":"` + scope + `"}`)
+	r := httptest.NewRequest(http.MethodPost, "/webhooks/datadog", bytes.NewReader(body))
+	r.Header.Set(datadog.HeaderSecret, strings.Repeat("s", 32))
+	d, err := src.ParseWebhook(r, body)
+	require.NoError(t, err)
+	require.Len(t, d.Alerts, 1)
+	return d.Alerts[0]
+}
+
+// ddHarness enables the fake forge's repository for the Datadog service
+// adder in prod. Another repository takes the service in every environment,
+// and the Sentry project adder in prod: neither may take the alert.
+func ddHarness(t *testing.T, recordings string) (*harness, *localForge) {
+	t.Helper()
+	f, _ := newForge(t)
+	h := newHarness(t, recordings, map[string]forge.Forge{"forgejo": f}, nil)
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+		repoID: {Enabled: true, Alerts: []config.AlertSource{{Source: "datadog", Project: "adder", Environment: "prod"}}},
+		"forgejo/acme/other": {Enabled: true, Alerts: []config.AlertSource{{Source: "datadog", Project: "adder"},
+			{Source: "sentry", Project: "adder", Environment: "prod"}}},
+	}}, "test", "")
+	require.NoError(t, err)
+	return h, f
+}
+
+// A Datadog Error Tracking alert maps by service and environment and opens
+// a draft pull request that names the Datadog issue, as a Sentry alert does.
+func TestDatadogAlert(t *testing.T) {
+	h, f := ddHarness(t, flowRecordings)
+	gw := watch(h)
+	src := ddSource(t, ddIssue("adder"), 0)
+	require.NoError(t, h.engine.HandleAlert(context.Background(), src, ddAlert(t, src, "issue.id:"+ddIssueID+", service:adder, env:prod"), "7412589630"))
+	h.drain()
+
+	ses := onlySession(t, h)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.Equal(t, repoID, ses.Repo, "the entry that names the environment wins")
+	assert.Equal(t, "datadog", ses.Request.Surface)
+	assert.Equal(t, store.KindAlert, ses.Request.Kind)
+	assert.Equal(t, store.Actor{ID: "alert:datadog:adder", Name: "Datadog alert", Trusted: true}, ses.Request.Actor)
+	assert.Equal(t, "c1726a66: AssertionError: "+injected, ses.Request.Title)
+	require.NotNil(t, ses.Request.Alert)
+	assert.Equal(t, store.AlertRef{Source: "datadog", IssueID: ddIssueID, ShortID: "c1726a66", URL: "https://app.datadoghq.com/monitors/1234567",
+		Project: "adder", Environment: "prod", Title: "AssertionError: " + injected, FirstSeen: time.UnixMilli(1764489600000).UTC(),
+		Delivery: "7412589630", Entry: "adder/prod"}, *ses.Request.Alert)
+
+	// The issue's error and the sample's frames reached the model inside the
+	// fence, the frame that raised first.
+	orch := gw.requests("orchestrator")
+	require.NotEmpty(t, orch)
+	first := userText(orch[0])
+	assert.Contains(t, first, "datadog issue c1726a66 in service adder: https://app.datadoghq.com/monitors/1234567")
+	assert.Contains(t, first, "add.sh:2 in add (application code)\n    #!/bin/sh\n  > echo $(( $1 - $2 ))")
+	assert.Less(t, strings.Index(first, "add.sh:2"), strings.Index(first, "/srv/lib/runtime.sh:10 in main"))
+	assert.Less(t, strings.Index(first, "<request-"), strings.Index(first, injected), "the error is inside the fence")
+	assert.NotContains(t, orch[0].System, injected)
+	assert.NotContains(t, first, "72d11fa0", "a sample's session is not read")
+
+	commits := calls(f, "CommitFiles")
+	require.Len(t, commits, 1)
+	assert.Equal(t, "Fix Datadog issue c1726a66\n\nkōjō session "+ses.ID, commits[0].Text)
+	prs := calls(f, "OpenPR")
+	require.Len(t, prs, 1)
+	assert.True(t, prs[0].PR.Draft)
+	assert.True(t, strings.HasPrefix(prs[0].PR.Title, "c1726a66: AssertionError"), prs[0].PR.Title)
+	assert.Contains(t, prs[0].PR.Body, `Datadog issue [c1726a66](https://app.datadoghq.com/monitors/1234567): AssertionError\: expected 5, got \-1`)
+	assert.NotContains(t, prs[0].PR.Body, "Sentry")
+	assert.NotContains(t, prs[0].PR.Body, " events since", "Datadog's counts are not read")
+}
+
+// The issue Datadog's API returns must be of the service the monitor's
+// group named, and an issue that cannot be read starts nothing: the
+// webhook carried no error.
+func TestDatadogAlertStartsNothing(t *testing.T) {
+	scope := "issue.id:" + ddIssueID + ", service:adder, env:prod"
+	for name, tc := range map[string]struct {
+		src  func(t *testing.T) *datadog.Source
+		want string
+	}{
+		"another service's issue": {func(t *testing.T) *datadog.Source { return ddSource(t, ddIssue("billing"), 0) }, "alert_mismatch"},
+		"Datadog is down":         {func(t *testing.T) *datadog.Source { return ddSource(t, "", http.StatusInternalServerError) }, "alert_unread"},
+		"a key without the scope": {func(t *testing.T) *datadog.Source { return ddSource(t, "", http.StatusForbidden) }, "alert_unread"},
+		"a resolved issue": {func(t *testing.T) *datadog.Source {
+			return ddSource(t, strings.Replace(ddIssue("adder"), `"OPEN"`, `"RESOLVED"`, 1), 0)
+		}, "alert_resolved"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := ddHarness(t, noChange)
+			src := tc.src(t)
+			require.ErrorIs(t, h.engine.HandleAlert(context.Background(), src, ddAlert(t, src, scope), "7412589630"), core.ErrRejected)
+			assert.Equal(t, []string{tc.want}, rejections(t, h))
+			assert.Empty(t, sessions(t, h))
+			entry := audits(t, h, "request.reject")[0]
+			assert.Equal(t, "alert:datadog:adder", entry.Actor)
+			assert.Equal(t, "datadog:"+ddIssueID, entry.Target)
+		})
+	}
 }

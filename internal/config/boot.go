@@ -29,7 +29,7 @@ type Boot struct {
 	// Cloud and Asana.
 	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	// Alerts are the sources of production alerts kōjō takes work from:
-	// Sentry.
+	// Sentry and Datadog Error Tracking.
 	Alerts  Alerts  `yaml:"alerts,omitempty" json:"alerts,omitempty"`
 	Models  Models  `yaml:"models" json:"models"`
 	Sandbox Sandbox `yaml:"sandbox" json:"sandbox"`

@@ -138,7 +138,8 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
 		repo: {Enabled: true, Auto: map[string]string{"pr_opened": "review-pr"}, Linked: []string{"github/acme/web"},
 			Alerts: []config.AlertSource{{Source: config.AlertSentry, Project: "api", Environment: "production", Notify: "C0ENG"}}},
-		"github/acme/web":  {Enabled: true},
+		"github/acme/web": {Enabled: true,
+			Alerts: []config.AlertSource{{Source: config.AlertDatadog, Project: "web-ssr", Environment: "prod"}}},
 		"github/acme/docs": {Enabled: false},
 	}}, "dev@localhost", "enable the demo repositories"); err != nil {
 		return err
@@ -311,8 +312,12 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	if err := st.PutDraft(ctx, draft); err != nil {
 		return err
 	}
-	// A session a Sentry alert started (alerts.go).
+	// A session a Sentry alert started (alerts.go), and one a Datadog
+	// monitor started (datadog.go).
 	if err := seedAlert(ctx, st, repo, snap.Revisions); err != nil {
+		return err
+	}
+	if err := seedDatadogAlert(ctx, st, "github/acme/web", snap.Revisions); err != nil {
 		return err
 	}
 	if err := seedHistory(ctx, st); err != nil {
