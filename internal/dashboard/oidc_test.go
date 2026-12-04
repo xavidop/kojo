@@ -196,3 +196,25 @@ func TestSignInStaysOnSite(t *testing.T) {
 		assert.Equal(t, want, loc, "next %q", next)
 	}
 }
+
+// TestSignInEmailIsNotFoldedIntoAnother checks that an email address whose
+// lowercase turns a character that is not ASCII into one that is (the
+// Kelvin sign into k, a dotted capital I into i) is refused: the access
+// settings would read it as the address of the person it imitates.
+func TestSignInEmailIsNotFoldedIntoAnother(t *testing.T) {
+	p := newIDP(t)
+	e := newEnv(t, func(b *config.Boot) {
+		b.Server.Auth.OIDC = &config.OIDC{Issuer: p.srv.URL, ClientID: "kojo-client", Scopes: []string{"openid", "email"}}
+		b.Server.Auth.Admins = []string{"kim@acme.test", "liv@acme.test"}
+		b.Server.Auth.SessionSecret = "a-session-secret-for-the-test"
+	})
+	for _, email := range []string{"Kim@acme.test", "lİv@acme.test"} {
+		c, code := p.signIn(t, e, email)
+		assert.Equal(t, http.StatusForbidden, code, email)
+		assert.Equal(t, http.StatusUnauthorized, status(t, c, "GET", e.srv.URL+"/api/v1/users"), email)
+	}
+	// The people themselves, in any ASCII case, sign in as before.
+	admin, code := p.signIn(t, e, "Kim@ACME.test")
+	require.Equal(t, http.StatusFound, code)
+	assert.Equal(t, http.StatusOK, status(t, admin, "GET", e.srv.URL+"/api/v1/users"))
+}

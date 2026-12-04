@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -269,6 +270,10 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "the email address is not verified")
 		return
 	}
+	if foldsIntoASCII(claims.Email) {
+		fail(http.StatusForbidden, "the email address has a character that reads as another once lowercased")
+		return
+	}
 	email := strings.ToLower(claims.Email)
 	if domains := a.s.d.Boot.Server.Auth.OIDC.AllowedDomains; len(domains) > 0 {
 		_, domain, _ := strings.Cut(email, "@")
@@ -286,6 +291,23 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	_ = a.s.d.Store.AppendAudit(r.Context(), store.AuditEntry{Actor: email, Action: "auth.login"})
 	// Checked again: a flow cookie made by an earlier version still verifies.
 	http.Redirect(w, r, safeNext(f.Next), http.StatusFound)
+}
+
+// foldsIntoASCII reports whether lowercasing s turns a character that is
+// not ASCII into one that is: the Kelvin sign into k, a dotted capital I
+// into i. Emails are compared lowercased (here, in rbac, in personal memory
+// keys), so "Kim@example.com", a different address at the identity
+// provider, would be read as kim@example.com and get her roles.
+func foldsIntoASCII(s string) bool {
+	ascii := func(s string) (n int) {
+		for _, c := range s {
+			if c < utf8.RuneSelf {
+				n++
+			}
+		}
+		return n
+	}
+	return ascii(strings.ToLower(s)) != ascii(s)
 }
 
 // safeNext is where the browser goes after signing in: a path on this site,

@@ -21,7 +21,7 @@ The web UI signs people in with OpenID Connect, configured under `server.auth.oi
 
 1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie that lasts 10 minutes.
 2. The identity provider redirects to `<public_url>/auth/callback`. Register that URL as the redirect URI.
-3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused. With `allowed_domains` set, other email domains are refused.
+3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused, and so is an address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`): emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
 4. The user is recorded and gets a session cookie: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The sign-in is recorded in the audit log as `auth.login`. The browser then goes to the page the login link named in `next` (`/auth/login?next=/sessions`) when that is a path on this site, and to the home page otherwise: a value with a scheme, a host, a second leading slash, a backslash or a control character is not followed.
 5. `GET /auth/logout` clears the cookie.
 
