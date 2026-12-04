@@ -342,13 +342,15 @@ func alertLines(a *store.AlertRef) string {
 		return ""
 	}
 	var b strings.Builder
-	name := mdText(firstNonEmpty(a.ShortID, a.IssueID))
+	name := mdText(plainLine(firstNonEmpty(a.ShortID, a.IssueID), 64))
 	if webLink(a.URL) {
 		name = "[" + name + "](" + a.URL + ")"
 	}
 	fmt.Fprintf(&b, "%s issue %s", sourceTitle(a.Source), name)
-	if t := flatten(a.Title); t != "" {
-		b.WriteString(": " + mdText(clipText(t, 200)))
+	// One line without control or format characters (bidi overrides,
+	// zero-width spaces), as the request's title.
+	if t := plainLine(a.Title, maxAlertTitle); t != "" {
+		b.WriteString(": " + mdText(t))
 	}
 	b.WriteString("\n")
 	if a.Count > 0 {

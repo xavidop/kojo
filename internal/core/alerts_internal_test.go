@@ -97,6 +97,15 @@ func TestAlertLines(t *testing.T) {
 	got = alertLines(&store.AlertRef{Source: "sentry", IssueID: "7", URL: "javascript:alert(1)"})
 	assert.Contains(t, got, "Sentry issue 7\n")
 	assert.NotContains(t, got, "javascript:", "only an http(s) address is linked")
+
+	// Bidi overrides, zero-width characters and line breaks are dropped, as
+	// in the request's title.
+	got = alertLines(&store.AlertRef{Source: "sentry", IssueID: "8", ShortID: "API\u202e-8",
+		Title: "Payment\u202e failed\u200b for\u2066 invoice\r\nnow"})
+	assert.Contains(t, got, "Sentry issue API\\-8: Payment failed for invoice now\n")
+	for _, c := range []string{"\u202e", "\u200b", "\u2066", "\r"} {
+		assert.NotContains(t, got, c)
+	}
 }
 
 // What an alert's pull request says came from the application's error, or
