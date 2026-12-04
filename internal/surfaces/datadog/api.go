@@ -114,6 +114,9 @@ func (s *Source) Enrich(ctx context.Context, a *alerts.Alert) error {
 		}
 		return err
 	}
+	if !strings.EqualFold(is.Data.ID, a.IssueID) {
+		return fmt.Errorf("datadog: asked for issue %s, the answer is about %q: %w", a.IssueID, oneLine(is.Data.ID, 80), alerts.ErrOtherIssue)
+	}
 	at := is.Data.Attributes
 	if !strings.EqualFold(at.Service, a.Project) {
 		return fmt.Errorf("%w: issue %s belongs to service %q, not to %q, the service of the monitor's group", alerts.ErrIgnored,

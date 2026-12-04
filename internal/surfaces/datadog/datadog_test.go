@@ -460,6 +460,36 @@ func TestEnrichServiceMismatch(t *testing.T) {
 	require.NoError(t, s.Enrich(context.Background(), &a), "compared without case")
 }
 
+// The answer must be about the issue kōjō asked for: an answer about
+// another issue, or about none, fills nothing in and is an error the core
+// reads as an issue it could not read.
+func TestEnrichAnswerForAnotherIssue(t *testing.T) {
+	for name, id := range map[string]any{"another issue": "00000000-0000-0000-0000-000000000009", "no ID": nil} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeAPI{t: t, issue: editedIssue(t, func(_ map[string]any, doc map[string]any) {
+				doc["data"].(map[string]any)["id"] = id
+			})}
+			srv := httptest.NewServer(api)
+			defer srv.Close()
+			a := newAlert()
+			err := newSource(t, srv.URL).Enrich(context.Background(), &a)
+			require.ErrorIs(t, err, alerts.ErrOtherIssue)
+			assert.NotErrorIs(t, err, alerts.ErrIgnored)
+			assert.Empty(t, a.Title)
+			assert.Empty(t, a.Exceptions)
+			assert.Equal(t, "issue could not be read: the API answered about another issue", alerts.Unread(err))
+		})
+	}
+	// The same ID in capitals is the same issue.
+	api := &fakeAPI{t: t, issue: editedIssue(t, func(_ map[string]any, doc map[string]any) {
+		doc["data"].(map[string]any)["id"] = strings.ToUpper(issueID)
+	})}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	a := newAlert()
+	require.NoError(t, newSource(t, srv.URL).Enrich(context.Background(), &a))
+}
+
 func TestEnrichErrors(t *testing.T) {
 	api := &fakeAPI{t: t, issue: fixture(t, "issue.json")}
 	srv := httptest.NewServer(api)

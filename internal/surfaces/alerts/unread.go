@@ -7,6 +7,10 @@ import (
 	"net"
 )
 
+// ErrOtherIssue is returned by Enrich when the API answered about another
+// issue than the alert's, or about none.
+var ErrOtherIssue = errors.New("alerts: the API answered about another issue")
+
 // StatusError is an error of a source's API that carries the HTTP status
 // the API answered with.
 type StatusError interface {
@@ -26,6 +30,8 @@ func Unread(err error) string {
 	switch {
 	case errors.As(err, &se):
 		return fmt.Sprintf("%s: HTTP %d", prefix, se.HTTPStatus())
+	case errors.Is(err, ErrOtherIssue):
+		return prefix + ": the API answered about another issue"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return prefix + ": timed out"
 	case errors.As(err, &ne):
