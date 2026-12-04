@@ -20,6 +20,8 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo run` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo sessions list`, `show`, `logs` | against a server | `--server`, `--token` (role `viewer`) |
 | `kojo sessions cancel`, `message`, `approve`, `decline`, `report` | against a server | `--server`, `--token` (role `operator`; `admin` for `report --revoke`) |
+| `kojo campaigns list`, `show` | against a server | `--server`, `--token` (role `viewer`) |
+| `kojo campaigns create`, `continue`, `cancel`, `retry` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo eval` | against a server | `--server`, `--token` (role `skill:edit`) |
 | `kojo eval --local` | locally | `kojo.yaml`; no Postgres, no forge |
 | `kojo config export`, `apply` | against a server | `--server`, `--token` (role `admin`) |
@@ -325,6 +327,102 @@ kojo sessions report "$SESSION"
 kojo sessions report "$SESSION" --ttl 72h
 kojo sessions report "$SESSION" --html report.html
 kojo sessions report "$SESSION" --revoke
+```
+
+## kojo campaigns
+
+Runs one task across many repositories, one session per repository, at a bounded pace and within a cost bound a person confirmed. [Campaigns](/docs/campaigns/) explains how repositories are chosen, the bound, the pilot and the pace. Listing and showing need the `viewer` role; the other subcommands need `operator`.
+
+### kojo campaigns create
+
+Creates a campaign, prints the repositories it will run in, the ones it skipped with the reason, and the most it can cost, then asks before starting it. Nothing runs until the bound is confirmed.
+
+```text
+kojo campaigns create [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--task` | | Required: what every session is asked to do. |
+| `--title` | the task's first line | A name for the campaign. |
+| `--skill` | empty | Run this skill directly in every repository. Without it, the orchestrator chooses. |
+| `--repo` | | A repository as `forge/owner/name`. Repeatable. |
+| `--team` | empty | Every repository the team owns (`rbac.teams.<name>.repos`). |
+| `--match` | empty | Every enabled repository whose ID matches this pattern, such as `github/acme/svc-*`. |
+| `--max-parallel` | `5` | At most this many open sessions, 1 to 50. |
+| `--pilot` | `3` | Run this many repositories first, then pause until someone continues; `0` for no pilot. |
+| `--input` | | A named value for the skills, as `name=value`. Repeatable. |
+| `--yes`, `-y` | `false` | Start without asking. |
+| `--json` | `false` | Print the campaign as JSON instead of the summary. |
+
+`--repo`, `--team` and `--match` add up; at least one is needed. Without `--yes` and without an answer it exits 2, and answering anything but `y` leaves the campaign pending, to be confirmed in the dashboard. It exits 2, with the campaign pending, when the cost cannot be bounded (no per-session budget, a tier without a price).
+
+```sh
+kojo campaigns create --title "Logger v3" --task "Move from logger v2 to v3; keep the log format." --match 'github/acme/svc-*'
+kojo campaigns create --task "Turn on the race detector in CI." --team platform --pilot 0 --max-parallel 10 --yes
+```
+
+### kojo campaigns list
+
+Lists campaigns, newest first, as a table with the columns `ID`, `STATUS`, `REPOS`, `OVER`, `PRS`, `SPENT`, `BOUND`, `AGE` and `TITLE`.
+
+```text
+kojo campaigns list [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--status` | empty | `pending`, `running`, `paused`, `done` or `cancelled`. |
+| `--limit` | `30` | At most this many. |
+| `--json` | `false` | Print JSON. |
+
+### kojo campaigns show
+
+Shows a campaign's totals, then one line per repository: the status of its newest session, the session, its cost, the pull request and that pull request's state.
+
+```text
+kojo campaigns show <campaign> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | `false` | Print JSON. |
+
+```sh
+kojo campaigns show "$CAMPAIGN"
+```
+
+### kojo campaigns continue
+
+Starts a paused campaign again: after its pilot, or after it reached its bound, with a higher one.
+
+```text
+kojo campaigns continue <campaign> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-cost-usd` | the current bound | Raise the bound to this many dollars. A campaign paused at its bound needs it. |
+
+```sh
+kojo campaigns continue "$CAMPAIGN"
+kojo campaigns continue "$CAMPAIGN" --max-cost-usd 120
+```
+
+### kojo campaigns cancel
+
+Cancels a campaign: no session starts after this, and the open ones are asked to stop. Pull requests already opened stay open.
+
+```text
+kojo campaigns cancel <campaign>
+```
+
+### kojo campaigns retry
+
+Runs again the repositories whose session failed or could not be started, each as a new session, within the bound.
+
+```text
+kojo campaigns retry <campaign>
 ```
 
 ## kojo eval
