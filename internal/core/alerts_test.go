@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -375,6 +376,23 @@ func TestAlertReportMode(t *testing.T) {
 	assert.Empty(t, calls(f, "CommitFiles"))
 	require.Len(t, slack.posts, 1)
 	assert.Contains(t, slack.posts[0], "payment provider")
+}
+
+// The request's title is one line of plain text, at most 200 characters,
+// when the request is made: the error's message is whatever the
+// application wrote.
+func TestAlertRequestTitle(t *testing.T) {
+	h, _, src := alertHarness(t, noChange, config.AlertSource{}, nil)
+	a := anAlert("101")
+	a.Title = "TypeError:\x1b[31m x\r\nis\tundefined\u202e\u200b " + strings.Repeat("y", 400)
+	require.NoError(t, h.engine.HandleAlert(context.Background(), src, a, "d-1"))
+	title := onlySession(t, h).Request.Title
+	assert.True(t, strings.HasPrefix(title, "ADDER-101: TypeError: [31m x is undefined y"), title)
+	for _, c := range []string{"\x1b", "\r", "\n", "\t", "\u202e", "\u200b"} {
+		assert.NotContains(t, title, c)
+	}
+	assert.Equal(t, 200, utf8.RuneCountInString(title))
+	assert.True(t, strings.HasSuffix(title, "…"))
 }
 
 // When Sentry cannot be read, the session starts from what the alert
