@@ -106,7 +106,7 @@ kōjō serves plain HTTP on `server.listen`. Put a reverse proxy that terminates
 The proxy forwards every path to kōjō: the dashboard, the API under `/api/v1`, the forge webhooks under `/webhooks/`, Slack's HTTP mode, and MCP at `/mcp`. Three things matter for its configuration:
 
 - The dashboard polls and needs no special timeout. The MCP endpoint at `/mcp` may answer with a stream: raise the proxy's read timeout if MCP clients come through it.
-- A webhook delivery can be up to 25 MiB; kōjō rejects larger bodies.
+- A webhook delivery can be up to 25 MiB; kōjō rejects larger bodies, and bodies that take longer than 30 seconds to arrive.
 - `/healthz` and `/readyz` need no authentication. `/metrics` is not on this port: it is on `server.metrics_listen`, `127.0.0.1:9090` by default, which only the host itself reaches. Scrape it from the host, and do not forward it.
 
 A Caddyfile that does this:

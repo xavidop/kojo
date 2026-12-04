@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/app"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/alerts"
@@ -35,16 +36,12 @@ import (
 	"github.com/xavidop/kojo/internal/surfaces/tracker"
 )
 
-// TestUnsignedRequestsAreRefused builds the server with the real adapter
-// of every surface that takes requests over HTTP (Teams' JWT check is
-// covered in its own package: it fetches Microsoft's keys), and sends each
-// of their routes a delivery with no signature and one with a wrong one
-// (Datadog signs nothing: its webhook carries a secret header, sent
-// missing and with a near miss).
-// Each is refused before anything is read, and nothing is queued.
-func TestUnsignedRequestsAreRefused(t *testing.T) {
-	ctx := context.Background()
-	a, _, _ := newApp(t)
+// everySurface gives the app the real adapter of every surface that takes
+// requests over HTTP (Teams' JWT check is covered in its own package: it
+// fetches Microsoft's keys), and returns each of their routes with headers
+// that sign a delivery wrongly.
+func everySurface(t *testing.T, a *app.App) map[string]http.Header {
+	t.Helper()
 	const secret = "a-webhook-secret-0123456789"
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -80,20 +77,8 @@ func TestUnsignedRequestsAreRefused(t *testing.T) {
 	require.NoError(t, err)
 	a.Chats = map[string]chat.Adapter{sl.Name(): sl, mm.Name(): mm}
 
-	h, err := a.Handler(ctx)
-	require.NoError(t, err)
-	post := func(path string, header http.Header) int {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"action":"triggered","type":"event_callback","events":[{}]}`))
-		r.Header.Set("Content-Type", "application/json")
-		for k, v := range header {
-			r.Header[k] = v
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, r)
-		return rec.Code
-	}
 	now := fmt.Sprint(time.Now().Unix())
-	for path, wrong := range map[string]http.Header{
+	return map[string]http.Header{
 		"/webhooks/github":     {"X-Hub-Signature-256": {"sha256=00"}, "X-Github-Event": {"issue_comment"}},
 		"/webhooks/gitlab":     {"X-Gitlab-Token": {"not-the-secret"}, "X-Gitlab-Event": {"Note Hook"}},
 		"/webhooks/forgejo":    {"X-Forgejo-Signature": {"00"}, "X-Forgejo-Event": {"issue_comment"}},
@@ -106,7 +91,32 @@ func TestUnsignedRequestsAreRefused(t *testing.T) {
 		slack.EventsPath:       {"X-Slack-Signature": {"v0=00"}, "X-Slack-Request-Timestamp": {now}},
 		slack.InteractivePath:  {"X-Slack-Signature": {"v0=00"}, "X-Slack-Request-Timestamp": {now}},
 		mattermost.ActionsPath: {},
-	} {
+	}
+}
+
+// TestUnsignedRequestsAreRefused sends every route of everySurface a
+// delivery with no signature and one with a wrong one (Datadog signs
+// nothing: its webhook carries a secret header, sent missing and with a
+// near miss). Each is refused before anything is read, and nothing is
+// queued.
+func TestUnsignedRequestsAreRefused(t *testing.T) {
+	ctx := context.Background()
+	a, _, _ := newApp(t)
+	routes := everySurface(t, a)
+
+	h, err := a.Handler(ctx)
+	require.NoError(t, err)
+	post := func(path string, header http.Header) int {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"action":"triggered","type":"event_callback","events":[{}]}`))
+		r.Header.Set("Content-Type", "application/json")
+		for k, v := range header {
+			r.Header[k] = v
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for path, wrong := range routes {
 		assert.Equal(t, http.StatusUnauthorized, post(path, nil), "%s without a signature", path)
 		assert.Equal(t, http.StatusUnauthorized, post(path, wrong), "%s with a wrong signature", path)
 	}
