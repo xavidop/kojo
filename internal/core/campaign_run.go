@@ -207,6 +207,10 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	if err != nil {
 		return false, err
 	}
+	if c.Status == store.CampaignPaused && c.Paused == store.PausedBound && len(e.stopQueued(ctx, c)) > 0 {
+		// What the pass that paused it could not stop.
+		changed = true
+	}
 	pending := 0
 	for _, it := range c.Items {
 		if it.State == store.ItemPending {
@@ -253,7 +257,11 @@ func (e *Engine) advance(ctx context.Context, c *store.Campaign, events *[]campa
 	// price), nothing more starts until a person has looked.
 	if problem := snap.Models.BoundProblem(); problem != "" {
 		c.Problem = problem
-		return pause(store.PausedBound, map[string]any{"problem": problem})
+		detail := map[string]any{"problem": problem}
+		if stopped := e.stopQueued(ctx, c); len(stopped) > 0 {
+			detail["stopped"] = stopped
+		}
+		return pause(store.PausedBound, detail)
 	}
 	held := false // by the cost bound
 	for i := 0; i < limit && st.open < c.MaxParallel; i++ {
@@ -329,6 +337,43 @@ func (e *Engine) refreshItems(ctx context.Context, c *store.Campaign, per float6
 		st.committed += it.CostUSD
 	}
 	return st, changed, nil
+}
+
+// stopQueued cancels the campaign's sessions that are queued and have not
+// run yet, and puts their repositories back to pending, for their next
+// attempt. A session pins settings/models when it first runs, so while
+// they do not bound what a session costs, such a session would run with no
+// cap. One that ran before (queued again for a retry) keeps the settings
+// it pinned and is left alone. A cancel that fails is logged and tried
+// again by the next pass. It returns the sessions it cancelled.
+func (e *Engine) stopQueued(ctx context.Context, c *store.Campaign) []string {
+	queued, err := e.Store.ListSessions(ctx, store.SessionFilter{Campaign: c.ID, Status: store.SessionQueued, Limit: campaignSessionLimit})
+	if err != nil {
+		e.Log.Warn("campaign: list its queued sessions", "campaign", c.ID, "err", err)
+		return nil
+	}
+	unstarted := map[string]bool{}
+	for _, s := range queued {
+		if len(s.Revisions) == 0 {
+			unstarted[s.ID] = true
+		}
+	}
+	var stopped []string
+	for i := range c.Items {
+		it := &c.Items[i]
+		if it.State != store.ItemStarted || !unstarted[it.Session()] {
+			continue
+		}
+		// A worker that claims it in the meantime finds it asked to stop.
+		if err := e.Store.RequestCancel(ctx, it.Session()); err != nil {
+			e.Log.Warn("campaign: cancel a session that has not started", "campaign", c.ID, "session", it.Session(), "err", err)
+			continue
+		}
+		e.CancelledNow(ctx, it.Session())
+		stopped = append(stopped, it.Session())
+		it.State, it.Error = store.ItemPending, ""
+	}
+	return stopped
 }
 
 func itemOver(state string) bool {

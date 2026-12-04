@@ -597,34 +597,59 @@ func (s *failingList) ListCampaigns(ctx context.Context, f store.CampaignFilter)
 }
 
 // When settings/models stops bounding what a session costs, a running
-// campaign pauses with the reason and starts nothing; it continues once
-// the bound holds again.
+// campaign pauses with the reason and starts nothing. A session that has
+// started keeps the settings it pinned and carries on. One still queued
+// would pin the unbounded settings when it starts, so it is cancelled, and
+// its repository runs again as its next attempt once the campaign
+// continues, which it does once the bound holds again.
 func TestCampaignBoundPause(t *testing.T) {
 	cf := newCampaignFixture(t, 3)
 	ctx := context.Background()
-	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(1)})
-	require.Equal(t, 1, cf.count(c.ID))
+	c := cf.confirm(t, core.CampaignSpec{Pilot: intp(0), MaxParallel: intp(2)})
+	require.Equal(t, 2, cf.count(c.ID))
+	// r1 has started under the bound; r2 is still queued.
+	r1 := cf.session(t, c.Items[0].Session())
+	r1.Status, r1.Revisions = store.SessionRunning, cf.h.engine.Config.Snapshot(r1.Repo).Revisions
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r1))
+	queued := c.Items[1].Session()
 
 	cf.budget(t, 0)
-	cf.settle(t, cf.h.engine, nil)
+	// The pass that pauses cannot cancel r2; the next one does.
+	flaky := &failingCancel{Store: cf.h.store, fail: map[string]bool{queued: true}}
+	require.NoError(t, cf.engine(flaky).FeedCampaigns(ctx))
 	c = cf.campaign(t, c.ID)
 	require.Equal(t, store.CampaignPaused, c.Status)
 	assert.Equal(t, store.PausedBound, c.Paused)
 	assert.Contains(t, c.Problem, "no per-session budget")
-	assert.Equal(t, 1, cf.count(c.ID), "the open session ran on, and nothing else started")
-	assert.Equal(t, store.ItemDone, c.Items[0].State)
+	assert.Equal(t, store.SessionQueued, cf.session(t, queued).Status)
+	require.NoError(t, cf.h.engine.FeedCampaigns(ctx))
+
+	c = cf.campaign(t, c.ID)
+	assert.Equal(t, store.PausedBound, c.Paused)
+	assert.Equal(t, store.SessionRunning, cf.session(t, r1.ID).Status, "the running session carries on")
+	assert.Equal(t, store.ItemStarted, c.Items[0].State)
+	assert.Equal(t, store.SessionCancelled, cf.session(t, queued).Status, "the queued one never runs without a cap")
+	assert.Equal(t, store.ItemPending, c.Items[1].State, "its repository waits for its next attempt")
+	assert.Equal(t, []string{queued}, c.Items[1].Sessions)
+	assert.Equal(t, 2, cf.count(c.ID), "nothing else started")
 
 	_, err := cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
 	require.ErrorIs(t, err, core.ErrRejected, "it does not continue while the problem lasts")
 	assert.Contains(t, err.Error(), "no per-session budget")
 
+	r1 = cf.session(t, r1.ID)
+	r1.Status = store.SessionSucceeded
+	require.NoError(t, cf.h.store.UpdateSession(ctx, r1))
 	cf.budget(t, 2)
 	c, err = cf.h.engine.ContinueCampaign(ctx, c.ID, 0, operator)
 	require.NoError(t, err)
 	assert.Empty(t, c.Problem)
+	require.Len(t, c.Items[1].Sessions, 2, "r2 starts again")
+	assert.Equal(t, fmt.Sprintf("campaign:%s:%s:2", c.ID, campaignRepo(2)), cf.session(t, c.Items[1].Sessions[1]).Request.DedupeKey,
+		"as its second attempt")
 	cf.settle(t, cf.h.engine, nil)
 	assert.Equal(t, store.CampaignDone, cf.campaign(t, c.ID).Status)
-	assert.Equal(t, 3, cf.count(c.ID))
+	assert.Equal(t, 4, cf.count(c.ID), "r1, r2 cancelled, r2 again, r3")
 }
 
 // An open session counts at the budget it started with when that is more
