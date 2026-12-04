@@ -77,7 +77,9 @@ func (s *Store) ListCampaigns(ctx context.Context, f store.CampaignFilter) ([]st
 // campaign before it takes a connection (campaignLocks), so at most one
 // per campaign holds a connection while waiting for the row lock; and
 // campaign updates hold at most one connection fewer than the pool's size
-// at once (campaignSlots), so fn always gets one in the end.
+// at once (campaignSlots), so fn always gets one in the end. That is why
+// fn must not update a campaign: it would take a second slot, and with a
+// pool of 2 there is only one, so it would wait until ctx ends.
 func (s *Store) UpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
 	unlock, err := s.campaignLocks.Lock(ctx, id)
 	if err != nil {

@@ -1176,7 +1176,9 @@ type Store interface {
 	// lock and saves what fn left, so two replicas never interleave
 	// changes to one campaign. It waits for an update that holds the lock.
 	// An error from fn changes nothing and is returned. fn may call the
-	// store, but must not update the same campaign.
+	// store, but must not update a campaign, this one or another: this
+	// one's update would wait for itself, and on Postgres another's takes
+	// a second campaign slot, which with a pool of 2 waits until ctx ends.
 	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 	// TryUpdateCampaign is UpdateCampaign without the wait: when another
 	// update, of this process or another, holds the campaign it returns
