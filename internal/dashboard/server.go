@@ -119,6 +119,15 @@ func (s *Server) routes() {
 	api("POST", "/sessions/{id}/plan/approve", operator, s.approvePlan)
 	api("POST", "/sessions/{id}/plan/decline", operator, s.declinePlan)
 
+	// Campaigns: one task across many repositories (campaigns.go).
+	api("GET", "/campaigns", viewer, s.listCampaigns)
+	api("POST", "/campaigns", operator, s.createCampaign)
+	api("GET", "/campaigns/{id}", viewer, s.getCampaign)
+	api("POST", "/campaigns/{id}/confirm", operator, s.confirmCampaign)
+	api("POST", "/campaigns/{id}/continue", operator, s.continueCampaign)
+	api("POST", "/campaigns/{id}/cancel", operator, s.cancelCampaign)
+	api("POST", "/campaigns/{id}/retry", operator, s.retryCampaign)
+
 	api("GET", "/skills", viewer, s.listSkills)
 	api("GET", "/skills/{name}", viewer, s.getSkill)
 	api("DELETE", "/skills/{name}", operator, s.deleteSkill)

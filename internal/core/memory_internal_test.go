@@ -33,15 +33,15 @@ func testRun(t *testing.T, req store.Request) *run {
 		snap: &config.Snapshot{}, st: &state{}}
 }
 
-// Only a request a person made has a person: an event nobody asked for and
-// a dry run do not, whoever their actor is.
+// Only a request a person made has a person (a campaign's is its creator):
+// an event nobody asked for and a dry run do not, whoever their actor is.
 func TestPersonOf(t *testing.T) {
 	ms := config.MemorySettings{}
 	ana := store.Actor{ID: "ana@acme.test", Email: "ana@acme.test", Trusted: true}
 	for kind, want := range map[string]string{
 		store.KindMention: "email:ana@acme.test", store.KindChat: "email:ana@acme.test", store.KindManual: "email:ana@acme.test",
-		store.KindIssueOpened: "", store.KindPROpened: "", store.KindPRUpdated: "", store.KindCheckFailed: "",
-		store.KindSchedule: "", store.KindSkillTest: "", store.KindEval: "", store.KindFeedback: "",
+		store.KindCampaign: "email:ana@acme.test", store.KindIssueOpened: "", store.KindPROpened: "", store.KindPRUpdated: "",
+		store.KindCheckFailed: "", store.KindSchedule: "", store.KindSkillTest: "", store.KindEval: "", store.KindFeedback: "",
 	} {
 		assert.Equal(t, want, personOf(ms, store.Request{Surface: "slack", Kind: kind, Actor: ana}), kind)
 	}

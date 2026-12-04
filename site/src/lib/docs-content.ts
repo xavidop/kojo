@@ -101,6 +101,7 @@ const ORDER = [
   "/docs/merge-policy",
   "/docs/plan-first",
   "/docs/multi-repo",
+  "/docs/campaigns",
   "/docs/surfaces/github",
   "/docs/surfaces/gitlab",
   "/docs/surfaces/forgejo",

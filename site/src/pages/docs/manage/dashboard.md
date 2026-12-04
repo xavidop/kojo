@@ -212,6 +212,15 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
   <figcaption>The Team tab; the other two tabs hold what was learned from reviews and your own memories.</figcaption>
 </figure>
 
+## Campaigns
+
+**Campaigns** runs one task across many repositories, one session each, a few at a time, within a cost bound you confirm. The list shows each campaign's status, how many of its repositories are over and what it spent of its bound. **New campaign** takes the task and the repositories (ticked, a team's, or a pattern); nothing runs until you confirm the bound on the campaign's page. That page has a row per repository with its session, its pull request and the pull request's state, and the buttons to continue after the pilot, retry failed repositories, or cancel. [Campaigns](/docs/campaigns/) explains the bound, the pilot and the pace.
+
+<figure>
+  <img src="/screenshots/dashboard-campaigns-pilot.webp" alt="A campaign paused after its pilot: a banner with a Continue with 5 more button, and a table of its repositories with each session's status, outcome, pull request, pull request state and cost; one repository is skipped as not enabled." width="2000" height="1265" loading="lazy" />
+  <figcaption>A campaign after its pilot.</figcaption>
+</figure>
+
 ## Schedules
 
 **Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/).
@@ -264,6 +273,8 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/` | Overview: the last seven days of sessions, one column per day, with spend, each team and repository against its limits, the goal critic's pass rate per skill, and the latest sessions |
 | `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
 | `/sessions/<id>` | One session: what was asked, its plan with approve and decline, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, cancel, and Share for a link to its read-only report. `?step=<step id>` opens that step of the replay |
+| `/campaigns` | Campaigns with their progress and spend; the New campaign dialog |
+| `/campaigns/<id>` | One campaign: its cost bound to confirm, a row per repository with its session and pull request, continue, retry and cancel |
 | `/schedules` | Every schedule with its last and next run; add, edit, disable and delete; the history of the org's schedule list |
 | `/skills` | The skills the org or one repository resolves to, with the layer each comes from and the layers it overrides, the proposals kōjō made, and the drafts in progress |
 | `/skills/drafts/<id>` | The Skills studio for one draft |

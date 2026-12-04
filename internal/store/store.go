@@ -29,6 +29,9 @@ var (
 	// ErrLimit is returned by AddSessionMessage for a session that already
 	// holds as many messages as it may.
 	ErrLimit = errors.New("store: limit reached")
+	// ErrLocked is returned by TryUpdateCampaign when another update holds
+	// the campaign.
+	ErrLocked = errors.New("store: locked by another update")
 )
 
 // NewID returns a unique ID with a prefix: ses_01j.... IDs made by one
@@ -154,6 +157,9 @@ const (
 	// KindAlert is a production alert (Sentry) for an error of a
 	// repository's application (Request.Alert).
 	KindAlert = "alert"
+	// KindCampaign is one repository's session of a campaign: the same
+	// task run across many repositories (Request.Campaign).
+	KindCampaign = "campaign"
 )
 
 // Request is the one shape every surface normalizes into: who, where, what,
@@ -214,6 +220,9 @@ type Request struct {
 	// Plan asks the session to write a plan and wait for a person's
 	// go-ahead before a skill that changes code runs (kojo run --plan).
 	Plan bool `json:"plan,omitempty"`
+	// Campaign is the campaign whose session this is, for one of its
+	// repositories.
+	Campaign string `json:"campaign,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -485,11 +494,13 @@ type SessionFilter struct {
 	// of Alert.Source: of one issue, project or environment when Alert
 	// names it.
 	Alert *AlertRef
+	// Campaign lists the sessions of one campaign.
+	Campaign string
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
-// Ticket and Alert conditions: the part of the filter both stores read from
-// the request.
+// Ticket, Alert and Campaign conditions: the part of the filter both stores
+// read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -501,6 +512,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
 		return false
 	case f.Alert != nil && !f.Alert.covers(s.Request.Alert):
+		return false
+	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
 		return false
 	}
 	return true
@@ -1200,6 +1213,23 @@ type Store interface {
 	GetEvalRun(ctx context.Context, id string) (*EvalRun, error)
 	// ListEvalRuns lists runs newest first. An empty skill lists them all.
 	ListEvalRuns(ctx context.Context, skill string, limit int) ([]EvalRun, error)
+
+	// CreateCampaign stores a new campaign, setting its ID and times when
+	// unset.
+	CreateCampaign(ctx context.Context, c *Campaign) error
+	GetCampaign(ctx context.Context, id string) (*Campaign, error)
+	// ListCampaigns lists campaigns newest first (by ID).
+	ListCampaigns(ctx context.Context, f CampaignFilter) ([]Campaign, error)
+	// UpdateCampaign runs fn on the stored campaign while holding its row
+	// lock and saves what fn left, so two replicas never interleave
+	// changes to one campaign. It waits for an update that holds the lock.
+	// An error from fn changes nothing and is returned. fn may call the
+	// store, but must not update the same campaign.
+	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
+	// TryUpdateCampaign is UpdateCampaign without the wait: when another
+	// update, of this process or another, holds the campaign it returns
+	// ErrLocked and runs nothing.
+	TryUpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)

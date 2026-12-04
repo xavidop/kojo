@@ -217,7 +217,7 @@ The orchestrator has no shell and no file access. Its tools are:
 |---|---|---|
 | `delegate` | Runs one skill as a subagent and returns the critic's verdict, the report, the recorded values and the changed files | Always |
 | `memory_search` | Searches [memory](/docs/memory/): the team's for the repository, and the personal memory of whoever asked | Always |
-| `memory_save` | Saves a preference to the personal memory of whoever asked | The request was made by a person (a mention, a chat message, a manual run) and is not a dry run |
+| `memory_save` | Saves a preference to the personal memory of whoever asked | The request was made by a person (a mention, a chat message, a manual run, a campaign) and is not a dry run |
 | `reply` | Posts a short interim message to whoever asked | The request has a thread, issue or pull request to answer in, and is not a dry run |
 | `propose_schedule` | Proposes a recurring job, shown in chat for confirmation | The request came from chat and its actor is trusted |
 

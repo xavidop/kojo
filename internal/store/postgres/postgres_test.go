@@ -4,8 +4,11 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -93,6 +96,129 @@ func openTest(t *testing.T) (*postgres.Store, *pgx.Conn, string) {
 	return s, admin, schema
 }
 
+// openTwo opens two Stores on one schema, as two kōjō processes would: two
+// pools, and no lock of one process known to the other.
+func openTwo(t *testing.T, maxConns int) (*postgres.Store, *postgres.Store) {
+	t.Helper()
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("KOJO_TEST_DATABASE_URL is not set: the Postgres store suite did not run")
+	}
+	ctx := context.Background()
+	schema := "kojo_test_" + store.NewID("s")[2:]
+	admin, err := pgx.Connect(ctx, url)
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	sep := "?"
+	if containsQuery(url) {
+		sep = "&"
+	}
+	open := func() *postgres.Store {
+		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: maxConns})
+		require.NoError(t, err)
+		return s
+	}
+	a := open()
+	_, err = a.Migrate(ctx)
+	require.NoError(t, err)
+	b := open()
+	t.Cleanup(func() {
+		a.Close()
+		b.Close()
+		_, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		_ = admin.Close(ctx)
+	})
+	return a, b
+}
+
+// TestCampaignUpdatesAcrossProcesses checks what the shared suite cannot,
+// since its updates run in one process: that the row lock alone keeps two
+// processes from losing each other's updates. Small pools and a store call
+// inside fn also check that waiting updates do not take every connection.
+func TestCampaignUpdatesAcrossProcesses(t *testing.T) {
+	a, b := openTwo(t, 3)
+	ctx := context.Background()
+	c := &store.Campaign{Title: "two writers", Status: store.CampaignRunning}
+	require.NoError(t, a.CreateCampaign(ctx, c))
+	const n = 40
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		s := a
+		if i%2 == 1 {
+			s = b
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			_, err := s.UpdateCampaign(cctx, c.ID, func(c *store.Campaign) error {
+				if _, err := s.ListSessions(cctx, store.SessionFilter{Limit: 1}); err != nil {
+					return err
+				}
+				time.Sleep(2 * time.Millisecond)
+				c.Items = append(c.Items, store.CampaignItem{Repo: fmt.Sprintf("forgejo/acme/r%d", i), State: store.ItemPending})
+				return nil
+			})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	got, err := a.GetCampaign(ctx, c.ID)
+	require.NoError(t, err)
+	require.Len(t, got.Items, n, "every update of either process is kept")
+}
+
+// TestCampaignTryUpdateAcrossProcesses: while one process holds a
+// campaign's row, the other's TryUpdateCampaign skips it (SKIP LOCKED)
+// instead of waiting.
+func TestCampaignTryUpdateAcrossProcesses(t *testing.T) {
+	a, b := openTwo(t, 0)
+	ctx := context.Background()
+	c := &store.Campaign{Title: "held", Status: store.CampaignRunning}
+	require.NoError(t, a.CreateCampaign(ctx, c))
+
+	inside, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		_, err := a.UpdateCampaign(ctx, c.ID, func(c *store.Campaign) error {
+			close(inside)
+			<-release
+			c.Title = "held and changed"
+			return nil
+		})
+		held <- err
+	}()
+	<-inside
+
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ran := false
+	_, err := b.TryUpdateCampaign(cctx, c.ID, func(*store.Campaign) error {
+		ran = true
+		return nil
+	})
+	require.ErrorIs(t, err, store.ErrLocked, "the other process skips the held row")
+	assert.False(t, ran)
+	_, err = b.TryUpdateCampaign(cctx, "cmp_missing", func(*store.Campaign) error { return nil })
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	close(release)
+	require.NoError(t, <-held)
+	got, err := b.TryUpdateCampaign(cctx, c.ID, func(c *store.Campaign) error {
+		c.Status = store.CampaignPaused
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "held and changed", got.Title)
+}
+
 // TestVectorMemory covers what the shared suite cannot: similarity search on
 // pgvector, and that rows embedded with another model are skipped.
 func TestVectorMemory(t *testing.T) {
@@ -178,6 +304,8 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".campaigns",
+		"DROP INDEX " + schema + ".requests_campaign",
 		"DROP TABLE " + schema + ".session_messages",
 		"DROP TABLE " + schema + ".skill_proposals",
 		"ALTER TABLE " + schema + ".skill_drafts DROP COLUMN proposal_id",

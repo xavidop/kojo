@@ -60,6 +60,7 @@ To look at kōjō without an account or a model key, run the [local development 
 - [Surfaces](/docs/surfaces/): code platforms ([GitHub](/docs/surfaces/github/), [GitLab](/docs/surfaces/gitlab/), [Forgejo](/docs/surfaces/forgejo/)), chat platforms ([Slack](/docs/surfaces/slack/), [Mattermost](/docs/surfaces/mattermost/), [Discord](/docs/surfaces/discord/), [Microsoft Teams](/docs/surfaces/teams/)), issue trackers ([Linear](/docs/surfaces/linear/), [Jira](/docs/surfaces/jira/), [Asana](/docs/surfaces/asana/)), error tracking ([Sentry](/docs/surfaces/sentry/)) and tools (the CLI, MCP), and [who may trigger what](/docs/surfaces/triggers/).
 - [Merge policy](/docs/merge-policy/): the modes, the risk score, auto-merge, approvals.
 - [Products in several repositories](/docs/multi-repo/): linked repositories, changed together, one pull request each.
+- [Campaigns](/docs/campaigns/): one task across many repositories, a session each, at a bounded pace and cost, with a pilot first.
 - [Managing kōjō](/docs/manage/): what changes after the first deployment, roles, revisions and rollback. Then one page per tool: the [dashboard](/docs/manage/dashboard/) with screenshots, the [CLI](/docs/manage/cli/), [git](/docs/manage/git/), [MCP](/docs/manage/mcp/), the [HTTP API](/docs/manage/api/), and the [config objects](/docs/manage/objects/) key by key.
 
 **Operate**

@@ -279,7 +279,7 @@ server:
 | Key | Type | Description |
 |---|---|---|
 | `url` | string |  |
-| `max_conns` | integer |  |
+| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 2, because a campaign update holds one connection while it uses another. |
 
 The password comes from a variable, and the pool is capped at 20 connections.
 

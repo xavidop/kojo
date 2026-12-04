@@ -51,6 +51,20 @@ kojo sessions decline <session>
 
 `kojo sessions logs` prints the same replay the dashboard shows: orchestrator turns, subagents, tool calls, sandbox commands and the goal critic's verdicts.
 
+## Campaigns
+
+A [campaign](/docs/campaigns/) runs one task in many repositories. `create` prints the repositories, the ones it skipped and the most it can cost, and asks before anything runs:
+
+```sh
+kojo campaigns create --title "Logger v3" --task "Move from logger v2 to v3." --match 'github/acme/svc-*'
+kojo campaigns show <campaign>
+kojo campaigns continue <campaign>
+kojo campaigns retry <campaign>
+kojo campaigns cancel <campaign>
+```
+
+A campaign with a pilot pauses after its first repositories; look at their pull requests, then `continue`.
+
 ## Skills
 
 ```sh

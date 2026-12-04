@@ -67,8 +67,8 @@ Label values:
 
 | Label | Values |
 |---|---|
-| `surface` | Where the request came from: `github`, `gitlab`, `forgejo`, `slack`, `sentry`, `cli`, `mcp`, `dashboard`, `schedule`, `eval`. |
-| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills), `alert` (a [production alert from Sentry](/docs/surfaces/sentry/)). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
+| `surface` | Where the request came from: `github`, `gitlab`, `forgejo`, `slack`, `sentry`, `cli`, `mcp`, `dashboard`, `schedule`, `campaign`, `eval`. |
+| `kind`, `trigger` | The request kind: `mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` (a review to learn from), `improve` (a proposal for one of kōjō's skills), `alert` (a [production alert from Sentry](/docs/surfaces/sentry/)), `campaign` (one repository's session of a [campaign](/docs/campaigns/)). On `kojo_skill_proposals_total`, `trigger` is `schedule` (the periodic check) or `manual` (asked for through the API, the dashboard, MCP or the CLI). |
 | `status` | `succeeded`, `failed` or `cancelled`. |
 | `reason` | The refusal, as written in the `request.reject` audit entry: a sentence such as `repository is not enabled`, `the author lacks the permission to trigger kōjō`, `the user lacks the operator role` or `the ticket maps to no repository`, or for a production alert a code such as `alert_unmapped` or `alert_daily_limit` (the list is on [Sentry](/docs/surfaces/sentry/#when-an-alert-starts-nothing)). |
 | `repo` | The repository as `forge/owner/name`. |

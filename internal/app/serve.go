@@ -218,6 +218,7 @@ func (a *App) Serve(ctx context.Context) error {
 	run("config watcher", a.Config.Run)
 	run("workers", a.Engine.Run)
 	run("scheduler", a.Engine.RunScheduler)
+	run("campaigns", a.Engine.RunCampaigns)
 	run("reaper", a.Engine.RunReaper)
 	if a.Proxy != nil {
 		run("proxy", a.Proxy.Run)

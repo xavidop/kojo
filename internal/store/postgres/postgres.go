@@ -30,6 +30,11 @@ type Store struct {
 	pool   *pgxpool.Pool
 	log    *slog.Logger
 	vector bool
+	// campaignLocks runs this process's updates of one campaign one at a
+	// time, and campaignSlots bounds how many connections its campaign
+	// updates hold at once (campaign.go).
+	campaignLocks store.IDLocks
+	campaignSlots chan struct{}
 }
 
 var _ store.Store = (*Store)(nil)
@@ -37,7 +42,9 @@ var _ store.Store = (*Store)(nil)
 // Options configure Open.
 type Options struct {
 	// URL is a Postgres connection string.
-	URL      string
+	URL string
+	// MaxConns is the pool's size: pgx's default (or the URL's
+	// pool_max_conns) when 0. It must be at least 2.
 	MaxConns int
 	Logger   *slog.Logger
 }
@@ -51,6 +58,10 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if o.MaxConns > 0 {
 		cfg.MaxConns = int32(o.MaxConns)
 	}
+	if cfg.MaxConns < 2 {
+		// A campaign update holds a connection while it calls the store.
+		return nil, fmt.Errorf("postgres: the connection pool needs at least 2 connections, not %d", cfg.MaxConns)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
@@ -59,7 +70,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Store{pool: pool, log: log}
+	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1)}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -394,6 +405,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 				add("r.body->'alert'->>'"+kv[0]+"' = ?", kv[1])
 			}
 		}
+	}
+	if f.Campaign != "" {
+		add("r.body->>'campaign' = ?", f.Campaign)
 	}
 	limit := f.Limit
 	if limit <= 0 {

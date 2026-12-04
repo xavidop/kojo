@@ -324,6 +324,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	if err := seedLimits(ctx, st, cfg); err != nil {
 		return err
 	}
+	if err := seedCampaigns(ctx, st, cfg); err != nil {
+		return err
+	}
 	for _, m := range []store.Memory{
 		{Repo: repo, Topic: "testing", Source: "seed", Content: "Run make test before pushing; integration tests need Docker and are tagged integration."},
 		{Repo: repo, Topic: "style", Source: "session:ses_demo", Content: "Errors are wrapped with fmt.Errorf and %w; handlers never log and return."},
