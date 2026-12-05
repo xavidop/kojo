@@ -105,8 +105,9 @@ kojo config export -o kojo-config.yaml
 |---|---|
 | `-o`, `--output` | Write to this file instead of standard output |
 | `--factory` | Write one scope as `.factory/` files into this directory instead of one document. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git). |
-| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>` |
+| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>`. With `--pr`: `repo:<forge/owner/name>` |
 | `--force` | With `--factory`: replace files whose content differs |
+| `--pr` | With `--scope repo:<forge/owner/name>`: kōjō opens a pull request on the repository that creates its `.factory/factory.yaml` and `.factory/schedules.yaml`, and nothing is written here. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard). |
 
 The document has a `version` (always `1`) and a list of `objects`, each with `scope`, `object` and `content`. Its schema is [config-export.schema.json](/schema/config-export.schema.json).
 
@@ -146,6 +147,7 @@ kojo config apply -i kojo-config.yaml
 - Objects that the document does not list are not touched. Apply never deletes.
 - Each listed object replaces the active one as a whole.
 - The guards of the API apply: enabling a repository needs a protected default branch, and the `rbac` object must keep an admin.
+- A repository's merge policy or schedules that its default branch keeps in `.factory/` becomes a pull request on the repository, not a revision. Apply prints one line per pull request (`opened`, `updated` or `unchanged`, the object, the number and its link; with `--dry-run`, what it would do). The revisions are written first: when opening a pull request then fails, they stay, and applying again is idempotent.
 
 Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a token with the `admin` role (`--token` or `KOJO_TOKEN`).
 

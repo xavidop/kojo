@@ -151,6 +151,8 @@ Unknown keys are rejected. A `factory.yaml` that does not parse or validate is r
 
 Deleting `factory.yaml`, or its `merge_policy` key, takes the override back, and the org's policy applies again. That only undoes an override that came from git. A merge policy an admin set for the repository in the dashboard is left alone.
 
+While the file holds the merge policy, an edit of the repository's merge policy made in kōjō (the dashboard, the API, MCP or `kojo config apply`) opens a pull request that changes the file instead of writing a revision. The dashboard's form shows the org's `trigger_permission` and does not let you change it. See [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git).
+
 ## List and validate skills
 
 `kojo skills list` asks a running server what a repository resolves to. It needs `--server` and a token; see the [CLI reference](/docs/cli/).

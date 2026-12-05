@@ -127,9 +127,11 @@ func TestConfigExportFactoryRepoScope(t *testing.T) {
 		"trigger_permission maintain is not written",
 		"the org's (write)",
 		"kojo config apply -i -",
+		"an edit of them made in kōjō opens a pull request",
 	} {
 		assert.Contains(t, out, line)
 	}
+	assert.NotContains(t, out, "puts the files back", "edits in kōjō no longer get lost at the next read")
 	assert.NotContains(t, out, "skill/triage", "the org's objects are not this scope's")
 
 	// The delete document the next steps print is one kojo config apply takes.

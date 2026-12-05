@@ -248,7 +248,7 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 
 ## Schedules
 
-**Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/).
+**Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/). Editing, disabling or deleting one of those opens a pull request that changes the file: the edit dialog says so, and its button reads **Open pull request**.
 
 <figure>
   <img src="/screenshots/dashboard-schedules.webp" alt="The Schedules screen: a list of schedules with their cron expression, skill, repositories, last run and next run." width="2000" height="1265" loading="lazy" />
@@ -265,6 +265,15 @@ Next to the form is the object's history: its revisions, a diff for the selected
   <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Models and budgets. The history panel on the right lists the object's revisions and rolls back to one.</figcaption>
 </figure>
+
+A repository's merge policy kept in its `.factory/factory.yaml` is edited through a pull request. The page says so above the form ("Kept in .factory/factory.yaml", or the number of kōjō's open pull request on the file, which the form then starts from), the trigger permission is the org's and cannot be changed there, and the button reads **Open pull request**. Saving opens the pull request, or adds a commit to the open one; the toast links to it. The same holds for rollback. See [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git).
+
+<figure>
+  <img src="/screenshots/dashboard-settings-merge-policy-pr.webp" alt="The merge policy page for github/acme/api with a banner naming the open pull request #1, the trigger permission select disabled, and an Open pull request button." width="2000" height="1265" loading="lazy" />
+  <figcaption>A repository's merge policy kept in <code>.factory/factory.yaml</code>, with kōjō's pull request on it open.</figcaption>
+</figure>
+
+On **Repositories**, an admin sees **Move to the repository** on a configured repository that keeps its merge policy and schedules in kōjō. It opens one pull request that creates the repository's `.factory/factory.yaml` and `.factory/schedules.yaml` from them ([Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard)).
 
 **Export & apply** downloads the whole runtime config as YAML and applies a document, with a dry run first. It is the same as [`kojo config export` and `kojo config apply`](/docs/manage/cli/#config-as-code) and needs the `admin` role.
 

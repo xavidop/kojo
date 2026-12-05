@@ -181,8 +181,10 @@ func factoryNextSteps(doc *config.Export, scope string, files []factory.File) st
 		fmt.Fprintf(&b, "  1. Commit these files as .factory/ in %s and merge them to its default branch.\n", repo)
 		b.WriteString("     kōjō reads .factory/ there on a push webhook and when a session starts.\n")
 		b.WriteString("  2. factory.yaml and schedules.yaml then become the repository's settings/merge_policy\n")
-		b.WriteString("     and schedules: nothing to delete for them. Each later read puts the files back\n")
-		b.WriteString("     over an edit made in the dashboard, so change them in git.\n")
+		b.WriteString("     and schedules: nothing to delete for them. From then on,\n")
+		b.WriteString("     an edit of them made in kōjō opens a pull request that changes the file.\n")
+		b.WriteString("     (kojo config export --scope " + scope + " --pr opens the pull request with\n")
+		b.WriteString("     factory.yaml and schedules.yaml itself, without a checkout.)\n")
 		repoSrc := src.Repo
 		if repoSrc == "" {
 			repoSrc = "git"

@@ -82,6 +82,7 @@ Rules for `factory.yaml`:
 - `trigger_permission` in the file is ignored. Who may trigger work is not the repository's to decide: the org's value applies.
 - A file that does not parse or validate changes nothing. The last good policy stays in effect.
 - Removing the file, or its `merge_policy` key, takes back an override that came from git: kōjō writes a revision with `inherit: true`, and the org's policy applies again. An override an admin made in the dashboard or through the API is left alone.
+- While the file holds the policy, an edit made in kōjō opens a pull request that changes the file, not a revision. The dashboard's form shows the org's `trigger_permission`, disabled. See [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git).
 
 ### Keys
 

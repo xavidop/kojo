@@ -164,6 +164,8 @@ objects:
 
 Seeded with the mode from `defaults.merge_policy`. Keys: `inherit`, `mode`, `trigger_permission`, `merge_method`, `approval_timeout` and `risk` (`max_changed_lines`, `sensitive_paths`, `low_below`, `high_above`, `classifier`). They are documented with their defaults and validation in [Merge policy](/docs/merge-policy/).
 
+In a repository's scope, while the repository's `.factory/factory.yaml` holds its policy, a `PUT`, a rollback or an apply of this object opens a pull request that changes the file instead of writing a revision ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
+
 In this example the org asks for an approval in chat before a pull request is opened ready for review, and opens a draft when nobody answers within an hour. It treats a diff of 300 lines as high risk and adds the classifier model's opinion to the risk rules. Its `sensitive_paths` list replaces the default one. The repository `github/acme/web` replaces the org's policy with `auto_merge`; the keys it leaves out take their defaults, not the org's values, and the mode only applies because the [`repos`](#repos) example sets `allow_auto_merge` for it.
 
 ```yaml
@@ -419,7 +421,7 @@ objects:
           enabled: false
 ```
 
-A repository's own schedules normally come from its `.factory/schedules.yaml`: every sync replaces the `schedules` object of the repository's scope with what the file says, and removing the file empties a list that came from it. A list written to a repository's scope through the API or `kojo config apply` stays as long as the repository has no such file.
+A repository's own schedules normally come from its `.factory/schedules.yaml`: every sync replaces the `schedules` object of the repository's scope with what the file says, and removing the file empties a list that came from it. A list written to a repository's scope through the API or `kojo config apply` stays as long as the repository has no such file. While it has one, such a write opens a pull request that changes the file instead ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 ## settings/memory
 

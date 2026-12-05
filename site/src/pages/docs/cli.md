@@ -476,16 +476,20 @@ kojo config export [flags]
 
 With `--factory` and `--scope` it writes one scope as the `.factory/` files kōjō reads from git instead: `skills/<name>/` for each dashboard-managed skill, and for a repository `factory.yaml` (its merge policy, without `trigger_permission`) and `schedules.yaml`. A file that exists with other content stops it before anything is written, unless `--force`. It then lists what stays in the dashboard and the next steps. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git).
 
+With `--scope repo:<forge/owner/name> --pr` nothing is written here: kōjō opens one pull request on the repository that creates `.factory/factory.yaml` and `.factory/schedules.yaml` from its merge policy and schedules, and leaves files that exist alone (a `factory.yaml` without a `merge_policy` key gains one). It prints the pull request and each file as `created` or `left alone`. `--factory` may be given too and is not written to. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard).
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-o`, `--output` | empty | Write to this file instead of standard output. |
 | `--factory` | empty | Write one scope as `.factory/` files into this directory. Not with `--output`. |
-| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. |
+| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. With `--pr`, required: `repo:<forge/owner/name>`. |
 | `--force` | `false` | With `--factory`: replace files whose content differs from the export. |
+| `--pr` | `false` | Open a pull request that creates the repository's `.factory/` files instead of writing them. Not with `--output` or `--force`. |
 
 ```sh
 kojo config export -o kojo-state.yaml
 kojo config export --factory .factory --scope repo:github/acme/api
+kojo config export --scope repo:github/acme/api --pr
 ```
 
 ### kojo config apply
@@ -503,7 +507,7 @@ kojo config apply [flags]
 | `-i`, `--input` | empty | The export to apply (`-` for standard input). Required. |
 | `--dry-run` | `false` | Show what would change without writing. |
 
-`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count.
+`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count. A repository's merge policy or schedules that the repository keeps in `.factory/` becomes a pull request instead of a revision, printed as `opened`, `updated` or `unchanged` with the object, the pull request's number and its link ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 ```sh
 kojo config apply -i kojo-state.yaml --dry-run
