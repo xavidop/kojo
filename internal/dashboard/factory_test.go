@@ -310,3 +310,90 @@ func TestApplyConfigRefusesBeforeWriting(t *testing.T) {
 	assert.Zero(t, e.revisions("repo:forgejo/acme/b", config.ObjSchedules))
 	assert.Zero(t, e.writeCalls())
 }
+
+// moveAnswer is the answer of POST /repos/{id}/factory.
+type moveAnswer struct {
+	PullRequest struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	} `json:"pull_request"`
+	Created   []string `json:"created"`
+	LeftAlone []string `json:"left_alone"`
+	Error     string   `json:"error"`
+}
+
+func TestMoveToFactoryRoute(t *testing.T) {
+	for _, path := range []string{"/api/v1/repos/forgejo/acme/api/factory", "/api/v1/repos/forgejo%2Facme%2Fapi/factory"} {
+		t.Run(path, func(t *testing.T) {
+			e := newEnv(t, nil)
+			e.forge.AddRepo("acme/api", "", map[string]string{".factory/schedules.yaml": schedulesA})
+			_, err := e.cfg.Put(context.Background(), factoryScope, config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk}, "ana@acme.test", "")
+			require.NoError(t, err)
+
+			assert.Equal(t, http.StatusForbidden, e.call(operatorTok, "POST", path, nil, nil))
+			var out moveAnswer
+			require.Equal(t, http.StatusAccepted, e.call(adminTok, "POST", path, nil, &out), out.Error)
+			assert.Positive(t, out.PullRequest.Number)
+			assert.NotEmpty(t, out.PullRequest.URL)
+			assert.Equal(t, []string{".factory/factory.yaml"}, out.Created)
+			assert.Equal(t, []string{".factory/schedules.yaml"}, out.LeftAlone)
+		})
+	}
+
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{"README.md": "api"})
+	assert.Equal(t, http.StatusNotFound, e.call(adminTok, "POST", "/api/v1/repos/forgejo/acme/api", nil, nil))
+	var out moveAnswer
+	require.Equal(t, http.StatusConflict, e.call(adminTok, "POST", "/api/v1/repos/forgejo/acme/api/factory", nil, &out))
+	assert.Contains(t, out.Error, "nothing to move")
+}
+
+func TestListReposWithFactoryState(t *testing.T) {
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{".factory/factory.yaml": factoryYAML})
+	e.forge.AddRepo("acme/web", "", map[string]string{"README.md": "web"})
+	e.forge.AddRepo("acme/other", "", map[string]string{"README.md": "other"})
+	_, err := e.cfg.Put(context.Background(), store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+		"forgejo/acme/api":  {Enabled: true},
+		"forgejo/acme/web":  {Enabled: true},
+		"forgejo/acme/gone": {},
+	}}, "test", "")
+	require.NoError(t, err)
+
+	type state struct {
+		FactoryYAML    bool `json:"factory_yaml"`
+		MergePolicyKey bool `json:"merge_policy_key"`
+		SchedulesYAML  bool `json:"schedules_yaml"`
+		Movable        bool `json:"movable"`
+	}
+	type listing struct {
+		Repos []struct {
+			ID           string `json:"id"`
+			Factory      *state `json:"factory"`
+			FactoryError string `json:"factory_error"`
+		} `json:"repos"`
+	}
+	var out listing
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/repos?factory=1", nil, &out))
+	byID := map[string]int{}
+	for i, r := range out.Repos {
+		byID[r.ID] = i
+	}
+	api := out.Repos[byID["forgejo/acme/api"]]
+	require.NotNil(t, api.Factory)
+	assert.Equal(t, state{FactoryYAML: true, MergePolicyKey: true}, *api.Factory)
+	web := out.Repos[byID["forgejo/acme/web"]]
+	require.NotNil(t, web.Factory)
+	assert.True(t, web.Factory.Movable)
+	assert.Nil(t, out.Repos[byID["forgejo/acme/other"]].Factory, "only configured repositories are read")
+	gone := out.Repos[byID["forgejo/acme/gone"]]
+	assert.Nil(t, gone.Factory)
+	assert.NotEmpty(t, gone.FactoryError)
+
+	var plain listing
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/repos", nil, &plain))
+	for _, r := range plain.Repos {
+		assert.Nil(t, r.Factory, r.ID)
+		assert.Empty(t, r.FactoryError, r.ID)
+	}
+}

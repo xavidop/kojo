@@ -652,7 +652,7 @@ func printEval(g *globals, r *store.EvalRun) {
 func configCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{Use: "config", GroupID: "use", Short: "Export, apply and validate configuration"}
 	var outFile, factoryDir, scope string
-	var force bool
+	var force, pr bool
 	export := &cobra.Command{
 		Use: "export", Args: cobra.NoArgs,
 		Short: "Write the full runtime config (skills, repositories, schedules, models, policies, access) as YAML",
@@ -664,9 +664,29 @@ With --factory DIR --scope SCOPE it writes one scope as the .factory/ files
 kōjō reads from git instead: skills/<name>/ for each dashboard-managed skill,
 and for a repository factory.yaml (its merge policy) and schedules.yaml. A
 file that exists with other content stops it before anything is written,
-unless --force. It then lists what stays in the dashboard and the next steps.`,
+unless --force. It then lists what stays in the dashboard and the next steps.
+
+With --scope repo:<id> --pr nothing is written here: the server opens one
+pull request on that repository that creates .factory/factory.yaml and
+.factory/schedules.yaml from the repository's merge policy and schedules,
+and leaves files that exist alone (a factory.yaml without a merge_policy key
+gains one). Once it is merged, edits of these settings in kōjō open pull
+requests. It needs the admin role.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if factoryDir != "" {
+			var repo string
+			switch {
+			case pr:
+				if outFile != "" {
+					return usage("--pr and --output are exclusive")
+				}
+				if force {
+					return usage("--force goes with --factory, not --pr")
+				}
+				var err error
+				if repo, err = checkPRScope(scope); err != nil {
+					return err
+				}
+			case factoryDir != "":
 				if outFile != "" {
 					return usage("--factory and --output are exclusive")
 				}
@@ -676,12 +696,23 @@ unless --force. It then lists what stays in the dashboard and the next steps.`,
 				if err := checkFactoryScope(scope); err != nil {
 					return err
 				}
-			} else if scope != "" || force {
-				return usage("--scope and --force go with --factory")
+			case scope != "" || force:
+				return usage("--scope goes with --factory or --pr; --force with --factory")
 			}
 			c, err := g.client()
 			if err != nil {
 				return err
+			}
+			if pr {
+				ans, err := c.MoveToFactory(cmd.Context(), repo)
+				if err != nil {
+					return remoteErr(err)
+				}
+				if factoryDir != "" {
+					g.printf("nothing written to %s: --pr opens a pull request instead\n", factoryDir)
+				}
+				printMove(g, ans)
+				return nil
 			}
 			doc, err := c.ExportConfig(cmd.Context())
 			if err != nil {
@@ -699,8 +730,9 @@ unless --force. It then lists what stays in the dashboard and the next steps.`,
 	}
 	export.Flags().StringVarP(&outFile, "output", "o", "", "write to this file instead of stdout")
 	export.Flags().StringVar(&factoryDir, "factory", "", "write one scope as .factory/ files into this directory")
-	export.Flags().StringVar(&scope, "scope", "", "with --factory: org or repo:<forge/owner/name>")
+	export.Flags().StringVar(&scope, "scope", "", "with --factory: org or repo:<forge/owner/name>; with --pr: repo:<forge/owner/name>")
 	export.Flags().BoolVar(&force, "force", false, "with --factory: replace files whose content differs")
+	export.Flags().BoolVar(&pr, "pr", false, "with --scope repo:<id>: open a pull request that creates the repository's .factory/ files, instead of writing them here")
 
 	var inFile string
 	var dryRun bool

@@ -172,6 +172,7 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_stats` | none | Shows the last seven days: sessions by status, spend, critic pass rate per skill. | `viewer` |
 | `kojo_limits` | none | Shows every team, repository and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now: spend over 24 hours and this month, running sessions, and the queued sessions each limit holds back. | `viewer` |
 | `kojo_repos` | none | Lists the configured repositories and the ones the forges can reach. | `viewer` |
+| `kojo_repo_factory` | `repo` (required) | Opens one pull request that creates the repository's `.factory/factory.yaml` and `.factory/schedules.yaml` from its settings. | `admin` |
 | `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
 | `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -86,6 +87,16 @@ func num(n int) string {
 
 func seg(s string) string { return url.PathEscape(s) }
 
+// segs escapes each segment of a path such as forge/owner/name, and keeps
+// the slashes between them.
+func segs(s string) string {
+	parts := strings.Split(s, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
 // Inputs. The jsonschema tag is the description an MCP client shows.
 
 // NoInput is for tools without arguments.
@@ -94,6 +105,11 @@ type NoInput struct{}
 // IDInput names one thing by its ID.
 type IDInput struct {
 	ID string `json:"id" jsonschema:"the ID, as a listing printed it"`
+}
+
+// RepoIDInput names one repository.
+type RepoIDInput struct {
+	Repo string `json:"repo" jsonschema:"repository as forge/owner/name"`
 }
 
 // RepoInput optionally names a repository.
@@ -332,6 +348,8 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/repos"} })
+	add(s, c, "kojo_repo_factory", "Move a repository's settings to git", "Open one pull request that writes the repository's merge policy and schedules, as set in kōjō, into .factory/factory.yaml and .factory/schedules.yaml. Files that exist are left alone (a factory.yaml without a merge_policy key gains one); the answer lists both. Once it is merged, edits of these settings in kōjō open pull requests. Needs the admin role.", changes,
+		func(in RepoIDInput) call { return call{method: "POST", path: "/repos/" + segs(in.Repo) + "/factory"} })
 	add(s, c, "kojo_users", "List users", "List the people who signed in to the dashboard, with their roles. Needs the admin role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/users"} })
 

@@ -3,6 +3,8 @@ package dashboard
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
@@ -160,4 +162,67 @@ func (s *Server) applyProposals(r *http.Request, proposals []proposal, dry bool)
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// moveToFactory is POST /repos/<forge/owner/name>/factory: one pull request
+// that moves the repository's merge policy and schedules into .factory/.
+// The ID may come with plain or escaped slashes.
+func (s *Server) moveToFactory(w http.ResponseWriter, r *http.Request) {
+	repo, ok := strings.CutSuffix(r.PathValue("path"), "/factory")
+	if !ok || repo == "" {
+		writeError(w, http.StatusNotFound, "no such API endpoint")
+		return
+	}
+	if s.d.Engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "the engine is not running")
+		return
+	}
+	mv, err := s.d.Engine.MoveFactory(r.Context(), repo, identity(r).Actor())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"pull_request": map[string]any{"number": mv.PullRequest.Number, "url": mv.PullRequest.HTMLURL},
+		"created":      nonNil(mv.Created),
+		"left_alone":   nonNil(mv.LeftAlone),
+	})
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// factoryReads bounds the repositories GET /repos?factory=1 reads at once.
+const factoryReads = 8
+
+// readFactoryFiles reads .factory/ of each configured repository, at most
+// factoryReads at once: the state, or the error's text.
+func (s *Server) readFactoryFiles(r *http.Request, ids []string) (map[string]*core.FactoryFiles, map[string]string) {
+	states, problems := map[string]*core.FactoryFiles{}, map[string]string{}
+	if s.d.Engine == nil {
+		return states, problems
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, factoryReads)
+	for _, id := range ids {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			f, err := s.d.Engine.FactoryFiles(r.Context(), id)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				problems[id] = err.Error()
+				return
+			}
+			states[id] = f
+		})
+	}
+	wg.Wait()
+	return states, problems
 }

@@ -187,6 +187,8 @@ func (s *Server) routes() {
 	api("GET", "/schedules", viewer, s.listSchedules)
 	api("POST", "/schedules/parse", operator, s.parseSchedule)
 	api("GET", "/repos", viewer, s.listRepos)
+	// POST /repos/<forge/owner/name>/factory: a repository ID has slashes.
+	api("POST", "/repos/{path...}", admin, s.moveToFactory)
 
 	api("GET", "/audit", viewer, s.listAudit)
 	api("GET", "/audit/export", operator, s.exportAudit)

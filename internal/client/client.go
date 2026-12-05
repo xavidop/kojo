@@ -373,6 +373,28 @@ type ApplyAnswer struct {
 	PullRequests []ProposalResult `json:"pull_requests"`
 }
 
+// FactoryMoveAnswer is the pull request that moves a repository's settings
+// into .factory/, with the files it creates and the ones it leaves alone.
+type FactoryMoveAnswer struct {
+	PullRequest struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	} `json:"pull_request"`
+	Created   []string `json:"created"`
+	LeftAlone []string `json:"left_alone"`
+}
+
+// MoveToFactory opens the pull request that moves a repository's merge
+// policy and schedules into .factory/ (admin).
+func (c *Client) MoveToFactory(ctx context.Context, repoID string) (*FactoryMoveAnswer, error) {
+	parts := strings.Split(repoID, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	var out FactoryMoveAnswer
+	return &out, c.do(ctx, http.MethodPost, "/repos/"+strings.Join(parts, "/")+"/factory", nil, &out)
+}
+
 // ApplyConfig loads an export. With dryRun nothing is written.
 func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) (*ApplyAnswer, error) {
 	path := "/config/apply"

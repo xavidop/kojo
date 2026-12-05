@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/xavidop/kojo/internal/client"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/factory"
 	"github.com/xavidop/kojo/internal/skills"
@@ -31,6 +32,32 @@ func checkFactoryScope(scope string) error {
 		return usage("--scope: %v", err)
 	}
 	return nil
+}
+
+// checkPRScope reads the --scope of --pr: a repository, never the org.
+func checkPRScope(scope string) (string, error) {
+	if scope == "" {
+		return "", usage("--pr needs --scope repo:<forge/owner/name>")
+	}
+	repo, ok := strings.CutPrefix(scope, "repo:")
+	if !ok {
+		return "", usage("--pr moves a repository's settings: --scope repo:<forge/owner/name>, not %q", scope)
+	}
+	if _, err := skills.ParseRepoID(repo); err != nil {
+		return "", usage("--scope: %v", err)
+	}
+	return repo, nil
+}
+
+// printMove prints the pull request a move opened, and the files.
+func printMove(g *globals, ans *client.FactoryMoveAnswer) {
+	g.printf("opened pull request #%d: %s\n", ans.PullRequest.Number, ans.PullRequest.URL)
+	for _, p := range ans.Created {
+		g.printf("created    %s\n", p)
+	}
+	for _, p := range ans.LeftAlone {
+		g.printf("left alone %s\n", p)
+	}
 }
 
 // exportFactory reads an export document (GET /config/export) and writes

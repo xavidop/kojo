@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -435,6 +437,10 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 		Reachable bool   `json:"reachable"`
 		URL       string `json:"url,omitempty"`
 		Private   bool   `json:"private,omitempty"`
+		// Factory is which .factory/ files a configured repository has,
+		// with ?factory=1; FactoryError says why it could not be read.
+		Factory      *core.FactoryFiles `json:"factory,omitempty"`
+		FactoryError string             `json:"factory_error,omitempty"`
 	}
 	rows := map[string]*row{}
 	for id, e := range snap.Repos.Repos {
@@ -455,6 +461,13 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 				rows[id] = rw
 			}
 			rw.Reachable, rw.URL, rw.Private = true, info.HTMLURL, info.Private
+		}
+	}
+	if r.URL.Query().Get("factory") != "" {
+		ids := slices.Sorted(maps.Keys(snap.Repos.Repos))
+		states, errs := s.readFactoryFiles(r, ids)
+		for _, id := range ids {
+			rows[id].Factory, rows[id].FactoryError = states[id], errs[id]
 		}
 	}
 	out := make([]row, 0, len(rows))
