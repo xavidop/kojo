@@ -31,6 +31,7 @@ func TestPlanRepoScope(t *testing.T) {
 	}
 	assert.Equal(t, []string{"factory.yaml", "schedules.yaml", "skills/lint-fix/SKILL.md"}, paths)
 	assert.Contains(t, string(files[0].Data), "mode: ask")
+	assert.Contains(t, string(files[0].Data), "approval_timeout: 30m\n", "a duration is written as people type it, not 30m0s")
 	assert.NotContains(t, string(files[0].Data), "trigger_permission")
 	assert.Equal(t, []string{config.ObjEgress}, kept)
 	require.NotEmpty(t, notes)

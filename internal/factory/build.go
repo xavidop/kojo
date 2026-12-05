@@ -78,8 +78,13 @@ func Plan(doc *config.Export, scope string) (files []File, kept, notes []string,
 					notes = append(notes, fmt.Sprintf("Note: trigger_permission %s is not written: .factory/factory.yaml cannot set it. Once kōjō reads factory.yaml, this repository takes the org's (%s).", mp.TriggerPermission, org))
 				}
 			}
-			mp.TriggerPermission, mp.Inherit = "", false
-			data, err := MarshalYAML(skills.FactoryFile{MergePolicy: &mp})
+			pn, err := policyNode(mp)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("%s: %v", o.Object, err)
+			}
+			data, err := MarshalYAML(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Value: "merge_policy"}, pn,
+			}})
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("%s: %v", o.Object, err)
 			}
