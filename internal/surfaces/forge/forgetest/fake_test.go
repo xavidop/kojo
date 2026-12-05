@@ -1,6 +1,7 @@
 package forgetest_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -158,7 +159,7 @@ func TestSeedingAndReads(t *testing.T) {
 	require.NoError(t, err)
 	typo, _ := f.Branch(repo, "fix-typo")
 	assert.Equal(t, &forge.PullRequest{
-		Number: 4, Title: "Fix typo", State: "open", Author: "alice", Head: "fix-typo", HeadSHA: typo, Base: "main", BaseSHA: head,
+		Number: 4, Title: "Fix typo", State: "open", Author: "alice", Head: "fix-typo", HeadSHA: typo, HeadRepo: "acme/widgets", Base: "main", BaseSHA: head,
 		HTMLURL: "https://github.test/acme/widgets/pull/4", CreatedAt: now, UpdatedAt: now,
 	}, pr)
 	_, err = f.GetPR(ctx, repo, first)
@@ -322,7 +323,7 @@ func TestWritesAreRecorded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 2, Title: "fix: do not crash", Body: "Fixes #1", State: "open", Draft: true, Author: "kojo-bot",
-		Head: "kojo/fix-12", HeadSHA: sha, Base: "main", BaseSHA: head, HTMLURL: "https://github.test/acme/widgets/pull/2",
+		Head: "kojo/fix-12", HeadSHA: sha, HeadRepo: "acme/widgets", Base: "main", BaseSHA: head, HTMLURL: "https://github.test/acme/widgets/pull/2",
 		CreatedAt: now, UpdatedAt: now,
 	}, pr)
 	_, err = f.OpenPR(ctx, repo, req)
@@ -461,7 +462,7 @@ func TestListPullRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, forge.PullRequest{
 		Number: old, Title: "Old fix", Body: "Fixes #9", State: "merged", Merged: true, Author: "ana",
-		Head: "a", HeadSHA: heads["a"], Base: "main", BaseSHA: base, MergeCommitSHA: heads["a"],
+		Head: "a", HeadSHA: heads["a"], HeadRepo: "acme/widgets", Base: "main", BaseSHA: base, MergeCommitSHA: heads["a"],
 		HTMLURL:   fmt.Sprintf("https://github.test/acme/widgets/pull/%d", old),
 		CreatedAt: now.Add(-9 * day), UpdatedAt: now.Add(-time.Hour), MergedAt: now.Add(-8 * day),
 	}, merged[1])
@@ -741,4 +742,106 @@ func TestConcurrentUse(t *testing.T) {
 		}
 	}
 	assert.Len(t, numbers, workers)
+}
+
+func TestFakeAddPRFillsHeadRepo(t *testing.T) {
+	t.Parallel()
+	f, repo := seeded(t)
+	ctx := t.Context()
+	f.SeedCommit(repo, "feature", "work", []forge.FileChange{{Path: "f.txt", Content: []byte("f")}})
+
+	same := f.AddPR(repo, forge.PullRequest{Title: "same", Head: "feature", Author: "ana"})
+	pr, err := f.GetPR(ctx, repo, same)
+	require.NoError(t, err)
+	assert.Equal(t, "acme/widgets", pr.HeadRepo)
+	assert.False(t, pr.Fork)
+
+	fork := f.AddPR(repo, forge.PullRequest{Title: "fork", Head: "feature", Base: "main", Author: "eve", Fork: true, State: forge.PRClosed})
+	pr, err = f.GetPR(ctx, repo, fork)
+	require.NoError(t, err)
+	assert.True(t, pr.Fork)
+	assert.Empty(t, pr.HeadRepo, "a fork's head repository is not the base repository")
+}
+
+func TestFakeWritesAPersonsBranchOnlyAsItsPullRequestsHead(t *testing.T) {
+	t.Parallel()
+	f, repo := seeded(t)
+	ctx := t.Context()
+	head := f.SeedCommit(repo, "feature", "work", []forge.FileChange{{Path: "f.txt", Content: []byte("f")}})
+	f.SeedCommit(repo, "other", "other work", []forge.FileChange{{Path: "o.txt", Content: []byte("o")}})
+	n := f.AddPR(repo, forge.PullRequest{Title: "feature", Head: "feature", Author: "ana"})
+	onOther := f.AddPR(repo, forge.PullRequest{Title: "other", Head: "other", Author: "ana"})
+	fromMain := f.AddPR(repo, forge.PullRequest{Title: "release", Head: "main", Base: "other", Author: "ana"})
+	change := []forge.FileChange{{Path: "fix.txt", Content: []byte("fixed")}}
+	f.ResetCalls()
+
+	refuse := func(name string, ctx context.Context, branch string, wrapped bool) {
+		t.Helper()
+		before, _ := f.Branch(repo, branch)
+		_, err := f.CommitFiles(ctx, repo, branch, "fix", change)
+		require.Error(t, err, name)
+		if wrapped {
+			assert.ErrorIs(t, err, forge.ErrBranchRefused, name)
+		}
+		after, _ := f.Branch(repo, branch)
+		assert.Equal(t, before, after, name)
+	}
+	refuse("no target pull request", forge.WithExpectedHead(ctx, head), "feature", false)
+	refuse("no expected head", forge.WithTargetPullRequest(ctx, n), "feature", false)
+	refuse("a pull request whose head is another branch",
+		forge.WithExpectedHead(forge.WithTargetPullRequest(ctx, onOther), head), "feature", true)
+	mainHead, _ := f.Branch(repo, "main")
+	refuse("the default branch",
+		forge.WithExpectedHead(forge.WithTargetPullRequest(ctx, fromMain), mainHead), "main", true)
+
+	f.EditPR(repo, n, func(pr *forge.PullRequest) { pr.State = forge.PRClosed })
+	refuse("a closed pull request", forge.WithExpectedHead(forge.WithTargetPullRequest(ctx, n), head), "feature", true)
+	issue, err := f.GetIssue(ctx, repo, n)
+	require.NoError(t, err)
+	assert.Equal(t, "closed", issue.State, "the issue side follows the edit")
+	f.EditPR(repo, n, func(pr *forge.PullRequest) { pr.State = forge.PROpen; pr.Fork = true })
+	refuse("a fork's pull request", forge.WithExpectedHead(forge.WithTargetPullRequest(ctx, n), head), "feature", true)
+	f.EditPR(repo, n, func(pr *forge.PullRequest) { pr.Fork = false })
+	assert.Empty(t, f.Calls(), "no refused write is recorded")
+
+	target := forge.WithTargetPullRequest(ctx, n)
+	_, err = f.CommitFiles(forge.WithExpectedHead(target, mainHead), repo, "feature", "stale", change)
+	require.ErrorIs(t, err, forge.ErrHeadMoved)
+	sha, err := f.CommitFiles(forge.WithExpectedHead(target, head), repo, "feature", "fix", change)
+	require.NoError(t, err)
+	at, _ := f.Branch(repo, "feature")
+	assert.Equal(t, sha, at)
+	pr, err := f.GetPR(ctx, repo, n)
+	require.NoError(t, err)
+	assert.Equal(t, sha, pr.HeadSHA, "the pull request moved with its branch")
+}
+
+func TestFakeLabelAddedBy(t *testing.T) {
+	t.Parallel()
+	f, repo := seeded(t)
+	ctx := t.Context()
+	f.SeedCommit(repo, "feature", "work", []forge.FileChange{{Path: "f.txt", Content: []byte("f")}})
+	n := f.AddPR(repo, forge.PullRequest{Title: "feature", Head: "feature", Author: "ana"})
+
+	by, err := f.LabelAddedBy(ctx, repo, n, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "never added")
+
+	f.AddLabel(repo, n, "kojo:commit", "ana")
+	f.RemoveLabel(repo, n, "kojo:commit", "bob")
+	f.AddLabel(repo, n, "KOJO:Commit", "carol")
+	by, err = f.LabelAddedBy(ctx, repo, n, "kojo:commit")
+	require.NoError(t, err)
+	assert.Equal(t, "carol", by, "the latest addition of the label that is on now")
+	issue, err := f.GetIssue(forge.WithPullRequest(ctx, true), repo, n)
+	require.NoError(t, err)
+	assert.Len(t, issue.Labels, 1, "the label is on once")
+
+	f.RemoveLabel(repo, n, "kojo:commit", "dan")
+	by, err = f.LabelAddedBy(ctx, repo, n, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "a label that is off now has no adder")
+	issue, err = f.GetIssue(forge.WithPullRequest(ctx, true), repo, n)
+	require.NoError(t, err)
+	assert.Empty(t, issue.Labels)
 }
