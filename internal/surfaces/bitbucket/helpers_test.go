@@ -182,8 +182,8 @@ func pull(id int, state string, draft bool) obj {
 	return obj{
 		"type": "pullrequest", "id": id, "title": "Fix the widget", "description": "Fixes the widget.",
 		"state": state, "draft": draft, "author": account("557058:alice", "alice"),
-		"source":      obj{"branch": obj{"name": "kojo/fix-12"}, "commit": obj{"hash": short(headSHA)}},
-		"destination": obj{"branch": obj{"name": "main", "merge_strategies": []string{"merge_commit", "squash", "fast_forward"}}, "commit": obj{"hash": short(baseSHA)}},
+		"source":      obj{"branch": obj{"name": "kojo/fix-12"}, "commit": obj{"hash": short(headSHA)}, "repository": obj{"type": "repository", "full_name": "acme/widgets"}},
+		"destination": obj{"branch": obj{"name": "main", "merge_strategies": []string{"merge_commit", "squash", "fast_forward"}}, "commit": obj{"hash": short(baseSHA)}, "repository": obj{"type": "repository", "full_name": "acme/widgets"}},
 		"links":       obj{"html": obj{"href": "https://bitbucket.org/acme/widgets/pull-requests/" + strconv.Itoa(id)}},
 		"created_on":  "2026-11-30T10:00:00.000000+00:00", "updated_on": "2026-12-01T10:00:00.000000+00:00",
 	}

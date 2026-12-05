@@ -111,7 +111,7 @@ func TestPullRequestsAndTheirCommits(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 7, Title: "Fix the widget", Body: "Fixes the widget.", State: forge.PRMerged, Merged: true,
-		Author: "557058:alice", Head: "kojo/fix-12", HeadSHA: headSHA, Base: "main", BaseSHA: baseSHA,
+		Author: "557058:alice", Head: "kojo/fix-12", HeadSHA: headSHA, HeadRepo: "acme/widgets", Base: "main", BaseSHA: baseSHA,
 		MergeCommitSHA: mergeSHA, HTMLURL: "https://bitbucket.org/acme/widgets/pull-requests/7",
 		CreatedAt: time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
 		MergedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
@@ -512,4 +512,50 @@ func TestChecksStatus(t *testing.T) {
 
 	_, err = f.ChecksStatus(t.Context(), testRepo, "main/../x")
 	require.ErrorContains(t, err, "not a commit hash")
+}
+
+func TestPullRequestHeadRepoAndFork(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	api.commits(headSHA, baseSHA)
+	repo := func(name string) obj { return obj{"type": "repository", "full_name": name} }
+	with := func(id int, source any) obj {
+		p := pull(id, "OPEN", false)
+		p["source"].(obj)["repository"] = source
+		p["destination"].(obj)["repository"] = repo("acme/widgets")
+		return p
+	}
+	api.json("GET "+repoBase+"/pullrequests/1", 200, with(1, repo("acme/widgets")))
+	api.json("GET "+repoBase+"/pullrequests/2", 200, with(2, repo("ana/widgets")))
+	// The source of a fork that was deleted has no repository.
+	api.json("GET "+repoBase+"/pullrequests/3", 200, with(3, nil))
+	api.json("GET "+repoBase+"/pullrequests/4", 200, with(4, repo("Acme/Widgets")))
+
+	for n, want := range map[int]struct {
+		headRepo string
+		fork     bool
+	}{
+		1: {"acme/widgets", false}, 2: {"ana/widgets", true}, 3: {"", true}, 4: {"Acme/Widgets", false},
+	} {
+		pr, err := f.GetPR(t.Context(), testRepo, n)
+		require.NoError(t, err)
+		assert.Equal(t, want.headRepo, pr.HeadRepo, n)
+		assert.Equal(t, want.fork, pr.Fork, n)
+	}
+}
+
+// Bitbucket Cloud's pull requests have no labels, so nobody added one.
+func TestLabelAddedByHasNoLabels(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	by, err := f.LabelAddedBy(t.Context(), testRepo, 7, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by)
+	assert.Empty(t, api.seen(), "nothing is asked for")
+
+	api.json("GET "+repoBase+"/pullrequests/7", 200, pull(7, "OPEN", false))
+	api.commits(headSHA, baseSHA)
+	issue, err := f.GetIssue(forge.WithPullRequest(t.Context(), true), testRepo, 7)
+	require.NoError(t, err)
+	assert.Empty(t, issue.Labels)
 }

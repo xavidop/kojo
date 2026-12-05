@@ -84,6 +84,19 @@ type apiEndpoint struct {
 	Commit *struct {
 		Hash string `json:"hash"`
 	} `json:"commit"`
+	// Repository is the repository the branch is in; null for the source
+	// of a fork that was deleted.
+	Repository *struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+}
+
+// repo is the endpoint's repository as workspace/name, "" when unknown.
+func (e apiEndpoint) repo() string {
+	if e.Repository == nil {
+		return ""
+	}
+	return e.Repository.FullName
 }
 
 func (e apiEndpoint) hash() string {
@@ -142,7 +155,12 @@ func (p apiPR) pr() *forge.PullRequest {
 		Author: p.Author.login(), Head: p.Source.Branch.Name, HeadSHA: p.Source.hash(),
 		Base: p.Destination.Branch.Name, BaseSHA: p.Destination.hash(),
 		HTMLURL: p.Links.HTML.Href, CreatedAt: p.CreatedOn, UpdatedAt: p.UpdatedOn,
+		HeadRepo: p.Source.repo(),
 	}
+	// An unknown source or destination repository counts as a fork: kōjō
+	// never writes to it.
+	out.Fork = out.HeadRepo == "" || p.Destination.repo() == "" ||
+		!strings.EqualFold(out.HeadRepo, p.Destination.repo())
 	if out.State == forge.PRMerged {
 		// Bitbucket keeps no merge time: the last update is the merge
 		// unless the pull request changed after it.
@@ -435,6 +453,13 @@ func (f *Forge) getPR(ctx context.Context, repo forge.Repo, number int) (*apiPR,
 		return nil, err
 	}
 	return &p, nil
+}
+
+// LabelAddedBy is always "": Bitbucket Cloud's pull requests have no labels,
+// so there only the author's own mention commits to their branch. It makes
+// no request.
+func (f *Forge) LabelAddedBy(context.Context, forge.Repo, int, string) (string, error) {
+	return "", nil
 }
 
 // GetPR reads a pull request, with the full hashes of its commits.
