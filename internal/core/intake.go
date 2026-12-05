@@ -140,6 +140,11 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 		if queued, err := e.checkFollowUp(ctx, f, ev, snap); queued || err != nil {
 			return err
 		}
+		// A failed check on the default branch's head queues one draft
+		// fix where the repository opts in (branchred.go).
+		if queued, err := e.branchRed(ctx, f, ev, snap); queued || err != nil {
+			return err
+		}
 	}
 
 	perm, err := f.Permission(ctx, ev.Repo, ev.Actor)
