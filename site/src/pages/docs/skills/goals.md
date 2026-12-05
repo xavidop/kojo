@@ -28,6 +28,11 @@ The goal critic holds every attempt of a [skill](/docs/skills/)'s subagent to th
 | `judge.rubric` | string | required with `judge` | What a model grades the result against. |
 | `judge.model_tier` | string | `strong` | The tier of the judge. |
 
+<figure>
+  <img src="/screenshots/dashboard-studio-goals.webp" alt="The goals form of the Skills studio for write-tests: a check new tests see the change with Must fail, Skip while a variable is unset and On the code from before the pull request ticked, then the constraints on the diff with Allowed paths @tests, Forbidden paths and Required paths side by side, and the judge rubric." width="2000" height="1265" loading="lazy" />
+  <figcaption>The dashboard's Skills studio edits the same fields as a form: each check with its options, and the constraints on the diff side by side.</figcaption>
+</figure>
+
 ## Checks
 
 Each check is a command that must exit 0. All checks run after every attempt, in file order; a failed check does not stop the ones after it. The last 4000 characters of a failed check's output go back to the subagent with the verdict.

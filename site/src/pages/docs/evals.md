@@ -266,7 +266,7 @@ The forge is only read. `comment` records the comment without posting it, as in 
 
 ### The fixtures shipped in this version
 
-Every built-in skill has one case:
+Every built-in skill has at least one case:
 
 | Skill | Case | What it holds | Reference fix |
 |---|---|---|---|
@@ -282,6 +282,10 @@ Every built-in skill has one case:
 | `flaky-test-hunt` | `shared-scratch` | A suite run in an order drawn from `SEED`, where one test fails whenever another left keys in the scratch directory they share: 6 of seeds 1 to 10, never alone. | no |
 | `daily-digest` | `one-day` | A day on the forge: three new issues (a regression and a direct question among them), one closed by a merged pull request, and a pull request waiting three days for review, named in a comment. Older issues stay out. | no |
 | `stale-issue-triage` | `old-issues` | Five stale issues, one per verdict (likely fixed, still valid, cannot tell, and two to close), checked against the code, and two recent ones that are not stale. | no |
+| `write-tests` | `unique-flag` | Pull request #12, which adds `--unique` to a line counter without a test. Tests of `--unique` must pass on its head and fail on the code from before it. | no |
+| `write-tests` | `refactor` | Pull request #13, which moves a rounding into a helper and changes no behaviour. The tests pass, `NEW_TESTS_CMD` stays unset, and the report says why behaviour is unchanged. | no |
+| `docs-sync` | `renamed-flag` | Pull request #21, which renames `--dry` to `--dry-run` and leaves `README.md` and `docs/usage.md` naming the old flag. The docs check (`DOCS_CHECK_CMD`) refuses the old name, and `CHANGELOG.md`, which names it too, must not change. | no |
+| `docs-sync` | `nothing-to-update` | Pull request #22, which changes how files are copied and nothing a reader sees. Nothing changes, and the report says what was searched. | no |
 
 Fixtures run offline. The `dependency-review` and `release-watch` cases cannot reach a package registry, so their repository keeps one: `mirror/` holds every published version, the release notes and the advisories, and `tools/deps.sh` is the package tool that reads it. Their AGENTS.md says so. The skills' own commands for real ecosystems (`npm outdated`, `go list -m -u all`) are not exercised by them.
 

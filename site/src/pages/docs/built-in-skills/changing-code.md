@@ -1,12 +1,12 @@
 ---
 layout: ../../../layouts/DocsLayout.astro
 title: Changing code
-description: "The built-in skills that change code: build-feature, reproduce-bug, fix-bug and port-sdk, with the tools, goals, kit and outputs of each."
+description: "The built-in skills that change code: build-feature, reproduce-bug, fix-bug, port-sdk, write-tests and docs-sync, with the tools, goals, kit and outputs of each."
 ---
 
 # Changing code
 
-Four built-in skills change code: `build-feature` builds a feature, `reproduce-bug` and `fix-bug` turn a bug report into a failing test and then a fix, and `port-sdk` carries a change from one implementation of an SDK to another. Their change is published as the repository's [merge policy](/docs/merge-policy/) allows: a draft pull request by default. "The package registries" in the kits are the ten hosts listed under [What the kits have in common](/docs/built-in-skills/#what-the-kits-have-in-common). How to change one of these skills for a repository is under [Overriding a built-in skill](/docs/built-in-skills/#overriding-a-built-in-skill).
+Six built-in skills change code: `build-feature` builds a feature, `reproduce-bug` and `fix-bug` turn a bug report into a failing test and then a fix, `port-sdk` carries a change from one implementation of an SDK to another, and `write-tests` and `docs-sync` add the tests and the documentation a pull request is missing. Their change is published as the repository's [merge policy](/docs/merge-policy/) allows: a draft pull request by default. "The package registries" in the kits are the ten hosts listed under [What the kits have in common](/docs/built-in-skills/#what-the-kits-have-in-common). How to change one of these skills for a repository is under [Overriding a built-in skill](/docs/built-in-skills/#overriding-a-built-in-skill).
 
 ## build-feature
 
@@ -304,3 +304,148 @@ sequenceDiagram
 A follow-up session may change code, as a session an operator started would: an operator wrote the follow-up, and the merge was made by someone the source repository allows to merge. A target that is not enabled is skipped and the refusal is audited. A merge is followed once, however often the forge reports it. A pull request that a follow-up opened starts no follow-up when it merges, and a port is not followed back to the repository it was made from, so two repositories that list each other do not port back and forth. A merged pull request with nothing a user of the SDK can observe ends as a session with a report and no pull request.
 
 **Override.** Copy to `.factory/skills/port-sdk/` in the target repository. Put the mapping between the two SDKs that your team has settled (naming, error types, what is never ported) into the target's AGENTS.md or `.factory/memory/` rather than into the skill, so every skill sees it. If your SDKs share generated code, add its paths to `forbidden_paths`. Tighten the last check to your test layout if `test|spec` is too loose for it.
+
+## write-tests
+
+Writes tests for the lines a pull request changed, in the repository's own framework, that fail without the change when it changes behaviour.
+
+| | |
+|---|---|
+| Tier | `strong` |
+| Tools | `get_pr`, `get_pr_diff`, `get_issue`, `read_file`, `list_files`, `search`, `write_file`, `edit_file`, `exec`, `git_diff`, `memory_search`, `set_output` |
+| Outputs | `TEST_CMD` (required); `NEW_TESTS_CMD` when the pull request changes behaviour |
+| Steps per attempt | 40 (default) |
+
+**What it does.** It reads the pull request's diff and finds the changed lines that are not tests. It writes tests in the repository's own framework and style, next to the existing tests, and never edits a file that is not a test. It records `TEST_CMD`, a command that runs the affected tests. When the pull request changes behaviour (a feature or a fix), it also records `NEW_TESTS_CMD`, a command that runs only the new tests. When it does not (a refactor), it leaves `NEW_TESTS_CMD` unset and says in the report why behaviour is unchanged. Without a pull request, it writes tests for what the task names.
+
+**Starting it.** Mention kōjō on the pull request and ask for tests; list it under `auto.pr_opened` of the repository to run it on every new pull request (see [automatic triggers](/docs/surfaces/triggers/#automatic-triggers-per-repository)); or run `kojo run --repo github/acme/api --pr 412 --skill write-tests "write tests for this change"`. The tests come as a pull request of their own, stacked on the person's: its base is the pull request's branch.
+
+**Goals.**
+
+```yaml
+max_attempts: 3
+checks:
+  - name: tests pass
+    run: ${TEST_CMD}
+    timeout: 30m
+  - name: new tests pass
+    run: ${NEW_TESTS_CMD}
+    skip_if_unset: true
+    timeout: 30m
+  - name: new tests see the change
+    run: ${NEW_TESTS_CMD}
+    on_base: true
+    expect_failure: true
+    skip_if_unset: true
+    timeout: 30m
+constraints:
+  allowed_paths: ["@tests"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
+  max_changed_lines: 600
+judge:
+  rubric: |
+    - The tests exercise the lines the pull request changed.
+    - The assertions are specific: no tautologies, no snapshot of everything.
+    - The tests follow the repository's existing framework and style.
+    - No existing test was weakened or skipped.
+    - When NEW_TESTS_CMD is unset, the report explains why the change keeps behaviour, and the diff agrees.
+```
+
+The first check runs the affected tests on the pull request's head, the new ones included. The second runs only the new tests there. The third runs them on the code from before the pull request, with the session's new test files on top, and must fail: tests that pass without the change do not test it. The second check is what stops a `NEW_TESTS_CMD` of `false` from passing the third. For a refactor both are skipped. `allowed_paths: ["@tests"]` fails any change outside test files, and the judge reads the pull request's diff next to the tests.
+
+How the core finds the code from before the pull request, and what happens when it cannot, is under [checks against the code from before the pull request](/docs/skills/goals/#checks-against-the-code-from-before-the-pull-request). When it cannot, the third check is unverified and the pull request stays a draft.
+
+```mermaid
+sequenceDiagram
+    participant PR as Pull request
+    participant S as write-tests
+    participant C as Goal critic
+    PR->>S: get_pr_diff: the changed lines
+    S->>S: tests next to the existing ones, TEST_CMD, NEW_TESTS_CMD when behaviour changes
+    S->>C: report
+    C->>C: only test files changed (allowed_paths @tests)
+    C->>C: TEST_CMD and NEW_TESTS_CMD pass on the head
+    C->>C: NEW_TESTS_CMD fails on the code from before the pull request (on_base)
+    C->>C: judge reads the tests and the pull request's diff
+```
+
+<figure>
+  <img src="/screenshots/dashboard-session-write-tests.webp" alt="The replay of a write-tests session: its goal critic open, with the checks tests pass, new tests pass, and new tests see the change marked on the base, exit 1, passed." width="2000" height="1265" loading="lazy" />
+  <figcaption>The session page of a <code>write-tests</code> run: the third check ran on the code from before the pull request and failed there, as it must.</figcaption>
+</figure>
+
+**Kit.** The same as `fix-bug`: 4 CPUs, 8Gi memory, 40Gi disk. `needs_docker: true`. Egress: the package registries.
+
+**Outputs.** `TEST_CMD`, `NEW_TESTS_CMD` when the pull request changes behaviour, and the tests in the workspace. Only `TEST_CMD` is required, because a refactor has no `NEW_TESTS_CMD`.
+
+**Override.** Copy to `.factory/skills/write-tests/`. Common changes are naming your test command in the instructions, narrowing `allowed_paths` to your test directories (for example `["tests/**", "**/*_test.go"]`), and a smaller `max_changed_lines`.
+
+## docs-sync
+
+Updates the documentation a pull request made untrue, and only that; reports what was checked when nothing needs changing.
+
+| | |
+|---|---|
+| Tier | `fast` |
+| Tools | `get_pr`, `get_pr_diff`, `read_file`, `list_files`, `search`, `write_file`, `edit_file`, `exec`, `git_diff`, `memory_search` |
+| Outputs | none |
+| Steps per attempt | 40 (default) |
+
+**What it does.** It reads the pull request's diff and lists every command, flag, config key, environment variable, path and behaviour the diff adds, renames or removes. It searches the documentation for each (the README, `docs/`, and every Markdown, MDX, reStructuredText and AsciiDoc file), and edits only what the change made untrue or left out, spelling each name as the diff does. It never writes a changelog entry and leaves unrelated documentation alone. When nothing needs updating, it changes nothing and says in the report what it searched for: that is a success, not a failure.
+
+**Starting it.** A mention on the pull request; `auto.pr_opened` or `auto.pr_updated` of the repository (new commits kōjō pushed itself start nothing, so it does not run again on its own edits); `kojo run --repo github/acme/api --pr 412 --skill docs-sync "bring the docs up to date"`; or after a merge, through `on_merge` naming the repository itself:
+
+```yaml
+repos:
+  github/acme/api:
+    enabled: true
+    on_merge:
+      - skill: docs-sync
+        repos: [github/acme/api]
+```
+
+After a merge the session clones the default branch, which holds the merged change, reads the pull request with `get_pr_diff`, and opens a pull request of its own against the default branch, whose description says `Follows #<n>`. A pull request it opened starts no `on_merge` session when it merges. On an open pull request, its edits come as a pull request stacked on the person's.
+
+**Goals.**
+
+```yaml
+max_attempts: 2
+checks:
+  - name: docs check
+    run: ${DOCS_CHECK_CMD}
+    skip_if_unset: true
+    timeout: 15m
+constraints:
+  allowed_paths: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.adoc", "docs/**"]
+  forbidden_paths: ["CHANGELOG*", "**/CHANGELOG*", ".factory/**", ".github/**", ".gitlab/**", ".forgejo/**"]
+judge:
+  rubric: |
+    - Each edit follows from a change in the pull request's code.
+    - Every command, flag, config key and path the edits add or rename is spelled as the pull request's diff spells it.
+    - Docs unrelated to the change are untouched.
+    - When nothing needed updating, the report says what was checked.
+```
+
+The docs check runs only when `DOCS_CHECK_CMD` has a value: a site build, a link checker, a script that compares the documented flags with the code. The value comes from the request (`kojo run --input DOCS_CHECK_CMD="make docs-check"`, or `inputs` in the API) or from a repository's override that writes the command into `goals.yaml`. The skill has no `set_output`, so the model cannot choose the command its own work is checked with. The judge reads the pull request's diff next to the edits.
+
+```mermaid
+flowchart TD
+    A["A pull request: a mention, auto, kojo run --pr"] --> R["Read the pull request's diff"]
+    M["A merge: on_merge naming the repository itself, on the default branch"] --> R
+    R --> E{"Did the change make any docs untrue?"}
+    E -->|yes| W[Edit those docs only]
+    E -->|no| N["Change nothing, say what was searched"]
+    W --> K{"DOCS_CHECK_CMD given?"}
+    N --> K
+    K -->|yes| C[Run the docs check]
+    K -->|no| J["Judge, with the pull request's diff"]
+    C --> J
+    J --> P["A pull request against the person's branch, or the default branch after a merge"]
+    J --> Q["A report when nothing changed"]
+```
+
+**Kit.** 2 CPUs, 4Gi memory, 20Gi disk. No Docker. Egress: the package registries, because a docs check may install its tool.
+
+**Outputs.** None; the edits in the workspace, or a report.
+
+**Override.** Copy to `.factory/skills/docs-sync/`. Common changes are a fixed docs check in `goals.yaml` (`run: make docs-check` instead of `${DOCS_CHECK_CMD}`), `allowed_paths` narrowed to where your documentation lives, and more `forbidden_paths` for generated reference pages.

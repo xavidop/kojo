@@ -238,7 +238,7 @@ To stop, press Ctrl-C in the terminal of `kojo serve`, then run `docker compose 
 
 - [Single VM with Compose](/docs/deploy/compose/): run kōjō as a systemd service, put TLS in front of it and back up Postgres.
 - [Install](/docs/install/): sign-in for the dashboard with OIDC, the Slack app, and Kubernetes with Helm.
-- [Built-in skills](/docs/built-in-skills/): the twelve skills in the binary and what each one is held to.
+- [Built-in skills](/docs/built-in-skills/): the fourteen skills in the binary and what each one is held to.
 - [Skills](/docs/skills/): define what "done" means for your repository in `.factory/`.
 - [Automatic triggers](/docs/surfaces/triggers/#automatic-triggers-per-repository): run a skill on every new issue or pull request, without a mention.
 - [Merge policy](/docs/merge-policy/): ask a human in Slack, or merge low-risk changes.
