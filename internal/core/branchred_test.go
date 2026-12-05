@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
 
@@ -27,12 +29,17 @@ var redOn = config.RepoEntry{FollowUp: &config.PRFollowUp{DefaultBranch: true}}
 
 func newRedFixture(t *testing.T, entry config.RepoEntry) *redFixture {
 	t.Helper()
+	return newRedFixtureWith(t, entry, nil)
+}
+
+func newRedFixtureWith(t *testing.T, entry config.RepoEntry, chats map[string]chat.Adapter) *redFixture {
+	t.Helper()
 	f := newGitForge(t, "github")
 	x := &fuFixture{f: f, repo: f.addRepo("acme/adder", adderFiles)}
 	f.SetPermission(x.repo, "ana", forge.PermissionWrite)
 	f.SetPermission(x.repo, "bob", forge.PermissionMaintain)
 	f.SetPermission(x.repo, "tri", forge.PermissionTriage)
-	x.h = newHarness(t, followUpRecordings, map[string]forge.Forge{"github": f}, nil)
+	x.h = newHarness(t, followUpRecordings, map[string]forge.Forge{"github": f}, chats)
 	x.h.putSkill("change", map[string]string{"SKILL.md": changeSkill, "goals.yaml": "max_attempts: 1\n"})
 	entry.Enabled = true
 	putRepos(t, x.h, map[string]config.RepoEntry{fuRepoID: entry})
@@ -219,4 +226,165 @@ func TestAPullRequestFromTheDefaultBranchStillGoesRed(t *testing.T) {
 	list := x.redSessions(t)
 	require.Len(t, list, 1, "the default branch is red, whatever pull request it heads")
 	assert.Nil(t, list[0].Request.FollowUp)
+}
+
+// ---- The red fix session ----
+
+func (x *redFixture) only(t *testing.T) *store.Session {
+	t.Helper()
+	list := x.redSessions(t)
+	require.Len(t, list, 1)
+	return x.h.session(list[0].ID)
+}
+
+func TestARedBranchThatIsGreenAgainChangesNothing(t *testing.T) {
+	t.Run("its checks pass now", func(t *testing.T) {
+		x := newRedFixture(t, redOn)
+		gw := watch(x.h)
+		require.NoError(t, x.red("main", x.head, "c-1"))
+		x.f.SetCheckRuns(x.repo, x.head, []forge.CheckRun{{Name: "unit", State: forge.ChecksSuccess}})
+		x.h.drain()
+
+		ses := x.only(t)
+		require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+		assert.Equal(t, "already_green", ses.Result.Outcome)
+		assert.Contains(t, ses.Result.Summary, "nothing to fix")
+		assert.Empty(t, stepsOfKind(x.h, ses.ID, store.StepSandbox), "no sandbox")
+		assert.Empty(t, gw.requests("orchestrator"), "no model call")
+		assert.Empty(t, x.f.callsOf("OpenPR"))
+		assert.Len(t, auditOf(t, x.h, ses.ID, "red.start"), 1)
+	})
+	t.Run("a new head whose checks have not reported", func(t *testing.T) {
+		x := newRedFixture(t, redOn)
+		require.NoError(t, x.red("main", x.head, "c-1"))
+		x.f.push(x.repo, "main", "someone fixed it", map[string]string{"add.sh": "#!/bin/sh\necho $(( $1 + $2 ))\n"})
+		x.h.drain()
+
+		ses := x.only(t)
+		require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+		assert.Equal(t, "already_green", ses.Result.Outcome)
+		assert.Empty(t, x.f.callsOf("OpenPR"))
+	})
+}
+
+func TestARedFixIsADraftWhateverThePolicy(t *testing.T) {
+	ctx := context.Background()
+	t.Run("auto_merge allowed, a low risk", func(t *testing.T) {
+		x := newRedFixture(t, config.RepoEntry{AllowAutoMerge: true, FollowUp: &config.PRFollowUp{DefaultBranch: true}})
+		_, err := x.h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+			config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+		require.NoError(t, err)
+		x.f.SetProtection(x.repo, "main", forge.Protection{Protected: true, RequiredChecks: []string{"unit"}})
+		require.NoError(t, x.red("main", x.head, "c-1"))
+		x.h.drain()
+
+		ses := x.only(t)
+		require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+		assert.Equal(t, "draft_pr_opened", ses.Result.Outcome)
+		assert.Equal(t, "low", ses.Result.Risk.Level)
+		opened := x.f.callsOf("OpenPR")
+		require.Len(t, opened, 1)
+		assert.True(t, opened[0].PR.Draft)
+		assert.Equal(t, "main", opened[0].PR.Base)
+		assert.Equal(t, "Fix failing checks on main", opened[0].PR.Title)
+		assert.Empty(t, x.f.callsOf("MergePR"))
+		body := opened[0].PR.Body
+		assert.Contains(t, body, "Fixes the failing check [unit](https://github.test/runs/11) on `main` at `"+x.head[:12]+"`.")
+		commits := x.f.callsOf("CommitFiles")
+		require.Len(t, commits, 1)
+		assert.True(t, strings.HasPrefix(commits[0].Text, "Fix failing checks on main\n"), "the commit message is the title")
+	})
+	t.Run("ask, with a thread to ask in", func(t *testing.T) {
+		slack := &fakeChat{}
+		x := newRedFixtureWith(t, redOn, map[string]chat.Adapter{"slack": slack})
+		_, err := x.h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk}, "test", "")
+		require.NoError(t, err)
+		ses, err := x.h.engine.Submit(ctx, store.Request{Surface: "github", Kind: store.KindBranchRed, Repo: fuRepoID, Ref: "main",
+			SHA: x.head, Title: "Fix failing checks on main", Text: "Check failed: unit", Check: &store.CheckRef{Name: "unit", SHA: x.head},
+			Actor: store.Actor{ID: "ci:main", Trusted: true}, Thread: &store.ThreadRef{Surface: "slack", Channel: "C1", ThreadID: "100.1"}})
+		require.NoError(t, err)
+		x.h.drain()
+
+		got := x.h.session(ses.ID)
+		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+		assert.Empty(t, slack.approvals, "nobody is asked")
+		opened := x.f.callsOf("OpenPR")
+		require.Len(t, opened, 1)
+		assert.True(t, opened[0].PR.Draft)
+	})
+	t.Run("a check whose name closes an issue", func(t *testing.T) {
+		x := newRedFixture(t, redOn)
+		x.f.SetCheckRuns(x.repo, x.head, []forge.CheckRun{{Name: "fixes #3", State: forge.ChecksFailure, Output: "closes #4"}})
+		require.NoError(t, x.red("main", x.head, "c-1"))
+		x.h.drain()
+
+		opened := x.f.callsOf("OpenPR")
+		require.Len(t, opened, 1)
+		closing := regexp.MustCompile(`(?i)(fixes|closes)[\s*_\\\[` + "`" + `]*\\?#[34]`)
+		assert.NotRegexp(t, closing, opened[0].PR.Title)
+		assert.NotRegexp(t, closing, opened[0].PR.Body)
+		assert.Contains(t, opened[0].PR.Body, "f​ixes")
+	})
+}
+
+func TestARejectedRedFixIsStillADraft(t *testing.T) {
+	x := newRedFixture(t, redOn)
+	x.h.putSkill("change", map[string]string{"SKILL.md": changeSkill, "goals.yaml": "max_attempts: 1\nchecks:\n  - name: never passes\n    run: \"false\"\n"})
+	require.NoError(t, x.red("main", x.head, "c-1"))
+	x.h.drain()
+
+	ses := x.only(t)
+	require.NotNil(t, ses.Result)
+	assert.False(t, ses.Result.Passed)
+	opened := x.f.callsOf("OpenPR")
+	require.Len(t, opened, 1)
+	assert.True(t, opened[0].PR.Draft)
+	assert.Contains(t, opened[0].PR.Body, "never passes")
+}
+
+// redFix runs the red fix to its draft pull request and returns its number.
+func (x *redFixture) redFix(t *testing.T) int {
+	t.Helper()
+	require.NoError(t, x.red("main", x.head, "c-1"))
+	x.h.drain()
+	ses := x.only(t)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	require.NotZero(t, ses.Result.PRNumber)
+	return ses.Result.PRNumber
+}
+
+func TestChecksOnTheRedFixStartNoRounds(t *testing.T) {
+	x := newRedFixture(t, config.RepoEntry{FollowUp: &config.PRFollowUp{DefaultBranch: true, Checks: true}})
+	n := x.redFix(t)
+	pr, err := x.f.GetPR(context.Background(), x.repo, n)
+	require.NoError(t, err)
+
+	err = x.h.engine.HandleForgeEvent(context.Background(), x.f, &forge.Event{Kind: forge.EventCheckFailed, Repo: x.repo,
+		Actor: "github-actions[bot]", Number: n, IsPR: true, SHA: pr.HeadSHA, Title: "unit", DeliveryID: "c-2"})
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "a failed check on the default branch asked for the pull request")
+	list, err := x.h.store.ListSessions(context.Background(), store.SessionFilter{Repo: fuRepoID, Number: n, IsPR: true})
+	require.NoError(t, err)
+	assert.Empty(t, list)
+}
+
+func TestAMentionOnTheRedFixIsAFollowUpThatNeverMerges(t *testing.T) {
+	ctx := context.Background()
+	x := newRedFixture(t, config.RepoEntry{AllowAutoMerge: true, FollowUp: &config.PRFollowUp{DefaultBranch: true}})
+	_, err := x.h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+		config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+	require.NoError(t, err)
+	x.f.SetProtection(x.repo, "main", forge.Protection{Protected: true, RequiredChecks: []string{"unit"}})
+	n := x.redFix(t)
+	// A person marks it ready for review; the mention asks for more.
+	x.f.SetDraft(x.repo, n, false)
+	x.pr = n
+	require.NoError(t, x.mention("bob", "@kojo-bot add notes", "d-1"))
+	x.h.drain()
+
+	fus := x.followUps(t)
+	require.Len(t, fus, 1)
+	require.Equal(t, store.SessionSucceeded, fus[0].Status, fus[0].Error)
+	assert.Equal(t, "pushed", fus[0].Result.Outcome)
+	assert.Empty(t, x.f.callsOf("MergePR"), "kōjō does not merge the fix of a red branch")
 }

@@ -83,8 +83,10 @@ type followUpState struct {
 	Set      int               `json:"set,omitempty"`
 	Branches map[string]string `json:"branches,omitempty"`
 	// Alert is set when a production alert opened the pull request: kōjō
-	// never merges it, nor asks to, whoever asks for more on it.
+	// never merges it, nor asks to, whoever asks for more on it. Red, when
+	// the fix of a red default branch did (branchred.go): the same holds.
 	Alert bool `json:"alert,omitempty"`
+	Red   bool `json:"red,omitempty"`
 	// Commit is the commit the session added. Moved is where the branch
 	// was when the push was refused because it had moved.
 	Commit string `json:"commit,omitempty"`
@@ -350,6 +352,8 @@ func (e *Engine) borrowTrust(ctx context.Context, f forge.Forge, repo forge.Repo
 	switch {
 	case asked.Kind == store.KindAlert:
 		return actor, "a production alert asked for the pull request, and its trust is not lent to work nobody asked for", nil
+	case asked.Kind == store.KindBranchRed:
+		return actor, "a failed check on the default branch asked for the pull request, and nobody's trust is lent to work nobody asked for", nil
 	case !who.Trusted:
 		return actor, "whoever asked for the pull request could not trigger write actions", nil
 	case asked.Surface == f.Name() && who.ID != "":
@@ -431,6 +435,7 @@ func (r *run) loadFollowUp(ctx context.Context) error {
 		return fmt.Errorf("read session %s, which opened pull request #%d: %w", fu.Session, req.Number, err)
 	}
 	st.Alert = opener.Request.Kind == store.KindAlert
+	st.Red = opener.Request.Kind == store.KindBranchRed
 	if opener.Result != nil {
 		st.Set = len(opener.Result.PullRequests)
 		for _, p := range opener.Result.PullRequests {
@@ -562,6 +567,9 @@ func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []
 		// The cap of the alert that opened it (capForAlert) holds for the
 		// whole pull request, whoever made it ready and asked for more.
 		dec = decision{actReadyPR, "a production alert opened this pull request, so kōjō does not merge it: it is left for review"}
+	case fu.Red:
+		// So does the cap of a red default branch's fix (capForRed).
+		dec = decision{actReadyPR, "a failed check on the default branch opened this pull request, so kōjō does not merge it: it is left for review"}
 	case !measured || fu.Set > 1:
 		dec = decision{actReadyPR, "kōjō does not merge this pull request (see the risk): it is left for review"}
 	}
@@ -703,7 +711,7 @@ func (r *run) commitRound(ctx context.Context, changes []forge.FileChange) error
 	repo := r.repo()
 	message := clip(firstLine(firstNonEmpty(r.st.Summary, fmt.Sprintf("Follow-up round %d", fu.Round))), 100) +
 		fmt.Sprintf("\n\nkōjō session %s, follow-up round %d on #%d", r.ses.ID, fu.Round, fu.Number)
-	if fu.Alert {
+	if fu.Alert || fu.Red {
 		message = defuseClosing(message)
 	}
 	_, done := r.step(ctx, "", store.StepSurface, "push to pull request", map[string]any{"number": fu.Number, "branch": fu.Branch,
@@ -836,8 +844,9 @@ func (r *run) followUpBody(ctx context.Context, dec decision) string {
 	}
 	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
 	tail := b.String()
-	if fu.Alert {
-		// What the alert's session and the rounds wrote (alerts.go).
+	if fu.Alert || fu.Red {
+		// What the alert's or the red branch's session and the rounds
+		// wrote (alerts.go, branchred.go).
 		head, tail = defuseClosing(head), defuseClosing(tail)
 	}
 	return fitBody(head, tail)

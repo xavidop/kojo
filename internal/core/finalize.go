@@ -173,6 +173,10 @@ func (r *run) finalize(ctx context.Context) error {
 		// A production alert's change is always a draft (alerts.go).
 		dec = capForAlert(dec)
 	}
+	if req.Kind == store.KindBranchRed {
+		// So is a red default branch's fix (branchred.go).
+		dec = capForRed(dec)
+	}
 	if loweredBy != "" && passed {
 		dec.Reason += fmt.Sprintf(" (the policy of %s, which the change spans, is %s)", loweredBy, policy.Mode)
 	}
@@ -573,7 +577,7 @@ func (r *run) publish(ctx context.Context, parts []repoChange, draft bool, dec d
 	if title == "" {
 		title = "Changes from kōjō session " + r.ses.ID
 	}
-	if req.Kind == store.KindAlert {
+	if req.Kind == store.KindAlert || req.Kind == store.KindBranchRed {
 		title = defuseClosing(title)
 	}
 	for i := range parts {
@@ -822,6 +826,8 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
 	// The production alert the request came from (alerts.go).
 	b.WriteString(alertLines(req.Alert))
+	// The failed check of a red default branch (branchred.go).
+	b.WriteString(redLines(req))
 	// The campaign the session is part of (campaign_run.go).
 	b.WriteString(r.campaignLine())
 	b.WriteString(r.changeSet(parts, i))
@@ -831,7 +837,9 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	// cut, in the room the rest leaves.
 	tail := b.String()
 	cuttable := head + r.provenanceSection(&parts[i], maxPRBody-len(head)-len(tail))
-	if req.Kind == store.KindAlert {
+	if req.Kind == store.KindAlert || req.Kind == store.KindBranchRed {
+		// The check's name and output, and what models wrote after
+		// reading them, close no issue when this merges.
 		cuttable, tail = defuseClosing(cuttable), defuseClosing(tail)
 	}
 	return fitBody(cuttable, tail)
