@@ -91,6 +91,12 @@ type Forge interface {
 	// review, at most MaxReviewComments of them, the newest. The comments
 	// on its conversation are ListComments'. It only reads.
 	ListReviewComments(ctx context.Context, repo Repo, number int) ([]ReviewComment, error)
+	// LabelAddedBy is who added label to the issue or pull request number,
+	// as the forge's history says: the latest addition of a label that is
+	// on now, compared without case; empty when none or when the forge has
+	// no labels (Bitbucket). WithPullRequest on ctx says which kind number
+	// is. It only reads.
+	LabelAddedBy(ctx context.Context, repo Repo, number int, label string) (string, error)
 
 	// Comment posts a comment on an issue or pull request.
 	Comment(ctx context.Context, repo Repo, number int, body string) (*Comment, error)

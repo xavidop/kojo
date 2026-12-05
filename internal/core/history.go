@@ -561,6 +561,12 @@ func (f *frozenForge) ListReviewComments(ctx context.Context, repo forge.Repo, n
 	return out, nil
 }
 
+// LabelAddedBy knows no adder: the forge reports labels as they are now,
+// after the cutoff, so a history eval sees no label history.
+func (f *frozenForge) LabelAddedBy(context.Context, forge.Repo, int, string) (string, error) {
+	return "", nil
+}
+
 // CheckRuns is refused: the forge reports a commit's checks as they are
 // now, which is not what they were.
 func (f *frozenForge) CheckRuns(context.Context, forge.Repo, string) ([]forge.CheckRun, error) {

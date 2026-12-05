@@ -298,7 +298,7 @@ The app asks for these permissions:
 | Permission | Level | Used for |
 |---|---|---|
 | `metadata` | read | repositories, collaborators, rulesets |
-| `contents` | write | reading files, committing to `kojo/*` branches |
+| `contents` | write | reading files, committing to `kojo/*` branches and to the branch of a person's pull request when they ask |
 | `issues` | write | reading issues, commenting |
 | `pull_requests` | write | opening, editing, commenting on and merging pull requests |
 | `checks`, `statuses` | read | the state of a commit |

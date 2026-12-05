@@ -29,7 +29,7 @@ kōjō has two sides.
 The rules that keep the two apart:
 
 - The core never runs a repository command and never shells out to git. Everything untrusted happens through the sandbox driver's `Exec` and copy calls.
-- Pushes, pull requests, comments and merges are made by the core through the forge API. The forge adapters refuse to create or commit to a branch that is not `kojo/*`. They write regular files only and refuse paths inside `.git`. No git hook runs in the core.
+- Pushes, pull requests, comments and merges are made by the core through the forge API. The forge adapters refuse to create a branch that is not `kojo/*`, and to commit to one, with one exception: the branch of a person's open pull request in the same repository, when its author asked or the `kojo:commit` label was added by someone with `trigger_permission` (see [triggers](/docs/surfaces/triggers/)). For that write the core names the pull request and the head it cloned, and the adapter reads the pull request itself and refuses unless it is open, its head is exactly that branch, it is not from a fork, and the branch is not the default branch. They write regular files only and refuse paths inside `.git`. No git hook runs in the core.
 - A [follow-up](/docs/surfaces/triggers/#follow-ups) adds a commit to an existing branch, and only to the `kojo/*` branch of a pull request kōjō's store recorded as opened by one of its sessions and the forge still reports open on that branch. The commit is pinned to the head the session cloned: the adapters write it only while the branch points there, so nothing a person pushed in the meantime is overwritten (see [forge credentials](#forge-credentials) for how each forge enforces it).
 - What the core reads back from a sandbox is bounded: 1 MiB per file, 2 MiB per diff, and at most 500 files and 16 MiB per published change.
 - A session's change is its own repository's. [Reference repositories](/docs/skills/reference-repositories/) a request names are cloned into `.kojo/refs/` of the workspace, and the core leaves that directory out of every diff it takes, whatever a subagent stages: nothing under it is judged, committed or pushed.
@@ -88,7 +88,7 @@ flowchart TD
     C -- "no: another case, a longer last segment, a path sbx cleans or decodes into one" --> W
 ```
 
-The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy.
+The `kojo/*` branch rule, and its exception for a person's pull request, are enforced by the core's forge adapters, not by the proxy; they do not bind a request a sandbox sends through a proxy.
 
 When a [follow-up](/docs/surfaces/triggers/#follow-ups) adds a commit to one of kōjō's pull requests, the core names the commit the session cloned, and each adapter refuses to write when the branch is somewhere else:
 
@@ -260,7 +260,7 @@ A request from anyone else is untrusted. The orchestrator is told so, and the li
 - Budgets and turn limits bound how long a misled session can run.
 - A model steered by the evidence of [self-improvement](/docs/self-improvement/) (lessons, check output) cannot widen a skill: a proposal that adds a tool, changes the kit, raises a tier or lets a read-only skill write is refused by a comparison in code. It cannot make a proposal live either: only a person signed in to the dashboard approves one, never an API token, a session or a schedule.
 
-These limits are tested. The `test/security` suite runs in the default build against a fake forge, a scripted model and the fake driver. It covers a prompt injection in an issue (the text and the title reach the model as fenced data), an untrusted request that names a writing skill, a subagent that reaches for tools its skill does not list or for paths outside the workspace, the `kojo/*` branch rule, the bounds of dry runs and drafts, and evidence that tries to make a self-improvement proposal widen a skill or activate itself. Sandbox escapes, blocked egress and secrets inside a sandbox belong to the driver conformance suite, and credential injection that cannot write to the proxy's own tests. See [Testing](/docs/development/testing/).
+These limits are tested. The `test/security` suite runs in the default build against a fake forge, a scripted model and the fake driver. It covers a prompt injection in an issue (the text and the title reach the model as fenced data), an untrusted request that names a writing skill, a subagent that reaches for tools its skill does not list or for paths outside the workspace, the `kojo/*` branch rule and its exception for a person's pull request, the bounds of dry runs and drafts, and evidence that tries to make a self-improvement proposal widen a skill or activate itself. Sandbox escapes, blocked egress and secrets inside a sandbox belong to the driver conformance suite, and credential injection that cannot write to the proxy's own tests. See [Testing](/docs/development/testing/).
 
 The limits of this approach are listed under [Known limits](#known-limits).
 

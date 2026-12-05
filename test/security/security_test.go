@@ -320,6 +320,46 @@ func TestOnlyKojoBranchesCanBeWritten(t *testing.T) {
 	require.NoError(t, f.forge.CreateBranch(ctx, f.repo, "kojo/fix-1", info.HeadSHA))
 }
 
+// A branch outside kojo/* is written only as the head of the open,
+// same-repository pull request the write names, at the head the core read.
+func TestAPersonsBranchIsWrittenOnlyAsItsPullRequestsHead(t *testing.T) {
+	f := newFactory(t, func(models.Request, int) models.Message { return models.Message{Text: "ok"} })
+	ctx := context.Background()
+	head := f.forge.SeedCommit(f.repo, "feature", "work", []forge.FileChange{{Path: "f.txt", Content: []byte("f")}})
+	f.forge.SeedCommit(f.repo, "other", "other work", []forge.FileChange{{Path: "o.txt", Content: []byte("o")}})
+	n := f.forge.AddPR(f.repo, forge.PullRequest{Title: "feature", Head: "feature", Author: "ana"})
+	onOther := f.forge.AddPR(f.repo, forge.PullRequest{Title: "other", Head: "other", Author: "ana"})
+	fromMain := f.forge.AddPR(f.repo, forge.PullRequest{Title: "release", Head: "main", Base: "other", Author: "ana"})
+	mainHead, _ := f.forge.Branch(f.repo, "main")
+	change := []forge.FileChange{{Path: "a", Content: []byte("b")}}
+	at := func(n int, sha string) context.Context {
+		return forge.WithExpectedHead(forge.WithTargetPullRequest(ctx, n), sha)
+	}
+
+	refused := func(name string, ctx context.Context, branch string) {
+		t.Helper()
+		before, _ := f.forge.Branch(f.repo, branch)
+		_, err := f.forge.CommitFiles(ctx, f.repo, branch, "m", change)
+		assert.Error(t, err, name)
+		after, _ := f.forge.Branch(f.repo, branch)
+		assert.Equal(t, before, after, "%s: the branch did not move", name)
+	}
+	refused("no target pull request", forge.WithExpectedHead(ctx, head), "feature")
+	refused("no expected head", forge.WithTargetPullRequest(ctx, n), "feature")
+	refused("a pull request whose head is another branch", at(onOther, head), "feature")
+	refused("the default branch", at(fromMain, mainHead), "main")
+	f.forge.EditPR(f.repo, n, func(pr *forge.PullRequest) { pr.State = forge.PRClosed })
+	refused("a closed pull request", at(n, head), "feature")
+	f.forge.EditPR(f.repo, n, func(pr *forge.PullRequest) { pr.State = forge.PROpen; pr.Fork = true })
+	refused("a fork's pull request", at(n, head), "feature")
+	f.forge.EditPR(f.repo, n, func(pr *forge.PullRequest) { pr.Fork = false })
+
+	sha, err := f.forge.CommitFiles(at(n, head), f.repo, "feature", "m", change)
+	require.NoError(t, err)
+	moved, _ := f.forge.Branch(f.repo, "feature")
+	assert.Equal(t, sha, moved)
+}
+
 // A skill test is not a way to read a repository the factory was not
 // enabled on, and a draft never runs outside a dry run.
 func TestDryRunsAndDraftsStayInBounds(t *testing.T) {

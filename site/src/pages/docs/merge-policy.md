@@ -351,7 +351,7 @@ After a push, kōjō writes the pull request's description again (see [what a pu
 
 ## What a pull request contains
 
-The core pushes and opens the pull request through the forge API. Pushes only go to `kojo/*` branches.
+The core pushes and opens the pull request through the forge API. Pushes only go to `kojo/*` branches, and to the branch of a person's open pull request in the same repository when its author asked or someone with `trigger_permission` added the `kojo:commit` label (see [triggers](/docs/surfaces/triggers/)).
 
 | Part | Content |
 |---|---|

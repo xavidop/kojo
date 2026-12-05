@@ -60,7 +60,7 @@ The manifest asks for these repository permissions and nothing else:
 | Permission | Level | Used for |
 |---|---|---|
 | `metadata` | read | Repositories, collaborators, rulesets |
-| `contents` | write | Read files, commit to `kojo/*` branches |
+| `contents` | write | Read files, commit to `kojo/*` branches and to the branch of a person's pull request when they ask |
 | `issues` | write | Read issues, comment |
 | `pull_requests` | write | List, read, open, edit, comment on and merge pull requests, and read their reviews |
 | `checks` | read | Check runs of a commit, with their output |
@@ -118,4 +118,4 @@ Installation tokens last about an hour and are renewed five minutes before they 
 
 ## Limits
 
-kōjō commits through the Git Data API and only to branches named `kojo/*`. It accepts regular files only (modes `100644` and `100755`) and no path inside `.git`.
+kōjō commits through the Git Data API, to branches named `kojo/*` and to the branch of a person's open pull request in the same repository when its author asked or someone with `trigger_permission` added the `kojo:commit` label; for that one the adapter reads the pull request before writing and refuses a closed one, a fork's, another branch or the default branch. It accepts regular files only (modes `100644` and `100755`) and no path inside `.git`.
