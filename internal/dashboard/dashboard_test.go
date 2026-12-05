@@ -493,7 +493,7 @@ func TestConfigRevisionsAndRollback(t *testing.T) {
 		map[string]any{"content": config.Repos{Repos: map[string]config.RepoEntry{api.String(): {Enabled: true}}}}, &refused))
 	assert.Contains(t, refused.Error, "protect its default branch main first")
 	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "PUT", path+config.ObjRepos,
-		map[string]any{"content": config.Repos{Repos: map[string]config.RepoEntry{api.String(): {Enabled: true, Auto: map[string]string{"on_push": "triage"}}}}}, nil),
+		map[string]any{"content": config.Repos{Repos: map[string]config.RepoEntry{api.String(): {Enabled: true, Auto: map[string]config.SkillList{"on_push": {"triage"}}}}}}, nil),
 		"an unknown event is refused")
 	e.forge.SetProtection(api, "main", forge.Protection{Protected: true, RequiredChecks: []string{"ci"}})
 

@@ -134,7 +134,7 @@ How the round is published, and how the merge policy decides on the whole pull r
 
 ## Automatic triggers per repository
 
-By default kōjō acts on a repository only when it is mentioned. To run a skill on an event without a mention, set `auto` on the repository. The keys are the event kinds, the values are skill names:
+By default kōjō acts on a repository only when it is mentioned. To run a skill on an event without a mention, set `auto` on the repository. The keys are the event kinds. The values are a skill name or a list of skill names. Each skill starts its own session:
 
 ```yaml
 repos:
@@ -142,7 +142,7 @@ repos:
     enabled: true
     auto:
       issue_opened: triage
-      pr_opened: review-pr
+      pr_opened: [review-pr, docs-sync]
       pr_updated: review-pr
       check_failed: fix-bug
 ```
@@ -156,9 +156,11 @@ This is the `repos` object of the runtime configuration. Change it in the dashbo
 | `pr_updated` | New commits arrive on a pull request. |
 | `check_failed` | A check run, check suite, pipeline or commit status fails. |
 
-The keys are validated when the object is saved: any other key is refused, and so is an event with an empty skill name. The skill name itself is not checked against the skills that exist.
+The keys are validated when the object is saved: any other key is refused, and so is an event with an empty list, an empty skill name or a skill named twice. The skill names themselves are not checked against the skills that exist.
 
-An event with no skill configured is ignored. An issue or pull request whose body mentions kōjō is handled as a mention instead, under the mention rule.
+An event with no skill configured is ignored. An issue or pull request whose body mentions kōjō is handled as a mention instead, under the mention rule. When a list names several skills, a redelivered event starts none of them again.
+
+New commits that kōjō's own account pushed to a pull request start nothing, so `pr_updated: docs-sync` cannot loop on the commit `docs-sync` itself pushed, and such a push does not count as a person's edit of the pull request.
 
 A skill that changes code, such as `fix-bug` on `check_failed`, only runs when the user the forge names as the cause of the event has `trigger_permission`. When a failed check is attributed to a bot or to a user without that permission, the session fails instead of writing. A failed check on an open pull request kōjō opened, in a repository with `follow_up.checks` on, is a [follow-up](#follow-ups) instead, whoever the forge names as its cause.
 

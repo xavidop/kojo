@@ -289,7 +289,7 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 |---|---|---|
 | `repos.<id>.enabled` | `false` | kōjō works on this repository. `<id>` is `forge/owner/name`. |
 | `repos.<id>.skills` | All | Limits the repository to these skills |
-| `repos.<id>.auto` | None | Automatic triggers: a map from a forge event to the skill that runs on it without anyone mentioning kōjō |
+| `repos.<id>.auto` | None | Automatic triggers: a map from a forge event to the skill, or list of skills, that runs on it without anyone mentioning kōjō. Each skill of a list starts its own session. |
 | `repos.<id>.allow_auto_merge` | `false` | Lets the repository use the `auto_merge` merge policy. Only an admin can turn it on. |
 | `repos.<id>.on_merge` | None | Follow-ups: when a pull request is merged in this repository, each entry starts its `skill` on each of its `repos`, with the merged pull request as the reference repository `source`. This is how [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) follows an SDK to its siblings. |
 | `repos.<id>.linked` | None | [Linked repositories](/docs/multi-repo/): the other repositories of the same product, as `forge/owner/name`. Every session on this repository clones them at `.kojo/linked/<name>`, may change the ones the requester may change, and opens one pull request per repository that changed. |
@@ -300,7 +300,7 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 
 The events of `auto` are `issue_opened`, `pr_opened`, `pr_updated` and `check_failed`. An automatic run may change code only when the author of the event has the repository's `trigger_permission`.
 
-Validation: every key of `repos` must have the form `forge/owner/name`, and every key of `auto` must be one of the four events and name a skill. `follow_up.max_rounds` is 0 to 20, and `follow_up` takes no other key. Every `on_merge` entry names a skill and at least one other repository as `forge/owner/name`; a follow-up runs only on repositories that are enabled. A `linked` list has at most eight entries, each a `forge/owner/name` other than the repository itself and listed once, and no two whose last path segments are the same (they would be cloned into one directory); a linked repository that is not enabled is left out of sessions, and `kojo doctor` reports it.
+Validation: every key of `repos` must have the form `forge/owner/name`, and every key of `auto` must be one of the four events and name a skill or a list of skills that is not empty and names each skill once. `follow_up.max_rounds` is 0 to 20, and `follow_up` takes no other key. Every `on_merge` entry names a skill and at least one other repository as `forge/owner/name`; a follow-up runs only on repositories that are enabled. A `linked` list has at most eight entries, each a `forge/owner/name` other than the repository itself and listed once, and no two whose last path segments are the same (they would be cloned into one directory); a linked repository that is not enabled is left out of sessions, and `kojo doctor` reports it.
 
 A `tickets` entry for Linear names a `team` or a `project` or both, one for Jira a `project` and no `team`, one for Asana a `project` that is the project's numeric ID and no `team`. A ticket belongs to the entries whose tracker, team, project and label all match it, names compared without case. A ticket that belongs to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket: two repositories that share a team or a project tell their tickets apart with `label`.
 
@@ -308,7 +308,7 @@ An `alerts` entry needs a `source` of `sentry` or `datadog` and a `project`: for
 
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
+This example enables two repositories. `github/acme/api` is limited to five skills, gets a triage of every new issue, and a review of every new pull request with a review of the dependencies it changes, without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
 
 ```yaml
 version: 1
@@ -319,10 +319,10 @@ objects:
       repos:
         github/acme/api:
           enabled: true
-          skills: [triage, reproduce-bug, fix-bug, review-pr]
+          skills: [triage, reproduce-bug, fix-bug, review-pr, dependency-review]
           auto:
             issue_opened: triage
-            pr_opened: review-pr
+            pr_opened: [review-pr, dependency-review]
           linked: [github/acme/web]
           tickets:
             - { tracker: linear, team: ENG, label: api }

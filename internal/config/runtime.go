@@ -151,13 +151,14 @@ type RepoEntry struct {
 	Enabled bool `json:"enabled" yaml:"enabled"`
 	// Skills limits the repository to these skills. Empty means all.
 	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
-	// Auto runs a skill on a forge event without anyone mentioning kōjō:
-	// issue_opened: triage, pr_opened: review-pr, pr_updated: review-pr,
-	// check_failed: fix-bug. Empty means kōjō only acts when mentioned. A
+	// Auto runs a skill, or a list of skills, on a forge event without
+	// anyone mentioning kōjō: issue_opened: triage, pr_opened: [review-pr,
+	// docs-sync], pr_updated: review-pr, check_failed: fix-bug. Each skill
+	// starts its own session. Empty means kōjō only acts when mentioned. A
 	// skill that changes code only runs when whoever caused the event has
 	// the repository's trigger permission: an outsider's pull request, or a
 	// CI bot's failed check, never starts one.
-	Auto map[string]string `json:"auto,omitempty" yaml:"auto,omitempty"`
+	Auto map[string]SkillList `json:"auto,omitempty" yaml:"auto,omitempty"`
 	// AllowAutoMerge lets this repository use the auto_merge policy. Only
 	// an admin sets it: a repository's own factory.yaml cannot opt itself in.
 	AllowAutoMerge bool `json:"allow_auto_merge,omitempty" yaml:"allow_auto_merge,omitempty"`
@@ -779,12 +780,12 @@ func DecodeObject(object string, content []byte) (any, error) {
 			if strings.Count(id, "/") < 2 {
 				return nil, fmt.Errorf("repository %q is not forge/owner/name", id)
 			}
-			for event, skill := range e.Auto {
+			for event, list := range e.Auto {
 				if !slices.Contains(AutoEvents, event) {
 					return nil, fmt.Errorf("repository %s: %q is not an event (one of %s)", id, event, strings.Join(AutoEvents, ", "))
 				}
-				if skill == "" {
-					return nil, fmt.Errorf("repository %s: event %s names no skill", id, event)
+				if err := list.validate(id, event); err != nil {
+					return nil, err
 				}
 			}
 			for _, fu := range e.OnMerge {
