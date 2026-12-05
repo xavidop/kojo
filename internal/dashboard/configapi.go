@@ -351,12 +351,27 @@ func (s *Server) applyConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dry := r.URL.Query().Get("dry_run") != ""
+	// A repository's object kept in .factory/ becomes a pull request, not a
+	// revision. Each is checked (dry run) before anything is written.
+	proposals, err := s.takeProposals(r, &e)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	res, err := s.d.Config.Apply(r.Context(), &e, identity(r).Actor(), dry)
 	if err != nil {
 		s.fail(w, r, bad(err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dry_run": dry, "results": res})
+	if res == nil {
+		res = []config.ApplyResult{}
+	}
+	prs, err := s.applyProposals(r, proposals, dry)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dry_run": dry, "results": res, "pull_requests": prs})
 }
 
 // jsonable converts the map[any]any values a YAML decoder can produce into

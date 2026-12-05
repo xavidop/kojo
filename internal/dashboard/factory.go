@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 )
 
@@ -68,4 +69,95 @@ func (s *Server) factoryFields(r *http.Request, scope, object string, out map[st
 	if st.Pending != nil {
 		out["pending"] = st.Pending
 	}
+}
+
+// proposal is an object of an applied export that a repository keeps in
+// .factory/, with what its dry run found.
+type proposal struct {
+	scope, object, repo string
+	content             json.RawMessage
+	dry                 *core.FactoryResult
+}
+
+// proposalRow is one pull request in the answer of POST /config/apply.
+// Action is opened, updated or unchanged; with dry_run open, update or
+// unchanged. Number and URL are the pull request's, or the pending one's.
+type proposalRow struct {
+	Scope  string   `json:"scope"`
+	Object string   `json:"object"`
+	Action string   `json:"action"`
+	Number int      `json:"number,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+}
+
+// takeProposals takes the git-managed objects out of an export, after a dry
+// run of each: an error answers before anything is written.
+func (s *Server) takeProposals(r *http.Request, e *config.Export) ([]proposal, error) {
+	if s.d.Engine == nil {
+		return nil, nil
+	}
+	var out []proposal
+	kept := e.Objects[:0:0]
+	for _, o := range e.Objects {
+		repo, ok := core.FactoryObject(o.Scope, o.Object)
+		if !ok {
+			kept = append(kept, o)
+			continue
+		}
+		content, err := json.Marshal(o.Content)
+		if err != nil {
+			return nil, bad(err.Error())
+		}
+		res, err := s.d.Engine.ProposeFactoryChange(r.Context(), core.FactoryProposal{
+			Repo: repo, Object: o.Object, Content: content, Actor: identity(r).Actor(), Message: "kojo config apply", DryRun: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !res.GitManaged {
+			kept = append(kept, o)
+			continue
+		}
+		out = append(out, proposal{scope: o.Scope, object: o.Object, repo: repo, content: content, dry: res})
+	}
+	e.Objects = kept
+	return out, nil
+}
+
+// applyProposals opens or updates the pull requests of an apply, or with
+// dry says what it would do. The revisions an apply wrote before an error
+// here stay; applying again is idempotent.
+func (s *Server) applyProposals(r *http.Request, proposals []proposal, dry bool) ([]proposalRow, error) {
+	rows := []proposalRow{}
+	for _, p := range proposals {
+		res := p.dry
+		if !dry {
+			var err error
+			res, err = s.d.Engine.ProposeFactoryChange(r.Context(), core.FactoryProposal{
+				Repo: p.repo, Object: p.object, Content: p.content, Actor: identity(r).Actor(), Message: "kojo config apply",
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		row := proposalRow{Scope: p.scope, Object: p.object, Notes: res.Notes}
+		switch {
+		case res.Unchanged:
+			row.Action = "unchanged"
+		case res.Updated && dry:
+			row.Action = "update"
+		case res.Updated:
+			row.Action = "updated"
+		case dry:
+			row.Action = "open"
+		default:
+			row.Action = "opened"
+		}
+		if res.PullRequest != nil {
+			row.Number, row.URL = res.PullRequest.Number, res.PullRequest.HTMLURL
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }

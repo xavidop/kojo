@@ -38,8 +38,8 @@ type FactoryResult struct {
 	// GitManaged is false when the repository does not keep the object in
 	// .factory/: the caller writes a revision, as before.
 	GitManaged bool
-	// PullRequest is the pull request opened or updated; with DryRun the
-	// pending one, if any.
+	// PullRequest is the pull request opened or updated; with DryRun, or
+	// when Unchanged, the pending one, if any.
 	PullRequest *forge.PullRequest
 	// Updated is set when an open pull request got (or with DryRun would
 	// get) a new commit.
@@ -499,7 +499,7 @@ func (e *Engine) proposeFactory(ctx context.Context, p FactoryProposal) (*Factor
 		if triggerNote {
 			return nil, fmt.Errorf("%w: trigger_permission cannot be set in .factory/factory.yaml: set it in the org's merge policy", ErrFactoryConflict)
 		}
-		res.Unchanged = true
+		res.Unchanged, res.PullRequest = true, pending
 		return res, nil
 	}
 	if p.DryRun {

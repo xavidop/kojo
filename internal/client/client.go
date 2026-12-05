@@ -352,16 +352,35 @@ type ApplyResult struct {
 	Changed  bool   `json:"changed"`
 }
 
+// ProposalResult is a pull request an apply opened or updated, for an
+// object a repository keeps in .factory/. Action is opened, updated or
+// unchanged; with a dry run open, update or unchanged, and Number is the
+// pending pull request's, if any.
+type ProposalResult struct {
+	Scope  string   `json:"scope"`
+	Object string   `json:"object"`
+	Action string   `json:"action"`
+	Number int      `json:"number,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+}
+
+// ApplyAnswer is what an apply did: the revisions, and the pull requests of
+// the objects repositories keep in .factory/.
+type ApplyAnswer struct {
+	DryRun       bool             `json:"dry_run"`
+	Results      []ApplyResult    `json:"results"`
+	PullRequests []ProposalResult `json:"pull_requests"`
+}
+
 // ApplyConfig loads an export. With dryRun nothing is written.
-func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) ([]ApplyResult, error) {
+func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) (*ApplyAnswer, error) {
 	path := "/config/apply"
 	if dryRun {
 		path += "?dry_run=1"
 	}
-	var out struct {
-		Results []ApplyResult `json:"results"`
-	}
-	return out.Results, c.do(ctx, http.MethodPost, path, doc, &out)
+	var out ApplyAnswer
+	return &out, c.do(ctx, http.MethodPost, path, doc, &out)
 }
 
 // Doctor runs the server's doctor checks and returns the report as JSON.

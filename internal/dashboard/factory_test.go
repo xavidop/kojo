@@ -219,3 +219,94 @@ func TestGetConfigShowsGitManagedAndPending(t *testing.T) {
 	assert.Nil(t, org.GitManaged, "an org object has neither field")
 	assert.Nil(t, org.Pending)
 }
+
+// applyDoc is an export that sets the schedules of acme/a, acme/b and
+// acme/c on the forgejo fake.
+func applyDoc(cron string) string {
+	doc := "version: 1\nobjects:\n"
+	for _, r := range []string{"a", "b", "c"} {
+		doc += "  - scope: repo:forgejo/acme/" + r + "\n    object: schedules\n    content:\n      schedules:\n" +
+			"        - {name: nightly, cron: \"" + cron + "\", skill: daily-digest}\n"
+	}
+	return doc
+}
+
+type applyAnswer struct {
+	DryRun  bool `json:"dry_run"`
+	Results []struct {
+		Scope   string `json:"scope"`
+		Object  string `json:"object"`
+		Changed bool   `json:"changed"`
+	} `json:"results"`
+	PullRequests []struct {
+		Scope  string   `json:"scope"`
+		Object string   `json:"object"`
+		Action string   `json:"action"`
+		Number int      `json:"number"`
+		URL    string   `json:"url"`
+		Notes  []string `json:"notes"`
+	} `json:"pull_requests"`
+	Error string `json:"error"`
+}
+
+func TestApplyConfigProposesGitManagedObjects(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, r := range []string{"a", "b"} {
+		e.forge.AddRepo("acme/"+r, "", map[string]string{"README.md": r})
+	}
+	e.forge.AddRepo("acme/c", "", map[string]string{".factory/schedules.yaml": schedulesA})
+
+	var dry applyAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply?dry_run=1", applyDoc("0 3 * * *"), &dry))
+	assert.True(t, dry.DryRun)
+	require.Len(t, dry.Results, 2)
+	for _, r := range dry.Results {
+		assert.True(t, r.Changed)
+		assert.NotEqual(t, "repo:forgejo/acme/c", r.Scope)
+	}
+	require.Len(t, dry.PullRequests, 1)
+	assert.Equal(t, "repo:forgejo/acme/c", dry.PullRequests[0].Scope)
+	assert.Equal(t, config.ObjSchedules, dry.PullRequests[0].Object)
+	assert.Equal(t, "open", dry.PullRequests[0].Action)
+	assert.Zero(t, e.writeCalls())
+	for _, r := range []string{"a", "b", "c"} {
+		assert.Zero(t, e.revisions("repo:forgejo/acme/"+r, config.ObjSchedules))
+	}
+
+	var real applyAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply", applyDoc("0 3 * * *"), &real))
+	assert.Equal(t, 1, e.revisions("repo:forgejo/acme/a", config.ObjSchedules))
+	assert.Equal(t, 1, e.revisions("repo:forgejo/acme/b", config.ObjSchedules))
+	assert.Zero(t, e.revisions("repo:forgejo/acme/c", config.ObjSchedules))
+	require.Len(t, real.PullRequests, 1)
+	opened := real.PullRequests[0]
+	assert.Equal(t, "opened", opened.Action)
+	assert.Positive(t, opened.Number)
+	assert.NotEmpty(t, opened.URL)
+
+	var again applyAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply?dry_run=1", applyDoc("0 4 * * *"), &again))
+	require.Len(t, again.PullRequests, 1)
+	assert.Equal(t, "update", again.PullRequests[0].Action)
+	assert.Equal(t, opened.Number, again.PullRequests[0].Number)
+	assert.Equal(t, opened.URL, again.PullRequests[0].URL)
+
+	var same applyAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply", applyDoc("0 3 * * *"), &same))
+	require.Len(t, same.PullRequests, 1)
+	assert.Equal(t, "unchanged", same.PullRequests[0].Action, "applying again changes nothing")
+}
+
+func TestApplyConfigRefusesBeforeWriting(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, r := range []string{"a", "b"} {
+		e.forge.AddRepo("acme/"+r, "", map[string]string{"README.md": r})
+	}
+	e.forge.AddRepo("acme/c", "", map[string]string{".factory/schedules.yaml": "schedules: [\n"})
+	var out applyAnswer
+	require.Equal(t, http.StatusUnprocessableEntity, e.call(adminTok, "POST", "/api/v1/config/apply", applyDoc("0 3 * * *"), &out))
+	assert.Contains(t, out.Error, "schedules.yaml")
+	assert.Zero(t, e.revisions("repo:forgejo/acme/a", config.ObjSchedules))
+	assert.Zero(t, e.revisions("repo:forgejo/acme/b", config.ObjSchedules))
+	assert.Zero(t, e.writeCalls())
+}

@@ -414,7 +414,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		})
 	add(s, c, "kojo_config_export", "Export the config", "Export every active runtime config object of every scope as one document, skills included. It holds no secrets. Needs the admin role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/config/export", query: query("format", "json")} })
-	add(s, c, "kojo_config_apply", "Apply a config export", "Load a config export: every listed object that differs becomes a new active revision; objects it does not list are left alone. Use dry_run first. Needs the admin role.", changes,
+	add(s, c, "kojo_config_apply", "Apply a config export", "Load a config export: every listed object that differs becomes a new active revision; objects it does not list are left alone. Objects a repository keeps in .factory/ become pull requests, listed in the answer. Use dry_run first. Needs the admin role.", changes,
 		func(in ApplyInput) call {
 			dry := ""
 			if in.DryRun {

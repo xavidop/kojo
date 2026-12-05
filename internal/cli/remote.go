@@ -710,7 +710,9 @@ unless --force. It then lists what stays in the dashboard and the next steps.`,
 		Long: `Apply a document written by kojo config export. Everything is validated
 before anything is written; each changed object becomes a new revision, so
 an apply can be rolled back object by object in the dashboard. Unchanged
-objects are left alone, so applying from CI is idempotent.`,
+objects are left alone, so applying from CI is idempotent. A repository's
+merge policy or schedules that the repository keeps in .factory/ becomes a
+pull request on that repository instead of a revision.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if inFile == "" {
 				return usage("name the file with -i (or - for stdin)")
@@ -729,12 +731,12 @@ objects are left alone, so applying from CI is idempotent.`,
 			if err != nil {
 				return err
 			}
-			res, err := c.ApplyConfig(cmd.Context(), doc, dryRun)
+			ans, err := c.ApplyConfig(cmd.Context(), doc, dryRun)
 			if err != nil {
 				return remoteErr(err)
 			}
 			changed := 0
-			for _, r := range res {
+			for _, r := range ans.Results {
 				state := "unchanged"
 				if r.Changed {
 					state = "changed"
@@ -742,11 +744,30 @@ objects are left alone, so applying from CI is idempotent.`,
 				}
 				g.printf("%-10s %s/%s %s\n", state, r.Scope, r.Object, r.Revision)
 			}
-			verb := "applied"
-			if dryRun {
-				verb = "would change"
+			// Objects a repository keeps in .factory/ became pull requests.
+			for _, p := range ans.PullRequests {
+				action := p.Action
+				if dryRun {
+					action = "would " + action
+				}
+				if p.Number > 0 {
+					g.printf("%-10s %s/%s  #%d %s\n", action, p.Scope, p.Object, p.Number, p.URL)
+				} else {
+					g.printf("%-10s %s/%s\n", action, p.Scope, p.Object)
+				}
+				for _, n := range p.Notes {
+					g.printf("           %s\n", n)
+				}
 			}
-			g.printf("%d of %d object(s) %s\n", changed, len(res), verb)
+			verb, prVerb := "applied", "opened or updated"
+			if dryRun {
+				verb, prVerb = "would change", "would be opened or updated"
+			}
+			summary := fmt.Sprintf("%d of %d object(s) %s", changed, len(ans.Results), verb)
+			if len(ans.PullRequests) > 0 {
+				summary += fmt.Sprintf(", %d pull request(s) %s", len(ans.PullRequests), prVerb)
+			}
+			g.printf("%s\n", summary)
 			return nil
 		},
 	}
