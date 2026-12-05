@@ -10,6 +10,7 @@ import { checkbox, checklist, field, selectInput, textArea, textInput } from '..
 import { confirmDialog, openDialog } from '../components/dialog.js';
 import { toast, toastError } from '../components/toast.js';
 import { history } from '../components/history.js';
+import { gitBanner, proposalToast } from '../components/factory.js';
 import { relative, shortDateTime, time } from '../format.js';
 
 export default function schedules() {
@@ -115,13 +116,26 @@ function describeBox(refresh) {
     }, h('div', { class: 'listedit__row' }, input, btn), error));
 }
 
+// A repository that keeps its schedules in .factory/ is edited through
+// kōjō's open pull request on them, so a second edit builds on the first.
 async function loadScope(scope) {
   try {
     const r = await api.get('/config/object', { scope, object: 'schedules' });
-    return r.revision.content?.schedules || [];
+    return (r.pending?.content ?? r.revision?.content ?? r.file)?.schedules || [];
   } catch (err) {
     if (err.notFound) return [];
     throw err;
+  }
+}
+
+/** Whether a scope keeps its schedules in .factory/, and the open pull request. */
+async function scopeState(scope) {
+  if (scope === 'org') return {};
+  try {
+    const r = await api.get('/config/object', { scope, object: 'schedules' });
+    return { gitManaged: !!r.git_managed, pending: r.pending || null };
+  } catch {
+    return {};
   }
 }
 
@@ -143,14 +157,15 @@ function stored(s) {
 
 /** Add (row null) or edit a schedule; opts.proposal prefills a new one. */
 async function edit(row, refresh, opts = {}) {
-  const [skills, repoIds] = await Promise.all([orgSkills().catch(() => []), enabledRepoIds().catch(() => [])]);
   const scope = row?.scope || 'org';
+  const [skills, repoIds, state] = await Promise.all([orgSkills().catch(() => []), enabledRepoIds().catch(() => []), scopeState(scope)]);
   const s = stored({ name: '', cron: '', skill: '', ...(row || opts.proposal || {}) });
   const cronHelp = h('span', { class: 'field__hint', role: 'status' });
   const drawCron = () => { cronHelp.textContent = describeCron(s.cron) || 'Five fields: minute, hour, day of month, month, day of week. Or @hourly, @daily, @weekly.'; };
   drawCron();
 
   const body = h('div', null,
+    state.gitManaged && gitBanner('schedules.yaml', state.pending),
     opts.proposal && banner(opts.problem ? 'warn' : '', opts.problem ? 'Check this proposal: it does not validate yet' : 'Proposed from your description',
       h('div', null,
         h('p', { class: 'muted' }, `“${opts.asked}”`),
@@ -177,15 +192,15 @@ async function edit(row, refresh, opts = {}) {
     title: row ? `Edit ${row.name}` : opts.proposal ? 'Confirm the proposed schedule' : 'Add a schedule',
     body,
     wide: true,
-    submitLabel: row ? 'Save schedule' : opts.proposal ? 'Confirm and save' : 'Add schedule',
+    submitLabel: state.gitManaged ? 'Open pull request' : row ? 'Save schedule' : opts.proposal ? 'Confirm and save' : 'Add schedule',
     onSubmit: async () => {
       if (!s.name || !s.cron || !s.skill) throw new Error('Name, skill and cron expression are required.');
       const list = await loadScope(scope);
       const at = row ? list.findIndex((x) => x.name === row.name) : -1;
       if (list.some((x, i) => x.name === s.name && i !== at)) throw new Error(`A schedule named ${s.name} already exists in this scope.`);
       if (at >= 0) list[at] = stored(s); else list.push(stored(s));
-      await saveScope(scope, list, row ? `edit schedule ${s.name}` : `add schedule ${s.name}`);
-      toast(row ? 'Schedule saved' : 'Schedule added');
+      const r = await saveScope(scope, list, row ? `edit schedule ${s.name}` : `add schedule ${s.name}`);
+      if (!proposalToast(r)) toast(row ? 'Schedule saved' : 'Schedule added');
       refresh();
     },
   });
@@ -198,23 +213,26 @@ async function toggle(row, refresh) {
     if (!item) throw new Error('That schedule is gone: reload the page.');
     const enable = item.enabled === false;
     if (enable) delete item.enabled; else item.enabled = false;
-    await saveScope(row.scope, list, `${enable ? 'enable' : 'disable'} schedule ${row.name}`);
-    toast(enable ? 'Schedule enabled' : 'Schedule disabled');
+    const r = await saveScope(row.scope, list, `${enable ? 'enable' : 'disable'} schedule ${row.name}`);
+    if (!proposalToast(r)) toast(enable ? 'Schedule enabled' : 'Schedule disabled');
     refresh();
   } catch (err) { toastError(err); }
 }
 
 async function remove(row, refresh) {
+  const state = await scopeState(row.scope);
   const ok = await confirmDialog({
     title: `Delete the schedule ${row.name}?`,
-    message: 'It stops running. The change is a revision of the schedules list, so it can be rolled back from the history.',
-    confirmLabel: 'Delete schedule', danger: true,
+    message: state.gitManaged
+      ? 'This repository keeps its schedules in .factory/schedules.yaml: a pull request removes it, and it stops running once that is merged.'
+      : 'It stops running. The change is a revision of the schedules list, so it can be rolled back from the history.',
+    confirmLabel: state.gitManaged ? 'Open pull request' : 'Delete schedule', danger: true,
   });
   if (!ok) return;
   try {
     const list = await loadScope(row.scope);
-    await saveScope(row.scope, list.filter((x) => x.name !== row.name), `delete schedule ${row.name}`);
-    toast('Schedule deleted');
+    const r = await saveScope(row.scope, list.filter((x) => x.name !== row.name), `delete schedule ${row.name}`);
+    if (!proposalToast(r)) toast('Schedule deleted');
     refresh();
   } catch (err) { toastError(err); }
 }

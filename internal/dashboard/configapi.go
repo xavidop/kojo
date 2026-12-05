@@ -66,12 +66,19 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	out := map[string]any{"role": objectRole(object)}
 	rev, ok := s.d.Config.Active(scope, object)
-	if !ok {
+	if ok {
+		out["revision"] = rev
+	}
+	s.factoryFields(r, scope, object, out)
+	// A repository that keeps the object in .factory/ has a value, the
+	// file's, before its first sync writes a revision.
+	if gm, _ := out["git_managed"].(bool); !ok && !gm {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"revision": rev, "role": objectRole(object)})
+	writeJSON(w, http.StatusOK, out)
 }
 
 // putConfig stores a new revision of an object and activates it. The change
@@ -105,6 +112,11 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.guard(r.Context(), id, scope, object, in.Content); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// A setting the repository keeps in .factory/ is proposed as a pull
+	// request; base_revision does not apply to it (§17.9).
+	if s.proposeToGit(w, r, scope, object, in.Content, in.Message) {
 		return
 	}
 	var rev *store.Revision
@@ -262,9 +274,14 @@ func (s *Server) activateRevision(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	} else if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content); err != nil {
-		s.fail(w, r, err)
-		return
+	} else {
+		if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if s.proposeToGit(w, r, rev.Scope, rev.Object, rev.Content, "roll back to revision "+rev.ID) {
+			return
+		}
 	}
 	out, err := s.d.Config.Rollback(ctx, rev.ID, id.Actor())
 	if err != nil {
@@ -350,12 +367,27 @@ func (s *Server) applyConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dry := r.URL.Query().Get("dry_run") != ""
+	// A repository's object kept in .factory/ becomes a pull request, not a
+	// revision. Each is checked (dry run) before anything is written.
+	proposals, err := s.takeProposals(r, &e)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	res, err := s.d.Config.Apply(r.Context(), &e, identity(r).Actor(), dry)
 	if err != nil {
 		s.fail(w, r, bad(err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dry_run": dry, "results": res})
+	if res == nil {
+		res = []config.ApplyResult{}
+	}
+	prs, err := s.applyProposals(r, proposals, dry)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dry_run": dry, "results": res, "pull_requests": prs})
 }
 
 // jsonable converts the map[any]any values a YAML decoder can produce into

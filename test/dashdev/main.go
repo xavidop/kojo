@@ -1,5 +1,6 @@
 // Command dashdev serves the dashboard against an in-memory store filled
-// with demo data, with no Postgres, no forge, no sandbox and no model keys.
+// with demo data, with no Postgres, no real forge (an in-memory GitHub holds
+// two repositories), no sandbox and no model keys.
 // It exists to work on the web UI: `go run ./test/dashdev` and open
 // http://localhost:8088. Everyone is a local admin (dev mode).
 package main
@@ -27,6 +28,8 @@ import (
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/surfaces/forge/forgetest"
 	"github.com/xavidop/kojo/schemas"
 	builtin "github.com/xavidop/kojo/skills"
 )
@@ -90,13 +93,23 @@ func run(listen string) error {
 	if err := cfg.Seed(ctx, boot, []string{"github.com"}); err != nil {
 		return err
 	}
-	resolver, err := skills.NewResolver(builtin.FS, cfg, func(string) (skills.RepoReader, bool) { return nil, false })
+	// An in-memory GitHub with github/acme/api and github/acme/web, for the
+	// settings a repository keeps in .factory/ (factory.go).
+	github := forgetest.New("github")
+	forges := map[string]forge.Forge{"github": github}
+	resolver, err := skills.NewResolver(builtin.FS, cfg, func(name string) (skills.RepoReader, bool) {
+		f, ok := forges[name]
+		return f, ok
+	})
 	if err != nil {
 		return err
 	}
 	engine := &core.Engine{Store: st, Config: cfg, Skills: resolver, Models: gw, Driver: fake.New(), DefaultImage: "demo:image",
-		PublicURL: boot.Server.PublicURL, Log: log}
+		Forges: forges, PublicURL: boot.Server.PublicURL, Log: log}
 	if err := seed(ctx, st, cfg); err != nil {
+		return err
+	}
+	if err := seedFactory(ctx, engine, st, cfg, github); err != nil {
 		return err
 	}
 	go func() { _ = cfg.Run(ctx) }()
@@ -104,7 +117,7 @@ func run(listen string) error {
 	// are, and sessions created from the UI stay queued.
 
 	dash, err := dashboard.New(ctx, dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
-		History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(),
+		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(),
 		Doctor: func(context.Context) any {
 			return map[string]any{"ok": false, "checks": []map[string]string{
 				{"name": "database", "status": "ok", "detail": "in-memory demo store"},

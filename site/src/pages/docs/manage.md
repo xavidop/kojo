@@ -80,6 +80,8 @@ flowchart TD
 5. Every replica holds a `LISTEN` connection and reloads the object. If that connection is lost, the replica reloads all active revisions when it reconnects.
 6. The change is recorded in the audit log as `config.activate`.
 
+A repository's `settings/merge_policy` or `schedules` that its default branch keeps in `.factory/` takes another path: a change made in kōjō becomes a pull request on the repository, and the steps above run when the merge's push is read. See [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git).
+
 A session records the revision IDs it started with and keeps them until it ends, also across a restart. New sessions use the new revision.
 
 Revisions are never changed or deleted.

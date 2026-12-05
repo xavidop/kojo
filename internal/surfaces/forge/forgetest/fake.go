@@ -365,6 +365,24 @@ func (f *Fake) addPR(r *repo, pr forge.PullRequest) int {
 	return pr.Number
 }
 
+// ClosePR closes an open pull request without merging it, as a person does
+// in the forge's interface. Its branch stays.
+func (f *Fake) ClosePR(repo forge.Repo, number int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.mustRepo(repo)
+	pr, ok := r.prs[number]
+	if !ok {
+		panic(fmt.Sprintf("forgetest: ClosePR: %s has no pull request #%d", repo.Path, number))
+	}
+	if sha, ok := r.branches[pr.Head]; ok && pr.State == forge.PROpen {
+		pr.HeadSHA = sha
+	}
+	pr.State = forge.PRClosed
+	r.issues[number].State = "closed"
+	r.issues[number].UpdatedAt = f.now()
+}
+
 // SetDraft marks a pull request a draft, or ready for review, as a person
 // does in the forge's interface.
 func (f *Fake) SetDraft(repo forge.Repo, number int, draft bool) {

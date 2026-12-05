@@ -1,9 +1,13 @@
 // Repositories: which ones the factory works on, and how far it goes in each.
 
 import { h, set } from '../dom.js';
+import { api } from '../api.js';
 import { app, repos as loadRepos, orgSkills, can, forget } from '../state.js';
 import { tag } from '../components/bits.js';
 import { banner, emptyState } from '../components/states.js';
+import { confirmDialog } from '../components/dialog.js';
+import { toastError } from '../components/toast.js';
+import { proposalToast } from '../components/factory.js';
 import { checkbox, checklist, field, numberInput, selectInput, textInput } from '../components/form.js';
 
 export const meta = {
@@ -21,7 +25,8 @@ const EVENTS = [
 
 export async function load() {
   forget('repos'); // the forge's list may have changed since the last look
-  const [forge, skills] = await Promise.all([loadRepos(), orgSkills().catch(() => [])]);
+  // An admin also sees which repositories keep their settings in .factory/.
+  const [forge, skills] = await Promise.all([can('admin') ? api.get('/repos', { factory: 1 }) : loadRepos(), orgSkills().catch(() => [])]);
   return { forge, skills: skills.map((s) => s.name) };
 }
 
@@ -32,6 +37,7 @@ export function form(content, { readOnly, changed, extra }) {
   const list = h('div', { class: 'panel__body panel__body--flush' });
   const ids = () => [...new Set([...known.keys(), ...Object.keys(entries)])].sort();
   const open = new Set(); // repositories whose settings are unfolded
+  const moved = new Map(); // repository → the pull request a move opened here
   // The repositories another one can be linked to: the other enabled ones.
   // A link to one that is not enabled stays listed, marked, so it can be removed.
   const linkable = (self) => Object.keys(entries).filter((other) => other !== self && entries[other]?.enabled).sort()
@@ -63,7 +69,9 @@ export function form(content, { readOnly, changed, extra }) {
         entry?.enabled && events > 0 && tag(`acts on ${events} event${events === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && limited > 0 && tag(`limited to ${limited} skill${limited === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && linked > 0 && tag(`linked to ${linked} other${linked === 1 ? '' : 's'}`, 'line'),
-        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'));
+        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'),
+        info.factory?.merge_policy_key && tag('merge policy in .factory/', 'line'),
+        moved.has(id) && tag(`move to .factory/: pull request #${moved.get(id).number}`, 'line'));
     };
     drawTags();
     const auto = entry?.auto || {};
@@ -89,7 +97,11 @@ export function form(content, { readOnly, changed, extra }) {
       entry && !entry.enabled && !readOnly && h('button', {
         class: 'btn btn--quiet btn--small', type: 'button',
         on: { click: () => { delete entries[id]; if (known.has(id)) redraw(); else { el.remove(); changed(); } } },
-      }, 'Forget settings')));
+      }, 'Forget settings'),
+      isAdmin && entry && info.factory?.movable && !moved.has(id) && h('button', {
+        class: 'btn btn--quiet btn--small', type: 'button',
+        on: { click: () => moveToRepository(id, () => redraw(null, false)) },
+      }, 'Move to the repository')));
 
     if (entry?.enabled && open.has(id)) {
       el.append(h('div', { class: 'repo__body' },
@@ -129,6 +141,23 @@ export function form(content, { readOnly, changed, extra }) {
         followUp(entry)));
     }
     return el;
+  }
+
+  // moveToRepository opens the pull request that creates the repository's
+  // .factory/ files from its merge policy and schedules.
+  async function moveToRepository(id, done) {
+    const ok = await confirmDialog({
+      title: `Move the settings of ${id} to the repository?`,
+      message: 'Open a pull request that creates .factory/ files from this repository’s merge policy and schedules? Later edits here then open pull requests.',
+      confirmLabel: 'Open pull request',
+    });
+    if (!ok) return;
+    try {
+      const r = await api.post(`/repos/${id.split('/').map(encodeURIComponent).join('/')}/factory`);
+      proposalToast(r);
+      if (r?.pull_request) moved.set(id, r.pull_request);
+      done();
+    } catch (err) { toastError(err); }
   }
 
   // follow_up: how kōjō continues its own pull requests here. An empty

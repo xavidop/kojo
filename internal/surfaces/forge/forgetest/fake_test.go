@@ -483,6 +483,29 @@ func TestListPullRequests(t *testing.T) {
 	assert.Empty(t, issues, "pull requests are still not issues")
 }
 
+func TestFakeClosePR(t *testing.T) {
+	ctx := t.Context()
+	f := forgetest.New("github")
+	repo := f.AddRepo("acme/api", "", map[string]string{"README.md": "api"})
+	f.SeedCommit(repo, "kojo/x", "work", []forge.FileChange{{Path: "a.txt", Content: []byte("a")}})
+	n := f.AddPR(repo, forge.PullRequest{Title: "x", Head: "kojo/x"})
+
+	f.ClosePR(repo, n)
+	pr, err := f.GetPR(ctx, repo, n)
+	require.NoError(t, err)
+	assert.Equal(t, forge.PRClosed, pr.State)
+	assert.False(t, pr.Merged)
+	open, err := f.ListPullRequests(ctx, repo, forge.ListPullRequestsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, open)
+	closed, err := f.ListPullRequests(ctx, repo, forge.ListPullRequestsOptions{State: forge.PRClosed})
+	require.NoError(t, err)
+	require.Len(t, closed, 1)
+	assert.Equal(t, n, closed[0].Number)
+	_, ok := f.Branch(repo, "kojo/x")
+	assert.True(t, ok, "the branch stays")
+}
+
 func TestWebhook(t *testing.T) {
 	t.Parallel()
 	f, repo := seeded(t)
