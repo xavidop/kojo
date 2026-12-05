@@ -127,8 +127,9 @@ func (r *run) execute(ctx context.Context) (status store.SessionStatus, runAfter
 		final, reason := store.SessionSucceeded, ""
 		if r.ses.Result != nil && !r.ses.Result.Passed {
 			// The work was delivered, with a report that it fell short: the
-			// critic rejected it, or the session ran out of budget or steps.
-			final, reason = store.SessionFailed, firstNonEmpty(r.st.Failure, "the goal critic did not accept the result")
+			// critic rejected it, a skill reached its spend limit, or the
+			// session ran out of budget or steps.
+			final, reason = store.SessionFailed, firstNonEmpty(r.st.Failure, r.stopReason(), "the goal critic did not accept the result")
 		}
 		// Sandboxes are destroyed and the end is audited before the session
 		// is marked over, so whoever waits for a terminal status (kojo eval,
@@ -485,6 +486,17 @@ func (r *run) work(ctx context.Context) error {
 		return err
 	}
 	return r.orchestrate(ctx)
+}
+
+// stopReason is why the first skill its spend limit stopped did not run to
+// the end, or "".
+func (r *run) stopReason() string {
+	for _, res := range r.st.Results {
+		if res.Stopped != "" {
+			return res.Stopped
+		}
+	}
+	return ""
 }
 
 func orOrg(repo string) string {

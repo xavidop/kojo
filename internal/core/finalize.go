@@ -81,6 +81,9 @@ func (r *run) report() string {
 			fmt.Fprintf(&b, ", %d file(s) changed (+%d −%d)", n, res.Added, res.Removed)
 		}
 		b.WriteString("\n")
+		if res.Stopped != "" {
+			fmt.Fprintf(&b, "  - stopped: %s\n", res.Stopped)
+		}
 		for _, c := range res.Checks {
 			state := "passed"
 			switch {

@@ -288,6 +288,11 @@ type run struct {
 	// shared is the link to the session's shareable report this run's
 	// pull request descriptions use (report.go).
 	shared *reportLink
+	// overSkills are the skills found over their spend limit while a plan
+	// was considered for them (plan.go): their delegate stops without
+	// running, so a limit raised in between never lets a writing skill run
+	// without its plan. Not checkpointed.
+	overSkills map[string]*BudgetHold
 }
 
 type openedForge struct {
@@ -346,12 +351,20 @@ func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, 
 		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
 		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
 	}
-	// The install's day and month, then the team's, the repository's and
-	// the person's limits.
-	if h, err := r.e.overBudget(ctx, b, subject{repo: r.ses.Repo, person: r.ses.Person}); err != nil {
+	// The install's day and month, then the team's, the repository's, the
+	// skill's the call is made for, and the person's limits. A skill's
+	// limit stops only the subagent working on it (skillLimitError).
+	sub := subject{repo: r.ses.Repo, person: r.ses.Person}
+	if countsSkills(r.ses.Request) {
+		sub.skill = store.SkillOfPurpose(req.Purpose)
+	}
+	if h, err := r.e.overBudget(ctx, b, sub); err != nil {
 		return nil, err
 	} else if h != nil {
 		r.e.Metrics.budgetStop(h)
+		if h.Scope == "skill" {
+			return nil, &skillLimitError{hold: h}
+		}
 		return nil, fmt.Errorf("%w: %s", errBudget, h)
 	}
 	req.Settings, req.SessionID = r.snap.Models, r.ses.ID

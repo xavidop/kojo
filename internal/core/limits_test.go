@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
@@ -393,4 +394,105 @@ func TestTeamAndTriggerCapsHoldSessions(t *testing.T) {
 		assert.Equal(t, store.SessionSucceeded, s.Status, "%s: %s", id, s.Error)
 	}
 	assert.Equal(t, store.SessionRunning, h.session(d.ID).Status, "d still runs elsewhere")
+}
+
+// stepNamesOf are the names of a session's steps of the kinds given; a
+// model call's step is named by its purpose.
+func stepNamesOf(h *harness, id string, kinds ...store.StepKind) []string {
+	var out []string
+	for _, st := range h.steps(id) {
+		if slices.Contains(kinds, st.Kind) {
+			out = append(out, st.Name)
+		}
+	}
+	return out
+}
+
+// modelCalls are the purposes of a session's model calls, in order.
+func modelCalls(h *harness, id string) []string {
+	return stepNamesOf(h, id, store.StepOrchestrator, store.StepModel)
+}
+
+// A skill over its limit stops only its own subagent, before it starts: the
+// orchestrator hears why and goes on, the skill's result counts as failed
+// (the session ends failed with the stop as its reason, as a rejected result
+// does), and the stop is audited as skill.stop, not as a critic verdict.
+func TestASkillOverItsLimitStopsOnlyItsSubagent(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 0.5}}})
+	ctx := context.Background()
+	spentBy(t, h, earlierBy(repoID, ""), "subagent:fix-add", 1)
+
+	ses := submitAs(t, h, repoID, "ana", false, "")
+	h.drain()
+	got := h.session(ses.ID)
+	assert.Equal(t, store.SessionFailed, got.Status, "a stopped skill counts as failed")
+	assert.Equal(t, "budget reached: skill fix-add spent $1.00 in the last 24h, its daily limit is $0.50", got.Error)
+	models := modelCalls(h, ses.ID)
+	assert.Equal(t, []string{"orchestrator", "orchestrator"}, models,
+		"the orchestrator went on after the stop; skill limits do not apply to its calls")
+	require.NotNil(t, got.Result)
+	assert.False(t, got.Result.Passed)
+	assert.Contains(t, got.Result.Report, "stopped: budget reached: skill fix-add spent $1.00 in the last 24h, its daily limit is $0.50")
+
+	stops, err := h.store.ListAudit(ctx, store.AuditFilter{SessionID: ses.ID, Action: "skill.stop"})
+	require.NoError(t, err)
+	require.Len(t, stops, 1)
+	assert.Equal(t, "fix-add", stops[0].Target)
+	runs, err := h.store.ListAudit(ctx, store.AuditFilter{SessionID: ses.ID, Action: "skill.run"})
+	require.NoError(t, err)
+	assert.Empty(t, runs, "a stopped skill is not a critic verdict")
+}
+
+// A skill that reaches its limit while it works stops at its next model
+// call; its change is delivered, as a draft.
+func TestASkillReachingItsLimitMidRunStopsAndItsChangeGoesOutAsADraft(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 0.1}}})
+	ses := submitAs(t, h, repoID, "ana", false, "")
+	h.drain()
+	got := h.session(ses.ID)
+	assert.Equal(t, store.SessionFailed, got.Status)
+	assert.Contains(t, got.Error, "budget reached: skill fix-add")
+	assert.Equal(t, []string{"orchestrator", "subagent:fix-add", "orchestrator"}, modelCalls(h, ses.ID),
+		"one subagent call, then the stop; no judge call")
+	require.NotNil(t, got.Result)
+	assert.False(t, got.Result.Passed)
+	assert.Equal(t, "failed_with_report", got.Result.Outcome, "published as a draft with its report, as a rejected result is")
+	assert.NotEmpty(t, got.Result.PRURL)
+	assert.Contains(t, got.Result.Diff, "$1 + $2", "the change the subagent made is delivered")
+	assert.Contains(t, got.Result.Report, "stopped: budget reached: skill fix-add spent $0.12 in the last 24h, its daily limit is $0.10")
+}
+
+// Dry runs neither count toward a skill's limit nor are stopped by it.
+func TestDryRunsIgnoreSkillLimits(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 0.5}}})
+	ctx := context.Background()
+	spentBy(t, h, earlierBy(repoID, ""), "subagent:fix-add", 1)
+
+	ses := submitTo(t, h, repoID)
+	h.drain()
+	got := h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.Contains(t, modelCalls(h, ses.ID), "subagent:fix-add")
+	assert.True(t, got.Result.Passed)
+	spent, err := h.store.SpendBySkill(ctx, time.Now().Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDelta(t, 1, spent["fix-add"], 1e-9, "the dry run's calls did not count")
+}
+
+// A writing skill over its limit is not planned: the plan would be wasted,
+// and the delegate that follows stops it without running.
+func TestASkillOverItsLimitIsNotPlanned(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 0.5}}})
+	planSettings(t, h, config.PlanSettings{Mode: config.PlanAlways})
+	spentBy(t, h, earlierBy(repoID, ""), "subagent:fix-add", 1)
+
+	ses := submitAs(t, h, repoID, "ana", false, "")
+	h.drain()
+	got := h.session(ses.ID)
+	assert.NotEqual(t, store.SessionWaiting, got.Status, "it does not wait on a plan")
+	assert.Contains(t, got.Error, "budget reached: skill fix-add", "it did not fail on a missing plan:fix-add recording")
+	assert.Empty(t, stepNamesOf(h, ses.ID, store.StepPlan), "no plan was written")
+	require.NotNil(t, got.Result)
+	assert.Nil(t, got.Result.Plan)
+	assert.Contains(t, got.Result.Report, "stopped: budget reached: skill fix-add")
 }
