@@ -14,7 +14,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | Object | Holds | Role to change | Read per repository |
 |---|---|---|---|
 | `settings/models` | Tier to model mapping, budgets | `operator` | No, org only |
-| `settings/limits` | Spend limits and caps on running sessions per team, repository and trigger | `admin` | No, org only |
+| `settings/limits` | Spend limits and caps on running sessions per team, repository, skill, person and trigger | `admin` | No, org only |
 | `settings/merge_policy` | Merge policy and risk rules | `admin` | Yes, a repository's value replaces the org's |
 | `settings/egress` | The hosts and credentials a skill's kit may ask for | `admin` | Yes, a repository's value replaces the org's |
 | `settings/activation` | The gate on activating a skill draft | `admin` | No, org only |
@@ -86,10 +86,11 @@ Seeded from `models.tiers` and `models.budgets` in `kojo.yaml`.
 | `tiers.<name>.requests_per_minute` | `0` (no limit) | Rate limit of the tier, per kōjō replica |
 | `budgets.per_session_usd` | From `kojo.yaml` | Spend cap of one session, in USD. `0` means no cap. |
 | `budgets.per_day_usd` | From `kojo.yaml` | Spend cap over the last 24 hours, every session of the install, evals included, in USD. `0` means no cap. |
+| `budgets.per_month_usd` | From `kojo.yaml` | Spend cap since the first of the calendar month, 00:00 UTC, every session of the install, in USD. Checked after the daily cap. `0` means no cap. |
 
 Validation: the tiers `fast` and `strong` must exist, every tier needs a `model`, and budgets cannot be negative. The provider name is not checked when the object is saved; a provider the gateway does not know fails when the tier is called. Providers, prices and fallbacks are explained in [Models](/docs/models/).
 
-This example runs both tiers on Anthropic, falls back from Opus to Sonnet when the `strong` model fails, gives both tiers a price so that the budgets count, limits their request rate, and caps a session at 10 USD and a day at 200 USD.
+This example runs both tiers on Anthropic, falls back from Opus to Sonnet when the `strong` model fails, gives both tiers a price so that the budgets count, limits their request rate, and caps a session at 10 USD, a day at 200 USD and a month at 3000 USD.
 
 ```yaml
 version: 1
@@ -118,11 +119,12 @@ objects:
       budgets:
         per_session_usd: 10
         per_day_usd: 200
+        per_month_usd: 3000
 ```
 
 ## settings/limits
 
-Seeded empty: no team, repository or trigger has a limit. Only an `admin` changes it, so an operator in a team cannot raise the limits that bind the team. It is read from the org's scope only. [Limits per team and repository](/docs/models/#limits-per-team-and-repository) explains what each limit does.
+Seeded empty: no team, repository, skill, person or trigger has a limit. Only an `admin` changes it, so an operator in a team cannot raise the limits that bind the team, or their own. It is read from the org's scope only. [Limits per team and repository](/docs/models/#limits-per-team-and-repository) and [Limits per skill and person](/docs/models/#limits-per-skill-and-person) explain what each limit does.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -132,13 +134,19 @@ Seeded empty: no team, repository or trigger has a limit. Only an `admin` change
 | `repos.<id>.per_day_usd` | `0` (no limit) | Spend of one repository over the last 24 hours, in USD. `<id>` is `forge/owner/name`. |
 | `repos.<id>.per_month_usd` | `0` (no limit) | Spend of one repository since the first of the calendar month, in USD |
 | `repos.<id>.max_running` | `0` (no cap) | How many sessions of one repository run at once |
+| `skills.<name>.per_day_usd` | `0` (no limit) | Spend of one skill's subagent, judge and plan calls over the last 24 hours, in every repository, in USD. Dry runs do not count. |
+| `skills.<name>.per_month_usd` | `0` (no limit) | The same since the first of the calendar month, in USD |
+| `people.<key>.per_day_usd` | `0` (no limit) | Spend of the sessions one person asked for over the last 24 hours, in USD. `<key>` is an email or `<surface>:<id>`. |
+| `people.<key>.per_month_usd` | `0` (no limit) | The same since the first of the calendar month, in USD |
+| `people.<key>.max_running` | `0` (no cap) | How many of one person's sessions run at once |
+| `people.default` | None | The limits of everyone without an entry of their own, with the same three keys |
 | `triggers.<kind>.max_running` | None | How many sessions of one trigger run at once. Required for each trigger listed. |
 
-A session counts against its repository, the repository's team and the install. A session without a repository counts against the install only, and against its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
+A session counts against its repository, the repository's team, the person who asked for it and the install; a model call of a skill's subagent, judge or plan also counts against that skill. A person's entry replaces `people.default` as a whole, so an entry with no key (`{}`) exempts that person. A session without a repository counts against no team or repository: only the install, its person, its skills and its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
 
-Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert` or `campaign`) with a `max_running` of at least 1. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before.
+Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert` or `campaign`) with a `max_running` of at least 1. A key of `skills` is a skill name (lower case letters, digits and `-`), not `default`, and has no `max_running` (a session's skill is often not known when a worker takes it from the queue, so a claim cannot count it). A key of `people` is `default`, an email, or `<surface>:<id>`, in lower case and written as kōjō records it: `alice@example.com`, not `email:alice@example.com` or `Alice@Example.com`; the error names the form to write. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before. It also warns about a skill no scope resolves, a person key whose surface the install does not have, a login that `settings/memory.identities` links to an email (its sessions count under the email), and a person allowed more than `people.default`.
 
-This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. Evals run at most two at a time, so they never take every worker.
+This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. `fix-bug` may spend 20 USD a day and 300 USD a month, wherever it runs. Everyone may spend 10 USD a day and run two sessions at once, except `alice@example.com`, whose empty entry exempts her, and the API token `ci-nightly`, which may spend 40 USD a day and run four. Evals run at most two at a time, so they never take every worker.
 
 ```yaml
 version: 1
@@ -155,6 +163,18 @@ objects:
         github/acme/api:
           per_month_usd: 300
           max_running: 2
+      skills:
+        fix-bug:
+          per_day_usd: 20
+          per_month_usd: 300
+      people:
+        default:
+          per_day_usd: 10
+          max_running: 2
+        alice@example.com: {}
+        token:ci-nightly:
+          per_day_usd: 40
+          max_running: 4
       triggers:
         eval:
           max_running: 2

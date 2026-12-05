@@ -9,7 +9,7 @@ description: "A tour of the kōjō dashboard with screenshots. Sign-in, the over
 The dashboard is the web UI of a running kōjō. It is where a team watches what the factory is doing, replays a session step by step, edits and tests skills, and changes settings with a form instead of a YAML file. `kojo serve` serves it on the same port as the API and the webhooks (`server.listen`, default `:8080`): open `server.public_url` in a browser.
 
 <figure>
-  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, each team and repository against its limits with two queued sessions held, the goal critic's pass rate per skill, pull requests by skill, and the latest sessions." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, and the Limits table with the install, each team, repository, skill and person against its limits, three queued sessions held." width="2000" height="1265" loading="lazy" />
   <figcaption>The Overview. The screenshots on this page come from the demo data of <code>go run ./test/dashdev</code>, so the repositories, people and amounts are made up.</figcaption>
 </figure>
 
@@ -65,7 +65,7 @@ server:
 
 ## Sessions
 
-The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. Its **Limits** section lists each team and each repository that has [limits](/docs/models/#limits-per-team-and-repository), with its spend over the last 24 hours and this month and its running sessions against them, and how many of its queued sessions a limit holds back; caps per trigger are listed below it. **Sessions** is the full list, filtered by repository, status and surface. A session that a limit keeps from starting is marked **held**, with the limit, for example `team platform has 2 of its 2 running sessions`. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
+The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. Its **Limits** section lists the install when it has a daily or monthly cap, then each team, each repository with [limits](/docs/models/#limits-per-team-and-repository), and each skill and person with limits or spend this month, with its spend over the last 24 hours and this month and its running sessions against them, and how many of its queued sessions a limit holds back; caps per trigger are listed below it. People are listed to operators and admins only; a viewer sees a note instead. A session held by its requester's limit says only `its requester's running-session limit`, not who. **Sessions** is the full list, filtered by repository, status and surface. A session that a limit keeps from starting is marked **held**, with the limit, for example `team platform has 2 of its 2 running sessions`. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
 
 <figure>
   <img src="/screenshots/dashboard-sessions.webp" alt="The Sessions screen: a table of sessions with status, repository, trigger, cost, tokens and duration, and filters above it; two queued sessions are marked held, one by its team's cap and one by its repository's." width="2000" height="1265" loading="lazy" />
@@ -262,7 +262,7 @@ There is one settings page per [runtime config object](/docs/manage/objects/): r
 Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
 
 <figure>
-  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page, scrolled down: the strong tier with its provider, model, prices, request limit and fallbacks, the Budgets panel with per-session, per-day and per-month caps, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Models and budgets. The history panel on the right lists the object's revisions and rolls back to one.</figcaption>
 </figure>
 
@@ -295,7 +295,7 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 
 | Path | Screen |
 |---|---|
-| `/` | Overview: the last seven days of sessions, one column per day, with spend, each team and repository against its limits, the goal critic's pass rate per skill, and the latest sessions |
+| `/` | Overview: the last seven days of sessions, one column per day, with spend, the install, each team, repository, skill and person against its limits, the goal critic's pass rate per skill, and the latest sessions |
 | `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
 | `/sessions/<id>` | One session: what was asked, its plan with approve and decline, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, cancel, and Share for a link to its read-only report. `?step=<step id>` opens that step of the replay |
 | `/campaigns` | Campaigns with their progress and spend; the New campaign dialog |
@@ -308,7 +308,7 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
 | `/settings/repos` | Repositories |
 | `/settings/models` | Models and budgets |
-| `/settings/limits` | Spend limits and caps on running sessions per team, repository and trigger |
+| `/settings/limits` | Spend limits per team, repository, skill and person, and caps on running sessions per team, repository, person and trigger |
 | `/settings/merge-policy` | Merge policy, for the org or one repository |
 | `/settings/egress` | Egress and credential limits, for the org or one repository |
 | `/settings/activation` | The activation policy |

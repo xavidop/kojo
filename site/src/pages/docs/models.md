@@ -88,7 +88,7 @@ Model settings live in two places.
 The runtime object is org-wide: a repository cannot override it. Changing it needs the `operator` role. Every change is a new revision that can be rolled back. In the dashboard it is the **Models & budgets** page under Settings; see [the dashboard](/docs/manage/dashboard/#settings).
 
 <figure>
-  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices, request limit and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page, scrolled down: the strong tier with its provider, model, prices, request limit and fallbacks, the Budgets panel with per-session, per-day and per-month caps, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>The history on the right starts with the value copied from <code>kojo.yaml</code> on the first start; every later change is a revision above it.</figcaption>
 </figure>
 
@@ -447,27 +447,30 @@ With an external gateway:
 
 ## Budgets
 
-`settings/models` holds two spend caps for the whole install, both in USD. A value of `0` or no value turns that cap off.
+`settings/models` holds three spend caps, all in USD. A value of `0` or no value turns that cap off.
 
 | Key | Scope | Checked |
 |---|---|---|
 | `budgets.per_session_usd` | One session | Before every model call of the session, against the session's cost so far |
 | `budgets.per_day_usd` | The whole install | Before every model call of every session, against the cost of all model calls started in the last 24 hours |
+| `budgets.per_month_usd` | The whole install | Before every model call of every session, against the cost of all model calls started since the first of the calendar month, 00:00 UTC |
 
-Teams and repositories have limits of their own in `settings/limits`: daily and monthly spend, and how many of their sessions run at once. See [Limits per team and repository](#limits-per-team-and-repository). There is no budget per skill or per user.
+Teams, repositories, skills and people have limits of their own in `settings/limits`: daily and monthly spend, and how many sessions run at once. See [Limits per team and repository](#limits-per-team-and-repository) and [Limits per skill and person](#limits-per-skill-and-person).
 
-The caps are checked before a call, so a session can pass a cap by the cost of one call. The daily cap is a rolling 24-hour window, not a calendar day, and it counts every session, including evals run on the server.
+The caps are checked before a call, so a session can pass a cap by the cost of one call. The daily cap is a rolling 24-hour window, not a calendar day, and it counts every session, including evals run on the server. The monthly cap is checked after the daily one. It does not replace it: a monthly cap alone does not stop one bad day from spending the month, so `kojo doctor` still asks for a per-session or per-day cap.
 
-When a running session reaches a cap, or a limit of its team or repository:
+When a running session reaches a cap, or a limit of its team, repository or requester:
 
 1. The model call is refused with `budget reached` and the amounts.
 2. The session stops working. It is not retried.
 3. kōjō still delivers what exists, with a report that says the budget was reached. A change that was already made goes through the merge policy as a result that did not pass.
 4. The session ends with status `failed`, and its error is the budget message.
 
-A session that has not started waits while the daily cap, or a limit of its team or repository, is spent. It stays `queued` and is looked at again 10 minutes later, until the spend is back under every limit it counts against. A session that is already running stops at its next model call, as above. The per-session cap never makes a session wait.
+A skill's limit is the exception: it stops only that skill's subagent, and the session goes on without it (see [Skills](#skills)).
 
-Budgets only bound what has a price. `kojo doctor` fails its `budgets` check when neither cap is set, and warns when a tier has no price.
+A session that has not started waits while the daily or monthly cap, or a limit of its team, repository, requester, or the skill it was started for, is spent. It stays `queued` and is looked at again 10 minutes later, until the spend is back under every limit it counts against. A session that is already running stops at its next model call, as above. The per-session cap never makes a session wait.
+
+Budgets only bound what has a price. `kojo doctor` fails its `budgets` check when neither the per-session nor the per-day cap is set, and warns when a tier has no price.
 
 The Helm chart's default config sets `per_session_usd: 10` and `per_day_usd: 200`, with two tiers that have no price. On a default chart install the caps therefore bound nothing, and `kojo doctor` warns about it, until you set a price on each tier.
 
@@ -487,7 +490,7 @@ Each of them can be set under `teams.<name>` and under `repos.<forge/owner/name>
 
 A team is a team of the [`rbac` object](/docs/manage/objects/#rbac). Its `repos` key lists the repositories the team owns, and a repository belongs to one team at most. Owning a repository does not narrow the team's roles: roles hold on every repository.
 
-A session counts against its repository, that repository's team, and the install. A team's spend is the spend of the repositories `rbac` lists for it now, so a repository moved to another team takes its spend of the window with it. A session with no repository, such as a chat request that names none, counts against the install only.
+A session counts against its repository, that repository's team, and the install, and against its skills and its requester as [below](#limits-per-skill-and-person). A team's spend is the spend of the repositories `rbac` lists for it now, so a repository moved to another team takes its spend of the window with it. A session with no repository, such as a chat request that names none, counts against no team or repository.
 
 - **Evals.** A fixture eval (`kojo eval <skill>`, trigger `eval`) has no repository: it counts against the install and the `eval` trigger's cap. An [eval from a repository's history](/docs/evals/#evals-from-your-own-history) runs its sessions on that repository, so they count against it and its team. A skill test started from the dashboard counts against the repository it was given, if any.
 - **Schedules.** Each session a schedule starts runs on one repository and counts against it and its team, like any other session. `triggers.schedule.max_running` caps scheduled sessions together.
@@ -496,7 +499,7 @@ A session counts against its repository, that repository's team, and the install
 
 A spend limit works as the install's daily cap does. Before every model call, the cost of the window is summed from the cost recorded on each model step, by the repository of the step's session. When a limit the session counts against is spent, the call is refused with `budget reached` and a message that names the limit, for example `team platform spent $50.10 in the last 24h, its daily limit is $50.00`, and the session stops as described under [Budgets](#budgets). A session that has not started waits in the queue instead, and is looked at again every 10 minutes.
 
-The install's daily cap is checked first, then the team's limits, then the repository's.
+The install's daily cap is checked first, then its monthly cap, then the team's limits, the repository's, the skill's and the person's (see [Order of the checks](#order-of-the-checks)).
 
 ### Running sessions
 
@@ -508,10 +511,88 @@ With several replicas, workers take sessions from the queue one at a time while 
 
 Limits, and the teams of `rbac`, are read when they are checked. A session does not keep the limits it started with: a lower limit stops a running session at its next model call.
 
-- The dashboard's Overview shows each team and repository with its spend over 24 hours and over the month, its running sessions, and its limits. A queued session that a limit holds back says which limit in the session list and on its page.
+- The dashboard's Overview shows the install, each team, repository, skill and person with its spend over 24 hours and over the month, its running sessions, and its limits. A queued session that a limit holds back says which limit in the session list and on its page.
 - `GET /api/v1/limits` and the MCP tool `kojo_limits` return the same. `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` add `held` to a session a limit holds back. See the [HTTP API](/docs/manage/api/#limits).
 - `kojo doctor` warns about limits that can never hold anything back: limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below this replica's workers, and a limit that a tighter one is always reached before.
+- `kojo limits` prints the same from a terminal, and `kojo limits set` and `unset` change them (see [the CLI](/docs/manage/cli/#limits)).
 - Prometheus counts sessions put back in the queue by a spent budget (`kojo_budget_waits_total`) and model calls refused by one (`kojo_budget_stops_total`).
+
+## Limits per skill and person
+
+`settings/limits` also bounds what one skill and one person may spend, and how many sessions one person runs at once. The keys are `skills.<name>` (`per_day_usd`, `per_month_usd`) and `people.<key>` (`per_day_usd`, `per_month_usd`, `max_running`), with the windows of the table above.
+
+```yaml
+skills:
+  fix-bug: {per_day_usd: 20, per_month_usd: 300}
+people:
+  default: {per_day_usd: 10, max_running: 2}
+  alice@example.com: {}
+  token:ci-nightly: {per_day_usd: 40, max_running: 4}
+```
+
+### Skills
+
+A skill's spend is the cost of its subagent's model calls, its judge's (the goal critic) and its plan's, in every session and every repository. The orchestrator's calls belong to no skill. Dry runs (skill tests, evals) and self-improvement sessions neither count against a skill's limit nor are stopped by it, so testing a skill never spends its budget.
+
+A skill over its limit stops only its own subagent:
+
+- Before a subagent starts, and before each of its model calls, its skill's limits are checked. A spent limit refuses the call with `budget reached: skill fix-bug spent $20.10 in the last 24h, its daily limit is $20.00`.
+- That skill's result fails, with the limit as its reason, and the orchestrator is told the skill stopped. The session goes on with other skills. A later delegation to the stopped skill in that session stops at once, and a stopped skill is not planned.
+- The session's result then does not pass, so it publishes at most a draft pull request of the changes that exist, and ends `failed` with the stop as its reason.
+
+A session whose request names a skill (`kojo run --skill`, a schedule's skill, a repository's `auto` skill) waits in the queue while that skill is spent, as it would for a team. A session that names no skill does not wait: its skill is not known until the orchestrator delegates.
+
+Skills have no `max_running`, and `settings/limits` refuses one: most sessions are not known to belong to a skill when a worker takes them from the queue, so a claim cannot count them.
+
+### People
+
+A session counts against the person who asked for it:
+
+| Request | Person |
+|---|---|
+| A mention on an issue or pull request | Its author |
+| A chat message | Its author |
+| A run from the dashboard, the CLI, the API or MCP | Who signed in, or the API token (`token:<name>`) |
+| A campaign's sessions | The campaign's creator |
+| A ticket in a tracker | Who assigned, labelled or mentioned it |
+
+Events nobody asked for (a new issue, a new pull request, a push, a failed check), schedules, alerts, feedback and self-improvement sessions count against no one. The person is worked out when the request is accepted and recorded on the session.
+
+A key is a person as kōjō records them, in lower case: an email (`alice@example.com`, without `email:`), or `<surface>:<id>` when the surface gives no email (`github:alice`, `slack:u02abcdef`, `token:ci-nightly`). A login that `settings/memory.identities` links to an email is recorded as that email, so its entry is the email's. Changing identities later does not move sessions or spend already recorded under the old key.
+
+`people.default` applies to everyone without an entry of their own. A person's entry replaces it as a whole: `alice@example.com: {}` has no limit at all, while an entry that sets only `per_day_usd` leaves that person's month and running sessions unbounded. Without `default`, a person without an entry has no limit.
+
+A person's cap on running sessions is applied when a worker takes a session from the queue, under the same lock as the other caps, so it holds across replicas.
+
+What a person spends is private. A held session, a stopped session and a pull request description say `its requester's daily limit was reached` or `its requester's running-session limit`, never the person or the amounts. `GET /api/v1/limits` lists people only to the `operator` role and up.
+
+### Order of the checks
+
+Before every model call, and before a queued session starts, the limits a session counts against are checked in this order. The first spent one is the one named.
+
+```mermaid
+flowchart LR
+  A[Install, last 24 hours] --> B[Install, this month]
+  B --> C[Team]
+  C --> D[Repository]
+  D --> E[Skill]
+  E --> F[Person]
+```
+
+Each of team, repository, skill and person is checked for the day, then the month. The skill is the one whose subagent, judge or plan makes the call, or for a queued session the skill it was started for.
+
+### Seeing and changing them
+
+- The dashboard's Overview lists the install, each team, repository, skill and person with its spend and limits; people only for operators. `/settings/limits` edits them.
+- `GET /api/v1/limits` and the MCP tool `kojo_limits` return the same, with `skills`, `people`, `people_default` and `install.per_month_usd` (see the [HTTP API](/docs/manage/api/#limits)).
+- `kojo limits`, `kojo limits set` and `kojo limits unset` read and change them from a terminal (see [the CLI](/docs/manage/cli/#limits)).
+- `kojo doctor` warns about a skill limit no scope resolves, a person key whose namespace is not a surface of the install, a login that identities link to an email, a person allowed more than `people.default`, and an install whose daily cap is not below its monthly cap.
+- `kojo_budget_waits_total` and `kojo_budget_stops_total` count with `limit="skill"` and `limit="person"`.
+
+<figure>
+  <img src="/screenshots/dashboard-settings-limits.webp" alt="The Limits settings page, scrolled to the Skills panel with daily and monthly limits for build-feature and fix-bug, and the People panel with an Everyone else row of 10 dollars a day and 2 running sessions and an entry for ana@acme.test, next to the history of revisions." width="2000" height="1265" loading="lazy" />
+  <figcaption>Limits per skill and per person under Settings, Limits.</figcaption>
+</figure>
 
 ## Prices and cost
 
