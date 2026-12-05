@@ -22,6 +22,7 @@ The goal critic holds every attempt of a [skill](/docs/skills/)'s subagent to th
 | `constraints.max_changed_lines` | integer | 0 | Cap on added plus removed lines. 0 means no cap. |
 | `constraints.forbidden_paths` | list of globs | none | Files the skill must not change. |
 | `constraints.required_paths` | list of globs | none | At least one changed file must match one of them. |
+| `constraints.allowed_paths` | list of globs | none | Every changed file must match one: added, modified, deleted, and both sides of a rename. `@tests` matches test files. |
 | `constraints.no_changes` | boolean | false | The workspace must be left untouched. Cannot be combined with `required_paths`. |
 | `judge.rubric` | string | required with `judge` | What a model grades the result against. |
 | `judge.model_tier` | string | `strong` | The tier of the judge. |
@@ -54,6 +55,9 @@ Constraints bound the diff of one run of the skill: what changed in the workspac
 - `forbidden_paths` and `required_paths` are globs where `**` crosses directories: `.github/**`, `**/*_test.go`.
 - A `forbidden_paths` entry may contain `${NAME}`, for example `"${REPRO_TEST}"`. While that value is unset the entry is skipped.
 - `required_paths` is met by a file that was added or modified, not by a deletion.
+- `allowed_paths` is the other way round: every changed file must match one of its entries, whether it was added, modified or deleted. A renamed file is a deletion and an addition, so both its old and its new path must be allowed. An entry may be a glob, a glob with `${NAME}` in it, or `@tests`.
+- `@tests` matches test files: files under a directory named `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `__snapshots__` or `__mocks__` (and a few more), and files named as the common languages name tests, such as `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `*.spec.js`, `*_spec.rb`, `*Test.java`, `*_test.sh` and `*.bats`. The full rules are in [internal/testpaths/testpaths.go](https://github.com/xavidop/kojo/blob/main/internal/testpaths/testpaths.go); history evals use the same rules.
+- An `allowed_paths` entry whose `${NAME}` has no value matches nothing, and the failure names the value. A list whose entries all name unset values allows no change at all.
 - `no_changes: true` also changes how the skill is classified: a skill with `no_changes` counts as read-only even if it lists `exec`. Requests from actors who may not trigger write actions only reach read-only skills. See [Who may trigger what](/docs/surfaces/triggers/#what-an-untrusted-session-may-do).
 
 Constraints and checks need a sandbox. A skill that lists no sandbox tool and has no checks runs without one, and its constraints are not evaluated.

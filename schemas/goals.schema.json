@@ -50,6 +50,13 @@
           "type": "array",
           "description": "RequiredPaths are globs of which at least one file must change."
         },
+        "allowed_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AllowedPaths are globs every changed path must match, or @tests for\ntest files (internal/testpaths). A deletion and both sides of a rename\ncount. An entry whose ${NAME} has no value matches nothing."
+        },
         "no_changes": {
           "type": "boolean",
           "description": "NoChanges requires the workspace to be left untouched (reviews)."

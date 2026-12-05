@@ -167,6 +167,19 @@ func compareGoals(cur, next skills.Goals, widen, loosen func(string, ...any)) {
 			}
 		}
 	}
+	// Every changed file must match allowed_paths: dropping the list or
+	// adding a pattern to it lets the skill change more. A list where there
+	// was none only narrows it.
+	if len(a.AllowedPaths) > 0 {
+		if len(b.AllowedPaths) == 0 {
+			loosen("allowed_paths is removed (it was %s)", strings.Join(a.AllowedPaths, ", "))
+		}
+		for _, p := range b.AllowedPaths {
+			if !slices.Contains(a.AllowedPaths, p) {
+				loosen("the pattern %s is added to allowed_paths: changes there are now allowed", p)
+			}
+		}
+	}
 
 	switch {
 	case cur.Judge == nil:

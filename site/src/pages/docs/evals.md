@@ -344,7 +344,7 @@ The runner lists the pull requests merged since `--since`, newest merge first, l
 
 It stops at `--limit` cases. Every pull request it leaves out is listed with the reason.
 
-A file is a test when it is under a directory named `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `__snapshots__` or `__mocks__` (and a few more), or when it is named as the common languages name tests: `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `*.spec.js` and the other JavaScript and TypeScript extensions, `*_spec.rb`, `*Test.java`, `*Tests.kt`, `*Tests.cs`, `*Tests.swift`, `*_test.dart`, `*_test.exs`, `*_test.cc`, `*.bats`, `*.t`. Tests that live inside a source file, such as Rust's `#[cfg(test)]` modules, count as code. The rules are in [internal/eval/testpaths.go](https://github.com/xavidop/kojo/blob/main/internal/eval/testpaths.go).
+A file is a test when it is under a directory named `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `__snapshots__` or `__mocks__` (and a few more), or when it is named as the common languages name tests: `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `*.spec.js` and the other JavaScript and TypeScript extensions, `*_spec.rb`, `*Test.java`, `*Tests.kt`, `*Tests.cs`, `*Tests.swift`, `*_test.dart`, `*_test.exs`, `*_test.cc`, `*.bats`, `*.t`. Tests that live inside a source file, such as Rust's `#[cfg(test)]` modules, count as code. The rules are in [internal/testpaths/testpaths.go](https://github.com/xavidop/kojo/blob/main/internal/testpaths/testpaths.go).
 
 ### Checking each case, without a model
 

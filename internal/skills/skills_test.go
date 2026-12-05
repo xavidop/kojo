@@ -63,6 +63,7 @@ checks:
 constraints:
   max_changed_lines: 300
   forbidden_paths: ["**/*_repro_test.go", ".github/**"]
+  allowed_paths: ["@tests", "docs/**"]
 judge:
   rubric: |
     - Fix addresses the root cause.
@@ -86,6 +87,7 @@ credentials:
 	assert.Equal(t, "4", s.Kit.Resources.CPU)
 	assert.True(t, s.Kit.NeedsDocker)
 	assert.Equal(t, []string{"REPRO_TEST"}, s.Goals.Checks[0].Vars())
+	assert.Equal(t, []string{skills.TestsPattern, "docs/**"}, s.Goals.Constraints.AllowedPaths)
 
 	cmd, unset := s.Goals.Checks[0].Expand(map[string]string{"REPRO_TEST": "pkg/x_test.go; rm -rf /"})
 	assert.Empty(t, unset)
@@ -111,6 +113,8 @@ func TestParseRejects(t *testing.T) {
 		"cred host blocked": {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "kit.yaml": "credentials:\n  - name: github\n    hosts: [github.com]\n"},
 		"empty check":       {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "checks:\n  - name: x\n    run: ''\n"},
 		"output no tool":    {"SKILL.md": "---\nname: a\ndescription: d\noutputs: [X]\n---\nbody"},
+		"bad allowed path":  {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "constraints:\n  allowed_paths: ['[']\n"},
+		"unknown class":     {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "constraints:\n  allowed_paths: ['@docs']\n"},
 	}
 	for name, files := range cases {
 		t.Run(name, func(t *testing.T) {

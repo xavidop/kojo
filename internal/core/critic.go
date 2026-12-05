@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/testpaths"
 )
 
 // CheckResult is the outcome of one deterministic check.
@@ -173,6 +175,43 @@ func checkConstraints(v *verdict, c skills.Constraints, parts []repoChange, valu
 		}
 		if !found {
 			v.fail("none of the required paths changed (%s)", strings.Join(c.RequiredPaths, ", "))
+		}
+	}
+	if len(c.AllowedPaths) > 0 {
+		// Every changed path must match an entry: the diffs are taken with
+		// --no-renames, so a rename is a deletion and an addition and both
+		// sides are checked. An entry naming a value that is not set matches
+		// nothing: a list whose values are all unset allows nothing.
+		var allowed, unset []string
+		for _, pattern := range c.AllowedPaths {
+			p, missing := expandPlain(pattern, values)
+			if missing {
+				for _, m := range plainVarRE.FindAllStringSubmatch(pattern, -1) {
+					if values[m[1]] == "" && !slices.Contains(unset, m[1]) {
+						unset = append(unset, m[1])
+					}
+				}
+				continue
+			}
+			allowed = append(allowed, p)
+		}
+		note := ""
+		if len(unset) > 0 {
+			note = "; " + strings.Join(unset, ", ") + " has no value"
+		}
+		for i := range parts {
+			for _, f := range parts[i].diff.Files {
+				ok := false
+				for _, p := range allowed {
+					if p == skills.TestsPattern && testpaths.Is(f.Path) || p != skills.TestsPattern && matches(p, &parts[i], f) {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					v.fail("%s is outside the allowed paths (%s)%s", parts[i].wsPath(f.Path), strings.Join(c.AllowedPaths, ", "), note)
+				}
+			}
 		}
 	}
 	for i := range parts {

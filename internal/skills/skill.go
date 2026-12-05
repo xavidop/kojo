@@ -175,6 +175,10 @@ type Check struct {
 	SkipIfUnset bool `yaml:"skip_if_unset,omitempty" json:"skip_if_unset,omitempty"`
 }
 
+// TestsPattern is the allowed_paths entry that matches test files, as
+// internal/testpaths tells them.
+const TestsPattern = "@tests"
+
 // Constraints bound the diff a skill may produce.
 type Constraints struct {
 	// MaxChangedLines caps added plus removed lines. Zero means no cap.
@@ -183,6 +187,10 @@ type Constraints struct {
 	ForbiddenPaths []string `yaml:"forbidden_paths,omitempty" json:"forbidden_paths,omitempty"`
 	// RequiredPaths are globs of which at least one file must change.
 	RequiredPaths []string `yaml:"required_paths,omitempty" json:"required_paths,omitempty"`
+	// AllowedPaths are globs every changed path must match, or @tests for
+	// test files (internal/testpaths). A deletion and both sides of a rename
+	// count. An entry whose ${NAME} has no value matches nothing.
+	AllowedPaths []string `yaml:"allowed_paths,omitempty" json:"allowed_paths,omitempty"`
 	// NoChanges requires the workspace to be left untouched (reviews).
 	NoChanges bool `yaml:"no_changes,omitempty" json:"no_changes,omitempty"`
 }
@@ -424,6 +432,15 @@ func (s *Skill) Validate() error {
 			if !doublestar.ValidatePattern(g) {
 				bad("goals: %q is not a valid glob", g)
 			}
+		}
+	}
+	for _, g := range s.Goals.Constraints.AllowedPaths {
+		switch {
+		case g == TestsPattern:
+		case strings.HasPrefix(g, "@"):
+			bad("goals: %q is neither a glob nor %s", g, TestsPattern)
+		case !doublestar.ValidatePattern(g):
+			bad("goals: %q is not a valid glob", g)
 		}
 	}
 	if s.Goals.Constraints.MaxChangedLines < 0 {
