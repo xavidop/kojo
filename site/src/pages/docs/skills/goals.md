@@ -38,7 +38,7 @@ Each check is a command that must exit 0. All checks run after every attempt, in
 `${NAME}` in a `run` command is replaced by a value. Values come from, in rising priority:
 
 1. The `inputs` of the request: `kojo run --input NAME=value`, the `inputs` of an API request, or an eval case, see [Evals](/docs/evals/). Names starting with `KOJO_` are reserved, and an input named `reference.<name>` is a [reference repository](/docs/skills/reference-repositories/).
-2. What earlier skills of the same session recorded with `set_output`.
+2. What earlier skills of the same session recorded, for the names they declare in `outputs`. A value an earlier skill recorded without declaring it is shown to later skills but never reaches their checks, so a value a model chose, such as `true`, cannot pass another skill's check.
 3. What this skill recorded with `set_output` during the run being checked.
 
 How a value is placed depends on the command:

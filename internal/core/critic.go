@@ -62,6 +62,36 @@ func (v *verdict) feedback(attempt, max int) string {
 
 var wholeVarRE = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
 
+// checkValues are the values a skill's checks may read, in rising priority:
+// the request's inputs (not the reserved KOJO_ ones), what earlier skills
+// of the session recorded under the names they declare in outputs, and
+// inputs. A value an earlier skill recorded without declaring it is shown
+// to later skills (r.st.Outputs) but never reaches their checks: a value a
+// model chose, such as `true`, must not pass another skill's check.
+func (r *run) checkValues(inputs map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range r.ses.Request.Inputs {
+		if !strings.HasPrefix(k, "KOJO_") {
+			out[k] = v
+		}
+	}
+	for _, res := range r.st.Results {
+		sk := r.set.Skills[res.Skill]
+		if sk == nil {
+			continue
+		}
+		for _, name := range sk.Outputs {
+			if v, ok := res.Outputs[name]; ok {
+				out[name] = v
+			}
+		}
+	}
+	for k, v := range inputs {
+		out[k] = v
+	}
+	return out
+}
+
 // critique is the goal critic. Deterministic criteria come first: declared
 // outputs, the constraints on the diff, and the commands that must exit 0.
 // Only a result that passes all of them is put to the rubric judge, so model

@@ -165,10 +165,10 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			return nil, err
 		}
 		res.Summary = final
-		all := map[string]string{}
-		for k, v := range values {
-			all[k] = v
-		}
+		// The checks read the request's inputs, what earlier skills
+		// declared, and what this run recorded; not every value shown in
+		// the prompt (checkValues).
+		all := r.checkValues(inputs)
 		for k, v := range a.outputs {
 			all[k] = v
 		}
