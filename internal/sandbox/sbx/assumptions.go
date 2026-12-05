@@ -54,6 +54,11 @@ import (
 //     before any rule, with a 403 whose body says "Denied due to an invalid
 //     authorization request", and does not send it (a reviewer's probe,
 //     then TestRealReadOnlyCredential, both on sbx 0.55.0, 2026-12-04).
+//     A credential whose inject domain is localhost:PORT (a forge on this
+//     machine over plain HTTP, reached as host.docker.internal:PORT) was
+//     not set on the requests the rules let through, while the rules
+//     applied there (sbx 0.55.0, 2026-12-05). The dev stack's
+//     repositories are public, so its clones need no credential.
 //  10. `policy deny network` prints "Added rule <ID> ..." with the new
 //     rule's ID, a UUID (addedRuleID), and `policy rm network --sandbox ID
 //     --id RULE_ID` removes that one rule (removing by --resource left HTTP
