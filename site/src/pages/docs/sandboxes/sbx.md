@@ -63,18 +63,18 @@ sandbox:
 
 ## Read-only credentials
 
-Every forge's clone credential is read-only: it may be set on reads and on git's fetch, not on a push, a writing API call or a request for a container registry token. sbx's proxy sets a credential on every request to its host, so the driver adds sandbox-scoped HTTP deny rules (`sbx policy deny network --sandbox ID HOST --method … --path …`) for each host of a read-only credential. Which rules depends on what the host serves:
+Every forge's clone credential is read-only: on a host that serves git it may be set on git's fetch and nothing else, and on a host that serves only an API on reads. sbx's proxy sets a credential on every request to its host and cannot send a request on without it, so the driver adds sandbox-scoped HTTP deny rules (`sbx policy deny network --sandbox ID HOST --method … --path …`) for each host of a read-only credential, and what they match is refused. Which rules depends on what the host serves:
 
 - A host that serves only an API (`api.github.com`, `api.bitbucket.org`) gets one rule: `POST`, `PUT`, `PATCH` and `DELETE` on any path.
-- A host that serves git (`github.com` or a GitHub Enterprise Server host, a GitLab or Forgejo host, `bitbucket.org`) gets 24:
-  - `PUT`, `PATCH` and `DELETE` on any path;
-  - `POST` under a forge's API route, at any depth: `/api/v1` (Forgejo, Gitea), `/api/v3` (GitHub Enterprise Server), `/api/v4` (GitLab), `/api/1.0` and `/api/2.0` (`bitbucket.org`), `/api/graphql`, `/api/forgejo`, `/api/packages`, and Bitbucket's `/!api`. A fetch from a GitLab subgroup path such as `/acme/api/v4/…` is refused too;
+- A host that serves git (`github.com` or a GitHub Enterprise Server host, a GitLab or Forgejo host, `bitbucket.org`) gets 38:
+  - `HEAD`, `OPTIONS`, `PUT`, `PATCH` and `DELETE` on any path;
+  - `GET` and `POST` under a forge's API route, at any depth: `/api/v1` (Forgejo, Gitea), `/api/v3` (GitHub Enterprise Server), `/api/v4` (GitLab), `/api/1.0` and `/api/2.0` (`bitbucket.org`), `/api/graphql`, `/api/forgejo`, `/api/packages`, and Bitbucket's `/!api`. A fetch from a GitLab subgroup path such as `/acme/api/v4/…` is refused too;
   - `POST` to any path whose last segment does not start with `git-u`, and to a top-level `/git-u…`;
-  - `GET` of `…/jwt/auth` (GitLab), `…/v2/token` (Forgejo, Gitea), `…/conan/*/users/authenticate` (GitLab, Forgejo, Gitea) and `…/runners/registration-token` (Forgejo, Gitea), with or without an extension. They answer with a token that can write: a container registry token that can push, a Conan registry token that uploads packages, and a runner registration token, with which a runner gets the repository's jobs and their tokens. So the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox.
+  - `GET` of any path whose last two segments are not `info/refs`, and of `/info/refs` and any one-segment path. That covers the API's reads, which hand out secrets to the bot (a GitLab project's CI/CD variables and runners token, a Forgejo repository's Actions variables and webhooks), the routes that answer with a registry or runner registration token, and the forge's web pages.
 
 sbx matches the rules against the request's path after decoding percent-escapes and dropping empty and `.` segments and a trailing slash, so `/%61pi/v4/…`, `/api//v4/…` and `/post/` meet the rules for `/api/v4/…` and `/post`. It refuses a path with a `..` segment before any rule, with a `403` whose body says "Denied due to an invalid authorization request". Both were measured on sbx 0.55.0.
 
-sbx refuses a request the rules match with its own `403`, whose body starts `Blocked by local rule`; the request does not reach the forge. kojo-proxy sends such a request on without the credential; sbx does not send it at all, so a `POST` that works anonymously, such as Git LFS's batch request (`POST …/info/lfs/objects/batch`) on a public repository, fails on sbx.
+sbx refuses a request the rules match with its own `403`, whose body starts `Blocked by local rule`; the request does not reach the forge. kojo-proxy sends such a request on without the credential; sbx does not send it at all, so on sbx a sandbox reaches a forge's git host for git's fetch only. A request that works anonymously, such as a public repository's API, pages and archives, or Git LFS's batch request (`POST …/info/lfs/objects/batch`), fails there.
 
 ```mermaid
 flowchart TD
@@ -85,20 +85,21 @@ flowchart TD
     K -- "an API only" --> AM{"Method"}
     AM -- "GET, HEAD, OPTIONS" --> SET["Sent with the credential"]
     AM -- "POST, PUT, PATCH, DELETE" --> DENY["Refused by sbx: 403, Blocked by local rule"]
-    K -- git --> M{"Method"}
-    M -- "GET of a route that hands out a token that can write" --> DENY
-    M -- "any other GET, HEAD, OPTIONS" --> SET
-    M -- "PUT, PATCH, DELETE" --> DENY
-    M -- POST --> A{"Under /api/v1, v3, v4, 1.0, 2.0, graphql, forgejo, packages, or /!api?"}
+    K -- git --> A{"Under /api/v1, v3, v4, 1.0, 2.0, graphql, forgejo, packages, or /!api?"}
     A -- yes --> DENY
-    A -- no --> G{"Last segment starts with git-u, after another segment?"}
+    A -- no --> M{"Method"}
+    M -- "HEAD, OPTIONS, PUT, PATCH, DELETE" --> DENY
+    M -- GET --> GR{"Last two segments info/refs, after another segment?"}
+    GR -- "no: API reads, web pages, token routes" --> DENY
+    GR -- "yes: git's ref discovery, whatever the query" --> SET
+    M -- POST --> G{"Last segment starts with git-u, after another segment?"}
     G -- "no: git-receive-pack, LFS, any other POST" --> DENY
     G -- "yes: git's fetch, with or without .git" --> SET
 ```
 
 The rules go in right after `sbx create` and before the credential's value is stored, so the credential is never set on a write. `ApplyPolicy` adds them for a host that became read-only and removes them, by rule ID, once a credential is withdrawn or no longer read-only. The driver's state file keeps the IDs and a fingerprint of the rule set they came from: when the current set differs (a newer kōjō with other rules, or a host that now serves only an API), `ApplyPolicy` adds the current rules first and removes the old ones after, so the host is never without rules. `sbx rm` removes them with the sandbox.
 
-kojo-proxy's [rule](/docs/sandboxes/proxy/#credential-injection) is exact; sbx cannot express it, because a deny always beats an allow and a path glob cannot say "not this suffix". On a git host sbx lets some requests through with the credential that kojo-proxy sends without it: git's fetch path in another case, a last segment that only starts with `git-u` (`git-upload-packs`, `git-upload-archive`), a path that sbx cleans or decodes into a fetch path (`//`, `.`, a trailing slash, a percent-escape), an API version no forge uses (`/api/v2/…`, `/api/3.0/…`), a `POST` to `/`, and a `HEAD` of a registry token path (no body, so no token). No forge writes there. Each rule takes about 0.4 seconds to add, so a sandbox with GitHub's credential (one git host, one API host: 25 rules) takes about 11 seconds longer to create.
+kojo-proxy's [rule](/docs/sandboxes/proxy/#credential-injection) is exact; sbx cannot express it, because a deny always beats an allow, a path glob cannot say "not this suffix", and no rule matches a query. On a git host sbx lets some requests through with the credential that kojo-proxy sends without it: `…/info/refs` with another query (a push's ref discovery, `service=git-receive-pack`, or git's older protocol with none, which list the same refs as a fetch's; the push itself is refused), git's paths in another case, a `POST` whose last segment only starts with `git-u` (`git-upload-packs`, `git-upload-archive`), a path that sbx cleans or decodes into git's (`//`, `.`, a trailing slash, a percent-escape), an API version no forge uses (`/api/v2/…`, `/api/3.0/…`), a `POST` to `/`, and methods no forge serves. No forge writes or hands out a secret there. Each rule takes about 0.4 seconds to add, so a sandbox with a forge's clone credential (one git host, 38 rules) takes about 15 seconds longer to create, and an API-only host adds one more.
 
 ## Limits
 

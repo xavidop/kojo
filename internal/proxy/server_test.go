@@ -721,6 +721,16 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 	assert.Empty(t, up.last(t).Header.Get("Authorization"), "a registry token is not asked for with it")
 	_, _ = get(t, c, up.URL+"/v2/token")
 	assert.Empty(t, up.last(t).Header.Get("Authorization"), "on Forgejo either")
+	for _, read := range []string{
+		"/api/v4/projects/1/variables",             // GitLab CI/CD variables
+		"/api/v4/projects/1",                       // and the runners token
+		"/api/v1/repos/acme/api/actions/variables", // Forgejo
+		"/acme/api.git/info/refs?service=git-receive-pack",
+	} {
+		status, _ := get(t, c, up.URL+read)
+		require.Equal(t, http.StatusOK, status, read)
+		assert.Empty(t, up.last(t).Header.Get("Authorization"), "%s is a read, but not git's fetch", read)
+	}
 
 	post := func(path string) string {
 		t.Helper()

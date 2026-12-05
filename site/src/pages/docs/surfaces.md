@@ -83,7 +83,7 @@ The webhook paths are below `server.public_url`. A forge's webhook route exists 
 | Follow steps live | No | No | No | No |
 | Cancel a session | No | No | No | No |
 | Short-lived clone credentials, scoped to one repository | Yes | No | No | No |
-| Clone credentials a sandbox cannot write with | Yes | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver |
+| Clone credentials a sandbox can only fetch with | Yes | Yes, at kojo-proxy or sbx's proxy | Yes, at kojo-proxy or sbx's proxy | Yes, at kojo-proxy or sbx's proxy |
 | Needs inbound access from the internet | Yes | Yes (from the GitLab instance) | Yes (from the Forgejo instance) | Yes (from Bitbucket Cloud) |
 
 ### Webhook responses

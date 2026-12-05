@@ -173,46 +173,74 @@ func inject(h headerSetter, c sandbox.HostCredential) bool {
 	return false
 }
 
-// readOnlyRequest reports whether a request cannot change anything on a
-// forge: a safe HTTP method, or, on a host that serves git (gitFetch), the
-// POST of a git fetch or clone. A push is a POST to git-receive-pack and
-// every writing API call is a POST, PUT, PATCH or DELETE, so neither gets a
-// read-only credential.
+// readOnlyRequest reports whether a read-only credential may be set on a
+// request.
 //
-// Reads that hand out a token which can write are left out too (see
-// tokenPath): registry tokens and Actions runner registration tokens.
+// On a host that serves git (gitFetch) that is git's fetch and nothing else:
+// its ref discovery, GET .../info/refs?service=git-upload-pack (see
+// gitRefsPath), and its POST to .../git-upload-pack (see gitFetchPath). An
+// API read on that host gets no credential either: GitLab answers a
+// Maintainer's GET with a project's CI/CD variables and its runners token,
+// Forgejo an admin's with Actions variables and webhook secrets. A push is
+// a POST to git-receive-pack, so it never gets one.
 //
-// A POST counts as a fetch only when its URL, as forwarded, is exactly
+// On a host that serves only an API (api.github.com, api.bitbucket.org,
+// which a kit has to name) it is a safe HTTP method, except a read that
+// hands out a token which can write (see tokenPath): registry tokens and
+// Actions runner registration tokens.
+//
+// A request counts as git's only when its URL, as forwarded, is exactly
 // git's: no percent-escapes in the path (git does not escape it), a clean
-// path (no empty, "." or ".." segment, no trailing slash), whose last
-// segment is "git-upload-pack" after at least one other, and that is not
-// under a forge's API route (see apiRoute). That last rule keeps the writing
-// APIs out whose path ends in a name the caller chooses, such as GitLab's
+// path (no empty, "." or ".." segment, no trailing slash), at least one
+// segment before git's own, and not under a forge's API route (see
+// apiRoute). That last rule keeps the writing APIs out whose path ends in a
+// name the caller chooses, such as GitLab's
 // /api/v4/projects/:id/repository/files/:path, Forgejo's
 // /api/v1/repos/:owner/:repo/contents/:path and Bitbucket's
-// /!api/2.0/repositories/:workspace/:slug, which creates a repository.
+// /!api/2.0/repositories/:workspace/:slug, which creates a repository. The
+// token paths cannot end in git's segments, so they stay out on both kinds
+// of host.
 func readOnlyRequest(method string, u *url.URL, gitFetch bool) bool {
-	if u == nil {
+	if u == nil || tokenPath(u.Path) {
+		return false
+	}
+	if gitFetch {
+		switch method {
+		case "GET":
+			return gitRefsPath(u)
+		case "POST":
+			return gitFetchPath(u)
+		}
 		return false
 	}
 	switch method {
 	case "GET", "HEAD", "OPTIONS":
-		return !tokenPath(u.Path)
-	case "POST":
-		return gitFetch && gitFetchPath(u)
+		return true
 	}
 	return false
+}
+
+// gitRefsPath reports whether u is git's ref discovery for a fetch: a clean
+// path ending in /info/refs after at least one other segment, outside the
+// API routes, with exactly the query git sends (see readOnlyRequest).
+func gitRefsPath(u *url.URL) bool {
+	return u.RawQuery == "service=git-upload-pack" && gitPath(u, "/info/refs")
 }
 
 // gitFetchPath reports whether u is the path of git's fetch (see
 // readOnlyRequest).
 func gitFetchPath(u *url.URL) bool {
+	return gitPath(u, "/git-upload-pack")
+}
+
+// gitPath reports whether u's path is clean and unescaped, ends in suffix
+// after at least one other segment, and is not under an API route.
+func gitPath(u *url.URL, suffix string) bool {
 	p := u.Path
 	if u.RawPath != "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
 		return false
 	}
-	const fetch = "/git-upload-pack"
-	if !strings.HasSuffix(p, fetch) || len(p) == len(fetch) {
+	if !strings.HasSuffix(p, suffix) || len(p) == len(suffix) {
 		return false
 	}
 	return !apiRoute(strings.Split(p, "/"))

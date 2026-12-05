@@ -84,10 +84,11 @@ func globMatch(p, s string) bool {
 }
 
 // sbxPath is the path sbx v0.55.0 matches its rules against, as measured
-// (see assumptions.go): percent-escapes decoded, then empty and "."
-// segments and a trailing slash dropped. A path with a ".." segment is
-// refused before any rule (refused true).
+// (see assumptions.go): the query left out, percent-escapes decoded, then
+// empty and "." segments and a trailing slash dropped. A path with a ".."
+// segment is refused before any rule (refused true).
 func sbxPath(raw string) (p string, refused bool) {
+	raw, _, _ = strings.Cut(raw, "?")
 	decoded, err := url.PathUnescape(raw)
 	if err != nil {
 		return "", true
@@ -159,13 +160,14 @@ func TestSBXGlob(t *testing.T) {
 
 func TestSBXPath(t *testing.T) {
 	for raw, want := range map[string]string{
-		"/post/":              "/post",
-		"/post//":             "/post",
-		"//api/x":             "/api/x",
-		"/post/./x":           "/post/x",
-		"/%61pi/v4/x":         "/api/v4/x",
-		"/a/b.git%2Fgit-u":    "/a/b.git/git-u",
-		"/org/repo.git/info/": "/org/repo.git/info",
+		"/post/":                                 "/post",
+		"/post//":                                "/post",
+		"//api/x":                                "/api/x",
+		"/post/./x":                              "/post/x",
+		"/%61pi/v4/x":                            "/api/v4/x",
+		"/a/b.git%2Fgit-u":                       "/a/b.git/git-u",
+		"/org/repo.git/info/":                    "/org/repo.git/info",
+		"/o/r/info/refs?service=git-upload-pack": "/o/r/info/refs",
 	} {
 		got, refused := sbxPath(raw)
 		assert.False(t, refused, raw)
@@ -181,7 +183,7 @@ func TestSBXPath(t *testing.T) {
 // request that only that rule blocks. The live test sends each of them
 // through a real sbx, so every rule is checked against sbx's own matching.
 var readOnlySamples = []struct{ method, path string }{
-	{"PUT", "/put"},                           // writing methods
+	{"PUT", "/put"},                           // HEAD, OPTIONS and the writing methods
 	{"POST", "/api/v1/git-upload-pack"},       // Forgejo's and Gitea's API
 	{"POST", "/api/v3/git-upload-pack"},       // GitHub Enterprise Server's
 	{"POST", "/api/v4/git-upload-pack"},       // GitLab's
@@ -201,14 +203,24 @@ var readOnlySamples = []struct{ method, path string }{
 	{"POST", "/x/gi"},
 	{"POST", "/x/git"},
 	{"POST", "/x/git-"},
-	{"GET", "/jwt/auth"},      // GitLab's registry token
-	{"GET", "/jwt/auth.json"}, // the same, with a format
-	{"GET", "/v2/token"},      // Forgejo's and Gitea's
-	{"GET", "/v2/token.json"},
-	{"GET", "/api/v4/packages/conan/v1/users/authenticate"}, // Conan registries'
-	{"GET", "/api/packages/acme/conan/v2/users/authenticate.json"},
-	{"GET", "/api/v1/repos/acme/api/actions/runners/registration-token"}, // Actions runner registration
-	{"GET", "/api/v1/admin/runners/registration-token.json"},
+	{"GET", "/refs"},         // one segment
+	{"GET", "/info/refs"},    // ref discovery with nothing before it
+	{"GET", "/x/info/xefs"},  // last segment: 1st character
+	{"GET", "/x/info/rxfs"},  // 2nd
+	{"GET", "/x/info/rexs"},  // 3rd
+	{"GET", "/x/info/refx"},  // 4th
+	{"GET", "/x/info/r"},     // short last segments
+	{"GET", "/x/info/re"},    //
+	{"GET", "/x/info/ref"},   //
+	{"GET", "/x/info/refsx"}, // a longer one
+	{"GET", "/x/xnfo/refs"},  // the segment before it: 1st character
+	{"GET", "/x/ixfo/refs"},  // 2nd
+	{"GET", "/x/inxo/refs"},  // 3rd
+	{"GET", "/x/infx/refs"},  // 4th
+	{"GET", "/x/i/refs"},     // short ones
+	{"GET", "/x/in/refs"},    //
+	{"GET", "/x/inf/refs"},   //
+	{"GET", "/x/infox/refs"}, // a longer one
 }
 
 func TestReadOnlyRulesEachBlockTheirSample(t *testing.T) {
@@ -226,23 +238,23 @@ func TestReadOnlyRulesEachBlockTheirSample(t *testing.T) {
 
 // TestReadOnlyRulesMatchTheProxyRule holds sbx's rules to kojo-proxy's
 // (internal/proxy readOnlyRequest): what kojo-proxy gives the credential to
-// gets through, what it refuses is blocked, except the listed differences,
-// none of which is a writing endpoint of any forge.
+// gets through, what it sends without the credential or refuses is blocked,
+// except the listed differences, none of which is a writing endpoint or
+// hands out a secret on any forge.
 func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
-	// kojo-proxy gives these the credential on a git host.
+	// kojo-proxy gives these the credential on a git host: git's fetch.
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/acme/api.git/info/refs"},
-		{"GET", "/api/v4/projects/1/repository/files/x"},
-		{"HEAD", "/api/v4/projects/1"},
-		{"OPTIONS", "/"},
-		{"GET", "/jwt/authors"},
-		{"POST", "/acme/api.git/git-upload-pack"},       // GitHub, Forgejo
-		{"POST", "/acme/adder.git/git-upload-pack"},     // GitHub, Forgejo
-		{"POST", "/group/sub/p.git/git-upload-pack"},    // GitLab subgroup
-		{"POST", "/scm/proj/repo.git/git-upload-pack"},  // a forge under a subpath
-		{"POST", "/workspace/repo.git/git-upload-pack"}, // Bitbucket
-		{"POST", "/org/repo/git-upload-pack"},           // Go modules, Cargo, pip
-		{"POST", "/acme/api/users.git/git-upload-pack"}, // a GitLab subgroup named api
+		{"GET", "/acme/api.git/info/refs?service=git-upload-pack"},
+		{"GET", "/group/sub/p.git/info/refs?service=git-upload-pack"},
+		{"GET", "/org/repo/info/refs?service=git-upload-pack"},
+		{"GET", "/acme/api/users.git/info/refs?service=git-upload-pack"}, // a GitLab subgroup named api
+		{"POST", "/acme/api.git/git-upload-pack"},                        // GitHub, Forgejo
+		{"POST", "/acme/adder.git/git-upload-pack"},                      // GitHub, Forgejo
+		{"POST", "/group/sub/p.git/git-upload-pack"},                     // GitLab subgroup
+		{"POST", "/scm/proj/repo.git/git-upload-pack"},                   // a forge under a subpath
+		{"POST", "/workspace/repo.git/git-upload-pack"},                  // Bitbucket
+		{"POST", "/org/repo/git-upload-pack"},                            // Go modules, Cargo, pip
+		{"POST", "/acme/api/users.git/git-upload-pack"},                  // a GitLab subgroup named api
 		{"POST", "/acme/api/users/git-upload-pack"},
 		{"POST", "/acme/api/v4.git/git-upload-pack"},
 		{"POST", "/acme/team/2.0/git-upload-pack"},       // a project named 2.0 under a group not named api
@@ -251,9 +263,32 @@ func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
 		assert.True(t, throughSBX(true, c.method, c.path), "%s %s gets through", c.method, c.path)
 	}
 
-	// kojo-proxy refuses these on a git host, and sbx blocks them, as sent
-	// or once it has decoded and cleaned the path.
+	// kojo-proxy sends these without the credential, or refuses them, on a
+	// git host, and sbx blocks them, as sent or once it has decoded and
+	// cleaned the path.
 	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/v4/projects/1/variables"},          // GitLab CI/CD variables
+		{"GET", "/api/v4/projects/1/variables/AWS_KEY"},  //
+		{"GET", "/api/v4/projects/1"},                    // its body has runners_token
+		{"GET", "/api/v4/groups/acme/variables"},         //
+		{"GET", "/api/v1/repos/o/r/actions/variables"},   // Forgejo Actions variables
+		{"GET", "/api/v1/repos/o/r/hooks"},               // webhooks and their secrets
+		{"GET", "/api/graphql?query=x"},                  //
+		{"GET", "/api/v4/projects/1/repository/files/x"}, //
+		{"GET", "/acme/api.git/HEAD"},                    // the dumb protocol
+		{"GET", "/acme/api/-/archive/main/api-main.zip"}, // an archive
+		{"GET", "/acme/api/-/raw/main/README.md"},        // a raw file
+		{"GET", "/get"}, //
+		{"GET", "/info/refs?service=git-upload-pack"},                   // no repository
+		{"GET", "/api/v4/projects/1/info/refs?service=git-upload-pack"}, // under an API route
+		{"GET", "/api/v1/repos/o/r/contents/info/refs?service=git-upload-pack"},
+		{"GET", "/!api/2.0/info/refs?service=git-upload-pack"},
+		{"GET", "/acme/api.git/info/lfs/objects/x"},
+		{"HEAD", "/api/v4/projects/1"},
+		{"HEAD", "/acme/api.git/info/refs?service=git-upload-pack"},
+		{"OPTIONS", "/"},
+		{"OPTIONS", "/acme/api.git/info/refs?service=git-upload-pack"},
+		{"POST", "/acme/api.git/info/refs?service=git-upload-pack"},
 		{"POST", "/acme/api.git/git-receive-pack"},
 		{"POST", "/org/repo.git/git-receive-pack"},
 		{"POST", "/api/v4/projects/1/repository/commits"},
@@ -291,17 +326,19 @@ func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
 		{"POST", "/x/v2/token"},
 		{"GET", "/jwt/auth"},
 		{"GET", "/jwt/auth.json"},
+		{"GET", "/jwt/authors"},
 		{"GET", "/gitlab/JWT/Auth"},
 		{"GET", "/jwt/%61uth"},
 		{"GET", "/jwt/auth/"},
 		{"GET", "/v2/token"},
 		{"GET", "/forgejo/v2/token"},
+		{"HEAD", "/jwt/auth"},
 	} {
 		assert.False(t, throughSBX(true, c.method, c.path), "%s %s is blocked", c.method, c.path)
 	}
 
 	// sbx refuses a path with a ".." segment before any rule.
-	for _, p := range []string{"/org/x/../repo.git/git-upload-pack", "/git-upload-pack/../git-receive-pack", "/a/../get"} {
+	for _, p := range []string{"/org/x/../repo.git/git-upload-pack", "/git-upload-pack/../git-receive-pack", "/a/../get", "/acme/x/../api.git/info/refs"} {
 		_, refused := sbxPath(p)
 		assert.True(t, refused, p)
 		assert.False(t, throughSBX(true, "GET", p), p)
@@ -319,25 +356,34 @@ func TestReadOnlyRulesMatchTheProxyRule(t *testing.T) {
 		assert.False(t, throughSBX(false, c.method, c.path), "%s %s on an API host", c.method, c.path)
 	}
 
-	// The differences: kojo-proxy refuses these, sbx lets them through with
-	// the credential. Each is a fetch path written another way, a version
-	// no forge's API uses, names no endpoint, or asks for no body.
+	// The differences: kojo-proxy sends these without the credential or
+	// refuses them, sbx lets them through with it. Each is git's own
+	// request written another way, lists the refs a fetch lists, names an
+	// API version no forge uses, or names no endpoint.
 	for _, c := range []struct {
 		gitFetch     bool
 		method, path string
 	}{
-		{true, "POST", "/org/repo.git/git-upload-packs"},  // a last segment that starts with git-u
-		{true, "POST", "/org/repo/git-upload-archive"},    //
-		{true, "POST", "/org/repo.GIT/GIT-UPLOAD-PACK"},   // sbx matches without regard to case
-		{true, "POST", "/org/repo.git//git-upload-pack"},  // paths sbx cleans into a fetch path
-		{true, "POST", "/org/./repo.git/git-upload-pack"}, //
-		{true, "POST", "/org/repo.git/git-upload-pack/"},  //
-		{true, "POST", "/a/b.git%2Fgit-upload-pack"},      // escapes sbx decodes into one
-		{true, "POST", "/a/b/git-upload-p%61ck"},          //
-		{true, "POST", "/api/v2/x/git-upload-pack"},       // an API version no forge uses
-		{true, "POST", "/"},                               // no segment at all
-		{true, "HEAD", "/jwt/auth"},                       // a registry token path, without a body
-		{false, "GET", "/jwt/auth"},                       // API hosts serve no registry
+		{true, "GET", "/acme/api.git/info/refs"},                             // the dumb protocol (sbx matches no query)
+		{true, "GET", "/acme/api.git/info/refs?service=git-receive-pack"},    // a push's discovery; the push is refused
+		{true, "GET", "/acme/api.git/info/refs?service=git-upload-pack&x=1"}, //
+		{true, "GET", "/acme/api.git/INFO/REFS?service=git-upload-pack"},     // sbx matches without regard to case
+		{true, "GET", "/acme//api.git/info/refs?service=git-upload-pack"},    // paths sbx cleans into git's
+		{true, "GET", "/acme/api.git/info/refs/?service=git-upload-pack"},    //
+		{true, "GET", "/acme/api.git/info%2Frefs?service=git-upload-pack"},   // escapes sbx decodes into one
+		{true, "GET", "/api/v2/x/info/refs?service=git-upload-pack"},         // an API version no forge uses
+		{true, "POST", "/org/repo.git/git-upload-packs"},                     // a last segment that starts with git-u
+		{true, "POST", "/org/repo/git-upload-archive"},                       //
+		{true, "POST", "/org/repo.GIT/GIT-UPLOAD-PACK"},                      // sbx matches without regard to case
+		{true, "POST", "/org/repo.git//git-upload-pack"},                     // paths sbx cleans into a fetch path
+		{true, "POST", "/org/./repo.git/git-upload-pack"},                    //
+		{true, "POST", "/org/repo.git/git-upload-pack/"},                     //
+		{true, "POST", "/a/b.git%2Fgit-upload-pack"},                         // escapes sbx decodes into one
+		{true, "POST", "/a/b/git-upload-p%61ck"},                             //
+		{true, "POST", "/api/v2/x/git-upload-pack"},                          // an API version no forge uses
+		{true, "POST", "/"},                      // no segment at all
+		{true, "PROPFIND", "/acme/api.git/HEAD"}, // a method no forge serves
+		{false, "GET", "/jwt/auth"},              // API hosts serve no registry
 	} {
 		assert.True(t, throughSBX(c.gitFetch, c.method, c.path), "%s %s gets through on sbx", c.method, c.path)
 	}

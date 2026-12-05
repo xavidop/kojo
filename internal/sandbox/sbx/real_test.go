@@ -169,12 +169,14 @@ func realDriver(t *testing.T, creds sandbox.CredentialSource) (*Driver, context.
 
 // localForge is a forge on this machine over plain HTTP, as the dev stack's
 // Forgejo is: sbx's policy calls it localhost:PORT, a sandbox reaches it as
-// host.docker.internal:PORT. It records the requests that reach it.
+// host.docker.internal:PORT. It records the requests that reach it, and the
+// Authorization header of each.
 type localForge struct {
-	host string
-	port int
-	mu   sync.Mutex
-	seen []string
+	host  string
+	port  int
+	mu    sync.Mutex
+	seen  []string
+	auths []string
 }
 
 func newLocalForge(t *testing.T) *localForge {
@@ -183,6 +185,7 @@ func newLocalForge(t *testing.T) *localForge {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.seen = append(f.seen, r.Method+" "+r.URL.Path)
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
 		f.mu.Unlock()
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -198,29 +201,37 @@ func (f *localForge) requests() []string {
 	return slices.Clone(f.seen)
 }
 
+func (f *localForge) authorizations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.auths)
+}
+
 // TestRealReadOnlyCredential checks the read-only rules (readOnlyRules)
-// against a real sbx. A read-only credential on the echo host, a git host
-// here, is set on reads; a POST to git's fetch path gets through, with or
-// without ".git"; sbx's proxy refuses every write and every registry token
-// request with its own 403, matching the path it has decoded and cleaned.
-// Every rule is exercised by its sample. Two forges on this machine stand
-// for a git host and an API-only host.
+// against a real sbx. On a git host (realOtherHost here) git's ref
+// discovery and fetch get through, with or without ".git", and sbx's proxy
+// refuses everything else with its own 403, API reads included, matching
+// the path it has decoded and cleaned. Every rule is exercised by its
+// sample. On an API-only host (the echo host here) a read-only credential
+// is set on reads and every write is refused. Two forges on this machine
+// stand for a git host and an API-only host over HTTP.
 func TestRealReadOnlyCredential(t *testing.T) {
 	secret := realSecret(t)
 	gitLocal, apiLocal := newLocalForge(t), newLocalForge(t)
+	gitHost := realOtherHost
 	d, ctx := realDriver(t, sandbox.CredentialSourceFunc(func(_ context.Context, _ string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		var out []sandbox.HostCredential
 		for _, h := range ref.Hosts {
 			out = append(out, sandbox.HostCredential{
 				Name: ref.Name, Host: h, Header: "Authorization", Value: secret, Placeholder: sandbox.Placeholder(ref.Name),
-				ReadOnly: true, GitFetch: h != apiLocal.host,
+				ReadOnly: true, GitFetch: h == gitHost || h == gitLocal.host,
 			})
 		}
 		return out, nil
 	}))
 
-	forge := sandbox.CredentialRef{Name: "forge", Hosts: []string{realEchoHost, gitLocal.host, apiLocal.host}}
-	policy := sandbox.Policy{EgressAllow: []string{realEchoHost}, Credentials: []sandbox.CredentialRef{forge}}
+	forge := sandbox.CredentialRef{Name: "forge", Hosts: []string{realEchoHost, gitHost, gitLocal.host, apiLocal.host}}
+	policy := sandbox.Policy{EgressAllow: []string{realEchoHost, gitHost}, Credentials: []sandbox.CredentialRef{forge}}
 	start := time.Now()
 	sb, err := d.Create(ctx, sandbox.SandboxSpec{SessionID: "real-read-only", Skill: "real-read-only", Policy: policy, TTL: time.Hour})
 	require.NoError(t, err)
@@ -237,13 +248,13 @@ func TestRealReadOnlyCredential(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	// request sends one request from the sandbox to the echo host (with a
-	// small JSON body unless it is a GET) and returns the status and the
-	// body. The path goes out as written (--path-as-is), so sbx sees "//",
-	// "." and ".." segments.
-	request := func(method, path string) (int, string) {
+	// requestTo sends one request from the sandbox to host (with a small
+	// JSON body unless it is a GET) and returns the status and the body.
+	// The path goes out as written (--path-as-is), so sbx sees "//", "."
+	// and ".." segments.
+	requestTo := func(host, method, path string) (int, string) {
 		t.Helper()
-		env := map[string]string{"METHOD": method, "HOST": realEchoHost, "URLPATH": path}
+		env := map[string]string{"METHOD": method, "HOST": host, "URLPATH": path}
 		if method != http.MethodGet {
 			env["BODY"] = "{}"
 		}
@@ -258,14 +269,16 @@ func TestRealReadOnlyCredential(t *testing.T) {
 		require.NoError(t, err, "curl printed no status: %s", out)
 		return code, out[:max(i, 0)]
 	}
-	get := func(path string) (int, string) { return request(http.MethodGet, path) }
-	refused := func(method, path string) {
+	request := func(method, path string) (int, string) { return requestTo(gitHost, method, path) }
+	echo := func(method, path string) (int, string) { return requestTo(realEchoHost, method, path) }
+	refusedOn := func(host, method, path string) {
 		t.Helper()
-		code, body := request(method, path)
-		assert.Equal(t, http.StatusForbidden, code, "%s %s: %s", method, path, body)
-		assert.Contains(t, body, "Blocked by local rule", "%s %s", method, path)
+		code, body := requestTo(host, method, path)
+		assert.Equal(t, http.StatusForbidden, code, "%s %s %s: %s", host, method, path, body)
+		assert.Contains(t, body, "Blocked by local rule", "%s %s %s", host, method, path)
 		assert.NotContains(t, body, secret)
 	}
+	refused := func(method, path string) { t.Helper(); refusedOn(gitHost, method, path) }
 	through := func(method, path string) {
 		t.Helper()
 		code, body := request(method, path)
@@ -273,10 +286,24 @@ func TestRealReadOnlyCredential(t *testing.T) {
 		assert.NotContains(t, body, "Blocked by local rule", "%s %s", method, path)
 	}
 
-	t.Run("reads carry the credential", func(t *testing.T) {
-		code, body := get("/get")
+	t.Run("reads on an API-only host carry the credential", func(t *testing.T) {
+		code, body := echo(http.MethodGet, "/get")
 		assert.Equal(t, http.StatusOK, code, body)
 		assert.Contains(t, body, secret, "the read left with the credential")
+		refusedOn(realEchoHost, "POST", "/post")
+		refusedOn(realEchoHost, "DELETE", "/delete")
+	})
+
+	t.Run("on a git host, reads other than git's are refused", func(t *testing.T) {
+		refused("GET", "/get")
+		refused("GET", "/api/v4/projects/1/variables")
+		refused("GET", "/api/v4/projects/1")
+		refused("GET", "/api/v1/repos/o/r/actions/variables")
+		refused("GET", "/api/graphql")
+		refused("GET", "/acme/api.git/HEAD")
+		refused("HEAD", "/acme/api.git/info/refs?service=git-upload-pack")
+		refused("OPTIONS", "/acme/api.git/info/refs?service=git-upload-pack")
+		refused("GET", "/info/refs?service=git-upload-pack")
 	})
 
 	t.Run("writes are refused", func(t *testing.T) {
@@ -319,6 +346,9 @@ func TestRealReadOnlyCredential(t *testing.T) {
 	})
 
 	t.Run("git's fetch gets through", func(t *testing.T) {
+		through("GET", "/org/repo.git/info/refs?service=git-upload-pack")
+		through("GET", "/group/sub/p.git/info/refs?service=git-upload-pack")
+		through("GET", "/org/repo/info/refs?service=git-upload-pack")
 		through("POST", "/org/repo.git/git-upload-pack")
 		through("POST", "/group/sub/p.git/git-upload-pack")
 		through("POST", "/org/repo/git-upload-pack")           // without .git
@@ -336,14 +366,16 @@ func TestRealReadOnlyCredential(t *testing.T) {
 			require.NoError(t, err)
 			return res.Stdout
 		}
-		send(gitLocal, "GET", "/org/repo.git/info/refs")
+		send(gitLocal, "GET", "/org/repo.git/info/refs?service=git-upload-pack")
 		send(gitLocal, "POST", "/org/repo/git-upload-pack")
 		assert.Contains(t, send(gitLocal, "POST", "/org/repo.git/git-receive-pack"), "Blocked by local rule", "a push is refused")
 		assert.Contains(t, send(gitLocal, "POST", "/api/v1/repos/org/repo/contents/x"), "Blocked by local rule", "a writing API call is refused")
+		assert.Contains(t, send(gitLocal, "GET", "/api/v1/repos/org/repo/actions/variables"), "Blocked by local rule", "an API read is refused")
 		assert.Equal(t, []string{
 			"GET /org/repo.git/info/refs",
 			"POST /org/repo/git-upload-pack",
-		}, gitLocal.requests(), "reads and the fetch reach the git host, nothing else reaches it")
+		}, gitLocal.requests(), "git's fetch reaches the git host, nothing else reaches it")
+		assert.Equal(t, []string{secret, secret}, gitLocal.authorizations(), "git's fetch carries the credential")
 
 		send(apiLocal, "GET", "/2.0/repositories/ws/repo")
 		assert.Contains(t, send(apiLocal, "POST", "/2.0/repositories/ws/git-upload-pack"), "Blocked by local rule", "every POST is refused on an API host")
@@ -354,14 +386,17 @@ func TestRealReadOnlyCredential(t *testing.T) {
 	t.Run("withdrawn and back", func(t *testing.T) {
 		// Without the credential its rules go, and a write reaches the host
 		// (with nothing to carry).
-		require.NoError(t, sb.ApplyPolicy(ctx, sandbox.Policy{EgressAllow: []string{realEchoHost}}))
-		code, body := request("POST", "/post")
+		require.NoError(t, sb.ApplyPolicy(ctx, sandbox.Policy{EgressAllow: []string{realEchoHost, gitHost}}))
+		code, body := echo("POST", "/post")
 		assert.Equal(t, http.StatusOK, code, "the rules were removed: %s", body)
 		assert.NotContains(t, body, secret)
+		code, body = request("GET", "/get")
+		assert.NotEqual(t, http.StatusForbidden, code, "the git host's rules were removed: %s", body)
 
 		require.NoError(t, sb.ApplyPolicy(ctx, policy))
-		refused("POST", "/post")
-		code, body = get("/get")
+		refusedOn(realEchoHost, "POST", "/post")
+		refused("GET", "/get")
+		code, body = echo(http.MethodGet, "/get")
 		assert.Equal(t, http.StatusOK, code, body)
 		assert.Contains(t, body, secret, "the credential is back on reads")
 	})

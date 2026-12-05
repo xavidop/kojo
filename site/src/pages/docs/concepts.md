@@ -308,7 +308,7 @@ flowchart TD
 ```
 
 - The core holds every credential. It never runs a repository command and never shells out to git.
-- The sandbox runs everything that is untrusted. It holds placeholders; a proxy outside the sandbox sets the real credential on requests to allowlisted hosts. kojo-proxy sets a forge's clone credential only on requests that cannot write.
+- The sandbox runs everything that is untrusted. It holds placeholders; a proxy outside the sandbox sets the real credential on requests to allowlisted hosts. kojo-proxy sets a forge's clone credential only on git's fetch.
 - What the core reads back from a sandbox is bounded in size and count.
 
 [Security](/docs/security/) covers the boundary in detail, with its known limits.
