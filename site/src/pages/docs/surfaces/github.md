@@ -111,6 +111,7 @@ On a pull request kōjō opened, a mention, or a failed check where the reposito
 - **The checks**, for `get_check_runs`: the check runs of the commit with their output's title, summary and text, then its commit statuses with their descriptions, each cut to its last 16 KiB.
 - **Which pull request a failed check is about**: the pull request the `check_run` or `check_suite` delivery names, or else its head branch among the open pull requests kōjō recorded.
 - **The commit**: written like any other, on top of the commit the session cloned. The branch is read first and must point there, and it is moved without force, so a push that lands in between makes GitHub refuse the move and nothing is overwritten.
+- **A person's pull request** ([commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)): who added the `kojo:commit` label is the latest `labeled` event of the pull request's issue timeline (`GET /issues/{n}/timeline`) that no `unlabeled` event follows, read from at most 10 pages of 100 events; a longer timeline counts as no adder, with a warning. On GitHub triage access is enough to add a label, so it counts only when the person who added it has `trigger_permission`. A pull request whose head repository is another one (a fork) is never written to. A failed check on such a pull request is matched by the pull request the delivery names, or else by its branch among the repository's open pull requests whose head is in the repository itself.
 
 ## Clone credentials
 
