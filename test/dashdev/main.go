@@ -136,7 +136,7 @@ func raw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	repo := "github/acme/api"
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
-		repo: {Enabled: true, Auto: map[string]config.SkillList{"pr_opened": {"review-pr"}}, Linked: []string{"github/acme/web"},
+		repo: {Enabled: true, Auto: map[string]config.SkillList{"pr_opened": {"review-pr", "write-tests", "docs-sync"}}, Linked: []string{"github/acme/web"},
 			Alerts: []config.AlertSource{{Source: config.AlertSentry, Project: "api", Environment: "production", Notify: "C0ENG"}}},
 		"github/acme/web": {Enabled: true,
 			Alerts: []config.AlertSource{{Source: config.AlertDatadog, Project: "web-ssr", Environment: "prod"}}},
@@ -318,6 +318,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 		return err
 	}
 	if err := seedDatadogAlert(ctx, st, "github/acme/web", snap.Revisions); err != nil {
+		return err
+	}
+	if err := seedWriteTests(ctx, st, repo, snap.Revisions); err != nil {
 		return err
 	}
 	if err := seedHistory(ctx, st); err != nil {

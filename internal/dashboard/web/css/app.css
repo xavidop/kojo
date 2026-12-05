@@ -556,6 +556,7 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .checks__mark--ok { color: var(--ok); }
 .checks__mark--fail { color: var(--fail); }
 .checks__mark--skip { color: var(--faint); }
+.checks__mark--warn { color: var(--warn); font-weight: 600; }
 .checks__out { grid-column: 2 / -1; }
 .toolcalls { display: grid; gap: 6px; }
 .toolcall { border-left: 2px solid var(--line-strong); padding-left: 10px; }
@@ -649,8 +650,14 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .repo__head { display: flex; gap: 10px; align-items: center; padding: 8px 12px; flex-wrap: wrap; }
 .repo__name { font: 600 12.5px var(--mono); overflow-wrap: anywhere; }
 .repo__body { padding: 4px 12px 14px 36px; display: grid; gap: 12px; }
-.repo__events { display: grid; gap: 10px; margin-top: 4px; }
-.repo__events legend { font-weight: 500; color: var(--steel); }
+.repo__events { display: grid; gap: 2px; margin-top: 4px; }
+.repo__event > summary { display: flex; gap: 12px; align-items: baseline; cursor: pointer; padding: 3px 0; }
+.repo__evlabel { min-width: 220px; }
+.repo__chosen { overflow-wrap: anywhere; }
+.repo__event[open] > summary { margin-bottom: 4px; }
+.repo__event fieldset { padding: 0 0 8px 18px; }
+/* The summary names the event; the legend stays for screen readers. */
+.repo__event legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .tier { border-top: 1px solid var(--line); padding: 12px; display: grid; gap: 10px; }
 .tier:first-child { border-top: 0; }
 .tier__head { display: flex; align-items: center; gap: 8px; }

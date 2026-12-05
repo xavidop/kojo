@@ -98,25 +98,33 @@ export function form(content, { readOnly, changed, extra }) {
       el.append(h('div', { class: 'repo__body' },
         h('fieldset', null,
           h('legend', null, 'Act without being mentioned'),
-          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => checklist(label,
-            extra.skills.map((s) => ({ value: s, label: s })), skillsOf(auto[ev]),
-            {
-              disabled: readOnly, grid: 'hostgrid',
-              onChange: (ticked) => {
-                // The list keeps its order (a follow-up runs the first skill
-                // of check_failed); a newly ticked skill goes last. One
-                // skill is saved as a name, as before lists existed.
-                const next = { ...(entry.auto || {}) };
-                const prev = skillsOf(next[ev]).filter((s) => ticked.includes(s));
-                const list = prev.concat(ticked.filter((s) => !prev.includes(s)));
-                if (list.length === 1) next[ev] = list[0];
-                else if (list.length) next[ev] = list;
-                else delete next[ev];
-                if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
-                drawTags();
-                changed();
-              },
-            }))),
+          // One line per event, naming its skills; the checklist opens
+          // under it, so four lists of every skill do not fill the page.
+          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => {
+            const chosen = h('span', { class: 'repo__chosen' });
+            const show = (list) => set(chosen, list.length ? h('span', { class: 'mono' }, list.join(', ')) : h('span', { class: 'faint' }, 'Do nothing'));
+            show(skillsOf(auto[ev]));
+            return h('details', { class: 'repo__event' },
+              h('summary', null, h('span', { class: 'repo__evlabel' }, label), chosen),
+              checklist(label, extra.skills.map((s) => ({ value: s, label: s })), skillsOf(auto[ev]), {
+                disabled: readOnly, grid: 'hostgrid',
+                onChange: (ticked) => {
+                  // The list keeps its order (a follow-up runs the first skill
+                  // of check_failed); a newly ticked skill goes last. One
+                  // skill is saved as a name, as before lists existed.
+                  const next = { ...(entry.auto || {}) };
+                  const prev = skillsOf(next[ev]).filter((s) => ticked.includes(s));
+                  const list = prev.concat(ticked.filter((s) => !prev.includes(s)));
+                  if (list.length === 1) next[ev] = list[0];
+                  else if (list.length) next[ev] = list;
+                  else delete next[ev];
+                  if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
+                  show(list);
+                  drawTags();
+                  changed();
+                },
+              }));
+          })),
           h('p', { class: 'field__hint' }, 'Each ticked skill starts its own session. With nothing ticked anywhere, kōjō only acts in this repository when someone mentions it.')),
         checklist('Limit to these skills', extra.skills.map((s) => ({ value: s, label: s })), entry.skills || [], {
           disabled: readOnly, grid: 'hostgrid',
