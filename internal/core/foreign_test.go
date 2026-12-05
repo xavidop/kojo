@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
 
@@ -19,6 +21,25 @@ import (
 // branch feature, one commit ahead of main, open against main. Nobody has
 // asked kōjō anything yet.
 func newForeignFixture(t *testing.T, entry config.RepoEntry) *fuFixture {
+	t.Helper()
+	return newForeignFixtureWith(t, entry, nil, nil)
+}
+
+// foreignRecordings are followUpRecordings with a subagent that knows it
+// works on a person's pull request: the notes of a foreign follow-up say so.
+const foreignRecordings = `
+- purpose: subagent:change
+  match: "a person's pull request"
+  turns:
+    - tool_calls:
+        - { name: get_review_comments, input: {} }
+        - { name: edit_file, input: { path: add.sh, old_string: "$1 - $2", new_string: "$2 + $1", purpose: "fix the operator" } }
+    - text: "Fixed the operator in add.sh on the person's branch."
+` + followUpRecordings
+
+// newForeignFixtureWith is newForeignFixture with chat surfaces and the
+// config set up by configure.
+func newForeignFixtureWith(t *testing.T, entry config.RepoEntry, chats map[string]chat.Adapter, configure func(*harness)) *fuFixture {
 	t.Helper()
 	f := newGitForge(t, "github")
 	x := &fuFixture{f: f, repo: f.addRepo("acme/adder", adderFiles), branch: "feature"}
@@ -31,10 +52,13 @@ func newForeignFixture(t *testing.T, entry config.RepoEntry) *fuFixture {
 	x.addBranch(t, "feature", "main")
 	f.push(x.repo, "feature", "a person's commit", map[string]string{"NOTES.md": "ana's notes\n"})
 	x.pr = x.addPR(t, forge.PullRequest{Title: "A feature", Head: "feature", Author: "ana"})
-	x.h = newHarness(t, followUpRecordings, map[string]forge.Forge{"github": f}, nil)
+	x.h = newHarness(t, foreignRecordings, map[string]forge.Forge{"github": f}, chats)
 	x.h.putSkill("change", map[string]string{"SKILL.md": changeSkill, "goals.yaml": "max_attempts: 1\n"})
 	entry.Enabled = true
 	putRepos(t, x.h, map[string]config.RepoEntry{fuRepoID: entry})
+	if configure != nil {
+		configure(x.h)
+	}
 	return x
 }
 
@@ -252,4 +276,208 @@ func TestAForksPullRequestStacksOnItsBase(t *testing.T) {
 	assert.Equal(t, "main", opened[0].PR.Base, "a fork's branch name means nothing in the base repository")
 	assert.True(t, strings.HasPrefix(opened[0].PR.Head, "kojo/"))
 	assert.Equal(t, before, x.f.head(x.repo, "feature"), "the branch of that name here is not written to")
+}
+
+// ---- The foreign follow-up session ----
+
+func (x *fuFixture) lastComment(t *testing.T) string {
+	t.Helper()
+	comments := x.comments(t)
+	require.NotEmpty(t, comments)
+	return comments[len(comments)-1]
+}
+
+func TestTheAuthorsMentionPushesToTheirBranch(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{})
+	theirs := x.f.head(x.repo, "feature")
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+
+	ses := x.latest(t)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.Equal(t, "pushed", ses.Result.Outcome)
+	head := x.f.head(x.repo, "feature")
+	assert.Equal(t, head, ses.Result.Commit)
+	assert.Equal(t, 1, ses.Result.Round)
+	parent, err := x.f.run(x.f.dirs[x.repo.Path], nil, nil, "rev-parse", head+"^")
+	require.NoError(t, err)
+	assert.Equal(t, theirs, parent, "the commit builds on the person's head")
+	assert.Equal(t, "ana's notes", x.f.file(x.repo, "feature", "NOTES.md"), "the person's work is kept")
+	assert.Contains(t, x.f.file(x.repo, "feature", "add.sh"), "$2 + $1", "the subagent knew it worked on a person's pull request")
+
+	for _, m := range []string{"OpenPR", "UpdatePR", "MergePR", "CreateBranch"} {
+		assert.Empty(t, x.f.callsOf(m), "kōjō does not %s on a person's pull request", m)
+	}
+	pr, err := x.f.GetPR(context.Background(), x.repo, x.pr)
+	require.NoError(t, err)
+	assert.False(t, pr.Draft, "its draft state is the person's")
+
+	last := x.lastComment(t)
+	assert.Contains(t, last, "Pushed `"+head[:12]+"` to this pull request: follow-up round 1 of 3.")
+	assert.Contains(t, last, "Goal critic: accepted.")
+	assert.Contains(t, last, "Risk **")
+	assert.Len(t, auditOf(t, x.h, ses.ID, "pr.push"), 1)
+	starts := auditOf(t, x.h, ses.ID, "follow_up.start")
+	require.Len(t, starts, 1)
+	assert.Contains(t, string(starts[0].Detail), `"foreign":true`)
+
+	// The merge policy recorded its view, and decided nothing.
+	var policy store.Step
+	for _, s := range x.h.steps(ses.ID) {
+		if s.Kind == store.StepMerge {
+			policy = s
+		}
+	}
+	assert.Contains(t, string(policy.Output), `"action":"none"`)
+	assert.Contains(t, string(policy.Output), "never merges or marks ready a person's pull request")
+
+	// The mention's author is the session's person, for personal memory.
+	assert.Equal(t, store.KindMention, ses.Request.Kind)
+	assert.Equal(t, store.Actor{ID: "ana", Trusted: true}, ses.Request.Actor)
+}
+
+func TestARejectedRoundOnAPersonsBranchPushesNothing(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{})
+	x.h.putSkill("change", map[string]string{"SKILL.md": changeSkill, "goals.yaml": "max_attempts: 1\nchecks:\n  - name: never passes\n    run: \"false\"\n"})
+	theirs := x.f.head(x.repo, "feature")
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+
+	ses := x.latest(t)
+	assert.Equal(t, "failed_with_report", ses.Result.Outcome)
+	assert.Empty(t, x.f.callsOf("CommitFiles"))
+	assert.Equal(t, theirs, x.f.head(x.repo, "feature"))
+	last := x.lastComment(t)
+	assert.Contains(t, last, "Nothing was pushed: the goal critic did not accept the change")
+	assert.Contains(t, last, "Wrote the notes the review asked for.", "what was tried")
+}
+
+func TestAPersonsBranchThatMovedIsNotOverwritten(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{})
+	started := x.f.head(x.repo, "feature")
+	var pushed string
+	x.f.beforeCommit = func() {
+		pushed = x.f.push(x.repo, "feature", "ana pushes again", map[string]string{"README.md": "Edited by ana.\n"})
+	}
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+
+	ses := x.latest(t)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.Equal(t, "branch_moved", ses.Result.Outcome)
+	assert.Equal(t, pushed, x.f.head(x.repo, "feature"))
+	assert.Empty(t, x.f.callsOf("CommitFiles"))
+	last := x.lastComment(t)
+	assert.Contains(t, last, started[:12])
+	assert.Contains(t, last, pushed[:12])
+}
+
+func TestAPullRequestChangedBeforeTheSessionStarted(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(x *fuFixture)
+		why    string
+	}{
+		{"closed", func(x *fuFixture) {
+			x.f.EditPR(x.repo, x.pr, func(pr *forge.PullRequest) { pr.State = forge.PRClosed })
+		}, "the pull request is not open"},
+		{"on another branch", func(x *fuFixture) {
+			x.f.EditPR(x.repo, x.pr, func(pr *forge.PullRequest) { pr.Head = "other" })
+		}, "is no longer on the branch it was on when kōjō was asked"},
+		{"protected", func(x *fuFixture) {
+			x.f.SetProtection(x.repo, "feature", forge.Protection{Protected: true})
+		}, "its branch is protected"},
+		{"a fork", func(x *fuFixture) {
+			x.f.EditPR(x.repo, x.pr, func(pr *forge.PullRequest) { pr.Fork, pr.HeadRepo = true, "ana/adder" })
+		}, "it comes from a fork"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newForeignFixture(t, config.RepoEntry{})
+			require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+			c.change(x)
+			x.h.drain()
+
+			ses := x.latest(t)
+			assert.Equal(t, store.SessionFailed, ses.Status)
+			assert.Contains(t, ses.Error, c.why)
+			assert.Empty(t, x.f.callsOf("CommitFiles"))
+			last := x.lastComment(t)
+			assert.Contains(t, last, "kōjō could not finish this: ")
+			assert.Contains(t, last, c.why)
+		})
+	}
+}
+
+func TestTheMergePolicyDoesNotHoldAPersonsRound(t *testing.T) {
+	ctx := context.Background()
+	t.Run("ask, with a thread to ask in, and a high risk", func(t *testing.T) {
+		slack := &fakeChat{}
+		x := newForeignFixtureWith(t, config.RepoEntry{}, map[string]chat.Adapter{"slack": slack}, func(h *harness) {
+			_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk,
+				Risk: config.RiskPolicy{SensitivePaths: []string{"add.sh"}}}, "test", "")
+			require.NoError(t, err)
+		})
+		ses, err := x.h.engine.Submit(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: fuRepoID, Number: x.pr, IsPR: true,
+			Text: "fix the adder", Actor: store.Actor{ID: "ana", Trusted: true},
+			FollowUp: &store.FollowUp{Trigger: store.FollowUpMention, Branch: "feature", Foreign: true,
+				Thread: &store.ThreadRef{Surface: "slack", Channel: "C1", ThreadID: "100.1"}}})
+		require.NoError(t, err)
+		x.h.drain()
+
+		got := x.h.session(ses.ID)
+		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+		assert.Equal(t, "pushed", got.Result.Outcome)
+		require.NotNil(t, got.Result.Risk)
+		assert.Equal(t, "high", got.Result.Risk.Level)
+		assert.Empty(t, slack.approvals, "nobody is asked: the author asked already")
+		assert.Contains(t, x.lastComment(t), "Risk **high**")
+		assert.Contains(t, x.lastComment(t), "touches sensitive paths: add.sh")
+	})
+	t.Run("auto_merge allowed, a low risk", func(t *testing.T) {
+		x := newForeignFixtureWith(t, config.RepoEntry{AllowAutoMerge: true}, nil, func(h *harness) {
+			_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+				config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+			require.NoError(t, err)
+		})
+		require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+		x.h.drain()
+
+		ses := x.latest(t)
+		require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+		assert.Equal(t, "pushed", ses.Result.Outcome)
+		assert.Equal(t, "low", ses.Result.Risk.Level)
+		assert.Empty(t, x.f.callsOf("MergePR"))
+		assert.NotContains(t, x.lastComment(t), "merges once")
+	})
+}
+
+func TestRoundsOnAPersonsPullRequestAreCapped(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{FollowUp: &config.PRFollowUp{MaxRounds: 1}})
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+	require.Equal(t, "pushed", x.latest(t).Result.Outcome)
+
+	err := x.mention("ana", "@kojo-bot one more thing", "d-2")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, x.lastComment(t), "kōjō has made 1 follow-up rounds on this pull request")
+	assert.Contains(t, x.lastComment(t), "<sub>Posted by kōjō</sub>")
+}
+
+func TestForeignRoundsShowOnTheSession(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{})
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+	ses := x.latest(t)
+
+	rounds, err := x.h.engine.Rounds(context.Background(), ses)
+	require.NoError(t, err)
+	require.Len(t, rounds, 1)
+	assert.True(t, rounds[0].Foreign)
+	assert.Equal(t, x.pr, rounds[0].Number)
+	assert.Equal(t, "feature", rounds[0].Branch)
+	assert.Empty(t, rounds[0].OpenedBy)
+	assert.Equal(t, 3, rounds[0].MaxRounds)
+	require.Len(t, rounds[0].Rounds, 1)
+	assert.Equal(t, "pushed", rounds[0].Rounds[0].Outcome)
+	assert.Equal(t, ses.ID, rounds[0].Rounds[0].SessionID)
 }

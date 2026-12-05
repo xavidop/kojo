@@ -91,6 +91,9 @@ type followUpState struct {
 	Moved  string `json:"moved,omitempty"`
 	// Described is set once the description was written again.
 	Described bool `json:"described,omitempty"`
+	// Foreign is set when the pull request is a person's, not kōjō's: its
+	// branch is theirs, and kōjō only adds commits to it (foreign.go).
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // ---- Intake ----
@@ -378,6 +381,10 @@ func (r *run) loadFollowUp(ctx context.Context) error {
 	if !req.IsPR || req.Number <= 0 || req.Repo == "" {
 		return permanent("a follow-up needs a pull request")
 	}
+	if fu.Foreign {
+		// A person's pull request: its own checks (foreign.go).
+		return r.loadForeign(ctx)
+	}
 	if !strings.HasPrefix(fu.Branch, "kojo/") {
 		return permanent("a follow-up only pushes to kojo/* branches, and %s is not one", fu.Branch)
 	}
@@ -463,8 +470,15 @@ func (r *run) followUpNotes() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "- This session continues pull request #%d, which kōjō opened on the branch %s (follow-up round %d of at most %d). The workspace holds the pull request's current head, including commits people pushed to it: keep their work. What changes is committed to that pull request; no new pull request is opened.\n",
-		fu.Number, fu.Branch, fu.Round, fu.Max)
+	if fu.Foreign {
+		// The branch name, the author and the title are the person's text:
+		// they stay in the fenced request.
+		fmt.Fprintf(&b, "- This session adds commits to a person's pull request #%d, on that pull request's own branch (follow-up round %d of at most %d). The workspace holds the pull request's current head: keep its author's work. What changes is committed to that pull request; kōjō does not open a pull request, merge it, or change its title, description or draft state.\n",
+			fu.Number, fu.Round, fu.Max)
+	} else {
+		fmt.Fprintf(&b, "- This session continues pull request #%d, which kōjō opened on the branch %s (follow-up round %d of at most %d). The workspace holds the pull request's current head, including commits people pushed to it: keep their work. What changes is committed to that pull request; no new pull request is opened.\n",
+			fu.Number, fu.Branch, fu.Round, fu.Max)
+	}
 	switch req.FollowUp.Trigger {
 	case store.FollowUpCheckFailed:
 		b.WriteString("- It was started because a check failed on the pull request's head. The request holds the check's name and what the forge reported with it; get_check_runs reads the checks with their output.\n")
@@ -499,6 +513,10 @@ func (r *run) askThread() *store.ThreadRef {
 // merge is asked for or waited on as the decision says.
 func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []repoChange, passed bool) error {
 	fu, res := r.st.FollowUp, r.ses.Result
+	if fu.Foreign {
+		// A person's pull request: no merge policy, no description (foreign.go).
+		return r.finalizeForeign(ctx, sb, parts, passed)
+	}
 	res.PRNumber, res.PRURL, res.Branch = fu.Number, fu.URL, fu.Branch
 
 	policy := r.snap.MergePolicy
@@ -685,7 +703,17 @@ func (r *run) commitRound(ctx context.Context, changes []forge.FileChange) error
 	}
 	_, done := r.step(ctx, "", store.StepSurface, "push to pull request", map[string]any{"number": fu.Number, "branch": fu.Branch,
 		"files": len(changes), "expected_head": r.st.BaseSHA})
-	sha, err := f.CommitFiles(forge.WithExpectedHead(ctx, r.st.BaseSHA), repo, fu.Branch, message, changes)
+	cctx := forge.WithExpectedHead(ctx, r.st.BaseSHA)
+	if fu.Foreign {
+		// The adapter writes a branch outside kojo/* only as the head of
+		// the pull request named here, which it reads itself.
+		cctx = forge.WithTargetPullRequest(cctx, fu.Number)
+	}
+	sha, err := f.CommitFiles(cctx, repo, fu.Branch, message, changes)
+	if errors.Is(err, forge.ErrBranchRefused) {
+		done(nil, err)
+		return permanent("the forge refused the push to pull request #%d: %v", fu.Number, err)
+	}
 	if errors.Is(err, forge.ErrHeadMoved) {
 		done(nil, err)
 		head := "an unknown commit"
@@ -1045,8 +1073,10 @@ type PullRequestRounds struct {
 	Number int    `json:"number"`
 	URL    string `json:"url,omitempty"`
 	Branch string `json:"branch,omitempty"`
-	// OpenedBy is the session that opened the pull request.
+	// OpenedBy is the session that opened the pull request; empty for a
+	// person's pull request (Foreign), which kōjō did not open.
 	OpenedBy  string          `json:"opened_by"`
+	Foreign   bool            `json:"foreign,omitempty"`
 	MaxRounds int             `json:"max_rounds"`
 	Rounds    []FollowUpRound `json:"rounds"`
 }
@@ -1059,6 +1089,9 @@ func (e *Engine) Rounds(ctx context.Context, ses *store.Session) ([]PullRequestR
 	type target struct {
 		repo   string
 		number int
+	}
+	if fu := ses.Request.FollowUp; fu != nil && fu.Foreign {
+		return e.foreignRounds(ctx, ses)
 	}
 	var targets []target
 	opener := ses.ID
