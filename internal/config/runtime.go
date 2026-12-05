@@ -213,6 +213,14 @@ type PRFollowUp struct {
 	// MaxRounds is how many follow-ups one pull request gets, counted
 	// across sessions. 0 means DefaultMaxRounds.
 	MaxRounds int `json:"max_rounds,omitempty" yaml:"max_rounds,omitempty"`
+	// DefaultBranch lets a failed check on the head of the default branch
+	// start a draft fix, as if an operator asked (§17.6). Off by default,
+	// so an upgrade changes nothing.
+	DefaultBranch bool `json:"default_branch,omitempty" yaml:"default_branch,omitempty"`
+	// Label lets kōjō commit to a person's pull request that carries it,
+	// when someone with the trigger permission added it. Empty means
+	// DefaultFollowUpLabel.
+	Label string `json:"label,omitempty" yaml:"label,omitempty"`
 }
 
 // Bounds of PRFollowUp.MaxRounds.
@@ -220,6 +228,18 @@ const (
 	DefaultMaxRounds  = 3
 	MaxFollowUpRounds = 20
 )
+
+// DefaultFollowUpLabel is the label that lets kōjō commit to a person's pull
+// request when the repository names no other.
+const DefaultFollowUpLabel = "kojo:commit"
+
+// LabelName is the label that lets kōjō commit to a person's pull request.
+func (p PRFollowUp) LabelName() string {
+	if p.Label == "" {
+		return DefaultFollowUpLabel
+	}
+	return p.Label
+}
 
 // Rounds is the cap on follow-ups per pull request.
 func (p PRFollowUp) Rounds() int {
@@ -812,6 +832,9 @@ func DecodeObject(object string, content []byte) (any, error) {
 			if r := e.FollowUps().MaxRounds; r < 0 || r > MaxFollowUpRounds {
 				return nil, fmt.Errorf("repository %s: follow_up.max_rounds is %d; it is 1 to %d, or 0 for the default of %d",
 					id, r, MaxFollowUpRounds, DefaultMaxRounds)
+			}
+			if label := e.FollowUps().Label; strings.ContainsAny(label, "\n\r") || len(label) > 100 {
+				return nil, fmt.Errorf("repository %s: follow_up.label: %q is not a label name", id, label)
 			}
 		}
 		return v, nil

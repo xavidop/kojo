@@ -211,6 +211,10 @@ func testSessions(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	require.Len(t, noEvals, 2, "sessions an eval started are left out on request")
 	assert.NotContains(t, []string{noEvals[0].ID, noEvals[1].ID}, ev.ID)
+	onlyEvals, err := s.ListSessions(ctx, store.SessionFilter{Triggers: []string{store.KindEval}})
+	require.NoError(t, err)
+	require.Len(t, onlyEvals, 1, "only the sessions these triggers started")
+	assert.Equal(t, ev.ID, onlyEvals[0].ID)
 	require.NoError(t, s.RequestCancel(ctx, ev.ID))
 
 	// Cancelling a queued session ends it; a running one is only flagged.

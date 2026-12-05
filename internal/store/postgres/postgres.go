@@ -382,6 +382,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if len(f.ExcludeTriggers) > 0 {
 		add("NOT (s.trigger = ANY(?))", f.ExcludeTriggers)
 	}
+	if len(f.Triggers) > 0 {
+		add("s.trigger = ANY(?)", f.Triggers)
+	}
 	if !f.Since.IsZero() {
 		add("s.created_at >= ?", f.Since)
 	}

@@ -212,6 +212,7 @@ func (s *Store) ListSessions(_ context.Context, f store.SessionFilter) ([]store.
 			f.Repo != "" && ses.Repo != f.Repo,
 			f.Surface != "" && ses.Surface != f.Surface,
 			slices.Contains(f.ExcludeTriggers, ses.Trigger),
+			len(f.Triggers) > 0 && !slices.Contains(f.Triggers, ses.Trigger),
 			!f.Since.IsZero() && ses.CreatedAt.Before(f.Since),
 			f.Before != "" && ses.ID >= f.Before,
 			!f.Match(ses):

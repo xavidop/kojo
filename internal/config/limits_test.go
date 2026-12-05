@@ -37,6 +37,9 @@ func TestLimitsValidate(t *testing.T) {
 
 	_, err = config.DecodeObject(config.ObjLimits, []byte(`{}`))
 	assert.NoError(t, err, "no limits at all is valid")
+
+	_, err = config.DecodeObject(config.ObjLimits, []byte(`{"triggers":{"branch_red":{"max_running":1}}}`))
+	assert.NoError(t, err, "a red default branch's fixes can be capped")
 }
 
 func TestTeamsOwnRepositories(t *testing.T) {
