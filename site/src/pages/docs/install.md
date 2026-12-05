@@ -429,7 +429,7 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `trigger permissions <repo>` | `user permissions are readable` |
 | `branch protection <repo>` | the default branch is protected, with its required checks and reviews |
 | `skill activation` | `an eval at N% is required`. Without a required eval it is a warning. |
-| `budgets` | `per session $X, per day $Y`. No spend cap fails; a tier without a price is a warning. |
+| `budgets` | `per session $X, per day $Y, per month $Z`. No per-session or per-day cap fails (a monthly cap alone does not bound a runaway day); a tier without a price is a warning. |
 | `model provider <name>` | where the credentials came from, and `<model> answers`. One line per provider a tier, a fallback or the embedder uses. |
 | `model tier <tier>` | `<provider>/<model> answers` |
 | `chat <name>` | `tokens work` |
