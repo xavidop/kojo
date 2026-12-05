@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"testing"
 	"time"
@@ -42,8 +43,9 @@ func newLimitsHarness(t *testing.T, limits config.Limits) *harness {
 			"docs":     {Members: []string{"ben@example.com"}, Roles: []string{"operator"}, Repos: []string{docsID}},
 		}}, "test", "")
 	require.NoError(t, err)
-	_, err = h.cfg.Put(ctx, store.ScopeOrg, config.ObjLimits, limits, "test", "")
-	require.NoError(t, err)
+	if _, err = h.cfg.Put(ctx, store.ScopeOrg, config.ObjLimits, limits, "test", ""); !errors.Is(err, config.ErrUnchanged) {
+		require.NoError(t, err)
+	}
 	return h
 }
 
@@ -66,6 +68,24 @@ func spent(t *testing.T, h *harness, repo string, cost float64) {
 	require.Equal(t, earlier.ID, claimed.ID)
 	require.NoError(t, h.store.AppendStep(ctx, &store.Step{SessionID: earlier.ID, Kind: store.StepModel, Name: "x", CostUSD: cost}))
 	require.NoError(t, h.store.Release(ctx, earlier.ID, "w0", store.SessionSucceeded, time.Time{}))
+}
+
+// Submit works out who a session counts against itself: a person a caller
+// put on the request is replaced, and an event nobody asked for has none.
+func TestSubmitRecordsTheRequester(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{})
+	ctx := context.Background()
+	ses, err := h.engine.Submit(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: repoID, Text: "fix the adder",
+		DryRun: true, Actor: store.Actor{ID: "ana", Trusted: true}, Person: "someone-else@acme.test"})
+	require.NoError(t, err)
+	got := h.session(ses.ID)
+	assert.Equal(t, "cli:ana", got.Person, "a supplied person is replaced")
+	assert.Equal(t, "cli:ana", got.Request.Person)
+
+	ev, err := h.engine.Submit(ctx, store.Request{Surface: "forgejo", Kind: store.KindIssueOpened, Repo: repoID, Text: "an issue",
+		Actor: store.Actor{ID: "ana"}, Person: "x@acme.test"})
+	require.NoError(t, err)
+	assert.Empty(t, h.session(ev.ID).Person, "a session from an issue_opened event counts against no person")
 }
 
 // A team's daily budget, spent by one of its repositories, holds a new

@@ -51,6 +51,32 @@ func TestPersonOf(t *testing.T) {
 	assert.Equal(t, "github:bo", personOf(ms, store.Request{Surface: "github", Kind: store.KindMention, Actor: store.Actor{ID: "Bo"}}))
 }
 
+// Who a session counts against in settings/limits people: whoever asked for
+// it, whether or not personal memory is on, a dry run and a ticket too.
+func TestRequester(t *testing.T) {
+	off := false
+	ms := config.MemorySettings{Personal: &off, Identities: []config.Identity{{Email: "bo@acme.test", Logins: []string{"github:bo"}}}}
+	ana := store.Actor{ID: "ana@acme.test", Email: "ana@acme.test", Trusted: true}
+	for kind, want := range map[string]string{
+		store.KindMention: "ana@acme.test", store.KindChat: "ana@acme.test", store.KindManual: "ana@acme.test",
+		store.KindCampaign: "ana@acme.test", store.KindTicket: "ana@acme.test",
+		store.KindIssueOpened: "", store.KindPROpened: "", store.KindPRUpdated: "", store.KindCheckFailed: "",
+		store.KindSchedule: "", store.KindSkillTest: "", store.KindEval: "", store.KindFeedback: "",
+		store.KindImprove: "", store.KindAlert: "",
+	} {
+		assert.Equal(t, want, requester(ms, store.Request{Surface: "slack", Kind: kind, Actor: ana}), kind)
+	}
+	assert.Equal(t, "bo@acme.test", requester(ms, store.Request{Surface: "github", Kind: store.KindMention, Actor: store.Actor{ID: "Bo"}}),
+		"a login identities link to an email counts under the email")
+	assert.Equal(t, "github:cy", requester(ms, store.Request{Surface: "github", Kind: store.KindMention, Actor: store.Actor{ID: "cy"}}))
+	assert.Equal(t, "token:ci", requester(ms, store.Request{Surface: "cli", Kind: store.KindManual, Actor: store.Actor{ID: "token:ci"}}))
+	assert.Equal(t, "ana@acme.test", requester(ms, store.Request{Surface: "cli", Kind: store.KindManual, Actor: ana, DryRun: true}),
+		"a dry run someone started counts against them; personal memory being off changes nothing")
+	assert.Empty(t, requester(ms, store.Request{Surface: "cli", Kind: store.KindManual}), "no actor, no person")
+	assert.Equal(t, "ana@acme.test", limitKey("email:ana@acme.test"))
+	assert.Equal(t, "github:cy", limitKey("github:cy"))
+}
+
 // What a subagent is told from memory when it starts: the asker's own
 // preferences, the lessons of its skill, matching team memory. Each part is
 // inside a fence, and nothing of another person or another skill is there.
