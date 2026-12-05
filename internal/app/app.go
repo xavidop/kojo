@@ -472,7 +472,7 @@ func (a *App) proxyAudit(d proxy.Decision) {
 	}
 	go func() {
 		if err := a.Store.AppendAudit(context.Background(), store.AuditEntry{Actor: "sandbox:" + d.SandboxID,
-			Action: "proxy.deny", Target: d.Host}); err != nil {
+			Action: "proxy.deny", Target: d.Target()}); err != nil {
 			a.Log.Warn("audit write failed", "action", "proxy.deny", "err", err)
 		}
 	}()

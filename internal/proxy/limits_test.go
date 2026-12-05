@@ -281,3 +281,20 @@ func TestServeClosesIdleKeepAlive(t *testing.T) {
 	_, err = br.ReadByte()
 	assert.ErrorIs(t, err, io.EOF, "the idle keep-alive connection was closed by the proxy")
 }
+
+// A refusal names what an operator would put on an allowlist: the host
+// alone for 443 and 80, which an entry without a port covers, else
+// host:port, so a refused forge.example:8443 is not reported as
+// forge.example, which the allowlist may already name.
+func TestDecisionTarget(t *testing.T) {
+	for _, c := range []struct{ host, port, want string }{
+		{"forge.example", "443", "forge.example"},
+		{"forge.example", "80", "forge.example"},
+		{"forge.example", "8443", "forge.example:8443"},
+		{"forgejo", "3000", "forgejo:3000"},
+		{"forge.example", "", "forge.example"},
+		{"::1", "8080", "[::1]:8080"},
+	} {
+		assert.Equal(t, c.want, Decision{Host: c.host, Port: c.port}.Target(), c.host+" "+c.port)
+	}
+}

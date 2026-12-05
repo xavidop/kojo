@@ -441,7 +441,7 @@ These are the places where the build is weaker than the model above reads.
 
 - The audit triggers refuse `UPDATE`, `DELETE` and `TRUNCATE`. A database role that owns the table can still drop them. Restrict who can connect to the database with such a role.
 - A failed audit write is logged and does not stop the work.
-- `proxy.deny` entries are written by the embedded proxy only. A standalone `kojo proxy` has no database: it logs every refusal as an `egress refused` line with the sandbox, the host, the method and the reason, and it has no audit entries and no metrics endpoint.
+- `proxy.deny` entries are written by the embedded proxy only. A standalone `kojo proxy` has no database: it logs every refusal as an `egress refused` line with the sandbox, the host, the port, the method and the reason, and it has no audit entries and no metrics endpoint.
 - kōjō ships no model price table. A tier without a configured price costs 0, so the USD budgets do not bound it.
 
 ## Reporting a vulnerability

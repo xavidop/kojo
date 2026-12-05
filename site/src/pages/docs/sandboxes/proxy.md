@@ -290,7 +290,7 @@ With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names
 | Log lines `found a kojo-proxy replica` and `a kojo-proxy replica is gone: forgetting it` | info level, `kojo serve` with `admin_discovery: dns` | `replica`; `pending_deletes` for one that is gone |
 | Log line `the kojo-proxy admin address answers for more than one replica: ...` | error level, `kojo serve` (remote mode) only | `replica`: an address with a load balancer behind it |
 | Log line `a kōjō server sent kojo-proxy the sandbox policies` | info level, `kojo proxy` | `instance`, `settle`: the first sync of this instance |
-| Audit entry `proxy.deny` | audit log, embedded mode only | Actor `sandbox:<id>`, target the host. One per refused request. |
+| Audit entry `proxy.deny` | audit log, embedded mode only | Actor `sandbox:<id>`, target the host, with `:port` when the port is not 443 or 80 (the allowlist entry that would match). One per refused request. |
 | `GET /healthz` | the proxy port and the admin port | `kojo-proxy ok` |
 | `GET /readyz` | the admin port | 200 once the replica is ready for sandbox traffic, 503 before |
 

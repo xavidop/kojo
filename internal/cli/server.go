@@ -80,7 +80,7 @@ alone, without kōjō's database URL and other credentials.`,
 			// its log, one line per refusal, for the cluster's log pipeline.
 			srv, err := app.NewProxy(boot, log, nil, func(d proxy.Decision) {
 				if !d.Allowed {
-					log.Warn("egress refused", "sandbox", d.SandboxID, "host", d.Host, "method", d.Method, "reason", d.Reason)
+					log.Warn("egress refused", "sandbox", d.SandboxID, "host", d.Host, "port", d.Port, "method", d.Method, "reason", d.Reason)
 				}
 			})
 			if err != nil {

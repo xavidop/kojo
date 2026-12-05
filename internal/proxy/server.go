@@ -84,6 +84,16 @@ type Decision struct {
 	Intercepted bool
 }
 
+// Target is the destination as an allowlist entry would name it: the host
+// alone for ports 443 and 80, which an entry without a port allows, else
+// host:port.
+func (d Decision) Target() string {
+	if d.Port == "" || d.Port == "443" || d.Port == "80" {
+		return d.Host
+	}
+	return net.JoinHostPort(d.Host, d.Port)
+}
+
 // Options configure a Server.
 type Options struct {
 	// Listen is the address Run serves the proxy on. Default ":3128".
