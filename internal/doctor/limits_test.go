@@ -11,8 +11,11 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
+	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/surfaces/forge/forgetest"
 )
 
 // Doctor warns about limits that can never hold anything back.
@@ -45,7 +48,7 @@ func TestDoctorLimits(t *testing.T) {
 	require.NoError(t, err)
 	r := run()
 	assert.Equal(t, doctor.OK, status(r, "limits"), detail(r, "limits"))
-	assert.Equal(t, "1 team(s), 1 repository(ies) and 0 trigger(s) have limits", detail(r, "limits"))
+	assert.Equal(t, "1 team(s), 1 repository(ies), 0 skill(s), 0 people entries and 0 trigger(s) have limits", detail(r, "limits"))
 
 	_, err = cfg.Put(ctx, store.ScopeOrg, config.ObjLimits, config.Limits{
 		Teams: map[string]config.Limit{
@@ -73,4 +76,58 @@ func TestDoctorLimits(t *testing.T) {
 	} {
 		assert.Contains(t, d, want)
 	}
+}
+
+// fakeResolver resolves the named skills for every scope.
+type fakeResolver []string
+
+func (f fakeResolver) Resolve(context.Context, string, *config.Snapshot) (*skills.Set, error) {
+	set := &skills.Set{Skills: map[string]*skills.Skill{}}
+	for _, n := range f {
+		set.Skills[n] = &skills.Skill{Name: n}
+	}
+	return set, nil
+}
+
+// Doctor warns about skill and people limits that cannot apply, and about an
+// install whose daily cap is not below its monthly one.
+func TestDoctorSkillAndPeopleLimits(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New()
+	cfg := config.NewManager(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, cfg.Load(ctx))
+	boot := &config.Boot{Models: config.Models{Tiers: map[string]config.Tier{"fast": {Provider: "mock", Model: "replay"}, "strong": {Provider: "mock", Model: "replay"}},
+		Budgets: config.Budgets{PerDayUSD: 100, PerMonthUSD: 50}}}
+	boot.ApplyDefaults()
+	require.NoError(t, cfg.Seed(ctx, boot, nil))
+	_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjMemory, config.MemorySettings{
+		Identities: []config.Identity{{Email: "bo@acme.test", Logins: []string{"github:bo"}}},
+	}, "test", "")
+	require.NoError(t, err)
+	_, err = cfg.Put(ctx, store.ScopeOrg, config.ObjLimits, config.Limits{
+		Skills: map[string]config.Limit{"fix-bug": {PerDayUSD: 5}, "no-such-skill": {PerDayUSD: 5}},
+		People: map[string]config.Limit{
+			"default":      {PerDayUSD: 5, MaxRunning: 1},
+			"gh:ana":       {PerDayUSD: 1},
+			"github:bo":    {PerDayUSD: 1},
+			"cy@acme.test": {PerDayUSD: 20},
+		},
+	}, "test", "")
+	require.NoError(t, err)
+
+	r := doctor.Run(ctx, doctor.Deps{Boot: boot, Config: cfg,
+		Forges: map[string]forge.Forge{"github": forgetest.New("github")}, Skills: fakeResolver{"fix-bug"}, SkipProbe: true})
+	assert.Equal(t, doctor.Warn, status(r, "limits"))
+	d := detail(r, "limits")
+	for _, want := range []string{
+		"install: the daily cap $100.00 is not below the monthly cap $50.00",
+		"skill no-such-skill has limits",
+		"people.gh:ana: gh is not a surface of this install",
+		"people.github:bo: identities link github:bo to bo@acme.test",
+		"people.cy@acme.test: per_day_usd 20 is above people.default's 5",
+	} {
+		assert.Contains(t, d, want)
+	}
+	assert.NotContains(t, d, "fix-bug")
+	assert.Contains(t, detail(r, "budgets"), "per month $50.00")
 }

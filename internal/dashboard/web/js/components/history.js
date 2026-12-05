@@ -8,6 +8,7 @@ import { tag } from './bits.js';
 import { emptyState, errorState, loadingState } from './states.js';
 import { confirmDialog } from './dialog.js';
 import { toast, toastError } from './toast.js';
+import { proposalToast } from './factory.js';
 import { textDiff } from './diff.js';
 import { stableJson } from './json.js';
 import { dateTime, relative, shortId } from '../format.js';
@@ -92,8 +93,9 @@ export function history({ scope, object, canRollback, selected, onRolledBack, no
     });
     if (!ok) return;
     try {
-      await api.post(`/revisions/${encodeURIComponent(rev.id)}/activate`);
-      toast('Rolled back');
+      // A setting a repository keeps in .factory/ is rolled back by a pull request.
+      const r = await api.post(`/revisions/${encodeURIComponent(rev.id)}/activate`);
+      if (!proposalToast(r)) toast(r?.git_managed ? 'Nothing changed: the file already holds this.' : 'Rolled back');
       if (onRolledBack) onRolledBack();
     } catch (err) { toastError(err); }
   }

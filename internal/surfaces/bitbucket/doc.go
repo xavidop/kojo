@@ -131,7 +131,13 @@
 //
 // # Writes
 //
-// CreateBranch and CommitFiles refuse any branch that is not kojo/*.
+// CreateBranch refuses any branch that is not kojo/*. CommitFiles also
+// writes the source branch of a person's open pull request in the same
+// repository, when the context names that pull request and an expected
+// head: it reads the pull request first and refuses (forge.ErrBranchRefused)
+// unless it is open, its source is exactly that branch, it is not from a
+// fork, and the branch is not the main branch. Pull requests have no labels,
+// so LabelAddedBy is always empty.
 // CommitFiles accepts regular files only, modes 100644 and 100755, no path
 // inside .git, and no path with a double quote or a backslash.
 //

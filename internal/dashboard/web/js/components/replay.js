@@ -438,12 +438,15 @@ function preview(s) {
         flags.push(tag(`exit ${out.exit_code}`, out.exit_code === 0 ? 'ok' : expected ? 'line' : 'warn'));
       }
       if (inp.expect_failure) flags.push(tag('must fail', 'line'));
+      if (inp.on_base) flags.push(tag('on the base', 'line'));
       break;
     case 'critic': {
       const checks = Array.isArray(out.checks) ? out.checks : [];
       const passed = checks.filter((c) => c?.passed).length;
       text = Array.isArray(out.failures) && out.failures.length ? firstLine(out.failures[0]) : (inp.skill ? `of ${inp.skill}` : '');
       if (checks.length) flags.push(tag(`${passed}/${checks.length} checks`, passed === checks.length ? 'ok' : 'fail'));
+      const unverified = checks.filter((c) => c?.unverified).length;
+      if (unverified) flags.push(tag(`${unverified} unverified`, 'warn'));
       if (typeof out.passed === 'boolean') flags.push(tag(out.passed ? 'accepted' : 'rejected', out.passed ? 'ok' : 'fail'));
       break;
     }
@@ -553,12 +556,17 @@ function terminal(inp, out, status) {
 function checkList(checks) {
   return h('ul', { class: 'checks' }, checks.map((c) => {
     const o = obj(c);
-    const state = o.skipped ? 'skip' : o.passed ? 'ok' : 'fail';
+    // An unverified check could not run (no code from before the pull
+    // request was found): neither passed nor failed.
+    const state = o.unverified ? 'warn' : o.skipped ? 'skip' : o.passed ? 'ok' : 'fail';
+    const marks = { ok: '✓', fail: '✕', skip: '–', warn: '?' };
+    const words = { ok: 'Passed: ', fail: 'Failed: ', skip: 'Skipped: ', warn: 'Unverified: ' };
     return h('li', { class: 'checks__item' },
-      h('span', { class: `checks__mark--${state}`, 'aria-hidden': 'true' }, state === 'ok' ? '✓' : state === 'fail' ? '✕' : '–'),
-      h('span', null, h('span', { class: 'vh' }, state === 'ok' ? 'Passed: ' : state === 'fail' ? 'Failed: ' : 'Skipped: '), o.name || '(unnamed check)'),
-      h('span', { class: 'mono faint' }, o.skipped ? 'skipped' : `exit ${o.exit_code ?? '?'}${typeof o.seconds === 'number' ? `, ${duration(o.seconds * 1000)}` : ''}`),
-      o.output && !o.passed && h('pre', { class: 'code checks__out' }, o.output));
+      h('span', { class: `checks__mark--${state}`, 'aria-hidden': 'true' }, marks[state]),
+      h('span', null, h('span', { class: 'vh' }, words[state]), o.name || '(unnamed check)', o.on_base ? ' ' : null, o.on_base ? tag('on the base', 'line') : null),
+      h('span', { class: 'mono faint' }, o.unverified ? 'unverified' : o.skipped ? 'skipped' : `exit ${o.exit_code ?? '?'}${typeof o.seconds === 'number' ? `, ${duration(o.seconds * 1000)}` : ''}`),
+      o.unverified && o.output && h('p', { class: 'checks__out faint' }, String(o.output).replace(/^unverified:\s*/, '')),
+      o.output && !o.passed && !o.unverified && h('pre', { class: 'code checks__out' }, o.output));
   }));
 }
 

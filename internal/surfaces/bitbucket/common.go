@@ -22,7 +22,9 @@ var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // shortSHA matches an abbreviated or full commit hash.
 var shortSHA = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
-// checkBranch refuses every branch outside kojo/*.
+// checkBranch refuses every branch outside kojo/*: what CreateBranch
+// writes, and what CommitFiles writes unless writableBranch allows a
+// person's pull request branch.
 func checkBranch(name string) error {
 	rest, ok := strings.CutPrefix(name, branchPrefix)
 	if !ok || rest == "" {

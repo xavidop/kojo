@@ -9,7 +9,7 @@ description: "A tour of the kōjō dashboard with screenshots. Sign-in, the over
 The dashboard is the web UI of a running kōjō. It is where a team watches what the factory is doing, replays a session step by step, edits and tests skills, and changes settings with a form instead of a YAML file. `kojo serve` serves it on the same port as the API and the webhooks (`server.listen`, default `:8080`): open `server.public_url` in a browser.
 
 <figure>
-  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, each team and repository against its limits with two queued sessions held, the goal critic's pass rate per skill, pull requests by skill, and the latest sessions." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-overview.webp" alt="The Overview screen: sessions of the last seven days by status, spend against the daily cap, and the Limits table with the install, each team, repository, skill and person against its limits, three queued sessions held." width="2000" height="1265" loading="lazy" />
   <figcaption>The Overview. The screenshots on this page come from the demo data of <code>go run ./test/dashdev</code>, so the repositories, people and amounts are made up.</figcaption>
 </figure>
 
@@ -65,7 +65,7 @@ server:
 
 ## Sessions
 
-The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. Its **Limits** section lists each team and each repository that has [limits](/docs/models/#limits-per-team-and-repository), with its spend over the last 24 hours and this month and its running sessions against them, and how many of its queued sessions a limit holds back; caps per trigger are listed below it. **Sessions** is the full list, filtered by repository, status and surface. A session that a limit keeps from starting is marked **held**, with the limit, for example `team platform has 2 of its 2 running sessions`. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
+The Overview shows the last seven days: sessions per day by status, spend against the budgets, the goal critic's pass rate per skill, and the latest sessions. Its **Limits** section lists the install when it has a daily or monthly cap, then each team, each repository with [limits](/docs/models/#limits-per-team-and-repository), and each skill and person with limits or spend this month, with its spend over the last 24 hours and this month and its running sessions against them, and how many of its queued sessions a limit holds back; caps per trigger are listed below it. People are listed to operators and admins only; a viewer sees a note instead. A session held by its requester's limit says only `its requester's running-session limit`, not who. **Sessions** is the full list, filtered by repository, status and surface. A session that a limit keeps from starting is marked **held**, with the limit, for example `team platform has 2 of its 2 running sessions`. The sessions [evals](/docs/evals/) start, several per case, are hidden unless you tick **Show eval sessions**.
 
 <figure>
   <img src="/screenshots/dashboard-sessions.webp" alt="The Sessions screen: a table of sessions with status, repository, trigger, cost, tokens and duration, and filters above it; two queued sessions are marked held, one by its team's cap and one by its repository's." width="2000" height="1265" loading="lazy" />
@@ -85,7 +85,14 @@ The Overview shows the last seven days: sessions per day by status, spend agains
 
 A session's page shows what was asked, the result, the goal critic's report check by check, the risk assessment the merge policy made, and the config revisions and skill versions the session ran with. A change across [linked repositories](/docs/multi-repo/) lists its pull requests, one per repository. A running session can be cancelled from here. A session that a limit keeps from starting says which, and whether it waits for a slot or for the spend to fall back under the limit. At the bottom is the diff of the session's change.
 
-When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`.
+When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`. On [a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request), the panel is **Follow-ups on a person's pull request #N**: it names the pull request's branch, and no session opened it.
+
+A session that a [red default branch](/docs/red-ci/#a-red-default-branch) started has the trigger "red default branch", in the list too. Its **Request** names the failed check, linked, with the branch and the red commit, and folds the output of the failed checks.
+
+<figure>
+  <img src="/screenshots/dashboard-session-red.webp" alt="A session page titled Fix failing checks on main: outcome draft pr opened, the summary of a rounding fix, the critic report, a Request panel with the folded output of the failed checks, requester ci:main, trigger red default branch, the failed check unit on main at its commit, and a low risk assessment." width="2000" height="1265" loading="lazy" />
+  <figcaption>A red default branch's fix: the trigger, the failed check and its folded output.</figcaption>
+</figure>
 
 <figure>
   <img src="/screenshots/dashboard-session-followup.webp" alt="A follow-up session's page: a failed lint check started it; its summary, its critic report, a Follow-ups on #419 panel with two rounds, the first asked for by a reviewer and this one, each with its pushed commit, and the request naming the session that opened the pull request, round 2." width="2000" height="1265" loading="lazy" />
@@ -248,7 +255,7 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 
 ## Schedules
 
-**Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/).
+**Schedules** lists every schedule with its last and next run. Create one with a form, or describe it in words: a model proposes the schedule, and nothing is stored until you confirm it. A schedule created here goes into the org's list; a repository's own schedules come from its [`.factory/schedules.yaml`](/docs/manage/git/). Editing, disabling or deleting one of those opens a pull request that changes the file: the edit dialog says so, and its button reads **Open pull request**.
 
 <figure>
   <img src="/screenshots/dashboard-schedules.webp" alt="The Schedules screen: a list of schedules with their cron expression, skill, repositories, last run and next run." width="2000" height="1265" loading="lazy" />
@@ -261,10 +268,26 @@ There is one settings page per [runtime config object](/docs/manage/objects/): r
 
 Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
 
+Each repository on the Repositories page has its automatic triggers, the skills it is limited to, its linked repositories and, under **Follow-ups and failed checks**, follow-up rounds on failed checks, the rounds per pull request, the label that lets kōjō commit to a person's pull request, and **Fix a red default branch** (see [Fixing red CI](/docs/red-ci/)). A repository's row says when it follows up failed checks and when it fixes a red default branch.
+
 <figure>
-  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page: a form with the fast and strong tiers, their provider, model, prices and fallbacks, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-followup.webp" alt="The Repositories settings of github/acme/web open at Follow-ups and failed checks: Follow up on a failed check ticked, Rounds per pull request empty, the label field set to kojo:fixup, and Fix a red default branch ticked." width="2000" height="1265" loading="lazy" />
+  <figcaption>A repository's follow-up settings, with a label of its own and the red default branch turned on.</figcaption>
+</figure>
+
+<figure>
+  <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page, scrolled down: the strong tier with its provider, model, prices, request limit and fallbacks, the Budgets panel with per-session, per-day and per-month caps, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Models and budgets. The history panel on the right lists the object's revisions and rolls back to one.</figcaption>
 </figure>
+
+A repository's merge policy kept in its `.factory/factory.yaml` is edited through a pull request. The page says so above the form ("Kept in .factory/factory.yaml", or the number of kōjō's open pull request on the file, which the form then starts from), the trigger permission is the org's and cannot be changed there, and the button reads **Open pull request**. Saving opens the pull request, or adds a commit to the open one; the toast links to it. The same holds for rollback. See [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git).
+
+<figure>
+  <img src="/screenshots/dashboard-settings-merge-policy-pr.webp" alt="The merge policy page for github/acme/api with a banner naming the open pull request #1, the trigger permission select disabled, and an Open pull request button." width="2000" height="1265" loading="lazy" />
+  <figcaption>A repository's merge policy kept in <code>.factory/factory.yaml</code>, with kōjō's pull request on it open.</figcaption>
+</figure>
+
+On **Repositories**, an admin sees **Move to the repository** on a configured repository that keeps its merge policy and schedules in kōjō. It opens one pull request that creates the repository's `.factory/factory.yaml` and `.factory/schedules.yaml` from them ([Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard)).
 
 **Export & apply** downloads the whole runtime config as YAML and applies a document, with a dry run first. It is the same as [`kojo config export` and `kojo config apply`](/docs/manage/cli/#config-as-code) and needs the `admin` role.
 
@@ -295,7 +318,7 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 
 | Path | Screen |
 |---|---|
-| `/` | Overview: the last seven days of sessions, one column per day, with spend, each team and repository against its limits, the goal critic's pass rate per skill, and the latest sessions |
+| `/` | Overview: the last seven days of sessions, one column per day, with spend, the install, each team, repository, skill and person against its limits, the goal critic's pass rate per skill, and the latest sessions |
 | `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
 | `/sessions/<id>` | One session: what was asked, its plan with approve and decline, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, cancel, and Share for a link to its read-only report. `?step=<step id>` opens that step of the replay |
 | `/campaigns` | Campaigns with their progress and spend; the New campaign dialog |
@@ -308,7 +331,7 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
 | `/settings/repos` | Repositories |
 | `/settings/models` | Models and budgets |
-| `/settings/limits` | Spend limits and caps on running sessions per team, repository and trigger |
+| `/settings/limits` | Spend limits per team, repository, skill and person, and caps on running sessions per team, repository, person and trigger |
 | `/settings/merge-policy` | Merge policy, for the org or one repository |
 | `/settings/egress` | Egress and credential limits, for the org or one repository |
 | `/settings/activation` | The activation policy |

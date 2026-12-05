@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -86,6 +87,16 @@ func num(n int) string {
 
 func seg(s string) string { return url.PathEscape(s) }
 
+// segs escapes each segment of a path such as forge/owner/name, and keeps
+// the slashes between them.
+func segs(s string) string {
+	parts := strings.Split(s, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
 // Inputs. The jsonschema tag is the description an MCP client shows.
 
 // NoInput is for tools without arguments.
@@ -94,6 +105,11 @@ type NoInput struct{}
 // IDInput names one thing by its ID.
 type IDInput struct {
 	ID string `json:"id" jsonschema:"the ID, as a listing printed it"`
+}
+
+// RepoIDInput names one repository.
+type RepoIDInput struct {
+	Repo string `json:"repo" jsonschema:"repository as forge/owner/name"`
 }
 
 // RepoInput optionally names a repository.
@@ -326,12 +342,14 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(NoInput) call { return call{method: "GET", path: "/me"} })
 	add(s, c, "kojo_stats", "Factory stats", "Show the last seven days: sessions by status, spend, and the goal critic's pass rate per skill.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/stats"} })
-	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. The install is shown against the budgets of settings/models.", reads,
+	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository, skill and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. People (everyone with an entry or spend this month, most spent first) are listed for the operator role and up only. The install is shown against the daily and monthly budgets of settings/models.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/limits"} })
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/repos"} })
+	add(s, c, "kojo_repo_factory", "Move a repository's settings to git", "Open one pull request that writes the repository's merge policy and schedules, as set in kōjō, into .factory/factory.yaml and .factory/schedules.yaml. Files that exist are left alone (a factory.yaml without a merge_policy key gains one); the answer lists both. Once it is merged, edits of these settings in kōjō open pull requests. Needs the admin role.", changes,
+		func(in RepoIDInput) call { return call{method: "POST", path: "/repos/" + segs(in.Repo) + "/factory"} })
 	add(s, c, "kojo_users", "List users", "List the people who signed in to the dashboard, with their roles. Needs the admin role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/users"} })
 
@@ -407,14 +425,14 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in ObjectInput) call {
 			return call{method: "GET", path: "/config/object", query: query("scope", scopeOr(in.Scope), "object", in.Object)}
 		})
-	add(s, c, "kojo_config_put", "Change a config object", "Replace one runtime config object. It becomes a new revision and applies at once to sessions that start from now on. Operators may change settings/models, repos and schedules; the rest needs the admin role.", changes,
+	add(s, c, "kojo_config_put", "Change a config object", "Replace one runtime config object. It becomes a new revision and applies at once to sessions that start from now on. For a repository's settings/merge_policy or schedules kept in .factory/, it opens a pull request (or adds a commit to the open one) instead of writing a revision; the answer names the pull request. Operators may change settings/models, repos and schedules; the rest needs the admin role.", changes,
 		func(in ObjectPutInput) call {
 			return call{method: "PUT", path: "/config/object", query: query("scope", scopeOr(in.Scope), "object", in.Object),
 				body: map[string]any{"content": in.Content, "message": in.Message}}
 		})
 	add(s, c, "kojo_config_export", "Export the config", "Export every active runtime config object of every scope as one document, skills included. It holds no secrets. Needs the admin role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/config/export", query: query("format", "json")} })
-	add(s, c, "kojo_config_apply", "Apply a config export", "Load a config export: every listed object that differs becomes a new active revision; objects it does not list are left alone. Use dry_run first. Needs the admin role.", changes,
+	add(s, c, "kojo_config_apply", "Apply a config export", "Load a config export: every listed object that differs becomes a new active revision; objects it does not list are left alone. Objects a repository keeps in .factory/ become pull requests, listed in the answer. Use dry_run first. Needs the admin role.", changes,
 		func(in ApplyInput) call {
 			dry := ""
 			if in.DryRun {
@@ -428,7 +446,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		})
 	add(s, c, "kojo_revision", "Get a revision", "Get one revision: its content, author, message and parent.", reads,
 		func(in IDInput) call { return call{method: "GET", path: "/revisions/" + seg(in.ID)} })
-	add(s, c, "kojo_rollback", "Roll back to a revision", "Make an earlier revision the active one. Nothing is deleted, so a rollback can itself be rolled back. Needs the role of the object; operator for a skill.", changes,
+	add(s, c, "kojo_rollback", "Roll back to a revision", "Make an earlier revision the active one. Nothing is deleted, so a rollback can itself be rolled back. A repository's object kept in .factory/ is not rolled back here: the old content is proposed as a pull request. Needs the role of the object; operator for a skill.", changes,
 		func(in IDInput) call { return call{method: "POST", path: "/revisions/" + seg(in.ID) + "/activate"} })
 
 	// Schedules.

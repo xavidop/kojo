@@ -66,6 +66,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+// IsConflict reports whether err is the API's 409: what was written changed
+// since it was read.
+func IsConflict(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusConflict
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
 	contentType := ""
@@ -352,16 +359,57 @@ type ApplyResult struct {
 	Changed  bool   `json:"changed"`
 }
 
+// ProposalResult is a pull request an apply opened or updated, for an
+// object a repository keeps in .factory/. Action is opened, updated or
+// unchanged; with a dry run open, update or unchanged, and Number is the
+// pending pull request's, if any.
+type ProposalResult struct {
+	Scope  string   `json:"scope"`
+	Object string   `json:"object"`
+	Action string   `json:"action"`
+	Number int      `json:"number,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+}
+
+// ApplyAnswer is what an apply did: the revisions, and the pull requests of
+// the objects repositories keep in .factory/.
+type ApplyAnswer struct {
+	DryRun       bool             `json:"dry_run"`
+	Results      []ApplyResult    `json:"results"`
+	PullRequests []ProposalResult `json:"pull_requests"`
+}
+
+// FactoryMoveAnswer is the pull request that moves a repository's settings
+// into .factory/, with the files it creates and the ones it leaves alone.
+type FactoryMoveAnswer struct {
+	PullRequest struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	} `json:"pull_request"`
+	Created   []string `json:"created"`
+	LeftAlone []string `json:"left_alone"`
+}
+
+// MoveToFactory opens the pull request that moves a repository's merge
+// policy and schedules into .factory/ (admin).
+func (c *Client) MoveToFactory(ctx context.Context, repoID string) (*FactoryMoveAnswer, error) {
+	parts := strings.Split(repoID, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	var out FactoryMoveAnswer
+	return &out, c.do(ctx, http.MethodPost, "/repos/"+strings.Join(parts, "/")+"/factory", nil, &out)
+}
+
 // ApplyConfig loads an export. With dryRun nothing is written.
-func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) ([]ApplyResult, error) {
+func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) (*ApplyAnswer, error) {
 	path := "/config/apply"
 	if dryRun {
 		path += "?dry_run=1"
 	}
-	var out struct {
-		Results []ApplyResult `json:"results"`
-	}
-	return out.Results, c.do(ctx, http.MethodPost, path, doc, &out)
+	var out ApplyAnswer
+	return &out, c.do(ctx, http.MethodPost, path, doc, &out)
 }
 
 // Doctor runs the server's doctor checks and returns the report as JSON.
@@ -382,4 +430,44 @@ func (c *Client) MinEvalPassRate(ctx context.Context) (float64, error) {
 	}
 	err := c.do(ctx, http.MethodGet, "/config/object?scope=org&object=settings/activation", nil, &out)
 	return out.Revision.Content.MinEvalPassRate, err
+}
+
+// Limits returns GET /limits as it came: every limit with what counts
+// against it now (core.LimitsReport; the client stays free of core).
+func (c *Client) Limits(ctx context.Context) (json.RawMessage, error) {
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, "/limits", nil, &b)
+}
+
+// ConfigObject returns the active revision of a day-2 object of a scope
+// ("org" or "repo:<id>").
+func (c *Client) ConfigObject(ctx context.Context, scope, object string) (*store.Revision, error) {
+	q := url.Values{"scope": {scope}, "object": {object}}
+	var out struct {
+		Revision store.Revision `json:"revision"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/config/object?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out.Revision, nil
+}
+
+// PutConfigObject writes a new revision of a day-2 object. With base (the
+// revision the change was made from), the server refuses the write with 409
+// when another revision was activated since (IsConflict). changed is false
+// when the content is what is active already.
+func (c *Client) PutConfigObject(ctx context.Context, scope, object string, content json.RawMessage, base, message string) (rev *store.Revision, changed bool, err error) {
+	q := url.Values{"scope": {scope}, "object": {object}}
+	body := map[string]any{"content": content, "message": message}
+	if base != "" {
+		body["base_revision"] = base
+	}
+	var out struct {
+		Revision store.Revision `json:"revision"`
+		Changed  bool           `json:"changed"`
+	}
+	if err := c.do(ctx, http.MethodPut, "/config/object?"+q.Encode(), body, &out); err != nil {
+		return nil, false, err
+	}
+	return &out.Revision, out.Changed, nil
 }

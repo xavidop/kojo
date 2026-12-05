@@ -1,0 +1,50 @@
+# Replayed by `kojo eval docs-sync` on the mock provider (evals/fixtures/docs-sync).
+- purpose: subagent:docs-sync
+  match: "to match the other tools"
+  turns:
+    - tool_calls:
+        - { name: get_pr_diff, input: { number: 21 } }
+        - { name: search, input: { pattern: "dry" } }
+    - text: "The pull request renames the flag --dry to --dry-run in bin/sync.sh. README.md and docs/usage.md still name --dry; CHANGELOG.md names it in the 1.1.0 entry, which is history and stays."
+      tool_calls:
+        - name: edit_file
+          input:
+            path: README.md
+            old_string: "sh bin/sync.sh --dry SRC DST      #"
+            new_string: "sh bin/sync.sh --dry-run SRC DST  #"
+        - name: edit_file
+          input:
+            path: docs/usage.md
+            old_string: "- `--dry`: list"
+            new_string: "- `--dry-run`: list"
+    - tool_calls:
+        - { name: exec, input: { command: "sh tools/check_docs.sh" } }
+    - text: |
+        The pull request renames `--dry` to `--dry-run` in bin/sync.sh. Two places in the docs still named the old flag:
+
+        - README.md: the usage line `sh bin/sync.sh --dry SRC DST` is now `sh bin/sync.sh --dry-run SRC DST`.
+        - docs/usage.md: the Flags list names `--dry-run`.
+
+        CHANGELOG.md names `--dry` in its 1.1.0 entry; that is history, written by the release tool, and is unchanged. `sh tools/check_docs.sh` passes.
+- purpose: judge:docs-sync
+  match: "to match the other tools"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
+- purpose: subagent:docs-sync
+  match: "Copies with cp -p"
+  turns:
+    - tool_calls:
+        - { name: get_pr_diff, input: { number: 22 } }
+        - { name: search, input: { pattern: "cp", path: docs } }
+        - { name: search, input: { pattern: "mode|permission", path: docs } }
+        - { name: search, input: { pattern: "mode|permission|cp " } }
+    - tool_calls:
+        - { name: exec, input: { command: "sh tools/check_docs.sh" } }
+    - text: |
+        Nothing needed updating. The pull request changes one line of bin/sync.sh: files are copied with `cp -p`, which keeps their modes. No flag, path or output changes.
+
+        Checked: README.md and docs/usage.md for `cp`, `mode` and `permission`. Neither says how files are copied or what happens to their modes, so neither became untrue. The docs check `sh tools/check_docs.sh` passes.
+- purpose: judge:docs-sync
+  match: "Copies with cp -p"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }

@@ -1,0 +1,26 @@
+max_attempts: 3
+checks:
+  - name: tests pass
+    run: ${TEST_CMD}
+    timeout: 30m
+  - name: new tests pass
+    run: ${NEW_TESTS_CMD}
+    skip_if_unset: true
+    timeout: 30m
+  - name: new tests see the change
+    run: ${NEW_TESTS_CMD}
+    on_base: true
+    expect_failure: true
+    skip_if_unset: true
+    timeout: 30m
+constraints:
+  allowed_paths: ["@tests"]
+  forbidden_paths: [".github/**", ".gitlab-ci.yml", ".forgejo/**", "bitbucket-pipelines.yml", ".factory/**"]
+  max_changed_lines: 600
+judge:
+  rubric: |
+    - The tests exercise the lines the pull request changed.
+    - The assertions are specific: no tautologies, no snapshot of everything.
+    - The tests follow the repository's existing framework and style.
+    - No existing test was weakened or skipped.
+    - When NEW_TESTS_CMD is unset, the report explains why the change keeps behaviour, and the diff agrees.

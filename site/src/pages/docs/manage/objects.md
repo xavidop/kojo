@@ -14,7 +14,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | Object | Holds | Role to change | Read per repository |
 |---|---|---|---|
 | `settings/models` | Tier to model mapping, budgets | `operator` | No, org only |
-| `settings/limits` | Spend limits and caps on running sessions per team, repository and trigger | `admin` | No, org only |
+| `settings/limits` | Spend limits and caps on running sessions per team, repository, skill, person and trigger | `admin` | No, org only |
 | `settings/merge_policy` | Merge policy and risk rules | `admin` | Yes, a repository's value replaces the org's |
 | `settings/egress` | The hosts and credentials a skill's kit may ask for | `admin` | Yes, a repository's value replaces the org's |
 | `settings/activation` | The gate on activating a skill draft | `admin` | No, org only |
@@ -86,10 +86,11 @@ Seeded from `models.tiers` and `models.budgets` in `kojo.yaml`.
 | `tiers.<name>.requests_per_minute` | `0` (no limit) | Rate limit of the tier, per kōjō replica |
 | `budgets.per_session_usd` | From `kojo.yaml` | Spend cap of one session, in USD. `0` means no cap. |
 | `budgets.per_day_usd` | From `kojo.yaml` | Spend cap over the last 24 hours, every session of the install, evals included, in USD. `0` means no cap. |
+| `budgets.per_month_usd` | From `kojo.yaml` | Spend cap since the first of the calendar month, 00:00 UTC, every session of the install, in USD. Checked after the daily cap. `0` means no cap. |
 
 Validation: the tiers `fast` and `strong` must exist, every tier needs a `model`, and budgets cannot be negative. The provider name is not checked when the object is saved; a provider the gateway does not know fails when the tier is called. Providers, prices and fallbacks are explained in [Models](/docs/models/).
 
-This example runs both tiers on Anthropic, falls back from Opus to Sonnet when the `strong` model fails, gives both tiers a price so that the budgets count, limits their request rate, and caps a session at 10 USD and a day at 200 USD.
+This example runs both tiers on Anthropic, falls back from Opus to Sonnet when the `strong` model fails, gives both tiers a price so that the budgets count, limits their request rate, and caps a session at 10 USD, a day at 200 USD and a month at 3000 USD.
 
 ```yaml
 version: 1
@@ -118,11 +119,12 @@ objects:
       budgets:
         per_session_usd: 10
         per_day_usd: 200
+        per_month_usd: 3000
 ```
 
 ## settings/limits
 
-Seeded empty: no team, repository or trigger has a limit. Only an `admin` changes it, so an operator in a team cannot raise the limits that bind the team. It is read from the org's scope only. [Limits per team and repository](/docs/models/#limits-per-team-and-repository) explains what each limit does.
+Seeded empty: no team, repository, skill, person or trigger has a limit. Only an `admin` changes it, so an operator in a team cannot raise the limits that bind the team, or their own. It is read from the org's scope only. [Limits per team and repository](/docs/models/#limits-per-team-and-repository) and [Limits per skill and person](/docs/models/#limits-per-skill-and-person) explain what each limit does.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -132,13 +134,19 @@ Seeded empty: no team, repository or trigger has a limit. Only an `admin` change
 | `repos.<id>.per_day_usd` | `0` (no limit) | Spend of one repository over the last 24 hours, in USD. `<id>` is `forge/owner/name`. |
 | `repos.<id>.per_month_usd` | `0` (no limit) | Spend of one repository since the first of the calendar month, in USD |
 | `repos.<id>.max_running` | `0` (no cap) | How many sessions of one repository run at once |
+| `skills.<name>.per_day_usd` | `0` (no limit) | Spend of one skill's subagent, judge and plan calls over the last 24 hours, in every repository, in USD. Dry runs do not count. |
+| `skills.<name>.per_month_usd` | `0` (no limit) | The same since the first of the calendar month, in USD |
+| `people.<key>.per_day_usd` | `0` (no limit) | Spend of the sessions one person asked for over the last 24 hours, in USD. `<key>` is an email or `<surface>:<id>`. |
+| `people.<key>.per_month_usd` | `0` (no limit) | The same since the first of the calendar month, in USD |
+| `people.<key>.max_running` | `0` (no cap) | How many of one person's sessions run at once |
+| `people.default` | None | The limits of everyone without an entry of their own, with the same three keys |
 | `triggers.<kind>.max_running` | None | How many sessions of one trigger run at once. Required for each trigger listed. |
 
-A session counts against its repository, the repository's team and the install. A session without a repository counts against the install only, and against its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
+A session counts against its repository, the repository's team, the person who asked for it and the install; a model call of a skill's subagent, judge or plan also counts against that skill. A person's entry replaces `people.default` as a whole, so an entry with no key (`{}`) exempts that person. A session without a repository counts against no team or repository: only the install, its person, its skills and its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
 
-Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert` or `campaign`) with a `max_running` of at least 1. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before.
+Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert`, `campaign` or `branch_red`) with a `max_running` of at least 1. A key of `skills` is a skill name (lower case letters, digits and `-`), not `default`, and has no `max_running` (a session's skill is often not known when a worker takes it from the queue, so a claim cannot count it). A key of `people` is `default`, an email, or `<surface>:<id>`, in lower case and written as kōjō records it: `alice@example.com`, not `email:alice@example.com` or `Alice@Example.com`; the error names the form to write. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before. It also warns about a skill no scope resolves, a person key whose surface the install does not have, a login that `settings/memory.identities` links to an email (its sessions count under the email), and a person allowed more than `people.default`.
 
-This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. Evals run at most two at a time, so they never take every worker.
+This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. `fix-bug` may spend 20 USD a day and 300 USD a month, wherever it runs. Everyone may spend 10 USD a day and run two sessions at once, except `alice@example.com`, whose empty entry exempts her, and the API token `ci-nightly`, which may spend 40 USD a day and run four. Evals run at most two at a time, so they never take every worker.
 
 ```yaml
 version: 1
@@ -155,6 +163,18 @@ objects:
         github/acme/api:
           per_month_usd: 300
           max_running: 2
+      skills:
+        fix-bug:
+          per_day_usd: 20
+          per_month_usd: 300
+      people:
+        default:
+          per_day_usd: 10
+          max_running: 2
+        alice@example.com: {}
+        token:ci-nightly:
+          per_day_usd: 40
+          max_running: 4
       triggers:
         eval:
           max_running: 2
@@ -163,6 +183,8 @@ objects:
 ## settings/merge_policy
 
 Seeded with the mode from `defaults.merge_policy`. Keys: `inherit`, `mode`, `trigger_permission`, `merge_method`, `approval_timeout` and `risk` (`max_changed_lines`, `sensitive_paths`, `low_below`, `high_above`, `classifier`). They are documented with their defaults and validation in [Merge policy](/docs/merge-policy/).
+
+In a repository's scope, while the repository's `.factory/factory.yaml` holds its policy, a `PUT`, a rollback or an apply of this object opens a pull request that changes the file instead of writing a revision ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 In this example the org asks for an approval in chat before a pull request is opened ready for review, and opens a draft when nobody answers within an hour. It treats a diff of 300 lines as high risk and adds the classifier model's opinion to the risk rules. Its `sensitive_paths` list replaces the default one. The repository `github/acme/web` replaces the org's policy with `auto_merge`; the keys it leaves out take their defaults, not the org's values, and the mode only applies because the [`repos`](#repos) example sets `allow_auto_merge` for it.
 
@@ -289,18 +311,20 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 |---|---|---|
 | `repos.<id>.enabled` | `false` | kōjō works on this repository. `<id>` is `forge/owner/name`. |
 | `repos.<id>.skills` | All | Limits the repository to these skills |
-| `repos.<id>.auto` | None | Automatic triggers: a map from a forge event to the skill that runs on it without anyone mentioning kōjō |
+| `repos.<id>.auto` | None | Automatic triggers: a map from a forge event to the skill, or list of skills, that runs on it without anyone mentioning kōjō. Each skill of a list starts its own session. |
 | `repos.<id>.allow_auto_merge` | `false` | Lets the repository use the `auto_merge` merge policy. Only an admin can turn it on. |
-| `repos.<id>.on_merge` | None | Follow-ups: when a pull request is merged in this repository, each entry starts its `skill` on each of its `repos`, with the merged pull request as the reference repository `source`. This is how [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) follows an SDK to its siblings. |
+| `repos.<id>.on_merge` | None | Follow-ups: when a pull request is merged in this repository, each entry starts its `skill` on each of its `repos`, with the merged pull request as the reference repository `source`. This is how [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) follows an SDK to its siblings. The repository itself may be one of the `repos`: for a merge into the default branch, that session runs on the default branch, reads the merged pull request with `get_pr_diff`, and opens a pull request of its own. |
 | `repos.<id>.linked` | None | [Linked repositories](/docs/multi-repo/): the other repositories of the same product, as `forge/owner/name`. Every session on this repository clones them at `.kojo/linked/<name>`, may change the ones the requester may change, and opens one pull request per repository that changed. |
-| `repos.<id>.follow_up.checks` | `false` | A failed check on an open pull request kōjō opened here starts a [follow-up](/docs/surfaces/triggers/#follow-ups) that commits to it, with the trust of whoever asked for the pull request while they still have it. A mention on such a pull request starts one whatever this says. |
+| `repos.<id>.follow_up.checks` | `false` | A failed check on an open pull request kōjō opened here starts a [follow-up](/docs/surfaces/triggers/#follow-ups) that commits to it, with the trust of whoever asked for the pull request while they still have it, and so does one on a person's pull request that carries `follow_up.label`. A mention on such a pull request starts one whatever this says. |
 | `repos.<id>.follow_up.max_rounds` | `3` | How many follow-ups one pull request gets, counted across sessions. `0` or unset means 3. |
+| `repos.<id>.follow_up.label` | `kojo:commit` | The label that lets kōjō [commit to a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request) on anyone's trusted mention, when someone with `trigger_permission` added it. With `follow_up.checks` on, failed checks on such a pull request start rounds too, with the trust of whoever added the label. A mention by the pull request's author commits to its branch without the label. |
+| `repos.<id>.follow_up.default_branch` | `false` | A failed check on the head of the default branch starts one session that opens a [draft fix](/docs/red-ci/#a-red-default-branch), instead of `auto.check_failed`. kōjō never merges that pull request. |
 | `repos.<id>.tickets` | None | [Issue trackers](/docs/surfaces/#issue-trackers): the Linear teams or projects, Jira projects and Asana projects whose tickets are work on this repository. Each entry has a `tracker` (`linear`, `jira` or `asana`), a `team` (Linear only: the team's key), a `project` (a Linear project's name or ID, a Jira project's key, an Asana project's ID) and an optional `label` that narrows it to the tickets with that label (on Asana, that tag). |
 | `repos.<id>.alerts` | None | Production alerts from [Sentry](/docs/surfaces/sentry/) and [Datadog](/docs/surfaces/datadog/): the Sentry projects and Datadog services whose errors are work on this repository. Each entry has a `source` (`sentry` or `datadog`), a `project` (a Sentry project's slug, or a Datadog service's name), an optional `environment`, an optional `skill` to run instead of letting the orchestrator choose, a `mode` (`fix`, the default, or `report` for a read-only session), an optional `notify` channel for the outcome (a channel ID, or `surface:channel`) and `max_per_day` (1 to 100; `0` or unset means 10). |
 
 The events of `auto` are `issue_opened`, `pr_opened`, `pr_updated` and `check_failed`. An automatic run may change code only when the author of the event has the repository's `trigger_permission`.
 
-Validation: every key of `repos` must have the form `forge/owner/name`, and every key of `auto` must be one of the four events and name a skill. `follow_up.max_rounds` is 0 to 20, and `follow_up` takes no other key. Every `on_merge` entry names a skill and at least one other repository as `forge/owner/name`; a follow-up runs only on repositories that are enabled. A `linked` list has at most eight entries, each a `forge/owner/name` other than the repository itself and listed once, and no two whose last path segments are the same (they would be cloned into one directory); a linked repository that is not enabled is left out of sessions, and `kojo doctor` reports it.
+Validation: every key of `repos` must have the form `forge/owner/name`, and every key of `auto` must be one of the four events and name a skill or a list of skills that is not empty and names each skill once. `follow_up.max_rounds` is 0 to 20, `follow_up.label` is one line of at most 100 bytes, and `follow_up` takes no other key. Every `on_merge` entry names a skill and at least one repository as `forge/owner/name`; a follow-up runs only on repositories that are enabled. The repository itself means the session runs there after a merge into the default branch (a merge into any other branch starts nothing there, and is audited as `request.reject`): it clones the default branch, opens its own pull request against it, and `get_pr_diff` reads the merged pull request. A pull request such a session opened starts no `on_merge` session when it merges. A `linked` list has at most eight entries, each a `forge/owner/name` other than the repository itself and listed once, and no two whose last path segments are the same (they would be cloned into one directory); a linked repository that is not enabled is left out of sessions, and `kojo doctor` reports it.
 
 A `tickets` entry for Linear names a `team` or a `project` or both, one for Jira a `project` and no `team`, one for Asana a `project` that is the project's numeric ID and no `team`. A ticket belongs to the entries whose tracker, team, project and label all match it, names compared without case. A ticket that belongs to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket: two repositories that share a team or a project tell their tickets apart with `label`.
 
@@ -308,7 +332,7 @@ An `alerts` entry needs a `source` of `sentry` or `datadog` and a `project`: for
 
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
+This example enables two repositories. `github/acme/api` is limited to five skills, gets a triage of every new issue, and a review of every new pull request with a check of the docs it touches, without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, a failed check on its default branch's head starts a draft fix, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
 
 ```yaml
 version: 1
@@ -319,10 +343,10 @@ objects:
       repos:
         github/acme/api:
           enabled: true
-          skills: [triage, reproduce-bug, fix-bug, review-pr]
+          skills: [triage, reproduce-bug, fix-bug, review-pr, docs-sync]
           auto:
             issue_opened: triage
-            pr_opened: review-pr
+            pr_opened: [review-pr, docs-sync]
           linked: [github/acme/web]
           tickets:
             - { tracker: linear, team: ENG, label: api }
@@ -335,6 +359,7 @@ objects:
           follow_up:
             checks: true
             max_rounds: 2
+            default_branch: true
           tickets:
             - { tracker: linear, team: ENG, label: web }
             - { tracker: asana, project: "1209876543210" }
@@ -419,7 +444,7 @@ objects:
           enabled: false
 ```
 
-A repository's own schedules normally come from its `.factory/schedules.yaml`: every sync replaces the `schedules` object of the repository's scope with what the file says, and removing the file empties a list that came from it. A list written to a repository's scope through the API or `kojo config apply` stays as long as the repository has no such file.
+A repository's own schedules normally come from its `.factory/schedules.yaml`: every sync replaces the `schedules` object of the repository's scope with what the file says, and removing the file empties a list that came from it. A list written to a repository's scope through the API or `kojo config apply` stays as long as the repository has no such file. While it has one, such a write opens a pull request that changes the file instead ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 ## settings/memory
 

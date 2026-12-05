@@ -92,6 +92,7 @@ type repo struct {
 	checks     map[string]forge.ChecksState
 	runs       map[string][]forge.CheckRun   // commit → its checks
 	reviews    map[int][]forge.ReviewComment // pull request → its review
+	labels     map[int][]labelEvent          // issue or pull request → its label history
 	lastNumber int
 	lastID     int
 }
@@ -206,6 +207,7 @@ func (f *Fake) AddRepo(path, defaultBranch string, files map[string]string) forg
 		checks:     map[string]forge.ChecksState{},
 		runs:       map[string][]forge.CheckRun{},
 		reviews:    map[int][]forge.ReviewComment{},
+		labels:     map[int][]labelEvent{},
 	}
 	tree := make(map[string]file, len(files))
 	for p, content := range files {
@@ -333,6 +335,9 @@ func (f *Fake) addPR(r *repo, pr forge.PullRequest) int {
 	if pr.State == "" {
 		pr.State = "open"
 	}
+	if pr.HeadRepo == "" && !pr.Fork {
+		pr.HeadRepo = r.info.Repo.Path
+	}
 	if pr.HeadSHA == "" {
 		pr.HeadSHA = r.branches[pr.Head]
 	}
@@ -363,6 +368,83 @@ func (f *Fake) addPR(r *repo, pr forge.PullRequest) int {
 	}
 	r.prs[pr.Number] = &pr
 	return pr.Number
+}
+
+// ClosePR closes an open pull request without merging it, as a person does
+// in the forge's interface. Its branch stays.
+func (f *Fake) ClosePR(repo forge.Repo, number int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.mustRepo(repo)
+	pr, ok := r.prs[number]
+	if !ok {
+		panic(fmt.Sprintf("forgetest: ClosePR: %s has no pull request #%d", repo.Path, number))
+	}
+	if sha, ok := r.branches[pr.Head]; ok && pr.State == forge.PROpen {
+		pr.HeadSHA = sha
+	}
+	pr.State = forge.PRClosed
+	r.issues[number].State = "closed"
+	r.issues[number].UpdatedAt = f.now()
+}
+
+// labelEvent is one addition or removal of a label, as a forge's timeline
+// records it.
+type labelEvent struct {
+	label string
+	by    string
+	added bool
+}
+
+// AddLabel puts label on an issue or pull request as the account by does
+// in the forge's interface. Names are compared without case, as forges do.
+// It is not recorded as a Call.
+func (f *Fake) AddLabel(repo forge.Repo, number int, label, by string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.mustRepo(repo)
+	issue := r.issues[number]
+	if issue == nil {
+		panic(fmt.Sprintf("forgetest: AddLabel: %s has no #%d", repo.Path, number))
+	}
+	if !slices.ContainsFunc(issue.Labels, func(l string) bool { return strings.EqualFold(l, label) }) {
+		issue.Labels = append(issue.Labels, label)
+	}
+	r.labels[number] = append(r.labels[number], labelEvent{label: label, by: by, added: true})
+}
+
+// RemoveLabel takes label off an issue or pull request as the account by
+// does. It is not recorded as a Call.
+func (f *Fake) RemoveLabel(repo forge.Repo, number int, label, by string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.mustRepo(repo)
+	issue := r.issues[number]
+	if issue == nil {
+		panic(fmt.Sprintf("forgetest: RemoveLabel: %s has no #%d", repo.Path, number))
+	}
+	issue.Labels = slices.DeleteFunc(issue.Labels, func(l string) bool { return strings.EqualFold(l, label) })
+	r.labels[number] = append(r.labels[number], labelEvent{label: label, by: by})
+}
+
+// EditPR changes a pull request as a person or the forge would (closing
+// it, replacing its head branch, marking it a fork), keeping its issue
+// side's state in step. It is not recorded as a Call.
+func (f *Fake) EditPR(repo forge.Repo, number int, edit func(*forge.PullRequest)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.mustRepo(repo)
+	pr := r.prs[number]
+	if pr == nil {
+		panic(fmt.Sprintf("forgetest: EditPR: %s has no pull request #%d", repo.Path, number))
+	}
+	edit(pr)
+	if issue := r.issues[number]; issue != nil {
+		issue.State = pr.State
+		if pr.State == forge.PRMerged {
+			issue.State = forge.PRClosed
+		}
+	}
 }
 
 // SetDraft marks a pull request a draft, or ready for review, as a person

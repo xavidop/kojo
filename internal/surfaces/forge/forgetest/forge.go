@@ -454,15 +454,14 @@ func (f *Fake) CreateBranch(_ context.Context, id forge.Repo, name, fromSHA stri
 	return nil
 }
 
-// CommitFiles writes one commit on top of branch, which must be kojo/* and
-// exist, and returns its SHA.
+// CommitFiles writes one commit on top of branch, which must exist, and
+// returns its SHA. The branch is kojo/*, or the head of the open,
+// same-repository pull request named by forge.WithTargetPullRequest, with
+// forge.WithExpectedHead set (writableBranch), like the real adapters.
 func (f *Fake) CommitFiles(ctx context.Context, id forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.failure("CommitFiles"); err != nil {
-		return "", err
-	}
-	if err := checkBranch(branch); err != nil {
 		return "", err
 	}
 	if err := checkChanges(changes); err != nil {
@@ -473,6 +472,9 @@ func (f *Fake) CommitFiles(ctx context.Context, id forge.Repo, branch, message s
 	}
 	r, err := f.repo(id)
 	if err != nil {
+		return "", err
+	}
+	if err := writableBranch(ctx, id, r, branch); err != nil {
 		return "", err
 	}
 	if want, ok := forge.ExpectedHead(ctx); ok {
@@ -625,10 +627,57 @@ func (f *Fake) CloneCredentials(_ context.Context, id forge.Repo) ([]sandbox.Hos
 }
 
 // Check succeeds unless SetError("Check", err) says otherwise.
+// LabelAddedBy is who added label (compared without case) to an issue or
+// pull request: the latest addition of a label that is on now, "" when
+// none.
+func (f *Fake) LabelAddedBy(_ context.Context, id forge.Repo, number int, label string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failure("LabelAddedBy"); err != nil {
+		return "", err
+	}
+	r, err := f.repo(id)
+	if err != nil {
+		return "", err
+	}
+	by := ""
+	for _, ev := range r.labels[number] {
+		if !strings.EqualFold(ev.label, label) {
+			continue
+		}
+		by = ""
+		if ev.added {
+			by = ev.by
+		}
+	}
+	return by, nil
+}
+
 func (f *Fake) Check(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.failure("Check")
+}
+
+// writableBranch is the rule of the real adapters' writes: a kojo/* branch,
+// or a branch outside it only when the context names a pull request and an
+// expected head, and that pull request, as the forge has it now, passes
+// forge.CheckPullRequestBranch. Without either mark the kojo/* refusal
+// stands.
+func writableBranch(ctx context.Context, id forge.Repo, r *repo, branch string) error {
+	if strings.HasPrefix(branch, branchPrefix) {
+		return checkBranch(branch)
+	}
+	n, ok := forge.TargetPullRequest(ctx)
+	if _, expected := forge.ExpectedHead(ctx); !ok || !expected {
+		return checkBranch(branch)
+	}
+	var pr *forge.PullRequest
+	if p, err := r.pr(id, n); err == nil {
+		view := r.view(p)
+		pr = &view
+	}
+	return forge.CheckPullRequestBranch(id, r.info.DefaultBranch, pr, branch)
 }
 
 // checkBranch refuses every branch outside kojo/*, like the real adapters.

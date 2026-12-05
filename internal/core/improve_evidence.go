@@ -250,7 +250,7 @@ func (e *Engine) criticFailures(ctx context.Context, sessionID, skill string) (f
 			}
 		}
 		for _, c := range v.Checks {
-			if c.Passed || c.Skipped || strings.TrimSpace(c.Output) == "" || seenOutput[c.Name] || len(outputs) >= 2 {
+			if c.Passed || c.Skipped || c.Unverified || strings.TrimSpace(c.Output) == "" || seenOutput[c.Name] || len(outputs) >= 2 {
 				continue
 			}
 			seenOutput[c.Name] = true

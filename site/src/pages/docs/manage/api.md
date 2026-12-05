@@ -72,7 +72,7 @@ curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: applicatio
 curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/sessions/ses_01j.../plan/approve"
 ```
 
-A session's `result` has `pr_url`, `pr_number` and `branch` for its primary pull request and, under `pull_requests`, every pull request it opened, one per repository that changed, each with `repo`, `number`, `url`, `branch` and `draft`. When the merge policy asked in chat, `approval` says how the question ended: `approved`, `denied`, or `expired` when nobody answered before its deadline. A [follow-up](/docs/surfaces/triggers/#follow-ups) session's request has `follow_up` (`session`, the one that opened the pull request; `branch`; `trigger`, `mention` or `check_failed`; `check` for a failed check), and its result `round` and, when it pushed, `commit`. `follow_ups` lists, for each pull request the session opened or continued that has follow-ups, its `repo`, `number`, `url`, `branch`, `opened_by`, `max_rounds` and `rounds`, each with `round`, `session_id`, `trigger`, `check`, `actor`, `status`, `outcome`, `commit` and `created_at`.
+A session's `result` has `pr_url`, `pr_number` and `branch` for its primary pull request and, under `pull_requests`, every pull request it opened, one per repository that changed, each with `repo`, `number`, `url`, `branch` and `draft`. When the merge policy asked in chat, `approval` says how the question ended: `approved`, `denied`, or `expired` when nobody answered before its deadline. A [follow-up](/docs/surfaces/triggers/#follow-ups) session's request has `follow_up` (`session`, the one that opened the pull request, empty on a person's pull request; `branch`; `trigger`, `mention` or `check_failed`; `check` for a failed check; `foreign: true` when it commits to [a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)), and its result `round` and, when it pushed, `commit`. `follow_ups` lists, for each pull request the session opened or continued that has follow-ups, its `repo`, `number`, `url`, `branch`, `opened_by` (empty for a person's pull request), `foreign`, `max_rounds` and `rounds`, each with `round`, `session_id`, `trigger`, `check`, `actor`, `status`, `outcome`, `commit` and `created_at`. A session that a [red default branch](/docs/red-ci/#a-red-default-branch) started has the trigger `branch_red`, a request with `ref` (the branch), `sha` (the red commit) and `check` (`name`, `url`, `sha` of the first failing check), and ends with the outcome `already_green` when no check of the head failed any more at its start. A session whose mention stacked a pull request on a person's, though its author or the label asked for commits, has the reason in its request's `stacked`.
 
 A session that wrote a plan has it in `result.plan`, from the moment it is posted: `skill`, `task`, `why` (what asked for it), `approach`, `files`, `risks`, `tests`, `not_doing`, `estimate` (`typical_usd` and `samples`, the median cost of recent sessions of the skill; `cap_usd`, the per-session budget), `revision` and `max_revisions`, `cost_usd` (what writing it cost, part of the session's cost), `status` (`pending`, `revising`, `approved`, `declined` or `expired`), `approval_id`, `deadline`, `url` (where it was posted), `decided_by`, `decided_at` and `reason`. A session whose plan was declined or expired ends `succeeded` with the outcome `plan_declined` or `plan_expired`.
 
@@ -93,17 +93,19 @@ The page itself is `GET /r/<token>`, outside `/api/v1` and with no authenticatio
 
 | Method | Path | Role | Does |
 |---|---|---|---|
-| `GET` | `/api/v1/limits` | `viewer` | Every team, repository and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now |
+| `GET` | `/api/v1/limits` | `viewer` | Every team, repository, skill, person and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now; people for `operator` and up |
 
 The answer has:
 
-- `install`: the budgets of `settings/models` (`per_session_usd`, `per_day_usd`), the install's spend over the last 24 hours (`spent_day_usd`) and this calendar month (`spent_month_usd`), and its `running`, `queued` and `held` sessions.
+- `install`: the budgets of `settings/models` (`per_session_usd`, `per_day_usd`, `per_month_usd`), the install's spend over the last 24 hours (`spent_day_usd`) and this calendar month (`spent_month_usd`), and its `running`, `queued` and `held` sessions.
 - `teams`: each team that owns repositories in `rbac` or has limits, with its `repos`, its limits (`per_day_usd`, `per_month_usd`, `max_running`; absent means none), `spent_day_usd`, `spent_month_usd`, `running`, `queued`, and `held`, the queued sessions this limit holds back now.
 - `repos`: the same for each repository that is enabled, belongs to a team, has limits, spent something this month, or has sessions running or queued, with its `team`.
+- `skills`: each skill with [limits](/docs/models/#limits-per-skill-and-person) or spend this month: `per_day_usd`, `per_month_usd`, `spent_day_usd`, `spent_month_usd` and `held`.
+- `people`: for the `operator` role and up, each person with an entry in `settings/limits` or spend this month, most spent first, at most 200: `name` (the key), `default` when `people.default` is what applies to them, their limits, `spent_day_usd`, `spent_month_usd`, `running`, `queued` and `held`. `people_default` is `people.default`. For a viewer, `people` is empty and `people_hidden` is `true`.
 - `triggers`: each trigger with a cap: `max_running`, `running`, `queued` and `held`.
 - `workers`: how many sessions the replica that answered runs at once.
 
-`held` on a session says why it does not start: `reason` in words, and either `cap` (`scope` `repo`, `team` or `trigger`; `name`; `running`; `max_running`) or `budget` (`scope` `install`, `team` or `repo`; `name`; `window` `day` or `month`; `spent_usd`; `limit_usd`). It is worked out when the session is read, from the limits and the running sessions at that moment.
+`held` on a session says why it does not start: `reason` in words, and either `cap` (`scope` `repo`, `team`, `trigger` or `person`; `name`; `running`; `max_running`) or `budget` (`scope` `install`, `team`, `repo`, `skill` or `person`; `name`; `window` `day` or `month`; `spent_usd`; `limit_usd`). For scope `person` the reason does not name the person, `name` is empty, and the counts and amounts are 0, because every viewer reads it. It is worked out when the session is read, from the limits and the running sessions at that moment.
 
 ```sh
 curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/limits"
@@ -185,13 +187,13 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 | Method | Path | Role | Does |
 |---|---|---|---|
 | `GET` | `/api/v1/config` | `viewer` | Every active object (`scope` query), with the role each needs |
-| `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object` |
-| `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message` |
+| `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object`. A repository's merge policy or schedules also have `git_managed`, `file` (what the default branch's file makes), and `pending` (`number`, `url`, `content`) while kōjō's pull request on the file is open; one kept in git with no revision yet answers `200` without `revision` |
+| `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message`, and optionally `base_revision`, the revision the change was made from: when another one is active, the write is refused with 409. A repository's merge policy or schedules kept in `.factory/` answer `202` with the pull request instead, and `base_revision` does not apply to them ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)) |
 | `GET` | `/api/v1/config/export` | `admin` | The whole config as YAML, or JSON with `format=json` |
-| `POST` | `/api/v1/config/apply` | `admin` | Applies an export (YAML or JSON body, at most 16 MiB). `dry_run=1` writes nothing |
+| `POST` | `/api/v1/config/apply` | `admin` | Applies an export (YAML or JSON body, at most 16 MiB). `dry_run=1` writes nothing. Objects a repository keeps in `.factory/` become pull requests, listed in `pull_requests` (`scope`, `object`, `action`, `number`, `url`, `notes`) |
 | `GET` | `/api/v1/revisions` | `viewer` | An object's history. Query: `scope`, `object`, `limit` (default 50, at most 200) |
 | `GET` | `/api/v1/revisions/{id}` | `viewer` | One revision |
-| `POST` | `/api/v1/revisions/{id}/activate` | `operator` or `admin`, by object | Rollback |
+| `POST` | `/api/v1/revisions/{id}/activate` | `operator` or `admin`, by object | Rollback. Of a setting a repository keeps in `.factory/`, a pull request (`202`) |
 
 ## Schedules, repositories and the rest
 
@@ -199,7 +201,8 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 |---|---|---|---|
 | `GET` | `/api/v1/schedules` | `viewer` | Every schedule of every scope with its last and next run |
 | `POST` | `/api/v1/schedules/parse` | `operator` | Turns a description in words into a schedule proposal. Stores nothing. |
-| `GET` | `/api/v1/repos` | `viewer` | The configured repositories and the ones the forges can reach |
+| `GET` | `/api/v1/repos` | `viewer` | The configured repositories and the ones the forges can reach. For an `admin`, `factory=1` adds to each configured one `factory` (`factory_yaml`, `merge_policy_key`, `schedules_yaml`, `movable`) or `factory_error`, read from its default branch |
+| `POST` | `/api/v1/repos/<forge>/<owner>/<name>/factory` | `admin` | Opens one pull request that moves the repository's merge policy and schedules into `.factory/`. Answers `202` with `pull_request`, `created` and `left_alone`. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard) |
 | `GET` | `/api/v1/audit` | `viewer` | The audit log. Query: `actor`, `session`, `action`, `since`, `until`, `before`, `limit` (default 100, at most 500) |
 | `GET` | `/api/v1/audit/export` | `operator` | The audit log as newline-delimited JSON. Query: `since`, `until` |
 | `GET` | `/api/v1/evals` | `viewer` | Eval runs. Query: `skill`, `limit` |
@@ -225,6 +228,17 @@ curl -X PUT "$KOJO_SERVER/api/v1/config/object?scope=org&object=settings/activat
   -H "Content-Type: application/json" \
   -d '{"content": {"require_eval": true, "min_eval_pass_rate": 0.7, "require_second_reviewer": true}, "message": "gate activation on evals"}'
 ```
+
+A client that reads an object, changes it and writes it back can send the ID of the revision it read as `base_revision`. When someone activated another revision in between, nothing is written and the answer is `409` with `{"error": "it changed since you loaded it: reload and try again"}`; read the object again and redo the change. `kojo limits set` and `unset` work this way. Without `base_revision` the last write wins, as the dashboard's forms do.
+
+```sh
+curl -X PUT "$KOJO_SERVER/api/v1/config/object?scope=org&object=settings/limits" \
+  -H "Authorization: Bearer $KOJO_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"content": {"skills": {"fix-bug": {"per_day_usd": 20}}}, "base_revision": "rev_01m9...", "message": "cap fix-bug"}'
+```
+
+A repository's merge policy or schedules that the repository keeps in `.factory/` are not written this way: the answer is `202` with the pull request that changes the file. The answers and refusals are listed in [Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git). `POST /api/v1/config/apply` checks each such object before it writes anything, writes the revisions, then opens the pull requests; when one of those fails, the revisions stay, and applying the same document again is idempotent.
 
 ## Revisions and rollback
 

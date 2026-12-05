@@ -243,6 +243,7 @@ func TestCreateBranchCommitFilesOpenPR(t *testing.T) {
 		mr := mrJSON(8, "opened", strings.HasPrefix(in["title"], "Draft: "))
 		mr["title"], mr["description"], mr["sha"] = in["title"], in["description"], sha2
 		mr["source_branch"], mr["target_branch"] = in["source_branch"], in["target_branch"]
+		mr["source_project_id"], mr["target_project_id"] = 42, 42
 		reply(w, 201, mr)
 	})
 	pr, err := f.OpenPR(ctx, testRepo, forge.PRRequest{
@@ -251,7 +252,7 @@ func TestCreateBranchCommitFilesOpenPR(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 8, Title: "Draft: fix: do not crash on start", Body: "Fixes #12", State: "open", Draft: true,
-		Author: testBot, Head: "kojo/fix-12", HeadSHA: sha2, Base: "main",
+		Author: testBot, Head: "kojo/fix-12", HeadSHA: sha2, HeadRepo: "acme/tools/widgets", Base: "main",
 		HTMLURL: "https://gitlab.com/acme/tools/widgets/-/merge_requests/8",
 	}, pr)
 	assert.Equal(t, map[string]any{
@@ -436,4 +437,94 @@ func TestMergePR(t *testing.T) {
 		_, f := newFake(t)
 		require.ErrorIs(t, f.MergePR(t.Context(), testRepo, 99, "", ""), forge.ErrNotFound)
 	})
+}
+
+// personsMR registers merge request !7 of acme/tools/widgets, open, from
+// branch of the same project into main, with edit applied, and the project.
+func personsMR(api *fakeAPI, branch string, edit func(obj)) {
+	mr := obj{
+		"iid": 7, "state": "opened", "author": obj{"username": "ana"},
+		"source_branch": branch, "target_branch": "main", "sha": "h1",
+		"source_project_id": 42, "target_project_id": 42,
+	}
+	if edit != nil {
+		edit(mr)
+	}
+	api.json("GET "+proj+"/merge_requests/7", 200, mr)
+	api.json("GET "+proj, 200, obj{"id": 42, "path_with_namespace": "acme/tools/widgets", "default_branch": "main"})
+	api.json("GET "+proj+"/repository/branches/main", 200, obj{"name": "main", "commit": obj{"id": "c0"}})
+}
+
+func TestCommitFilesToAPersonsBranch(t *testing.T) {
+	t.Parallel()
+	change := []forge.FileChange{{Path: "a.go", Content: []byte("package a\n")}}
+	for branch, escaped := range map[string]string{
+		"fix/#12": "fix%2F%2312", "a+b": "a+b", "ü": "%C3%BC", "feature/x.y": "feature%2Fx.y",
+	} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			api, f := newFake(t)
+			personsMR(api, branch, nil)
+			api.json("GET "+proj+"/repository/branches/"+escaped, 200, obj{"name": branch, "commit": obj{"id": "h1"}})
+			api.json("POST "+proj+"/repository/commits", 201, obj{"id": "c2"})
+
+			ctx := forge.WithExpectedHead(forge.WithTargetPullRequest(t.Context(), 7), "h1")
+			sha, err := f.CommitFiles(ctx, testRepo, branch, "fix: the build", change)
+			require.NoError(t, err)
+			assert.Equal(t, "c2", sha)
+			assert.Equal(t, 1, api.count("GET "+proj+"/repository/branches/"+escaped), "the branch read names it")
+			body := bodyOf(t, api.last("POST "+proj+"/repository/commits"))
+			assert.Equal(t, branch, body["branch"], "the commit names it")
+			q, err := url.ParseQuery(api.last("HEAD " + proj + "/repository/files/a.go").Query)
+			require.NoError(t, err)
+			assert.Equal(t, "h1", q.Get("ref"), "files are looked up at the expected head")
+		})
+	}
+}
+
+func TestCommitFilesRefusesAPersonsBranch(t *testing.T) {
+	t.Parallel()
+	change := []forge.FileChange{{Path: "a.go", Content: []byte("package a\n")}}
+	onlyReads := func(t *testing.T, api *fakeAPI) {
+		t.Helper()
+		for _, c := range api.seen() {
+			assert.True(t, strings.HasPrefix(c, "GET "), "no write: %s", c)
+		}
+	}
+
+	t.Run("no pull request in the context", func(t *testing.T) {
+		t.Parallel()
+		api, f := newFake(t)
+		personsMR(api, "feature", nil)
+		_, err := f.CommitFiles(forge.WithExpectedHead(t.Context(), "h1"), testRepo, "feature", "msg", change)
+		require.ErrorContains(t, err, "only pushes to kojo/* branches")
+		assert.Empty(t, api.seen())
+	})
+	t.Run("no expected head", func(t *testing.T) {
+		t.Parallel()
+		api, f := newFake(t)
+		personsMR(api, "feature", nil)
+		_, err := f.CommitFiles(forge.WithTargetPullRequest(t.Context(), 7), testRepo, "feature", "msg", change)
+		require.ErrorContains(t, err, "only pushes to kojo/* branches")
+		assert.Empty(t, api.seen())
+	})
+	for name, c := range map[string]struct {
+		branch string
+		edit   func(obj)
+	}{
+		"a pull request whose head is another branch": {"feature", func(m obj) { m["source_branch"] = "other" }},
+		"a closed pull request":                       {"feature", func(m obj) { m["state"] = "closed" }},
+		"a fork's pull request":                       {"feature", func(m obj) { m["source_project_id"] = 77 }},
+		"the default branch":                          {"main", func(m obj) { m["source_branch"] = "main"; m["target_branch"] = "release" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api, f := newFake(t)
+			personsMR(api, c.branch, c.edit)
+			ctx := forge.WithExpectedHead(forge.WithTargetPullRequest(t.Context(), 7), "h1")
+			_, err := f.CommitFiles(ctx, testRepo, c.branch, "msg", change)
+			require.ErrorIs(t, err, forge.ErrBranchRefused)
+			onlyReads(t, api)
+		})
+	}
 }

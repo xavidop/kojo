@@ -65,6 +65,37 @@ kojo campaigns cancel <campaign>
 
 A campaign with a pilot pauses after its first repositories; look at their pull requests, then `continue`.
 
+## Limits
+
+`kojo limits` prints every [limit](/docs/models/#limits-per-team-and-repository) and what counts against it now: the install's spend in the last 24 hours and this month, then one table each for teams, repositories, skills, people and triggers. A cell reads `$1.50 of $4.00` (spent, then the limit) or `1 of 2` (running, then the cap). People are listed to the `operator` role and up; a viewer sees `people: hidden`. `--json` prints the server's answer as it came.
+
+```sh
+kojo limits
+kojo limits --json
+```
+
+`set` changes one entry and `unset` removes limits from it. Only the flags given change. A skill has no `--max-running` (a session's skill is often not known until the orchestrator delegates) and a trigger has only `--max-running`:
+
+```sh
+kojo limits set team platform --per-day 50 --max-running 3
+kojo limits set repo github/acme/api --per-month 300
+kojo limits set skill fix-bug --per-day 20 --per-month 300
+kojo limits set person default --per-day 10 --max-running 2
+kojo limits set person alice@example.com --per-day 25
+kojo limits set trigger eval --max-running 2
+kojo limits set install --per-month 3000
+
+kojo limits unset skill fix-bug --per-day
+kojo limits unset person alice@example.com
+kojo limits unset install --per-month
+```
+
+A person is an email or `<surface>:<id>` (`github:alice`, `token:ci-nightly`), or `default` for everyone without an entry of their own. A person's entry replaces the default as a whole, so `kojo limits set person bob@example.com` with no flag exempts Bob from it, and the command says so. `unset` with no flag removes the whole entry.
+
+Teams, repositories, skills, people and triggers are `settings/limits`, which needs the `admin` role. `install` is the daily and monthly budget of `settings/models`, which an `operator` can change; `unset install` never removes `per_session_usd`.
+
+The command reads the object, changes the entry and writes it back naming the revision it read. When someone changed the object in between, nothing is written and the command fails with `settings/limits changed since it was read: run the command again`.
+
 ## Skills
 
 ```sh
@@ -105,8 +136,9 @@ kojo config export -o kojo-config.yaml
 |---|---|
 | `-o`, `--output` | Write to this file instead of standard output |
 | `--factory` | Write one scope as `.factory/` files into this directory instead of one document. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git). |
-| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>` |
+| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>`. With `--pr`: `repo:<forge/owner/name>` |
 | `--force` | With `--factory`: replace files whose content differs |
+| `--pr` | With `--scope repo:<forge/owner/name>`: kōjō opens a pull request on the repository that creates its `.factory/factory.yaml` and `.factory/schedules.yaml`, and nothing is written here. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard). |
 
 The document has a `version` (always `1`) and a list of `objects`, each with `scope`, `object` and `content`. Its schema is [config-export.schema.json](/schema/config-export.schema.json).
 
@@ -146,6 +178,7 @@ kojo config apply -i kojo-config.yaml
 - Objects that the document does not list are not touched. Apply never deletes.
 - Each listed object replaces the active one as a whole.
 - The guards of the API apply: enabling a repository needs a protected default branch, and the `rbac` object must keep an admin.
+- A repository's merge policy or schedules that its default branch keeps in `.factory/` becomes a pull request on the repository, not a revision, unless it equals the active revision: then it is left alone like any other object, and kōjō's open pull request keeps its changes. Apply prints one line per pull request (`opened`, `updated` or `unchanged`, the object, the number and its link; with `--dry-run`, what it would do). The revisions are written first: when opening a pull request then fails, they stay, and applying again is idempotent.
 
 Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a token with the `admin` role (`--token` or `KOJO_TOKEN`).
 

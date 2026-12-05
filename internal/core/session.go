@@ -88,6 +88,17 @@ type state struct {
 	// Plan is the plan written before a skill that changes code, and
 	// whether the request's issue carries the plan label (plan.go).
 	Plan *planState `json:"plan,omitempty"`
+	// PRBase is the merge base of the pull request the session works on,
+	// found for a skill with an on_base check (onbase.go). PRBaseMissing
+	// says why none was found, once it was looked for.
+	PRBase        string `json:"pr_base,omitempty"`
+	PRBaseMissing string `json:"pr_base_missing,omitempty"`
+	// StackAnnounced is set once a session that stacks on a person's pull
+	// request said why it does not commit to its branch (foreign.go).
+	StackAnnounced bool `json:"stack_announced,omitempty"`
+	// Red is what a red default branch's fix found when it started
+	// (branchred.go).
+	Red *redState `json:"red,omitempty"`
 }
 
 type prRef struct {
@@ -127,8 +138,9 @@ func (r *run) execute(ctx context.Context) (status store.SessionStatus, runAfter
 		final, reason := store.SessionSucceeded, ""
 		if r.ses.Result != nil && !r.ses.Result.Passed {
 			// The work was delivered, with a report that it fell short: the
-			// critic rejected it, or the session ran out of budget or steps.
-			final, reason = store.SessionFailed, firstNonEmpty(r.st.Failure, "the goal critic did not accept the result")
+			// critic rejected it, a skill reached its spend limit, or the
+			// session ran out of budget or steps.
+			final, reason = store.SessionFailed, firstNonEmpty(r.st.Failure, r.stopReason(), "the goal critic did not accept the result")
 		}
 		// Sandboxes are destroyed and the end is audited before the session
 		// is marked over, so whoever waits for a terminal status (kojo eval,
@@ -269,6 +281,11 @@ func (r *run) advance(ctx context.Context) error {
 			r.stopListening(ctx)
 			return r.refuseRound(ctx)
 		}
+		if red := r.st.Red; red != nil && red.Green && len(r.st.Results) == 0 {
+			// The default branch is not red any more (branchred.go).
+			r.stopListening(ctx)
+			return r.alreadyGreen(ctx)
+		}
 		// A session that has not started waits while a budget it counts
 		// against is spent (the install's, its team's or its repository's),
 		// instead of starting and failing at its first model call.
@@ -382,14 +399,22 @@ func (r *run) load(ctx context.Context) error {
 		}
 		r.st.CloneURL, r.st.BaseBranch, r.st.Ref = info.CloneURL, info.DefaultBranch, info.DefaultBranch
 		r.st.Private = info.Private
-		if req.IsPR && req.Number > 0 {
-			// A pull request is worked on at its own head.
+		if req.IsPR && req.Number > 0 && !req.AfterMerge {
+			// A pull request is worked on at its own head. After a merge,
+			// the default branch holds it.
 			r.st.Ref = prRefspec(f.Name(), req.Number)
 		}
 	}
 	// A follow-up works on the branch of one of kōjō's pull requests, and
 	// commits to it (followup.go).
 	if err := r.loadFollowUp(ctx); err != nil {
+		return err
+	}
+	// Asked to commit to a person's branch that kōjō does not write to, it
+	// stacks and says why (foreign.go).
+	r.announceStack(ctx)
+	// The fix of a red default branch reads its checks again (branchred.go).
+	if err := r.loadRed(ctx); err != nil {
 		return err
 	}
 	// A request made with only a number (kojo run --issue 7) gets the title
@@ -487,6 +512,17 @@ func (r *run) work(ctx context.Context) error {
 	return r.orchestrate(ctx)
 }
 
+// stopReason is why the first skill its spend limit stopped did not run to
+// the end, or "".
+func (r *run) stopReason() string {
+	for _, res := range r.st.Results {
+		if res.Stopped != "" {
+			return res.Stopped
+		}
+	}
+	return ""
+}
+
 func orOrg(repo string) string {
 	if repo == "" {
 		return "the org"
@@ -520,6 +556,10 @@ func (r *run) taskText() string {
 	case req.Kind == store.KindAlert:
 		// What an alert is, said outside the fence (alerts.go).
 		b.WriteString(alertFraming + "\n\n")
+	case req.Kind == store.KindBranchRed:
+		// What a red branch's request is, said outside the fence
+		// (branchred.go).
+		b.WriteString(redFraming + "\n\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString(untrusted("request", body))

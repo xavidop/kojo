@@ -60,6 +60,7 @@ These are registered by the engine (`internal/core/metrics.go`). All counters st
 | `kojo_lessons_learned_total` | counter | `repo`, `skill` | Lessons saved to team memory from maintainers' reviews of kōjō's pull requests. |
 | `kojo_skill_proposals_total` | counter | `scope`, `skill`, `trigger` | Proposals kōjō started for its own skills ([self-improvement](/docs/self-improvement/)). |
 | `kojo_skill_proposal_outcomes_total` | counter | `scope`, `skill`, `outcome` | What became of those proposals. |
+| `kojo_config_proposals_total` | counter | `object`, `outcome` | Edits of a repository's settings kept in `.factory/` that became pull requests ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)). `object` is `settings/merge_policy`, `schedules` or `move`; `outcome` is `opened`, `updated` or `refused`. |
 | `kojo_budget_waits_total` | counter | `limit`, `window` | Times a session that had not started was put back in the queue for 10 minutes because a [budget or limit](/docs/models/#budgets) it counts against was spent. |
 | `kojo_budget_stops_total` | counter | `limit`, `window` | Model calls refused because a budget or limit was spent, which stops the session. |
 

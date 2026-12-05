@@ -26,7 +26,7 @@ A session takes at most four. A request gets them in one of these ways:
 - `kojo run --reference github/acme/sdk-python#412` names the reference `source`; `--reference upstream=github/acme/api@v2` gives it another name. The flag can be repeated.
 - An API request carries `"inputs": {"reference.source": "github/acme/sdk-python#412"}`.
 - A mention on a forge can name one repository the way forges write a reference to another repository: `acme/sdk-python#412` or `acme/sdk-python@v1.5.0`, with or without the forge in front. The first one that is an enabled repository on the same forge, and that the mention [may have](#who-may-name-one), becomes the reference `source`. Any other is ordinary text.
-- A follow-up of a merged pull request (`on_merge` of the `repos` object) attaches that pull request as `source`. See [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) for a configuration.
+- A follow-up of a merged pull request (`on_merge` of the `repos` object) attaches that pull request as `source`. See [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) for a configuration. A follow-up on the repository the pull request was merged in attaches no reference: it works on the default branch, which holds the merge, and reads the pull request with `get_pr_diff`. It runs only for a merge into the default branch.
 
 ## Where it is in the workspace
 

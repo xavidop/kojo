@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -31,20 +32,73 @@ type SkillResult struct {
 	// attempt.
 	Failures []string      `json:"failures,omitempty"`
 	Checks   []CheckResult `json:"checks,omitempty"`
+	// Unverified are the checks of the last attempt that could not be run
+	// (an on_base check without a merge base), one line each. A result
+	// with any is published only as a draft.
+	Unverified []string `json:"unverified,omitempty"`
 	// Outputs are the values the subagent recorded with set_output.
 	Outputs map[string]string `json:"outputs,omitempty"`
 	// ChangedFiles are the files this run changed.
 	ChangedFiles []string `json:"changed_files,omitempty"`
 	Added        int      `json:"added,omitempty"`
 	Removed      int      `json:"removed,omitempty"`
+	// Stopped says why the run stopped before the goal critic judged it:
+	// the skill reached its spend limit (settings/limits skills). A
+	// stopped result never passed.
+	Stopped string `json:"stopped,omitempty"`
+}
+
+// skillLimitError is a model call refused because the skill it was made
+// for is over its spend limit. Within that skill's run it stops only the
+// subagent (stoppedResult); anywhere else it is a spent budget, which
+// stops the session.
+type skillLimitError struct{ hold *BudgetHold }
+
+func (e *skillLimitError) Error() string { return "budget reached: " + e.hold.String() }
+func (e *skillLimitError) Unwrap() error { return errBudget }
+
+// skillLimitFor returns the hold of a skillLimitError of skill, or nil.
+func skillLimitFor(err error, skill string) *BudgetHold {
+	var sl *skillLimitError
+	if errors.As(err, &sl) && sl.hold.Name == skill {
+		return sl.hold
+	}
+	return nil
+}
+
+// stoppedResult is the result of a skill run its spend limit stopped. It
+// did not pass, so the session publishes at most a draft and never merges,
+// as when the critic rejects; what it changed stays in the workspace.
+func stoppedResult(sk *skills.Skill, task string, h *BudgetHold) *SkillResult {
+	return &SkillResult{Skill: sk.Name, Task: task, Stopped: "budget reached: " + h.String()}
+}
+
+// skillHold returns the skill's spent budget, or nil: none is spent, or the
+// session does not count toward skill limits (dry runs, self-improvement).
+func (r *run) skillHold(ctx context.Context, skill string) (*BudgetHold, error) {
+	if skill == "" || !countsSkills(r.ses.Request) {
+		return nil, nil
+	}
+	h, err := r.e.overBudget(ctx, config.Budgets{}, subject{skill: skill})
+	if err != nil || h == nil {
+		return nil, err
+	}
+	r.e.Metrics.budgetStop(h)
+	return h, nil
 }
 
 // forOrchestrator is what the orchestrator sees of a result.
 func (s *SkillResult) forOrchestrator() map[string]any {
 	out := map[string]any{"skill": s.Skill, "accepted_by_critic": s.Passed, "attempts": s.Attempts,
 		"report": clip(s.Summary, 6000)}
+	if s.Stopped != "" {
+		out["stopped"] = s.Stopped + ": this skill cannot run again in this session; other skills can"
+	}
 	if len(s.Failures) > 0 {
 		out["unmet_criteria"] = s.Failures
+	}
+	if len(s.Unverified) > 0 {
+		out["unverified_checks"] = s.Unverified
 	}
 	if len(s.Outputs) > 0 {
 		out["outputs"] = s.Outputs
@@ -96,10 +150,25 @@ func (r *run) delegate(ctx context.Context, parent string, sk *skills.Skill, tas
 		in["confidential"] = true
 	}
 	st, done := r.step(ctx, parent, store.StepSubagent, sk.Name, in)
-	res, err := r.runSkill(ctx, st.ID, sk, task, inputs)
-	if err != nil {
-		done(nil, err)
-		return nil, err
+	// A skill over its spend limit does not start: no sandbox, no call.
+	hold := r.overSkills[sk.Name]
+	if hold == nil {
+		h, err := r.skillHold(ctx, sk.Name)
+		if err != nil {
+			done(nil, err)
+			return nil, err
+		}
+		hold = h
+	}
+	var res *SkillResult
+	if hold != nil {
+		res = stoppedResult(sk, task, hold)
+	} else {
+		var err error
+		if res, err = r.runSkill(ctx, st.ID, sk, task, inputs); err != nil {
+			done(nil, err)
+			return nil, err
+		}
 	}
 	done(res, nil)
 	r.st.Results = append(r.st.Results, *res)
@@ -107,6 +176,13 @@ func (r *run) delegate(ctx context.Context, parent string, sk *skills.Skill, tas
 		r.st.Outputs[k] = v
 	}
 	r.save(ctx)
+	if res.Stopped != "" {
+		// Not a critic verdict: kept out of pass rates, plan estimates and
+		// self-improvement evidence, which read skill.run.
+		r.log.Info("a skill is over its spend limit: its subagent stops", "skill", sk.Name, "reason", res.Stopped)
+		r.audit(ctx, "skill.stop", sk.Name, map[string]any{"reason": res.Stopped})
+		return res, nil
+	}
 	r.e.Metrics.skillDone(sk.Name, res)
 	r.audit(ctx, "skill.run", sk.Name, map[string]any{"passed": res.Passed, "attempts": res.Attempts, "changed_files": len(res.ChangedFiles)})
 	return res, nil
@@ -125,6 +201,12 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		a.sb = sb
 		if err := r.runSetup(ctx, stepID, sb, sk); err != nil {
 			return nil, err
+		}
+		// An on_base check needs to know where the pull request starts.
+		if sk.HasOnBase() {
+			if err := r.findPRBase(ctx, stepID, sb); err != nil {
+				return nil, err
+			}
 		}
 		// A session without a forge (an eval fixture) has no AGENTS.md from
 		// the default branch: read the workspace's own.
@@ -161,25 +243,32 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		// checks) is not credited to this attempt's first tool call.
 		r.recordProvenance(ctx, a.sb, "")
 		final, err := a.loop(ctx, system, tools, &msgs, &turns)
+		if h := skillLimitFor(err, sk.Name); h != nil {
+			return r.stopRun(ctx, a, stopped(res, sk, task, h, lastText(msgs)), baseline)
+		}
 		if err != nil && !errors.Is(err, errStepLimit) {
 			return nil, err
 		}
 		res.Summary = final
-		all := map[string]string{}
-		for k, v := range values {
-			all[k] = v
-		}
+		// The checks read the request's inputs, what earlier skills
+		// declared, and what this run recorded; not every value shown in
+		// the prompt (checkValues).
+		all := r.checkValues(inputs)
 		for k, v := range a.outputs {
 			all[k] = v
 		}
 		verdict, verr := r.critique(ctx, stepID, a, task, final, baseline, all)
+		if h := skillLimitFor(verr, sk.Name); h != nil {
+			// The judge's call counts toward the skill too.
+			return r.stopRun(ctx, a, stopped(res, sk, task, h, final), baseline)
+		}
 		if verr != nil {
 			return nil, verr
 		}
 		if err != nil {
 			verdict.fail("the subagent used all its %d steps without finishing", sk.Steps())
 		}
-		res.Passed, res.Failures, res.Checks = verdict.Passed, verdict.Failures, verdict.Checks
+		res.Passed, res.Failures, res.Checks, res.Unverified = verdict.Passed, verdict.Failures, verdict.Checks, verdict.Unverified
 		res.Outputs = a.outputs
 		if verdict.Diff != nil {
 			res.ChangedFiles, res.Added, res.Removed = verdict.Diff.paths(), verdict.Diff.Added, verdict.Diff.Removed
@@ -191,6 +280,32 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		// again.
 		msgs = append(msgs, models.UserText(verdict.feedback(attempt, sk.Attempts())))
 	}
+}
+
+// stopped turns a run its skill's limit stopped into its result: the
+// attempts made, the subagent's last words, and why it stopped.
+func stopped(res *SkillResult, sk *skills.Skill, task string, h *BudgetHold, summary string) *SkillResult {
+	out := stoppedResult(sk, task, h)
+	out.Attempts, out.Outputs = res.Attempts, res.Outputs
+	out.Summary = firstNonEmpty(summary, res.Summary)
+	return out
+}
+
+// stopRun adds to a stopped run's result the change it made: no critic
+// measured it, but the session still publishes it, and a later plan must
+// keep the sandbox that holds it (workspaceChanged).
+func (r *run) stopRun(ctx context.Context, a *agent, out *SkillResult, baseline string) (*SkillResult, error) {
+	if a.sb == nil {
+		return out, nil
+	}
+	parts, _, err := r.workspaceChange(ctx, a.sb, baseline, func(l *linkedRepo) string { return a.linkedBase[l.Name] }, true, false)
+	if err != nil {
+		return nil, err
+	}
+	if d := combine(parts); len(d.Files) > 0 {
+		out.ChangedFiles, out.Added, out.Removed = d.paths(), d.Added, d.Removed
+	}
+	return out, nil
 }
 
 // loop runs model turns until the subagent answers without asking for a

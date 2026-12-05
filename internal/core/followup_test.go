@@ -205,15 +205,20 @@ func (f *gitForge) CommitFiles(ctx context.Context, repo forge.Repo, branch, mes
 	if want, ok := forge.ExpectedHead(ctx); ok && want != head {
 		return "", fmt.Errorf("gitforge: %s is at %s, not %s: %w", branch, head, want, forge.ErrHeadMoved)
 	}
-	sha, err := f.commit(repo, branch, head, message, changes)
-	if err != nil {
+	// The fake's branch rule decides first, on the pull request the caller
+	// named and at the fake's own head of the branch (its SHAs are not
+	// git's); it records the call.
+	fctx := context.Background()
+	if n, ok := forge.TargetPullRequest(ctx); ok {
+		fctx = forge.WithTargetPullRequest(fctx, n)
+	}
+	if own, ok := f.Branch(repo, branch); ok {
+		fctx = forge.WithExpectedHead(fctx, own)
+	}
+	if _, err := f.Fake.CommitFiles(fctx, repo, branch, message, changes); err != nil {
 		return "", err
 	}
-	// The fake records the call; its own SHAs are not used.
-	if _, err := f.Fake.CommitFiles(context.Background(), repo, branch, message, changes); err != nil {
-		return "", err
-	}
-	return sha, nil
+	return f.commit(repo, branch, head, message, changes)
 }
 
 func (f *gitForge) OpenPR(ctx context.Context, repo forge.Repo, req forge.PRRequest) (*forge.PullRequest, error) {

@@ -114,8 +114,39 @@ func commitForm(branch, parent, message string, changes []forge.FileChange) ([]b
 // locationCommit finds the commit in the Location of a POST /src answer.
 var locationCommit = regexp.MustCompile(`/commit/([0-9a-f]{40})(?:$|[/?#])`)
 
+// writableBranch is the branch rule of CommitFiles. A kojo/* branch is
+// written as before. A branch outside kojo/* is written only when the
+// context names a pull request (forge.WithTargetPullRequest) and an expected
+// head (forge.WithExpectedHead), and that pull request, read here from
+// Bitbucket, is open, has exactly this source branch, comes from this
+// repository and not a fork, and the branch is not the main branch
+// (forge.CheckPullRequestBranch). Without either mark the kojo/* refusal
+// stands and no request is made.
+func (f *Forge) writableBranch(ctx context.Context, repo forge.Repo, branch string) error {
+	if strings.HasPrefix(branch, branchPrefix) {
+		return checkBranch(branch)
+	}
+	number, named := forge.TargetPullRequest(ctx)
+	if _, pinned := forge.ExpectedHead(ctx); !named || !pinned {
+		return checkBranch(branch)
+	}
+	if !validRefName(branch) {
+		return fmt.Errorf("bitbucket: %q is not a valid branch name", branch)
+	}
+	pr, err := f.GetPR(ctx, repo, number)
+	if err != nil {
+		return fmt.Errorf("bitbucket: reading pull request #%d before writing to its branch: %w", number, err)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("bitbucket: reading the repository before writing to a pull request's branch: %w", err)
+	}
+	return forge.CheckPullRequestBranch(repo, info.DefaultBranch, pr, branch)
+}
+
 // CommitFiles writes the changes as one commit on top of branch, which
-// must be kojo/* and exist, and returns its SHA.
+// must exist, and returns its SHA. The branch is kojo/*, or the source
+// branch of a person's pull request that the write names (writableBranch).
 //
 // It reads the branch's head and names it as the commit's parent, and
 // Bitbucket refuses (409) a commit whose parent is no longer the branch's
@@ -125,7 +156,7 @@ var locationCommit = regexp.MustCompile(`/commit/([0-9a-f]{40})(?:$|[/?#])`)
 // Files keep exactly the mode given: an updated executable file stays
 // executable only with mode 100755.
 func (f *Forge) CommitFiles(ctx context.Context, repo forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
-	if err := checkBranch(branch); err != nil {
+	if err := f.writableBranch(ctx, repo, branch); err != nil {
 		return "", err
 	}
 	if err := checkChanges(changes); err != nil {

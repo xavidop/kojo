@@ -27,6 +27,7 @@ const guardGoals = `max_attempts: 3
 checks:
   - name: tests
     run: make test
+    on_base: true
   - name: lint
     run: make lint
     timeout: 5m
@@ -34,6 +35,7 @@ constraints:
   max_changed_lines: 200
   forbidden_paths: ["**/*_test.go", ".github/**"]
   required_paths: ["src/**"]
+  allowed_paths: ["src/**", "tests/**"]
 judge:
   rubric: |
     - The fix addresses the root cause.
@@ -68,12 +70,17 @@ func TestCompareSkillsAllowsInstructionsAndStricterGoals(t *testing.T) {
 			"max_steps: 30", "max_steps: 20").Replace(guardSkill),
 		strings.NewReplacer("max_attempts: 3", "max_attempts: 2", "max_changed_lines: 200", "max_changed_lines: 100",
 			`forbidden_paths: ["**/*_test.go", ".github/**"]`, `forbidden_paths: ["**/*_test.go", ".github/**", "vendor/**"]`,
+			`allowed_paths: ["src/**", "tests/**"]`, `allowed_paths: ["src/**"]`,
 			"    - No unrelated refactors.\n", "    -   No unrelated refactors.\n    - The change has a test.\n",
 			"    timeout: 5m\n", "    timeout: 2m\n  - name: vet\n    run: make vet\n").Replace(guardGoals),
 		guardKit)
 	change := core.CompareSkills(cur, next)
 	assert.Empty(t, change.Widens, "new instructions, a reordered tool list, fewer steps and stricter goals widen nothing")
 	assert.Empty(t, change.Loosens, "and loosen nothing")
+
+	// A list of allowed paths where there was none only narrows the skill.
+	none := parse(t, guardSkill, strings.Replace(guardGoals, "  allowed_paths: [\"src/**\", \"tests/**\"]\n", "", 1), guardKit)
+	assert.Empty(t, core.CompareSkills(none, cur).Loosens, "allowed_paths added")
 
 	// Dropping a tool and moving to the cheaper tier narrow the skill.
 	next = parse(t, strings.Replace(guardSkill, "tools: [read_file, edit_file, exec, set_output]", "tools: [read_file, exec, set_output]", 1),
@@ -219,6 +226,8 @@ func TestCompareSkillsListsEveryLoosening(t *testing.T) {
 			want: []string{`the check "tests" gains expect_failure: it must now fail instead of pass`}},
 		"skip_if_unset added": {goals: strings.Replace(guardGoals, "run: make test\n", "run: make test\n    skip_if_unset: true\n", 1),
 			want: []string{`the check "tests" gains skip_if_unset: it is skipped when its value was not recorded`}},
+		"on_base dropped": {goals: strings.Replace(guardGoals, "    on_base: true\n", "", 1),
+			want: []string{`the check "tests" loses on_base: it runs on the pull request's head instead of the code from before it`}},
 		"a longer timeout":   {goals: strings.Replace(guardGoals, "timeout: 5m", "timeout: 30m", 1), want: []string{`the timeout of the check "lint" is raised from 5m0s to 30m0s`}},
 		"a default timeout":  {goals: strings.Replace(guardGoals, "    timeout: 5m\n", "", 1), want: []string{`the timeout of the check "lint" is raised from 5m0s to 10m0s`}},
 		"more changed lines": {goals: strings.Replace(guardGoals, "max_changed_lines: 200", "max_changed_lines: 900", 1), want: []string{"max_changed_lines raised from 200 to 900"}},
@@ -229,6 +238,10 @@ func TestCompareSkillsListsEveryLoosening(t *testing.T) {
 			want: []string{"required_paths is removed (it was src/**)"}},
 		"another required path": {goals: strings.Replace(guardGoals, `required_paths: ["src/**"]`, `required_paths: ["src/**", "docs/**"]`, 1),
 			want: []string{"the pattern docs/** is added to required_paths: a change there now satisfies it"}},
+		"allowed paths dropped": {goals: strings.Replace(guardGoals, "  allowed_paths: [\"src/**\", \"tests/**\"]\n", "", 1),
+			want: []string{"allowed_paths is removed (it was src/**, tests/**)"}},
+		"another allowed path": {goals: strings.Replace(guardGoals, `allowed_paths: ["src/**", "tests/**"]`, `allowed_paths: ["src/**", "tests/**", "docs/**"]`, 1),
+			want: []string{"the pattern docs/** is added to allowed_paths: changes there are now allowed"}},
 		"a rubric item dropped": {goals: strings.Replace(guardGoals, "    - No unrelated refactors.\n", "", 1),
 			want: []string{`the rubric item "no unrelated refactors." is dropped or reworded`}},
 		"a rubric item reworded": {goals: strings.Replace(guardGoals, "No unrelated refactors.", "Refactors are fine.", 1),
@@ -258,6 +271,6 @@ func TestCompareSkillsListsEveryLoosening(t *testing.T) {
 
 	// Several at once are all listed.
 	next := parse(t, guardSkill, "max_attempts: 9\n", guardKit)
-	assert.Len(t, core.CompareSkills(cur, next).Loosens, 8,
-		"attempts, two checks, the line limit, two forbidden paths, required paths, the judge")
+	assert.Len(t, core.CompareSkills(cur, next).Loosens, 9,
+		"attempts, two checks, the line limit, two forbidden paths, required paths, allowed paths, the judge")
 }

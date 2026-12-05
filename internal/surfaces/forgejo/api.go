@@ -99,9 +99,12 @@ type apiPR struct {
 	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
+		// Repo is null when the head was a fork that has been deleted.
+		Repo *apiPRRepo `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
+		Ref  string     `json:"ref"`
+		Repo *apiPRRepo `json:"repo"`
 	} `json:"base"`
 	HTMLURL   string    `json:"html_url"`
 	CreatedAt time.Time `json:"created_at"`
@@ -112,12 +115,24 @@ type apiPR struct {
 // before Gitea 1.21 have no draft field: the title prefix says it.
 func (p apiPR) draft() bool { return p.Draft || wipRE.MatchString(p.Title) }
 
+// apiPRRepo is the repository of a pull request's head or base.
+type apiPRRepo struct {
+	FullName string `json:"full_name"`
+}
+
 func (p apiPR) pr() *forge.PullRequest {
 	out := &forge.PullRequest{
 		Number: p.Number, Title: p.Title, Body: p.Body, State: p.State, Draft: p.draft(),
 		Author: p.User.Login, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.MergeBase,
 		HTMLURL: p.HTMLURL, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
+	if p.Head.Repo != nil {
+		out.HeadRepo = p.Head.Repo.FullName
+	}
+	// An unknown head or base repository counts as a fork: kōjō never
+	// writes to it.
+	out.Fork = p.Head.Repo == nil || p.Base.Repo == nil || out.HeadRepo == "" ||
+		!strings.EqualFold(p.Head.Repo.FullName, p.Base.Repo.FullName)
 	if p.Merged {
 		out.State, out.Merged, out.MergeCommitSHA = forge.PRMerged, true, p.MergeCommitSHA
 		if p.MergedAt != nil {
@@ -239,6 +254,53 @@ func (f *Forge) ListIssues(ctx context.Context, repo forge.Repo, opts forge.List
 
 // ListComments lists the comments of an issue or pull request, oldest
 // first. The forge returns them in one answer.
+// maxLabelPages bounds the timeline LabelAddedBy reads.
+const maxLabelPages = 10
+
+// LabelAddedBy is the login of whoever added label (compared without case)
+// to an issue or pull request, as its timeline says: the latest entry of
+// type "label" whose body is "1" (an addition; a removal has an empty body)
+// not followed by a removal, "" when there is none. This is how Forgejo and
+// Gitea record a label change (CommentTypeLabel). A timeline longer than
+// maxLabelPages pages answers "" with a warning: the latest entry may be past
+// what was read, so no label adder counts.
+func (f *Forge) LabelAddedBy(ctx context.Context, repo forge.Repo, number int, label string) (string, error) {
+	type entry struct {
+		Type  string  `json:"type"`
+		Body  string  `json:"body"`
+		User  apiUser `json:"user"`
+		Label *struct {
+			Name string `json:"name"`
+		} `json:"label"`
+	}
+	base, err := repoPath(repo)
+	if err != nil {
+		return "", err
+	}
+	limit := maxLabelPages*pageSize + 1
+	rq := request{method: http.MethodGet, path: base + "/issues/" + strconv.Itoa(number) + "/timeline"}
+	entries, err := list[entry](ctx, f, rq, limit)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) >= limit {
+		f.log.WarnContext(ctx, "forgejo: timeline too long to tell who added a label; no label adder counts",
+			"repo", repo.String(), "number", number, "pages", maxLabelPages)
+		return "", nil
+	}
+	by := ""
+	for _, e := range entries {
+		if e.Type != "label" || e.Label == nil || !strings.EqualFold(e.Label.Name, label) {
+			continue
+		}
+		by = ""
+		if e.Body == "1" {
+			by = e.User.Login
+		}
+	}
+	return by, nil
+}
+
 func (f *Forge) ListComments(ctx context.Context, repo forge.Repo, number int) ([]forge.Comment, error) {
 	var comments []apiComment
 	rq := request{method: http.MethodGet, path: "/issues/" + strconv.Itoa(number) + "/comments"}

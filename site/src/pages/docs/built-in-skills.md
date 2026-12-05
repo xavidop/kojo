@@ -1,18 +1,18 @@
 ---
 layout: ../../layouts/DocsLayout.astro
 title: Built-in skills
-description: The twelve skills compiled into kōjō, by the kind of work, what their kits have in common, and how to override one in a repository.
+description: The fourteen skills compiled into kōjō, by the kind of work, what their kits have in common, and how to override one in a repository.
 ---
 
 # Built-in skills
 
-kōjō ships twelve skills in its binary. This page summarises them, lists what their kits have in common and shows how to override one.
+kōjō ships fourteen skills in its binary. This page summarises them, lists what their kits have in common and shows how to override one.
 
 The built-in skills are the last layer of [skill resolution](/docs/skills/#resolution-order). They use the same three files as your own skills. Each has its own directory under `skills/` in the kōjō repository, embedded by [skills/embed.go](https://github.com/xavidop/kojo/blob/main/skills/embed.go).
 
 Three pages, one per kind of work, say what each skill is told to do, the acceptance criteria it is held to and the sandbox it gets, so you can decide which to use as they are and which to override:
 
-- [Changing code](/docs/built-in-skills/changing-code/): `build-feature`, `reproduce-bug`, `fix-bug` and `port-sdk`.
+- [Changing code](/docs/built-in-skills/changing-code/): `build-feature`, `reproduce-bug`, `fix-bug`, `port-sdk`, `write-tests` and `docs-sync`.
 - [Reviews and audits](/docs/built-in-skills/reviews-and-audits/): `review-pr`, `security-audit` and `triage`, which report and change nothing.
 - [Scheduled upkeep](/docs/built-in-skills/scheduled-upkeep/): `dependency-review`, `daily-digest`, `stale-issue-triage`, `flaky-test-hunt` and `release-watch`, the jobs meant for a schedule.
 
@@ -24,6 +24,8 @@ Three pages, one per kind of work, say what each skill is told to do, the accept
 | [`reproduce-bug`](/docs/built-in-skills/changing-code/#reproduce-bug) | The orchestrator, on a bug report | A failing test, `REPRO_TEST`, `REPRO_CMD` | `strong` | Yes |
 | [`fix-bug`](/docs/built-in-skills/changing-code/#fix-bug) | The orchestrator, on a bug report | A fix, `TEST_CMD` | `strong` | Yes |
 | [`port-sdk`](/docs/built-in-skills/changing-code/#port-sdk) | A request that names the source repository, or a merge in it | The same change in this repository's language, `TEST_CMD`, `SOURCE_CHANGE`, `DIFFERENCES` | `strong` | Yes |
+| [`write-tests`](/docs/built-in-skills/changing-code/#write-tests) | A pull request | Tests, `TEST_CMD`, `NEW_TESTS_CMD` | `strong` | Yes (test files only) |
+| [`docs-sync`](/docs/built-in-skills/changing-code/#docs-sync) | A pull request, or a merge | Docs edits, or a report | `fast` | Yes (docs only) |
 | [`review-pr`](/docs/built-in-skills/reviews-and-audits/#review-pr) | A new or updated pull request | One review comment | `strong` | No |
 | [`security-audit`](/docs/built-in-skills/reviews-and-audits/#security-audit) | A request or a schedule | A confidential report, `FINDINGS`, `HIGHEST_SEVERITY` | `strong` | No |
 | [`triage`](/docs/built-in-skills/reviews-and-audits/#triage) | A new issue | One triage comment, `CATEGORY` | `fast` | No |
@@ -60,7 +62,7 @@ repo.maven.apache.org
 rubygems.org
 ```
 
-Four kits set `needs_docker: true`. That is honoured where the sandbox driver can give the sandbox its own Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so. See [Sandboxes](/docs/sandboxes/).
+Five kits set `needs_docker: true`. That is honoured where the sandbox driver can give the sandbox its own Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so. See [Sandboxes](/docs/sandboxes/).
 
 ## Overriding a built-in skill
 

@@ -78,7 +78,7 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	want := []string{
 		"kojo_run", "kojo_session", "kojo_sessions", "kojo_session_steps", "kojo_cancel", "kojo_session_messages", "kojo_session_message",
 		"kojo_plan_approve", "kojo_plan_decline", "kojo_session_report_link", "kojo_session_report_revoke",
-		"kojo_whoami", "kojo_stats", "kojo_limits", "kojo_doctor", "kojo_repos", "kojo_users",
+		"kojo_whoami", "kojo_stats", "kojo_limits", "kojo_doctor", "kojo_repos", "kojo_repo_factory", "kojo_users",
 		"kojo_skills", "kojo_skill", "kojo_skill_validate", "kojo_skill_delete", "kojo_skill_tools", "kojo_schema",
 		"kojo_drafts", "kojo_draft", "kojo_draft_create", "kojo_draft_update", "kojo_draft_delete", "kojo_draft_test", "kojo_draft_eval", "kojo_draft_activate",
 		"kojo_proposals", "kojo_proposal", "kojo_proposal_start", "kojo_proposal_reject",
@@ -102,6 +102,9 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	assert.False(t, names["kojo_config_put"].Annotations.ReadOnlyHint)
 	require.NotNil(t, names["kojo_rollback"].Annotations.DestructiveHint)
 	assert.True(t, *names["kojo_rollback"].Annotations.DestructiveHint)
+	require.Contains(t, names, "kojo_repo_factory")
+	require.NotNil(t, names["kojo_repo_factory"].Annotations.DestructiveHint)
+	assert.True(t, *names["kojo_repo_factory"].Annotations.DestructiveHint)
 
 	// Reading.
 	me, _, failed := tool(t, cs, "kojo_whoami", nil)
@@ -140,6 +143,15 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	require.False(t, failed, text)
 	assert.Equal(t, true, dry["dry_run"])
 	assert.True(t, e.cfg.Snapshot("").Activation.RequireEval, "a dry run writes nothing")
+
+	// Moving a repository's settings to git: the path segments are escaped
+	// one by one.
+	e.forge.AddRepo("acme/api", "", map[string]string{"README.md": "api"})
+	_, err = e.cfg.Put(ctx, "repo:forgejo/acme/api", "settings/merge_policy", map[string]any{"mode": "ask"}, "ana@acme.test", "")
+	require.NoError(t, err)
+	moved, text, failed := tool(t, cs, "kojo_repo_factory", map[string]any{"repo": "forgejo/acme/api"})
+	require.False(t, failed, text)
+	assert.Equal(t, []any{".factory/factory.yaml"}, moved["created"])
 
 	// A skill draft: create, read, validate, save, eval, activate.
 	created, text, failed := tool(t, cs, "kojo_draft_create", map[string]any{"name": "fix-bug"})

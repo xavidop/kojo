@@ -79,3 +79,45 @@ func TestSessionShowsFollowUpRounds(t *testing.T) {
 	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions/"+other.ID, nil, &raw))
 	assert.NotContains(t, raw, "follow_ups", "a session without pull requests has none")
 }
+
+// A round on a person's pull request shows on its session's page: kōjō did
+// not open that pull request, so there is no record of it and no opener.
+func TestSessionViewShowsForeignRounds(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	const repo = "forgejo/acme/api"
+
+	round, err := e.store.Enqueue(ctx, store.Request{Surface: "forgejo", Kind: store.KindMention, Repo: repo, Number: 7, IsPR: true,
+		Text: "fix the test", Actor: store.Actor{ID: "ana", Trusted: true},
+		FollowUp: &store.FollowUp{Branch: "feature", Trigger: store.FollowUpMention, Foreign: true}})
+	require.NoError(t, err)
+	round.Status = store.SessionSucceeded
+	round.Result = &store.SessionResult{Outcome: "pushed", Commit: "0123456789abcdef0123456789abcdef01234567", Round: 1, PRNumber: 7,
+		PRURL: "https://forgejo.test/acme/api/pulls/7", Branch: "feature", Passed: true}
+	require.NoError(t, e.store.UpdateSession(ctx, round))
+
+	var got struct {
+		FollowUps []struct {
+			Number   int    `json:"number"`
+			URL      string `json:"url"`
+			Branch   string `json:"branch"`
+			OpenedBy string `json:"opened_by"`
+			Foreign  bool   `json:"foreign"`
+			Rounds   []struct {
+				SessionID string `json:"session_id"`
+				Outcome   string `json:"outcome"`
+			} `json:"rounds"`
+		} `json:"follow_ups"`
+	}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions/"+round.ID, nil, &got))
+	require.Len(t, got.FollowUps, 1)
+	pr := got.FollowUps[0]
+	assert.True(t, pr.Foreign)
+	assert.Equal(t, 7, pr.Number)
+	assert.Equal(t, "feature", pr.Branch)
+	assert.Equal(t, "https://forgejo.test/acme/api/pulls/7", pr.URL)
+	assert.Empty(t, pr.OpenedBy)
+	require.Len(t, pr.Rounds, 1)
+	assert.Equal(t, round.ID, pr.Rounds[0].SessionID)
+	assert.Equal(t, "pushed", pr.Rounds[0].Outcome)
+}

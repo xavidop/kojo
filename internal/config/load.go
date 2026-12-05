@@ -524,7 +524,7 @@ func (b *Boot) Validate() error {
 	if anyMock(b.Models.Tiers) && b.Models.Recordings == "" {
 		bad("models.recordings is required with the mock provider")
 	}
-	if b.Models.Budgets.PerSessionUSD < 0 || b.Models.Budgets.PerDayUSD < 0 {
+	if b.Models.Budgets.PerSessionUSD < 0 || b.Models.Budgets.PerDayUSD < 0 || b.Models.Budgets.PerMonthUSD < 0 {
 		bad("models.budgets cannot be negative")
 	}
 	if e := b.Models.Embedder; e != nil {

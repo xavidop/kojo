@@ -49,6 +49,11 @@ type RepoLayer struct {
 	Knowledge string
 	Factory   *FactoryFile
 	Schedules *config.Schedules
+	// Unreadable holds factory.yaml and schedules.yaml when the forge
+	// listed them but reading them failed, with the error. Such a file is
+	// neither present nor removed: SyncRepo changes nothing for it, and the
+	// layer is not cached, so the next read tries again.
+	Unreadable map[string]string
 }
 
 // Resolver layers skills: repository, then org, then built-in.
@@ -165,7 +170,7 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 	}
 	r.mu.Unlock()
 
-	layer := &RepoLayer{SHA: info.HeadSHA, Skills: map[string]*Skill{}, Problems: map[string]string{}}
+	layer := &RepoLayer{SHA: info.HeadSHA, Skills: map[string]*Skill{}, Problems: map[string]string{}, Unreadable: map[string]string{}}
 	ref := info.HeadSHA
 	if ref == "" {
 		ref = info.DefaultBranch
@@ -206,30 +211,28 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 				fmt.Fprintf(&knowledge, "## %s\n\n%s\n\n", strings.TrimPrefix(rel, "memory/"), strings.TrimSpace(content))
 			}
 		case rel == "factory.yaml":
-			if content, ok := read(p); ok {
-				var f FactoryFile
-				if err := strictYAML([]byte(content), &f); err != nil {
-					layer.Problems["factory.yaml"] = err.Error()
-					break
-				}
-				if f.MergePolicy != nil {
-					f.MergePolicy.Inherit = false
-					f.MergePolicy.ApplyDefaults() // mode defaults to draft_only
-					if err := f.MergePolicy.Validate(); err != nil {
-						layer.Problems["factory.yaml"] = err.Error()
-						break
-					}
-				}
-				layer.Factory = &f
+			content, err := reader.GetFile(ctx, repo, ref, p)
+			if err != nil {
+				layer.Unreadable[rel] = err.Error()
+				break
 			}
+			f, err := ParseFactory(content)
+			if err != nil {
+				layer.Problems[rel] = err.Error()
+				break
+			}
+			layer.Factory = f
 		case rel == "schedules.yaml":
-			if content, ok := read(p); ok {
-				s, err := ParseSchedules([]byte(content))
-				if err != nil {
-					layer.Problems["schedules.yaml"] = err.Error()
-				} else {
-					layer.Schedules = s
-				}
+			content, err := reader.GetFile(ctx, repo, ref, p)
+			if err != nil {
+				layer.Unreadable[rel] = err.Error()
+				break
+			}
+			s, err := ParseSchedules(content)
+			if err != nil {
+				layer.Problems[rel] = err.Error()
+			} else {
+				layer.Schedules = s
 			}
 		}
 	}
@@ -250,6 +253,10 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 		}
 	}
 
+	if len(layer.Unreadable) > 0 {
+		// A file the forge failed to give is read again next time.
+		return layer, nil
+	}
 	r.mu.Lock()
 	r.cache[cacheKey] = layer
 	r.order = append(r.order, cacheKey)
@@ -415,8 +422,16 @@ func (r *Resolver) SyncRepo(ctx context.Context, st store.Store, repoID string, 
 		return nil
 	}
 	if r.cfg != nil {
+		// A file that does not parse, or that the forge listed but failed to
+		// give, changes nothing.
 		_, schedulesBroken := layer.Problems["schedules.yaml"]
 		_, factoryBroken := layer.Problems["factory.yaml"]
+		if _, ok := layer.Unreadable["schedules.yaml"]; ok {
+			schedulesBroken = true
+		}
+		if _, ok := layer.Unreadable["factory.yaml"]; ok {
+			factoryBroken = true
+		}
 		switch {
 		case layer.Schedules != nil:
 			if err := put(config.ObjSchedules, layer.Schedules); err != nil {
@@ -437,10 +452,8 @@ func (r *Resolver) SyncRepo(ctx context.Context, st store.Store, repoID string, 
 		}
 		switch {
 		case layer.Factory != nil && layer.Factory.MergePolicy != nil:
-			mp := *layer.Factory.MergePolicy
-			mp.ApplyDefaults()
 			// Who may trigger work is not the repository's to decide.
-			mp.TriggerPermission = r.cfg.Snapshot("").MergePolicy.TriggerPermission
+			mp := SyncedMergePolicy(*layer.Factory.MergePolicy, r.cfg.Snapshot("").MergePolicy.TriggerPermission)
 			if err := put(config.ObjMergePolicy, mp); err != nil {
 				return nil, err
 			}

@@ -484,8 +484,14 @@ func (a *App) Doctor(ctx context.Context, skipProbe bool) *doctor.Report {
 	if a.ProxyClient != nil {
 		replicas = a.ProxyClient
 	}
+	// A nil *skills.Resolver in the interface would not be nil.
+	var resolver doctor.SkillResolver
+	if a.Skills != nil {
+		resolver = a.Skills
+	}
 	return doctor.Run(ctx, doctor.Deps{Boot: a.Boot, Store: a.Store, Config: a.Config, Models: a.Models, Driver: a.Driver,
-		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Alerts: a.Alerts, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe})
+		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Alerts: a.Alerts, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe,
+		Skills: resolver})
 }
 
 // FixturesFS exposes the embedded eval fixtures.

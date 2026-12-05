@@ -93,7 +93,7 @@ Check a file without starting anything with `kojo config validate -f kojo.yaml`.
 
 ## Docker inside a sandbox
 
-A skill's kit can set `needs_docker: true` to ask for a Docker daemon of its own inside the sandbox (to build images or start services for its tests). Four built-in skills do: `reproduce-bug`, `fix-bug`, `build-feature` and `flaky-test-hunt`.
+A skill's kit can set `needs_docker: true` to ask for a Docker daemon of its own inside the sandbox (to build images or start services for its tests). Five built-in skills do: `reproduce-bug`, `fix-bug`, `write-tests`, `build-feature` and `flaky-test-hunt`.
 
 Whether the request is honoured depends on the driver:
 

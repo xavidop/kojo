@@ -18,6 +18,13 @@ func reqIn(repo, kind, text string) store.Request {
 	return r
 }
 
+// reqBy is a request on repo that counts against person ("" for none).
+func reqBy(repo, person, text string) store.Request {
+	r := reqIn(repo, store.KindManual, text)
+	r.Person = person
+	return r
+}
+
 func enqueue(t *testing.T, s store.Store, r store.Request) *store.Session {
 	t.Helper()
 	ses, err := s.Enqueue(context.Background(), r)
@@ -128,6 +135,73 @@ func testCaps(t *testing.T, s store.Store) {
 		require.NoError(t, s.Release(ctx, a.ID, "w1", store.SessionSucceeded, time.Time{}))
 	})
 
+	t.Run("person", func(t *testing.T) {
+		caps := store.Caps{People: map[string]int{"bo@acme.test": 1}}
+		b1 := enqueue(t, s, reqBy(api, "bo@acme.test", "bo one"))
+		b2 := enqueue(t, s, reqBy(api, "bo@acme.test", "bo two"))
+		a1 := enqueue(t, s, reqBy(web, "ana@acme.test", "ana one"))
+
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, b1.ID, got.ID)
+		assert.Equal(t, "bo@acme.test", got.Person, "the person is stored with the session")
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a1.ID, got.ID, "bo is at his cap: his second session is passed over, not ana's")
+		assert.Nil(t, claimWithin(t, s, "w3", caps))
+		held, err := s.GetSession(ctx, b2.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.SessionQueued, held.Status)
+		assert.Equal(t, "bo@acme.test", held.Person)
+
+		require.NoError(t, s.Release(ctx, b1.ID, "w1", store.SessionSucceeded, time.Time{}))
+		got = claimWithin(t, s, "w3", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, b2.ID, got.ID, "the held session runs once bo's slot frees")
+		require.NoError(t, s.Release(ctx, b2.ID, "w3", store.SessionSucceeded, time.Time{}))
+		require.NoError(t, s.Release(ctx, a1.ID, "w2", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("person default", func(t *testing.T) {
+		caps := store.Caps{PersonDefault: 1, People: map[string]int{"cy@acme.test": 0}}
+		a1 := enqueue(t, s, reqBy(api, "ana@acme.test", "ana one"))
+		enqueue(t, s, reqBy(api, "ana@acme.test", "ana two"))
+		c1 := enqueue(t, s, reqBy(web, "cy@acme.test", "cy one"))
+		c2 := enqueue(t, s, reqBy(web, "cy@acme.test", "cy two"))
+
+		var got []string
+		for i := 0; i < 4; i++ {
+			ses := claimWithin(t, s, "w"+string(rune('a'+i)), caps)
+			if ses == nil {
+				break
+			}
+			got = append(got, ses.ID)
+		}
+		assert.Equal(t, []string{a1.ID, c1.ID, c2.ID}, got, "ana is at the default cap; cy's empty entry exempts her from the default")
+		for i, id := range got {
+			require.NoError(t, s.Release(ctx, id, "w"+string(rune('a'+i)), store.SessionSucceeded, time.Time{}))
+		}
+		rest := claimWithin(t, s, "w-drain", store.Caps{})
+		require.NotNil(t, rest)
+		require.NoError(t, s.Release(ctx, rest.ID, "w-drain", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("no person", func(t *testing.T) {
+		caps := store.Caps{PersonDefault: 1}
+		var ids []string
+		for _, text := range []string{"event one", "event two", "event three"} {
+			ids = append(ids, enqueue(t, s, reqBy(api, "", text)).ID)
+		}
+		for i, want := range ids {
+			got := claimWithin(t, s, "w"+string(rune('a'+i)), caps)
+			require.NotNil(t, got, "a session without a person is never held by a person's cap")
+			assert.Equal(t, want, got.ID)
+		}
+		for i, id := range ids {
+			require.NoError(t, s.Release(ctx, id, "w"+string(rune('a'+i)), store.SessionSucceeded, time.Time{}))
+		}
+	})
+
 	t.Run("no caps", func(t *testing.T) {
 		a := enqueue(t, s, reqIn(api, store.KindManual, "free one"))
 		b := enqueue(t, s, reqIn(api, store.KindManual, "free two"))
@@ -211,6 +285,27 @@ func testCapsRace(t *testing.T, s store.Store) {
 		require.Len(t, running, 2)
 		finish(got)
 	}
+
+	bo := store.Caps{People: map[string]int{"bo@acme.test": 1}}
+	for round := 0; round < 25; round++ {
+		enqueue(t, s, reqBy(api, "bo@acme.test", "bo api"))
+		enqueue(t, s, reqBy(web, "bo@acme.test", "bo web"))
+		got := race(2, bo)
+		require.Len(t, got, 1, "round %d: two workers, one person capped at 1 on two repositories: exactly one session starts", round)
+		finish(got)
+	}
+
+	everyone := store.Caps{PersonDefault: 1}
+	for round := 0; round < 10; round++ {
+		for _, p := range []string{"ana@acme.test", "bo@acme.test"} {
+			enqueue(t, s, reqBy(api, p, "one"))
+			enqueue(t, s, reqBy(web, p, "two"))
+		}
+		got := race(4, everyone)
+		require.Len(t, got, 2, "round %d: four workers, everyone capped at 1: one session per person starts", round)
+		assert.NotEqual(t, got[0].Person, got[1].Person, "round %d", round)
+		finish(got)
+	}
 }
 
 // testSpendByRepo: model cost is summed per repository of the session, over
@@ -251,4 +346,55 @@ func testSpendByRepo(t *testing.T, s store.Store) {
 	none, err := s.SpendByRepo(ctx, now.Add(time.Hour), time.Time{})
 	require.NoError(t, err)
 	assert.Empty(t, none)
+}
+
+// testSpendBySkillAndPerson: a skill's spend is the cost of the calls named
+// for it, outside dry runs; a person's is every call of their sessions.
+func testSpendBySkillAndPerson(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	bo := enqueue(t, s, reqBy("forgejo/acme/api", "bo@acme.test", "bo"))
+	ci := enqueue(t, s, reqBy("forgejo/acme/web", "token:ci", "ci"))
+	dry := reqBy("forgejo/acme/api", "bo@acme.test", "dry run")
+	dry.DryRun = true
+	dryRun := enqueue(t, s, dry)
+	event := enqueue(t, s, reqBy("forgejo/acme/api", "", "issue opened"))
+	step := func(ses *store.Session, name string, at time.Time, cost float64) {
+		t.Helper()
+		st := &store.Step{SessionID: ses.ID, Kind: store.StepModel, Name: name, Status: "running", StartedAt: at}
+		require.NoError(t, s.AppendStep(ctx, st))
+		st.Status, st.CostUSD, st.EndedAt = "ok", cost, at.Add(time.Second)
+		require.NoError(t, s.UpdateStep(ctx, st))
+	}
+	step(bo, "subagent:fix-bug", now.Add(-time.Hour), 1)
+	step(bo, "judge:fix-bug", now.Add(-time.Hour), 0.25)
+	step(bo, "orchestrator", now.Add(-time.Hour), 2)
+	step(ci, "plan:build-feature", now.Add(-2*time.Hour), 0.5)
+	step(ci, "subagent:fix-bug", now.Add(-30*time.Hour), 4)
+	step(dryRun, "subagent:fix-bug", now.Add(-time.Hour), 8)
+	step(event, "subagent:triage", now.Add(-time.Hour), 3)
+
+	skills, err := s.SpendBySkill(ctx, now.Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDeltaMapValues(t, map[string]float64{"fix-bug": 1.25, "build-feature": 0.5, "triage": 3}, skills, 1e-9,
+		"subagent, judge and plan calls count; the orchestrator's do not; a dry run does not")
+	people, err := s.SpendByPerson(ctx, now.Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDeltaMapValues(t, map[string]float64{"bo@acme.test": 3.25 + 8, "token:ci": 0.5}, people, 1e-9,
+		"every call counts for a person, a dry run's too; a session without a person counts for no one")
+
+	older, err := s.SpendBySkill(ctx, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"fix-bug": 4}, older, "to is exclusive, from inclusive")
+	olderPeople, err := s.SpendByPerson(ctx, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"token:ci": 4}, olderPeople)
+
+	assert.Equal(t, "fix-bug", store.SkillOfPurpose("judge:fix-bug"))
+	assert.Equal(t, "fix-bug", store.SkillOfPurpose("subagent:fix-bug"))
+	assert.Equal(t, "build-feature", store.SkillOfPurpose("plan:build-feature"))
+	assert.Empty(t, store.SkillOfPurpose("orchestrator"))
+	assert.Empty(t, store.SkillOfPurpose("risk"))
+	assert.Empty(t, store.SkillOfPurpose("lessons"))
+	assert.Empty(t, store.SkillOfPurpose("subagent:"))
 }

@@ -323,7 +323,7 @@ func TestPullRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 15, Title: "WIP: Fix crash", Body: "Fixes #12", State: "open", Draft: true, Author: testBot,
-		Head: "kojo/fix-12", HeadSHA: "abc123", Base: "main", HTMLURL: "https://code.example.com/acme/widgets/pulls/15",
+		Head: "kojo/fix-12", HeadSHA: "abc123", Fork: true, Base: "main", HTMLURL: "https://code.example.com/acme/widgets/pulls/15",
 	}, pr)
 
 	pr, err = f.GetPR(t.Context(), testRepo, 16)
@@ -385,7 +385,7 @@ func TestListPullRequests(t *testing.T) {
 	}
 	assert.Equal(t, forge.PullRequest{
 		Number: 29, Title: "Fix crash", Body: "Fixes #12", State: "merged", Merged: true, Author: "ana",
-		Head: "fix-12", HeadSHA: "h29", Base: "main", BaseSHA: "mb29", MergeCommitSHA: "m29",
+		Head: "fix-12", HeadSHA: "h29", Fork: true, Base: "main", BaseSHA: "mb29", MergeCommitSHA: "m29",
 		HTMLURL:   "https://code.example.com/acme/widgets/pulls/29",
 		CreatedAt: time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
 		MergedAt: time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC),
@@ -440,7 +440,7 @@ func TestPullRequestFromARealMerge(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw(t, "pull_request.closed.merged.json"), &delivery))
 	assert.Equal(t, &forge.PullRequest{
 		Number: 1, Title: "Fix crash on start", Body: "Fixes #12.", State: "merged", Merged: true, Author: "kojo-bot",
-		Head: "kojo/fix-crash-0a1b2c3d", HeadSHA: "8e49ea04122649367dff920558f122c811678af9",
+		Head: "kojo/fix-crash-0a1b2c3d", HeadSHA: "8e49ea04122649367dff920558f122c811678af9", HeadRepo: "alice/widgets",
 		Base: "main", BaseSHA: "068b19dc2ff0e108db62d9f01dfb76f1e5e3a748",
 		MergeCommitSHA: "1bf534f58d4d9570c4daec22f82cb2335997ccd5",
 		HTMLURL:        "https://code.example.com/alice/widgets/pulls/1",
@@ -662,4 +662,83 @@ func TestCheck(t *testing.T) {
 		require.ErrorContains(t, err, "cannot reach")
 		assert.NotErrorIs(t, err, forge.ErrUnauthorized)
 	})
+}
+
+func TestPullRequestHeadRepoAndFork(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	base := obj{"ref": "main", "repo": obj{"full_name": "acme/widgets"}}
+	head := func(repo any) obj { return obj{"ref": "feature", "sha": "h1", "repo": repo} }
+	api.json("GET "+repoBase+"/pulls/1", 200, obj{"number": 1, "state": "open", "head": head(obj{"full_name": "acme/widgets"}), "base": base})
+	api.json("GET "+repoBase+"/pulls/2", 200, obj{"number": 2, "state": "open", "head": head(obj{"full_name": "ana/widgets"}), "base": base})
+	// The head of a fork that was deleted has "repo": null.
+	api.json("GET "+repoBase+"/pulls/3", 200, obj{"number": 3, "state": "open", "head": head(nil), "base": base})
+	api.json("GET "+repoBase+"/pulls/4", 200, obj{"number": 4, "state": "open", "head": head(obj{"full_name": "Acme/Widgets"}), "base": base})
+
+	for n, want := range map[int]struct {
+		headRepo string
+		fork     bool
+	}{
+		1: {"acme/widgets", false}, 2: {"ana/widgets", true}, 3: {"", true}, 4: {"Acme/Widgets", false},
+	} {
+		pr, err := f.GetPR(t.Context(), testRepo, n)
+		require.NoError(t, err)
+		assert.Equal(t, want.headRepo, pr.HeadRepo, n)
+		assert.Equal(t, want.fork, pr.Fork, n)
+	}
+}
+
+// TestLabelAddedBy reads the issue timeline as Forgejo 17.0.2 writes it,
+// checked against its swagger (TimelineComment: type, body, user, label; the
+// timeline takes page and limit) and its source: newIssueLabel creates a
+// CommentTypeLabel comment with Content "1", deleteIssueLabel one with no
+// Content (models/issues/issue_label.go), and ToTimelineComment gives
+// Type: "label", Body: Content and User: the doer
+// (services/convert/issue_comment.go).
+func TestLabelAddedBy(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	label := func(name, by string, added bool) obj {
+		body := ""
+		if added {
+			body = "1"
+		}
+		return obj{"type": "label", "body": body, "user": obj{"login": by}, "label": obj{"name": name, "color": "ededed"}}
+	}
+	timeline := func(pages ...[]obj) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			page := 1
+			if p := r.URL.Query().Get("page"); p != "" {
+				_, _ = fmt.Sscan(p, &page)
+			}
+			if page > len(pages) {
+				reply(w, 200, []obj{})
+				return
+			}
+			reply(w, 200, pages[page-1])
+		}
+	}
+	api.handle("GET "+repoBase+"/issues/7/timeline", timeline(
+		[]obj{
+			label("kojo:commit", "ana", true),
+			{"type": "comment", "body": "please fix", "user": obj{"login": "ana"}},
+			label("kojo:commit", "bob", false),
+		},
+		[]obj{label("KOJO:Commit", "carol", true), label("bug", "dan", true)},
+	))
+	api.handle("GET "+repoBase+"/issues/8/timeline", timeline(
+		[]obj{label("kojo:commit", "ana", true)},
+		[]obj{label("kojo:commit", "bob", false)},
+	))
+	api.handle("GET "+repoBase+"/issues/9/timeline", timeline([]obj{label("bug", "dan", true)}))
+
+	by, err := f.LabelAddedBy(t.Context(), testRepo, 7, "kojo:commit")
+	require.NoError(t, err)
+	assert.Equal(t, "carol", by, "the latest addition, on the second page, compared without case")
+	by, err = f.LabelAddedBy(t.Context(), testRepo, 8, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "removed since")
+	by, err = f.LabelAddedBy(t.Context(), testRepo, 9, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "never added")
 }

@@ -207,7 +207,7 @@ func issueJSON(iid int) obj {
 func mrJSON(iid int, state string, draft bool) obj {
 	return obj{
 		"iid": iid, "title": "Fix crash", "description": "Fixes #12", "state": state, "draft": draft,
-		"author": obj{"username": testBot}, "source_branch": "kojo/fix-12", "target_branch": "main", "sha": "abc123",
+		"author": obj{"username": testBot}, "source_branch": "kojo/fix-12", "target_branch": "main", "sha": "abc123", "source_project_id": 42, "target_project_id": 42,
 		"web_url": fmt.Sprintf("https://gitlab.com/acme/tools/widgets/-/merge_requests/%d", iid), "labels": []string{},
 	}
 }
@@ -363,7 +363,7 @@ func TestGetPR(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 7, Title: "Fix crash", Body: "Fixes #12", State: "open", Draft: true, Author: testBot,
-		Head: "kojo/fix-12", HeadSHA: "abc123", Base: "main",
+		Head: "kojo/fix-12", HeadSHA: "abc123", HeadRepo: "acme/tools/widgets", Base: "main",
 		HTMLURL: "https://gitlab.com/acme/tools/widgets/-/merge_requests/7",
 	}, pr)
 
@@ -433,7 +433,7 @@ func TestListPullRequests(t *testing.T) {
 	}
 	assert.Equal(t, forge.PullRequest{
 		Number: 21, Title: "Fix crash", Body: "Fixes #12", State: "merged", Merged: true, Author: testBot,
-		Head: "kojo/fix-12", HeadSHA: "abc123", Base: "main", MergeCommitSHA: "m21",
+		Head: "kojo/fix-12", HeadSHA: "abc123", HeadRepo: "acme/tools/widgets", Base: "main", MergeCommitSHA: "m21",
 		HTMLURL:   "https://gitlab.com/acme/tools/widgets/-/merge_requests/21",
 		CreatedAt: time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
 		MergedAt: time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC),
@@ -925,4 +925,87 @@ func TestCheck(t *testing.T) {
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, forge.ErrUnauthorized)
 	})
+}
+
+func TestPullRequestHeadRepoAndFork(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	mr := func(iid int, source any) obj {
+		m := mrJSON(iid, "opened", false)
+		m["source_project_id"], m["target_project_id"] = source, 42
+		return m
+	}
+	api.json("GET "+proj+"/merge_requests/1", 200, mr(1, 42))
+	api.json("GET "+proj+"/merge_requests/2", 200, mr(2, 77))
+	// A merge request whose source project was deleted has no source
+	// project ID.
+	api.json("GET "+proj+"/merge_requests/3", 200, mr(3, nil))
+	api.json("GET "+proj+"/merge_requests", 200, []obj{mr(1, 42), mr(2, 77)})
+
+	for n, want := range map[int]struct {
+		headRepo string
+		fork     bool
+	}{1: {"acme/tools/widgets", false}, 2: {"", true}, 3: {"", true}} {
+		pr, err := f.GetPR(t.Context(), testRepo, n)
+		require.NoError(t, err)
+		assert.Equal(t, want.headRepo, pr.HeadRepo, n)
+		assert.Equal(t, want.fork, pr.Fork, n)
+	}
+	list, err := f.ListPullRequests(t.Context(), testRepo, forge.ListPullRequestsOptions{})
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	assert.Equal(t, "acme/tools/widgets", list[0].HeadRepo)
+	assert.True(t, list[1].Fork)
+}
+
+func TestLabelAddedBy(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	event := func(action, label, by string) obj {
+		return obj{
+			"id": 1, "user": obj{"username": by}, "resource_type": "MergeRequest", "resource_id": 7,
+			"label": obj{"id": 3, "name": label}, "action": action, "created_at": "2026-12-01T10:00:00.000Z",
+		}
+	}
+	events := func(pages ...[]obj) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			page := 1
+			if p := r.URL.Query().Get("page"); p != "" {
+				_, _ = fmt.Sscan(p, &page)
+			}
+			if page < len(pages) {
+				w.Header().Set("X-Next-Page", fmt.Sprint(page+1))
+			}
+			reply(w, 200, pages[page-1])
+		}
+	}
+	api.handle("GET "+proj+"/merge_requests/7/resource_label_events", events(
+		[]obj{event("add", "kojo:commit", "ana"), event("remove", "kojo:commit", "bob")},
+		[]obj{event("add", "KOJO:Commit", "carol"), event("add", "bug", "dan")},
+	))
+	api.handle("GET "+proj+"/merge_requests/8/resource_label_events", events(
+		[]obj{event("add", "kojo:commit", "ana")},
+		[]obj{event("remove", "kojo:commit", "bob")},
+	))
+	// A label deleted from the project leaves its events with no label.
+	api.json("GET "+proj+"/merge_requests/9/resource_label_events", 200, []obj{
+		{"id": 1, "user": obj{"username": "dan"}, "label": nil, "action": "add"},
+	})
+	api.json("GET "+proj+"/issues/10/resource_label_events", 200, []obj{event("add", "kojo:commit", "erin")})
+
+	ctx := forge.WithPullRequest(t.Context(), true)
+	by, err := f.LabelAddedBy(ctx, testRepo, 7, "kojo:commit")
+	require.NoError(t, err)
+	assert.Equal(t, "carol", by, "the latest addition, on the second page, compared without case")
+	assert.Contains(t, api.last("GET "+proj+"/merge_requests/7/resource_label_events").Query, "per_page=100")
+
+	by, err = f.LabelAddedBy(ctx, testRepo, 8, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "removed since")
+	by, err = f.LabelAddedBy(ctx, testRepo, 9, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "never added")
+	by, err = f.LabelAddedBy(forge.WithPullRequest(t.Context(), false), testRepo, 10, "kojo:commit")
+	require.NoError(t, err)
+	assert.Equal(t, "erin", by, "an issue's events")
 }

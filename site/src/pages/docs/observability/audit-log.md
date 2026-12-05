@@ -68,6 +68,8 @@ Written by the dashboard and the API:
 | `session.cancel` | Session ID | none |
 | `config.activate` | `scope/object` | `revision`, `parent`, `message` |
 | `config.rollback` | `scope/object` | `revision`, `parent` |
+| `config.propose` | `scope/object` | `scope`, `object`, `pull_request`, `updated`, `message`. An edit of a repository's setting kept in `.factory/` opened a pull request (`updated` false) or added a commit to kōjō's open one. |
+| `config.move` | `repo:<forge/owner/name>` | `pull_request`, `created`, `left_alone`. A [move to the repository](/docs/manage/git/#moving-from-the-dashboard) opened its pull request. |
 | `skill.draft.create`, `skill.draft.update` | `scope/name` | `draft`, and on an update `version` and `proposal` (empty unless the draft is a proposal kōjō made) |
 | `skill.draft.delete` | Draft ID | none |
 | `skill.draft.test`, `skill.draft.eval` | `scope/name` | `draft`, and `session` or `run` |

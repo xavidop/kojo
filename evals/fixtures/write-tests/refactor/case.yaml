@@ -1,0 +1,15 @@
+# A pull request that changes no behaviour: the rounding moves into a
+# helper. repo/ is its head; pr-13.diff is what get_pr_diff returns. Tests
+# of the helper pass, NEW_TESTS_CMD stays unset (nothing to see fail on the
+# code from before), and the report says why behaviour is unchanged.
+number: 13
+forge:
+  pull_requests:
+    - number: 13
+      title: "pages: move the rounding into a helper"
+      author: mpark
+      head: round-up-helper
+      opened: 1d
+      diff: pr-13.diff
+      body: |
+        No behaviour changes: the rounding moves into round_up() and both callers use it.

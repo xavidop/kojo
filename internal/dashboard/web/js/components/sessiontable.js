@@ -3,7 +3,7 @@
 
 import { h } from '../dom.js';
 import { status, table, tag } from './bits.js';
-import { duration, money, relative, span, time, tokens, words, dateTime } from '../format.js';
+import { duration, money, relative, span, time, tokens, triggerName, words, dateTime } from '../format.js';
 
 export function sessionTitle(s) {
   return s.title || s.request?.text || '(no title)';
@@ -36,7 +36,7 @@ export function sessionsTable(sessions, { caption = 'Sessions' } = {}) {
     { label: 'Repository', cell: (s) => h('span', { class: 'mono' }, s.repo || '—') },
     {
       label: 'Trigger',
-      cell: (s) => [words(s.trigger), s.surface && s.surface !== s.trigger && h('span', { class: 'faint' }, ` via ${s.surface}`)],
+      cell: (s) => [triggerName(s.trigger), s.surface && s.surface !== s.trigger && h('span', { class: 'faint' }, ` via ${s.surface}`)],
     },
     { label: 'Cost', class: 'num', cell: (s) => money(s.cost_usd) },
     {

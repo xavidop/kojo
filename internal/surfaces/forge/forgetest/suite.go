@@ -173,6 +173,23 @@ func RunSuite(t *testing.T, s Suite) {
 	})
 	require.NoError(t, err)
 	require.NotZero(t, pr.Number)
+
+	// A branch outside kojo/* is written only as the head of the pull
+	// request the write names: naming kōjō's own pull request does not open
+	// the default branch or another branch, and without an expected head
+	// nothing outside kojo/* is written at all. (The suite cannot open a
+	// person's pull request through the interface; each adapter's tests
+	// cover the write that is allowed.)
+	target := forge.WithTargetPullRequest(ctx, pr.Number)
+	for _, refused := range []string{info.DefaultBranch, "feature/kojo-suite"} {
+		_, err := f.CommitFiles(forge.WithExpectedHead(target, info.HeadSHA), s.Repo, refused, "must not land", change)
+		require.Error(t, err, "CommitFiles(%q) naming pull request #%d", refused, pr.Number)
+		_, err = f.CommitFiles(target, s.Repo, refused, "must not land", change)
+		require.Error(t, err, "CommitFiles(%q) without an expected head", refused)
+	}
+	after, err = f.GetRepo(ctx, s.Repo)
+	require.NoError(t, err)
+	assert.Equal(t, info.HeadSHA, after.HeadSHA, "the default branch did not move")
 	assert.True(t, pr.Draft, "a draft was asked for")
 	assert.Equal(t, "open", pr.State)
 	assert.Equal(t, branch, pr.Head)

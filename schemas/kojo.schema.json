@@ -215,6 +215,10 @@
         },
         "per_day_usd": {
           "type": "number"
+        },
+        "per_month_usd": {
+          "type": "number",
+          "description": "PerMonthUSD caps the whole install's spend since the first of the\ncalendar month, 00:00 UTC."
         }
       },
       "additionalProperties": false,
