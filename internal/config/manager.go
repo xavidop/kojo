@@ -25,6 +25,9 @@ type Manager struct {
 	mu     sync.RWMutex
 	active map[string]store.Revision // scope + "/" + object
 	subs   []func(store.ConfigChange)
+	// putMu serializes this replica's writes, so PutRawIf's check of the
+	// active revision and its write are one step here.
+	putMu sync.Mutex
 }
 
 // NewManager returns a manager over st. Call Load before using it.
@@ -319,6 +322,43 @@ func (m *Manager) Put(ctx context.Context, scope, object string, value any, auth
 
 // PutRaw is Put for content that is already JSON.
 func (m *Manager) PutRaw(ctx context.Context, scope, object string, content json.RawMessage, author, message string) (*store.Revision, error) {
+	m.putMu.Lock()
+	defer m.putMu.Unlock()
+	return m.putRaw(ctx, scope, object, content, author, message)
+}
+
+// PutRawIf is PutRaw for a change made from the revision base: when the
+// object's active revision is another one (or the object has one and base
+// is ""), someone else changed it since base was read, and it returns
+// store.ErrConflict and writes nothing. The active revision is read from
+// the store, not this replica's cache; writes are serialized within one
+// replica only, so two replicas writing one object in the same instant can
+// both pass the check.
+func (m *Manager) PutRawIf(ctx context.Context, base, scope, object string, content json.RawMessage, author, message string) (*store.Revision, error) {
+	m.putMu.Lock()
+	defer m.putMu.Unlock()
+	var cur string
+	switch rev, err := m.st.ActiveRevision(ctx, scope, object); {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return nil, err
+	default:
+		cur = rev.ID
+	}
+	if cur != base {
+		return nil, fmt.Errorf("%w: %s %s is at revision %s, not %s", store.ErrConflict, scope, object, orNone(cur), orNone(base))
+	}
+	return m.putRaw(ctx, scope, object, content, author, message)
+}
+
+func orNone(id string) string {
+	if id == "" {
+		return "(none)"
+	}
+	return id
+}
+
+func (m *Manager) putRaw(ctx context.Context, scope, object string, content json.RawMessage, author, message string) (*store.Revision, error) {
 	if scope != store.ScopeOrg && !strings.HasPrefix(scope, "repo:") {
 		return nil, fmt.Errorf("config: scope %q is not org or repo:<id>", scope)
 	}
