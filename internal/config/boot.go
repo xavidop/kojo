@@ -543,6 +543,16 @@ type ProxySettings struct {
 	// when it connects to a host it injects credentials on: a forge with a
 	// private CA.
 	UpstreamCAFile string `yaml:"upstream_ca_file,omitempty" json:"upstream_ca_file,omitempty"`
+	// MaxConnsPerSandbox bounds what one sandbox has open through the proxy
+	// at once: tunnels, intercepted connections and plain HTTP requests in
+	// flight. One more gets HTTP 429, so one sandbox cannot take the
+	// connections of the process the proxy runs in from the others.
+	// Default 64.
+	MaxConnsPerSandbox int `yaml:"max_conns_per_sandbox,omitempty" json:"max_conns_per_sandbox,omitempty"`
+	// IdleTimeout closes a tunnel through which nothing has gone either way
+	// for that long, and a sandbox's keep-alive connection to the proxy
+	// that sends no request for that long. Default 5m.
+	IdleTimeout Duration `yaml:"idle_timeout,omitempty" json:"idle_timeout,omitempty"`
 }
 
 // Defaults seed the runtime settings.

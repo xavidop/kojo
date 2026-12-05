@@ -137,6 +137,7 @@ The same two rates, computed from the database instead of the counters, are on t
 | `denied_host` | The host is not on the allowlist (HTTP 403). |
 | `unauthenticated` | No or wrong proxy credentials (HTTP 407). |
 | `blocked_address` | The host is allowlisted but resolves to a non-public address (HTTP 403). |
+| `too_many_connections` | The sandbox already has `sandbox.proxy.max_conns_per_sandbox` connections open through the proxy (HTTP 429). |
 
 One decision is counted per plain-HTTP request, per request inside an intercepted TLS connection, and per `CONNECT` that is denied or tunnelled without interception.
 

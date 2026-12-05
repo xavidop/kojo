@@ -993,6 +993,8 @@ sandbox:
 | `allow_private` | boolean | AllowPrivate lets sandboxes reach every allowlisted host on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services. For a forge on a private network, name it in PrivateHosts instead. |
 | `private_hosts` | list of strings | PrivateHosts are the hostnames, or "*.domain" patterns, that may resolve to loopback, link-local and private addresses: a forge or a registry on a private network. Every other allowlisted host must still resolve to public addresses only. A host here is reachable only when a sandbox's allowlist names it too. |
 | `upstream_ca_file` | string | UpstreamCAFile holds extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
+| `max_conns_per_sandbox` | integer | MaxConnsPerSandbox bounds what one sandbox has open through the proxy at once: tunnels, intercepted connections and plain HTTP requests in flight. One more gets HTTP 429, so one sandbox cannot take the connections of the process the proxy runs in from the others. Default 64. |
+| `idle_timeout` | string | IdleTimeout closes a tunnel through which nothing has gone either way for that long, and a sandbox's keep-alive connection to the proxy that sends no request for that long. Default 5m. |
 
 #### `sandbox.max_resources`
 

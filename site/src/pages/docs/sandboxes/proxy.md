@@ -30,6 +30,7 @@ For every request the proxy decides:
 | `denied_host` | The host is not on the allowlist, or not for that port | HTTP 403 |
 | `unauthenticated` | No proxy credentials, wrong ones, or a sandbox whose policy is gone | HTTP 407 (403 inside an already open intercepted connection) |
 | `blocked_address` | The host is allowlisted but resolves to a non-public address | HTTP 403 |
+| `too_many_connections` | The sandbox already has `max_conns_per_sandbox` connections open through the proxy | HTTP 429 |
 
 A sandbox with no policy, or with an empty allowlist, reaches nothing.
 
@@ -40,6 +41,8 @@ What the proxy does with an allowed request depends on the host:
 - Plain `http://` requests are forwarded, with the credential header set when the host has one.
 
 A replaced or deleted policy takes effect on the next request, also on connections that are already open.
+
+One sandbox cannot use up the proxy, which in embedded mode is the `kojo serve` process. Each sandbox may have at most `sandbox.proxy.max_conns_per_sandbox` (default 64) connections open through it at once: tunnels, intercepted connections and plain HTTP requests in flight. One more gets HTTP 429 until one closes; other sandboxes are not affected. A tunnel through which nothing has gone either way for `sandbox.proxy.idle_timeout` (default 5 minutes) is closed at both ends; bytes going one way, such as a long download, keep it open. A sandbox's keep-alive connection to the proxy is closed after the same time without a request, and a client that has not sent a request's headers within 30 seconds is disconnected.
 
 ## Embedded and remote mode
 
@@ -63,6 +66,8 @@ The proxy runs in one of two modes:
 | `sandbox.proxy.private_hosts` | empty | Hosts that may resolve to private addresses: a forge on a private network. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
 | `sandbox.proxy.allow_private` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `private_hosts`. |
 | `sandbox.proxy.upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
+| `sandbox.proxy.max_conns_per_sandbox` | `64` | Connections one sandbox may have open through the proxy at once; one more gets HTTP 429. At least 1. |
+| `sandbox.proxy.idle_timeout` | `5m` | How long a tunnel may carry nothing either way, and a keep-alive connection go without a request, before the proxy closes it. At least `1s`. |
 
 When the CA files are set and missing, the proxy generates the CA (ECDSA P-256) and writes it: the certificate with mode 0644, the key with mode 0600. When neither is set, the CA lives in memory and is new on every start. The CA key never leaves the proxy process; sandboxes get the certificate only.
 
@@ -268,7 +273,7 @@ sandbox:
 
 | Signal | Where | Content |
 |---|---|---|
-| `kojo_proxy_requests_total{decision}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), embedded mode only | Counter of requests by decision: `allowed`, `denied_host`, `unauthenticated`, `blocked_address` |
+| `kojo_proxy_requests_total{decision}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), embedded mode only | Counter of requests by decision: `allowed`, `denied_host`, `unauthenticated`, `blocked_address`, `too_many_connections` |
 | `kojo_proxy_policies_resent_total{replica}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), remote mode only | Counter of sandbox policies kōjō sent a replica again because it had restarted, was new, or had missed them. `replica` is the replica's admin address. |
 | Log line `proxy decision` | debug level | `sandbox`, `method`, `host`, `decision`, `intercepted`, `injected` (credential names) |
 | Log line `proxy upstream request failed` | warn level | `sandbox`, `host`, `error` |
@@ -333,6 +338,8 @@ sandbox:
 | `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback, link-local and private addresses: a forge on a private network. |
 | `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback, link-local and private addresses. Prefer `private_hosts`. |
 | `upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on. |
+| `max_conns_per_sandbox` | `64` | Connections one sandbox may have open through a replica at once; one more gets HTTP 429. |
+| `idle_timeout` | `5m` | How long a tunnel may carry nothing, and a keep-alive connection go without a request, before the replica closes it. |
 
 Start it with the same file:
 
