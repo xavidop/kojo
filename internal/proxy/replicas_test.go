@@ -52,10 +52,15 @@ func (n *node) restart() {
 	_ = old.Close()
 }
 
-// holds reports whether the replica holds a policy for id that allows host.
+// holds reports whether the replica holds a policy for id that allows host,
+// "name" on 443 or "name:port".
 func (n *node) holds(id, host string) bool {
+	port := "443"
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		host, port = h, p
+	}
 	p := n.current().policy(id)
-	return p != nil && p.allows(host)
+	return p != nil && p.allows(host, port)
 }
 
 func (n *node) addr() string { return strings.TrimPrefix(n.admin.URL, "http://") }
@@ -221,21 +226,22 @@ func TestAReplicaDownDuringASetIsCaughtUp(t *testing.T) {
 	front := sandboxTraffic(t, rs)
 
 	// Both replicas hold the first policy, which allows wide.test.
-	require.NoError(t, c.Set(ctx, pol("sb1", "wide.test")))
+	wide, narrow := net.JoinHostPort("wide.test", port), net.JoinHostPort("narrow.test", port)
+	require.NoError(t, c.Set(ctx, pol("sb1", wide)))
 	laggard := rs.nodes[1]
 	laggard.down.Store(true)
 
 	// The narrower policy reaches one replica: the Set still succeeds.
-	require.NoError(t, c.Set(ctx, pol("sb1", "narrow.test")))
-	assert.True(t, rs.nodes[0].holds("sb1", "narrow.test"))
-	assert.True(t, laggard.holds("sb1", "wide.test"), "the replica that was down still has what it had")
+	require.NoError(t, c.Set(ctx, pol("sb1", narrow)))
+	assert.True(t, rs.nodes[0].holds("sb1", narrow))
+	assert.True(t, laggard.holds("sb1", wide), "the replica that was down still has what it had")
 	assert.Contains(t, statuses(t, front, "http://narrow.test:"+port+"/", 2), http.StatusForbidden,
 		"until it is caught up, the laggard refuses what the new policy allows")
 
 	laggard.down.Store(false)
 	runClient(t, c)
-	require.Eventually(t, func() bool { return laggard.holds("sb1", "narrow.test") }, waitFor, tick, "Run sends the laggard the policy it missed")
-	assert.False(t, laggard.holds("sb1", "wide.test"), "the newer policy replaced the older one there")
+	require.Eventually(t, func() bool { return laggard.holds("sb1", narrow) }, waitFor, tick, "Run sends the laggard the policy it missed")
+	assert.False(t, laggard.holds("sb1", wide), "the newer policy replaced the older one there")
 	assert.Equal(t, []int{200, 200, 200, 200}, statuses(t, front, "http://narrow.test:"+port+"/", 4), "every replica serves the sandbox")
 	assert.Equal(t, 1.0, resentTo(t, reg, laggard.addr()))
 	assert.Equal(t, 0.0, resentTo(t, reg, rs.nodes[0].addr()), "the replica that took the Set is not sent it again")
@@ -647,10 +653,10 @@ func TestAdminAPIReadinessAndSync(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, status)
 	status, _ = do(http.MethodPut, "/v1/policies/sb1?restore=2026-12-03T09:00:00Z", "admin-secret", `{"token":"t","egress_allow":["older.test"]}`)
 	assert.Equal(t, http.StatusConflict, status)
-	assert.True(t, srv.policy("sb1").allows("set.test"))
+	assert.True(t, srv.policy("sb1").allows("set.test", "443"))
 	status, _ = do(http.MethodPut, "/v1/policies/sb1?restore=2026-12-03T11:00:00Z", "admin-secret", `{"token":"t","egress_allow":["newer.test"]}`)
 	assert.Equal(t, http.StatusNoContent, status)
-	assert.True(t, srv.policy("sb1").allows("newer.test"))
+	assert.True(t, srv.policy("sb1").allows("newer.test", "443"))
 	status, body = do(http.MethodPut, "/v1/policies/sb1?set_at=soon", "admin-secret", `{"token":"t"}`)
 	assert.Equal(t, http.StatusBadRequest, status)
 	assert.Contains(t, body, "RFC 3339")
@@ -709,7 +715,7 @@ func TestAProxyFromBeforeGitFetchStillGetsThePolicy(t *testing.T) {
 	p := pol("sb1", "a.test")
 	p.Credentials = []sandbox.HostCredential{cred}
 	require.NoError(t, c.Set(context.Background(), p))
-	got := f.current().policy("sb1").credentialsFor("a.test", time.Now())
+	got := f.current().policy("sb1").credentialsFor("a.test", "443", time.Now())
 	require.Len(t, got, 1)
 	assert.True(t, got[0].ReadOnly)
 	assert.False(t, got[0].GitFetch, "sent without the field")

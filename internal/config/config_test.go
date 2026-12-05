@@ -199,15 +199,25 @@ func TestRuntimeObjects(t *testing.T) {
 	_, err = config.DecodeObject("settings/unknown", []byte(`{}`))
 	assert.Error(t, err)
 
-	for _, ok := range []string{"github.com", "*.example.com", "forgejo", "localhost", "registry.internal"} {
+	for _, ok := range []string{"github.com", "*.example.com", "forgejo", "localhost", "registry.internal",
+		"host:443", "forgejo:3000", "*.example.com:8443", "localhost:65535"} {
 		assert.NoError(t, config.ValidHostPattern(ok), ok)
 	}
-	for _, bad := range []string{"*", "", "*.", "a/b", "host:443", "user@host", "*.*.example.com", ".example.com"} {
+	for _, bad := range []string{"*", "", "*.", "a/b", "user@host", "*.*.example.com", ".example.com",
+		"host:", "host:0", "host:65536", "host:0443", "host:https", ":443", "*:443", "[::1]:443", "host:443:1"} {
 		assert.Error(t, config.ValidHostPattern(bad), bad)
 	}
 	assert.True(t, config.HostAllowed([]string{"*.example.com", "github.com"}, "API.example.com"))
 	assert.False(t, config.HostAllowed([]string{"*.example.com"}, "example.com"))
 	assert.False(t, config.HostAllowed([]string{"*.example.com"}, "evilexample.com"))
+	// An entry without a port is for 443 and 80: it neither covers nor is
+	// covered by one that names a port.
+	assert.True(t, config.HostAllowed([]string{"forgejo:3000"}, "forgejo:3000"))
+	assert.True(t, config.HostAllowed([]string{"*.example.com:8443"}, "api.example.com:8443"))
+	assert.False(t, config.HostAllowed([]string{"github.com"}, "github.com:8443"))
+	assert.False(t, config.HostAllowed([]string{"*.example.com"}, "api.example.com:22"))
+	assert.False(t, config.HostAllowed([]string{"forgejo:3000"}, "forgejo"))
+	assert.False(t, config.HostAllowed([]string{"forgejo:3000"}, "forgejo:3001"))
 
 	rbac := config.RBAC{Users: map[string][]string{"Ana@Example.com": {"viewer"}},
 		Teams: map[string]config.Team{"core": {Members: []string{"ana@example.com"}, Roles: []string{"operator"}}}}

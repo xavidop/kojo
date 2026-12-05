@@ -96,7 +96,7 @@ A repository is enabled only when its main branch is protected. On Bitbucket tha
 
 > **Not short-lived.** Bitbucket has no installation token. For clones, kōjō hands the proxy the configured API token itself, for `bitbucket.org` (with the user name `x-bitbucket-api-token-auth`) and for `api.bitbucket.org`. The token reaches every repository the bot can, and it can write.
 
-As with [GitLab](/docs/surfaces/gitlab/#clone-credentials), the token stays at the [proxy](/docs/sandboxes/proxy/#credential-injection), and kojo-proxy sets it only on requests that cannot write: `GET`, `HEAD`, `OPTIONS`, and git's fetch on `bitbucket.org` outside the API it also serves there (`/api/2.0`, `/!api`). On `api.bitbucket.org`, which serves only the API, it is set on reads alone: `POST /2.0/repositories/{workspace}/{slug}` creates a repository, whatever the slug. A sandbox cannot use it to push or to call a writing API.
+As with [GitLab](/docs/surfaces/gitlab/#clone-credentials), the token stays at the [proxy](/docs/sandboxes/proxy/#credential-injection). On `bitbucket.org` kojo-proxy sets it only on git's fetch (`GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack`), outside the API it also serves there (`/api/2.0`, `/!api`). On `api.bitbucket.org`, which serves only the API and which a sandbox reaches only when a kit names it, it is set on reads alone: `POST /2.0/repositories/{workspace}/{slug}` creates a repository, whatever the slug. A sandbox cannot use it to push or to call a writing API.
 
 > **With sbx.** Docker Sandboxes' own proxy sets the token, and the `sbx` driver adds deny rules that refuse a push or a writing API call with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)).
 

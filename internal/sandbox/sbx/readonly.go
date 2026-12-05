@@ -22,6 +22,13 @@ type httpRule struct {
 // path starts with it (git-upload-pack).
 const fetchPrefix = "git-u"
 
+// refsDir and refsName are the last two segments of git's ref discovery,
+// .../info/refs?service=git-upload-pack. sbx's rules match no query.
+const (
+	refsDir  = "info"
+	refsName = "refs"
+)
+
 // anyChar is a glob class for one character of a segment. sbx's negated
 // class matches "/" unless it lists it, so every class here lists it.
 const anyChar = "[!/]"
@@ -35,50 +42,66 @@ const anyChar = "[!/]"
 // was measured, so the versions forges use are listed.
 var apiRoutes = []string{"api/v1", "api/v3", "api/v4", "api/1.0", "api/2.0", "api/graphql", "api/forgejo", "api/packages", "!api"}
 
-// tokenPaths answer a GET with a token that can write: GitLab's /jwt/auth
-// and Forgejo's (and Gitea's) /v2/token (container registries), GitLab's
-// and Forgejo's Conan registries, and Forgejo's and Gitea's Actions runner
-// registration token (kojo-proxy's tokenPath).
-var tokenPaths = []string{"jwt/auth", "v2/token", "conan/*/users/authenticate", "runners/registration-token"}
-
 // readOnlyRules returns the deny rules that make a credential read-only on
 // sbx, for a host that serves git (gitFetch) or only an API. sbx's own
 // proxy sets the credential on every request to its host, and a deny rule
-// always wins over an allow rule whatever its path, so "deny POST except
-// git's fetch" cannot be written as an exception: the rules match every
-// other write instead.
+// always wins over an allow rule whatever its path, so "deny everything
+// except git's fetch" cannot be written as an exception: the rules match
+// everything else instead. sbx cannot send a request on without the
+// credential, as kojo-proxy does, so what they match is refused outright.
 //
 // On an API-only host one rule refuses every POST, PUT, PATCH and DELETE.
-// On a git host what gets through is GET, HEAD and OPTIONS (and methods no
-// forge writes with) except a GET of a token that can write, and a POST whose
-// last segment starts with "git-u" after at least one other segment, outside
-// the API routes. kojo-proxy's rule (internal/proxy readOnlyRequest) is the
-// exact one; this one is wider by paths that are git's fetch written another
-// way (other case, a longer last segment) and by API versions the forges do
-// not use, and no forge has a writing endpoint there.
+// kojo-proxy also leaves out the reads that hand out a registry or runner
+// token; an API-only host (api.github.com, api.bitbucket.org) serves none.
+//
+// On a git host what gets through is git's fetch: a GET whose last two
+// segments are info/refs after at least one other, and a POST whose last
+// segment starts with "git-u" after at least one other, both outside the
+// API routes. HEAD, OPTIONS and every writing method are refused; methods
+// no forge serves are not named. kojo-proxy's rule (internal/proxy
+// readOnlyRequest) is the exact one. This one is wider by the query (sbx's
+// rules match none, so info/refs for a push or for git's older protocol
+// gets through: both list the refs a fetch lists), by paths that are git's
+// own written another way (other case, a longer last segment of a POST),
+// and by API versions the forges do not use; no forge has a writing
+// endpoint or a secret there.
 func readOnlyRules(gitFetch bool) []httpRule {
 	if !gitFetch {
 		return []httpRule{{Methods: []string{"POST", "PUT", "PATCH", "DELETE"}}}
 	}
+	get := func(path string) httpRule { return httpRule{Methods: []string{"GET"}, Path: path} }
 	post := func(path string) httpRule { return httpRule{Methods: []string{"POST"}, Path: path} }
-	rules := []httpRule{{Methods: []string{"PUT", "PATCH", "DELETE"}}}
+	rules := []httpRule{{Methods: []string{"HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"}}}
 	for _, route := range apiRoutes {
-		rules = append(rules, post("/**/"+route+"/**"))
+		rules = append(rules, httpRule{Methods: []string{"GET", "POST"}, Path: "/**/" + route + "/**"})
 	}
+	// POST: the fetch itself, .../git-upload-pack. The last segment does
+	// not start with fetchPrefix, or nothing comes before it.
 	rules = append(rules, post("/"+fetchPrefix+"*"))
-	// The last segment does not start with fetchPrefix: one of its first
-	// characters differs, or it is shorter.
-	for i := range len(fetchPrefix) {
-		rules = append(rules, post("/**/"+strings.Repeat(anyChar, i)+notChar(fetchPrefix[i])+"*"))
+	rules = append(rules, segmentNot(post, fetchPrefix, "", false)...)
+	// GET: the ref discovery, .../info/refs. The last segment is not
+	// "refs", the one before it is not "info", or nothing comes before
+	// those two.
+	rules = append(rules, get("/*"), get("/"+refsDir+"/"+refsName))
+	rules = append(rules, segmentNot(get, refsName, "", true)...)
+	rules = append(rules, segmentNot(get, refsDir, "/*", true)...)
+	return rules
+}
+
+// segmentNot returns rules for a segment, followed by tail, that does not
+// start with name: one of its first characters differs, or it is shorter.
+// When exact, it also matches a segment longer than name, so what gets past
+// them is name itself.
+func segmentNot(rule func(string) httpRule, name, tail string, exact bool) []httpRule {
+	var rules []httpRule
+	for i := range len(name) {
+		rules = append(rules, rule("/**/"+strings.Repeat(anyChar, i)+notChar(name[i])+"*"+tail))
 	}
-	for n := 1; n < len(fetchPrefix); n++ {
-		rules = append(rules, post("/**/"+strings.Repeat(anyChar, n)))
+	for n := 1; n < len(name); n++ {
+		rules = append(rules, rule("/**/"+strings.Repeat(anyChar, n)+tail))
 	}
-	// Rails routes /jwt/auth.json to /jwt/auth, so an extension is denied too.
-	for _, p := range tokenPaths {
-		rules = append(rules,
-			httpRule{Methods: []string{"GET"}, Path: "/**/" + p},
-			httpRule{Methods: []string{"GET"}, Path: "/**/" + p + ".*"})
+	if exact {
+		rules = append(rules, rule("/**/"+strings.Repeat(anyChar, len(name)+1)+"*"+tail))
 	}
 	return rules
 }

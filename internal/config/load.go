@@ -290,6 +290,12 @@ func (b *Boot) ApplyDefaults() {
 	if p.SyncTimeout <= 0 {
 		p.SyncTimeout = Duration(30 * time.Second)
 	}
+	if p.MaxConnsPerSandbox == 0 {
+		p.MaxConnsPerSandbox = 64
+	}
+	if p.IdleTimeout == 0 {
+		p.IdleTimeout = Duration(5 * time.Minute)
+	}
 	if b.Defaults.MergePolicy == "" {
 		b.Defaults.MergePolicy = MergeDraftOnly
 	}
@@ -584,9 +590,18 @@ func (b *Boot) Validate() error {
 	if (p.CACertFile == "") != (p.CAKeyFile == "") {
 		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
 	}
+	if p.MaxConnsPerSandbox < 1 {
+		bad("sandbox.proxy.max_conns_per_sandbox %d is less than 1", p.MaxConnsPerSandbox)
+	}
+	if p.IdleTimeout.D() < time.Second {
+		bad("sandbox.proxy.idle_timeout %s is less than 1s", p.IdleTimeout.D())
+	}
 	for _, h := range p.PrivateHosts {
 		if err := ValidHostPattern(h); err != nil {
 			bad("sandbox.proxy.private_hosts: %v", err)
+		} else if _, _, hasPort := SplitHostPattern(h); hasPort {
+			// The allowlist decides the ports; this names hosts.
+			bad("sandbox.proxy.private_hosts: %q: name the host without a port", h)
 		}
 	}
 

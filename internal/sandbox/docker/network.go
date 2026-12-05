@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -279,6 +280,19 @@ func (d *Driver) probe(ctx context.Context, network, host, port string) (bool, e
 
 func relayName(network string) string { return relayAlias + "-" + network }
 
+// The relay's bounds. relayMaxChildren is the connections it carries at
+// once, one socat child each: kojo-proxy allows 64 per sandbox
+// (sandbox.proxy.max_conns_per_sandbox), so this is 16 sandboxes at their
+// cap. The pids limit leaves room for the listening process. A socat child
+// with an open connection took about 160 KiB (139 MiB for 899 of them,
+// alpine/socat 1.8.1.3 on Docker Desktop, 2026-12-05), so 1024 fit in the
+// memory limit.
+const (
+	relayMaxChildren = 1024
+	relaySpareProcs  = 16
+	relayMemory      = "256m"
+)
+
 // relayRunning reports whether the relay is up and attached to network.
 func (d *Driver) relayRunning(ctx context.Context, name, network string) bool {
 	out, err := d.cli.run(ctx, "container", "inspect", "--format",
@@ -301,8 +315,11 @@ func hasWord(list, word string) bool {
 
 // ensureRelay makes sure the relay of network forwards to target and runs.
 // The relay is one socat process: it accepts connections on the sandbox
-// network and opens one to target for each. It has no capabilities, a
-// read-only root and no shell access from the sandboxes.
+// network and opens one to target for each, in a child process. It has no
+// capabilities, a read-only root and no shell access from the sandboxes.
+// Its processes and memory are bounded, so sandboxes that open connections
+// without end stop at relayMaxChildren (socat then waits for one to end
+// before it accepts more) instead of filling the host with processes.
 func (d *Driver) ensureRelay(ctx context.Context, network, target string) (string, error) {
 	name := relayName(network)
 	out, err := d.cli.run(ctx, "container", "inspect", "--format",
@@ -336,9 +353,11 @@ func (d *Driver) ensureRelay(ctx context.Context, network, target string) (strin
 		"--security-opt", "no-new-privileges",
 		"--read-only",
 		"--user", "65534:65534",
+		"--pids-limit", strconv.Itoa(relayMaxChildren+relaySpareProcs),
+		"--memory", relayMemory,
 		"--entrypoint", "socat",
 		d.opts.RelayImage,
-		"TCP-LISTEN:"+relayPort+",fork,reuseaddr", "TCP:"+target+",connect-timeout=10",
+		"TCP-LISTEN:"+relayPort+",fork,reuseaddr,max-children="+strconv.Itoa(relayMaxChildren), "TCP:"+target+",connect-timeout=10",
 	)
 	if isConflict(err) {
 		// Another kojo process created it in the meantime.

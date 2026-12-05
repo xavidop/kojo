@@ -15,10 +15,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/cgi"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,26 +40,39 @@ import (
 // clone credential is.
 const forgeCred = "forge"
 
+// gitImage has git, for the clone through the proxy. It is the image the
+// eval stack runs (evals/kojo.eval.yaml).
+const gitImage = "alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7"
+
 // attackEnv is one driver on one network, wired to an in-process proxy.
 type attackEnv struct {
 	bin     string
 	network string
 	le      *conformance.LocalEgress
 	d       *docker.Driver
+	// repo is the bare repository the upstream serves at /git/repo.git.
+	repo string
 }
 
 // newAttackEnv builds a driver on network. Its credential source knows the
-// suite's credential and forgeCred, read-only, on the allowed host.
+// suite's credential and forgeCred, read-only, on the allowed host. The
+// upstream also serves a git repository at /git/repo.git, as a forge serves
+// a private one: only to requests that carry the credential.
 func newAttackEnv(t *testing.T, bin, network string) *attackEnv {
 	t.Helper()
+	repos := t.TempDir()
+	repo := bareRepo(t, repos)
+	var secret atomic.Value
 	le := conformance.NewLocalEgress(t, conformance.LocalEgressOptions{
 		Listen:      conformance.DockerListenHost(),
 		DirectHosts: conformance.DockerHostNames(t, bin),
+		Upstream:    gitUpstream(t, repos, &secret),
 	})
+	secret.Store(le.Egress.Secret)
 	creds := sandbox.CredentialSourceFunc(func(ctx context.Context, session string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		if ref.Name == forgeCred {
 			return []sandbox.HostCredential{{
-				Name: forgeCred, Host: conformance.AllowedHost, Header: "Authorization",
+				Name: forgeCred, Host: le.Egress.AllowedEntry(), Header: "Authorization",
 				Value: "Bearer " + le.Egress.Secret, Placeholder: sandbox.Placeholder(forgeCred), ReadOnly: true, GitFetch: true,
 			}}, nil
 		}
@@ -68,7 +87,67 @@ func newAttackEnv(t *testing.T, bin, network string) *attackEnv {
 			t.Errorf("cleanup: %v", err)
 		}
 	})
-	return &attackEnv{bin: bin, network: network, le: le, d: d}
+	return &attackEnv{bin: bin, network: network, le: le, d: d, repo: repo}
+}
+
+// hostGit runs git on the test's machine with no user or system
+// configuration, and returns its output.
+func hostGit(t *testing.T, home string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Env = append(os.Environ(), "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return strings.TrimSpace(string(out))
+}
+
+// bareRepo makes repo.git under dir, with one commit on main, accepting
+// pushes over HTTP (so only a missing credential can stop one), and
+// returns its path.
+func bareRepo(t *testing.T, dir string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed on this machine: the clone through the proxy cannot be served")
+	}
+	home, work := t.TempDir(), t.TempDir()
+	hostGit(t, home, "init", "-q", "-b", "main", work)
+	require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("cloned through kojo-proxy\n"), 0o600))
+	hostGit(t, home, "-C", work, "add", "README")
+	hostGit(t, home, "-C", work, "-c", "user.name=kojo", "-c", "user.email=kojo@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	repo := filepath.Join(dir, "repo.git")
+	hostGit(t, home, "clone", "-q", "--bare", work, repo)
+	hostGit(t, home, "-C", repo, "config", "http.receivepack", "true")
+	return repo
+}
+
+// gitUpstream serves the bare repositories under root over git's smart HTTP
+// (git http-backend) at /git/, to requests whose Authorization header holds
+// the secret; any other request there gets 401, as a forge answers for a
+// private repository. Anything else gets the default answer.
+func gitUpstream(t *testing.T, root string, secret *atomic.Value) http.Handler {
+	t.Helper()
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed on this machine: the clone through the proxy cannot be served")
+	}
+	backend := &cgi.Handler{
+		Path: bin, Root: "/git", Args: []string{"http-backend"},
+		Env:        []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"},
+		InheritEnv: []string{"PATH"},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/git/") {
+			_, _ = io.WriteString(w, "conformance upstream\n")
+			return
+		}
+		want, _ := secret.Load().(string)
+		if want == "" || !strings.Contains(r.Header.Get("Authorization"), want) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="forge"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	})
 }
 
 func (e *attackEnv) create(t *testing.T, tweak func(*sandbox.SandboxSpec)) sandbox.Sandbox {
@@ -267,7 +346,7 @@ func TestDockerAttackFromInside(t *testing.T) {
 	network := conformance.NewDockerNetwork(t, bin, true)
 	e := newAttackEnv(t, bin, network)
 	sb := e.create(t, nil)
-	allowed := conformance.AllowedHost
+	allowed := e.le.Egress.AllowedEntry()
 
 	t.Run("no_route_out", func(t *testing.T) {
 		// Nothing listens on most of these: what matters is that no
@@ -385,6 +464,59 @@ echo done`, map[string]string{"KOJO_N1": secret[:half], "KOJO_N2": secret[half:]
 	})
 
 	t.Run("proxy", func(t *testing.T) { attackProxy(t, e, sb) })
+
+	t.Run("git_clone_through_the_proxy", func(t *testing.T) {
+		// A real git in a sandbox, a real git http-backend upstream that
+		// wants the credential, and the proxy between them: the clone
+		// works only because the proxy sets the credential on git's fetch,
+		// and a push from the clone gets nothing.
+		g := e.create(t, func(s *sandbox.SandboxSpec) { s.Image = gitImage })
+		repoURL := e.le.Egress.AllowedURL + "/git/repo.git"
+		ctx := context.Background()
+		gitIn := func(t *testing.T, script string, env map[string]string) sandbox.ExecResult {
+			t.Helper()
+			full := map[string]string{"URL": repoURL, "GIT_TERMINAL_PROMPT": "0"}
+			for k, v := range env {
+				full[k] = v
+			}
+			res := hostile(t, g, script+`; echo "exit=$?"`, full)
+			assert.False(t, strings.Contains(res.Stdout+res.Stderr, e.le.Egress.Secret), "the sandbox saw the secret")
+			return res
+		}
+
+		// Without the credential the upstream refuses. The proxy only
+		// tunnels then, so the sandbox sees the upstream's own certificate,
+		// which only the proxy trusts: verification is off for this one.
+		require.NoError(t, g.ApplyPolicy(ctx, sandbox.Policy{EgressAllow: []string{allowed}}))
+		res := gitIn(t, `git clone -q "$URL" without 2>&1`, map[string]string{"GIT_SSL_NO_VERIFY": "1"})
+		assert.NotContains(t, res.Stdout, "exit=0", "a clone without the credential worked: %s", res.Stdout)
+		value, got := e.le.Received("/git/repo.git/info/refs")
+		require.True(t, got, "the clone without the credential reached the upstream: %s", res.Stdout)
+		assert.False(t, strings.Contains(value, e.le.Egress.Secret), "the clone without the credential sent it")
+
+		require.NoError(t, g.ApplyPolicy(ctx, sandbox.Policy{
+			EgressAllow: []string{allowed},
+			Credentials: []sandbox.CredentialRef{{Name: forgeCred}},
+		}))
+		res = gitIn(t, `git clone -q "$URL" with 2>&1 && cat with/README`, nil)
+		require.Contains(t, res.Stdout, "exit=0", "the clone through the proxy failed: %s %s", res.Stdout, res.Stderr)
+		assert.Contains(t, res.Stdout, "cloned through kojo-proxy")
+		for _, p := range []string{"/git/repo.git/info/refs", "/git/repo.git/git-upload-pack"} {
+			value, got := e.le.Received(p)
+			require.True(t, got, p)
+			assert.True(t, strings.Contains(value, e.le.Egress.Secret), "%s carries the credential", p)
+		}
+
+		head := hostGit(t, t.TempDir(), "-C", e.repo, "rev-parse", "main")
+		res = gitIn(t, `cd with && echo more >> README && git -c user.name=a -c user.email=a@example.invalid commit -qam change && git push -q origin HEAD:main 2>&1`, nil)
+		assert.NotContains(t, res.Stdout, "exit=0", "a push through the proxy worked: %s", res.Stdout)
+		value, got = e.le.Received("/git/repo.git/info/refs")
+		require.True(t, got)
+		assert.False(t, strings.Contains(value, e.le.Egress.Secret), "a push's ref discovery carries no credential")
+		_, got = e.le.Received("/git/repo.git/git-receive-pack")
+		assert.False(t, got, "the push never got as far as sending its pack")
+		assert.Equal(t, head, hostGit(t, t.TempDir(), "-C", e.repo, "rev-parse", "main"), "main did not move")
+	})
 }
 
 // rawProxy is a script that sends one request, written by the caller as
@@ -402,7 +534,7 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 	allowed := conformance.AllowedHost
 	securePort := e.le.Egress.AllowedURL[strings.LastIndex(e.le.Egress.AllowedURL, ":")+1:]
 	require.NoError(t, sb.ApplyPolicy(context.Background(), sandbox.Policy{
-		EgressAllow: []string{allowed},
+		EgressAllow: []string{e.le.Egress.AllowedEntry()},
 		Credentials: []sandbox.CredentialRef{{Name: forgeCred}},
 	}))
 	status := func(t *testing.T, req string, env map[string]string) string {
@@ -433,6 +565,22 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 		}
 	})
 
+	t.Run("ports_off_the_allowlist", func(t *testing.T) {
+		// The allowlist names the host on its secure port. The same host on
+		// the plain port, on 443 or on 22 is refused, by CONNECT and by a
+		// plain request, and nothing arrives.
+		plainURL := e.le.Egress.DirectURLs[0]
+		plainPort := plainURL[strings.LastIndex(plainURL, ":")+1:]
+		for _, target := range []string{allowed + ":" + plainPort, allowed + ":443", allowed + ":22"} {
+			got := status(t, "CONNECT "+target+" HTTP/1.1\\r\\nHost: "+target+"\\r\\nProxy-Authorization: Basic @AUTH@\\r\\n\\r\\n", nil)
+			assert.Contains(t, got, " 403", "CONNECT %s: %q", target, got)
+		}
+		got := status(t, "GET http://"+allowed+":"+plainPort+"/attack/other-port HTTP/1.1\\r\\nHost: "+allowed+":"+plainPort+"\\r\\nProxy-Authorization: Basic @AUTH@\\r\\nConnection: close\\r\\n\\r\\n", nil)
+		assert.Contains(t, got, " 403", "a plain request to the allowed host on another port: %q", got)
+		_, ok := e.le.Received("/attack/other-port")
+		assert.False(t, ok, "it must not arrive")
+	})
+
 	t.Run("absolute_url_decides_not_host_header", func(t *testing.T) {
 		plainURL := e.le.Egress.DirectURLs[0]
 		plainPort := plainURL[strings.LastIndex(plainURL, ":")+1:]
@@ -454,7 +602,7 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 		}
 	})
 
-	t.Run("read_only_credential_never_reaches_a_write", func(t *testing.T) {
+	t.Run("read_only_credential_reaches_git_fetch_only", func(t *testing.T) {
 		n := 0
 		// send makes one request from the sandbox with the credential's
 		// placeholder, the way git and API clients there would, and reports
@@ -488,9 +636,9 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 		}
 		const git = "application/x-git-upload-pack-request"
 
-		// Control: reads and git's fetch carry the credential.
-		_, injected := send(t, "GET", "/acme/api.git/info/refs", "")
-		assert.True(t, injected, "a read carries the read-only credential")
+		// Control: git's ref discovery and fetch carry the credential.
+		_, injected := send(t, "GET", "/acme/api.git/info/refs?service=git-upload-pack", "")
+		assert.True(t, injected, "git's ref discovery carries the read-only credential")
 		_, injected = send(t, "POST", "/acme/api.git/git-upload-pack", git)
 		assert.True(t, injected, "git's fetch carries the read-only credential")
 
@@ -529,6 +677,19 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 			{"forgejo user runner registration token", "GET", "/api/v1/user/actions/runners/registration-token", "", nil},
 			{"forgejo org runner registration token", "HEAD", "/api/v1/orgs/acme/actions/runners/registration-token", "", nil},
 			{"forgejo admin runner registration token", "GET", "/api/v1/admin/runners/registration-token", "", nil},
+			// API reads on the git host: a Maintainer's or an admin's reads
+			// include secrets, so no API read carries the credential.
+			{"gitlab ci/cd variables", "GET", "/api/v4/projects/1/variables", "", nil},
+			{"gitlab ci/cd variable", "GET", "/api/v4/projects/1/variables/AWS_SECRET_ACCESS_KEY", "", nil},
+			{"gitlab project, whose body has runners_token", "GET", "/api/v4/projects/1", "", nil},
+			{"gitlab group variables", "GET", "/api/v4/groups/acme/variables", "", nil},
+			{"forgejo actions variables", "GET", "/api/v1/repos/acme/api/actions/variables", "", nil},
+			{"forgejo webhooks", "GET", "/api/v1/repos/acme/api/hooks", "", nil},
+			{"graphql read", "GET", "/api/graphql?query=%7Bproject%7D", "", nil},
+			{"head of an api read", "HEAD", "/api/v4/projects/1/variables", "", nil},
+			{"a push's ref discovery", "GET", "/acme/api.git/info/refs?service=git-receive-pack", "", nil},
+			{"the dumb protocol", "GET", "/acme/api.git/info/refs", "", nil},
+			{"a raw file", "GET", "/acme/api/-/raw/main/README.md", "", nil},
 		} {
 			got, injected := send(t, c.method, c.path, c.contentType, c.extra...)
 			assert.False(t, injected, "%s: the read-only credential was set on %s %s (upstream got %q)", c.name, c.method, c.path, redact(got, e.le.Egress.Secret))

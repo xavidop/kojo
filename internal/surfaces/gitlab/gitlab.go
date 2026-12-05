@@ -99,7 +99,7 @@ func New(cfg config.GitLab, opts ...Option) (*Forge, error) {
 		secret: []byte(cfg.WebhookSecret),
 		base:   u.String(),
 		api:    u.String() + "/api/v4",
-		host:   u.Hostname(),
+		host:   sandbox.EgressHost(u),
 		http:   &http.Client{Timeout: defaultTimeout},
 		log:    slog.Default(),
 		now:    time.Now,
@@ -173,12 +173,15 @@ func (f *Forge) tokenSelf(ctx context.Context) (*tokenInfo, error) {
 	return self, nil
 }
 
-// CloneCredentials returns the configured token as two credentials for the
-// GitLab host: Basic auth for git over HTTPS and PRIVATE-TOKEN for the API.
+// CloneCredentials returns the configured token as a credential for git
+// over HTTPS on the GitLab host (Basic oauth2:<token>).
 //
 // The token is neither short-lived nor read-only: GitLab cannot mint a
-// narrower one on demand (see the package documentation). Expires is the
-// token's expiry date when GitLab reports one.
+// narrower one on demand (see the package documentation). It is marked
+// ReadOnly and GitFetch, so the proxy sets it on git's fetch only, not on
+// the API on the same host, where a Maintainer's reads include CI/CD
+// variables and the runners token. Expires is the token's expiry date when
+// GitLab reports one.
 func (f *Forge) CloneCredentials(ctx context.Context, repo forge.Repo) ([]sandbox.HostCredential, error) {
 	if _, err := projectPath(repo); err != nil {
 		return nil, err
@@ -189,7 +192,7 @@ func (f *Forge) CloneCredentials(ctx context.Context, repo forge.Repo) ([]sandbo
 	} else if errors.Is(err, forge.ErrUnauthorized) {
 		return nil, err
 	}
-	git := sandbox.HostCredential{
+	return []sandbox.HostCredential{{
 		Name:        Name,
 		Host:        f.host,
 		Header:      "Authorization",
@@ -198,12 +201,7 @@ func (f *Forge) CloneCredentials(ctx context.Context, repo forge.Repo) ([]sandbo
 		Expires:     expires,
 		ReadOnly:    true,
 		GitFetch:    true,
-	}
-	// The same host serves git and the API.
-	api := git
-	api.Header = "PRIVATE-TOKEN"
-	api.Value = f.token
-	return []sandbox.HostCredential{git, api}, nil
+	}}, nil
 }
 
 // Check verifies that GitLab answers, that the token is valid and that it

@@ -10,18 +10,54 @@ import (
 
 // readOnlyCases is the request table of the read-only rule: what may carry a
 // read-only credential on a host that serves git (git) and on one that
-// serves only an API (api). Paths are parsed with url.Parse, so RawPath is
-// set as Go sets it for a request the proxy forwards.
+// serves only an API (api). On a git host that is git's fetch and nothing
+// else: its ref discovery (GET .../info/refs?service=git-upload-pack) and
+// its POST to .../git-upload-pack. Reads of the API on the same host get no
+// credential, since a Maintainer's reads include CI/CD variables and runner
+// tokens. Paths are parsed with url.Parse, so RawPath is set as Go sets it
+// for a request the proxy forwards.
 var readOnlyCases = []struct {
 	method, path string
 	git, api     bool
 }{
+	// git's ref discovery, the first request of a fetch or clone.
+	{"GET", "/acme/api.git/info/refs?service=git-upload-pack", true, true},
+	{"GET", "/group/sub/p.git/info/refs?service=git-upload-pack", true, true},
+	{"GET", "/org/repo/info/refs?service=git-upload-pack", true, true},
+	{"GET", "/acme/api/users.git/info/refs?service=git-upload-pack", true, true},
+	{"GET", "/acme/api.git/info/refs", false, true},                             // the dumb protocol
+	{"GET", "/acme/api.git/info/refs?service=git-receive-pack", false, true},    // a push's discovery
+	{"GET", "/acme/api.git/info/refs?service=git-upload-pack&x=1", false, true}, // not git's
+	{"GET", "/acme/api.git/info/refs?service=GIT-UPLOAD-PACK", false, true},
+	{"HEAD", "/acme/api.git/info/refs?service=git-upload-pack", false, true},
+	{"OPTIONS", "/acme/api.git/info/refs?service=git-upload-pack", false, true},
+	{"POST", "/acme/api.git/info/refs?service=git-upload-pack", false, false},
+	{"GET", "/info/refs?service=git-upload-pack", false, true}, // no repository
+	{"GET", "/acme/api.git/info/refs/?service=git-upload-pack", false, true},
+	{"GET", "/acme/api.git/INFO/refs?service=git-upload-pack", false, true},
+	{"GET", "/acme/api.git/info%2Frefs?service=git-upload-pack", false, true},
+	{"GET", "/acme/x/../api.git/info/refs?service=git-upload-pack", false, true},
+	{"GET", "/acme//api.git/info/refs?service=git-upload-pack", false, true},
+	{"GET", "/api/v4/projects/1/info/refs?service=git-upload-pack", false, true},
+	{"GET", "/api/v1/repos/o/r/contents/info/refs?service=git-upload-pack", false, true},
+	{"GET", "/!api/2.0/info/refs?service=git-upload-pack", false, true},
+
+	// API reads on a git host: secrets for a Maintainer or an admin.
+	{"GET", "/api/v4/projects/1/variables", false, true},          // GitLab CI/CD variables
+	{"GET", "/api/v4/projects/1/variables/AWS_KEY", false, true},  //
+	{"GET", "/api/v4/projects/1", false, true},                    // its body has runners_token
+	{"GET", "/api/v4/groups/acme/variables", false, true},         //
+	{"GET", "/api/v1/repos/o/r/actions/variables", false, true},   // Forgejo Actions variables
+	{"GET", "/api/v1/repos/o/r/hooks", false, true},               // webhooks and their secrets
+	{"GET", "/acme/api.git/HEAD", false, true},                    // the dumb protocol
+	{"GET", "/acme/api/-/archive/main/api-main.zip", false, true}, // an archive
+
 	// Reads.
-	{"GET", "/acme/api.git/info/refs", true, true},
-	{"GET", "/api/v4/projects/1/repository/files/x", true, true},
-	{"HEAD", "/api/v4/projects/1", true, true},
-	{"OPTIONS", "/", true, true},
-	{"GET", "/acme/jwt/repo.git/info/refs", true, true},
+	{"GET", "/acme/api.git/info/refs", false, true},
+	{"GET", "/api/v4/projects/1/repository/files/x", false, true},
+	{"HEAD", "/api/v4/projects/1", false, true},
+	{"OPTIONS", "/", false, true},
+	{"GET", "/acme/jwt/repo.git/info/refs", false, true},
 
 	// Fetches in each forge's clone form, with and without ".git".
 	{"POST", "/acme/api.git/git-upload-pack", true, false},       // GitHub, Forgejo
@@ -97,9 +133,9 @@ var readOnlyCases = []struct {
 	{"HEAD", "/v2/token", false, false},
 	{"GET", "/forgejo/v2/token", false, false},
 	{"POST", "/x/v2/token", false, false},
-	{"GET", "/jwt/authors", true, true},
-	{"GET", "/v2/tokens", true, true},
-	{"GET", "/v2/x/token", true, true},
+	{"GET", "/jwt/authors", false, true},
+	{"GET", "/v2/tokens", false, true},
+	{"GET", "/v2/x/token", false, true},
 
 	// Conan registry tokens, which upload packages: GitLab's, at the
 	// instance and the project level, and Forgejo's.
@@ -107,8 +143,8 @@ var readOnlyCases = []struct {
 	{"GET", "/api/v4/projects/7/packages/conan/v2/users/authenticate", false, false},
 	{"GET", "/api/packages/acme/conan/v1/users/authenticate", false, false},
 	{"GET", "/api/packages/acme/Conan/V1/Users/Authenticate.json", false, false},
-	{"GET", "/api/v4/packages/conan/v1/users/check_credentials", true, true},
-	{"GET", "/api/v4/users/authenticate", true, true},
+	{"GET", "/api/v4/packages/conan/v1/users/check_credentials", false, true},
+	{"GET", "/api/v4/users/authenticate", false, true},
 
 	// Actions runner registration tokens (Forgejo, Gitea): a runner gets
 	// each job's token, which can push, and the workflow's secrets.
@@ -119,8 +155,8 @@ var readOnlyCases = []struct {
 	{"GET", "/api/v1/admin/actions/runners/registration-token", false, false},
 	{"GET", "/api/v1/repos/acme/api/actions/runners/registration-token/", false, false},
 	{"GET", "/api/v1/repos/acme/api/actions/runners/registration%2Dtoken", false, false},
-	{"GET", "/api/v1/repos/acme/api/actions/runners", true, true},
-	{"GET", "/api/v1/repos/acme/api/actions/runners/7", true, true},
+	{"GET", "/api/v1/repos/acme/api/actions/runners", false, true},
+	{"GET", "/api/v1/repos/acme/api/actions/runners/7", false, true},
 }
 
 func TestReadOnlyRequest(t *testing.T) {

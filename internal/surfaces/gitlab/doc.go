@@ -25,14 +25,11 @@
 //
 //   - CloneCredentials cannot return a short-lived or read-only credential:
 //     GitLab has no equivalent of an installation token. It returns the
-//     configured token itself, which can write. The egress proxy is then the
-//     only thing between a sandbox and a push; keep the allowlist of a
-//     GitLab skill to what it needs. Expires is the token's own expiry date,
-//     or zero when it has none.
-//   - Git and the API share one host and want different headers, so
-//     CloneCredentials returns two credentials for the same host:
-//     Authorization (Basic oauth2:<token>) for git and PRIVATE-TOKEN for the
-//     API.
+//     configured token itself, which can write and, for a Maintainer, read
+//     CI/CD variables. It is marked ReadOnly and GitFetch, so the egress
+//     proxy sets it on git's fetch only (Authorization, Basic
+//     oauth2:<token>), never on the API, which shares the host. Expires is
+//     the token's own expiry date, or zero when it has none.
 //   - Issues and merge requests are numbered separately in GitLab, but
 //     GetIssue, ListComments and Comment take one number. The mark of
 //     forge.WithPullRequest in the context says which is meant. Without it

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +26,8 @@ var headerNamePattern = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 type rules struct {
 	sandboxID string
 	token     string
-	allow     []string
-	creds     []sandbox.HostCredential
+	allow     []entry
+	creds     []credential
 	// setAt is when the client set the policy, by the client's clock: the
 	// set_at of an admin API Set, or the time a Restore carries. A Restore
 	// only replaces a policy set earlier. It is zero for a policy set without
@@ -44,19 +45,19 @@ func compile(p Policy) (*rules, error) {
 		return nil, errors.New("proxy: policy needs a token")
 	}
 	r := &rules{sandboxID: p.SandboxID, token: p.Token}
-	for _, entry := range p.EgressAllow {
-		pat, err := normalizePattern(entry)
+	for _, s := range p.EgressAllow {
+		e, err := parseEntry(s)
 		if err != nil {
 			return nil, fmt.Errorf("proxy: egress_allow: %w", err)
 		}
-		r.allow = append(r.allow, pat)
+		r.allow = append(r.allow, e)
 	}
 	for _, c := range p.Credentials {
-		pat, err := normalizePattern(c.Host)
+		at, err := parseEntry(c.Host)
 		if err != nil {
 			return nil, fmt.Errorf("proxy: credential %q: %w", c.Name, err)
 		}
-		c.Host = pat
+		c.Host = at.String()
 		if c.Header == "" {
 			c.Header = "Authorization"
 		}
@@ -69,13 +70,67 @@ func compile(p Policy) (*rules, error) {
 		if strings.ContainsAny(c.Value, "\r\n\x00") {
 			return nil, fmt.Errorf("proxy: credential %q: value holds a control character", c.Name)
 		}
-		r.creds = append(r.creds, c)
+		r.creds = append(r.creds, credential{HostCredential: c, at: at})
 	}
 	return r, nil
 }
 
+// entry is a host of an allowlist or a credential, normalized: a host or
+// "*.suffix" pattern and the port it is for. An entry without a port is
+// for the default ports, 443 and 80; any other port has to be named.
+type entry struct {
+	host string
+	port string
+}
+
+// credential is a credential with the entry its Host was parsed into.
+type credential struct {
+	sandbox.HostCredential
+	at entry
+}
+
+// parseEntry parses a host or "*.suffix" pattern with an optional ":port".
+func parseEntry(s string) (entry, error) {
+	h := strings.ToLower(strings.TrimSpace(s))
+	var port string
+	if host, p, err := net.SplitHostPort(h); err == nil {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
+			return entry{}, fmt.Errorf("%q: a port is a number from 1 to 65535", s)
+		}
+		h, port = host, p
+	}
+	pat, err := normalizePattern(h)
+	if err != nil {
+		return entry{}, err
+	}
+	return entry{host: pat, port: port}, nil
+}
+
+// String is the entry as an allowlist names it.
+func (e entry) String() string {
+	if e.port == "" {
+		return e.host
+	}
+	return net.JoinHostPort(e.host, e.port)
+}
+
+// matches reports whether a request to host (normalized) on port is one
+// the entry is for.
+func (e entry) matches(host, port string) bool {
+	if !matchHost(e.host, host) {
+		return false
+	}
+	if e.port == "" {
+		return port == "443" || port == "80"
+	}
+	return port == e.port
+}
+
 // normalizePattern lower-cases a host or "*.suffix" pattern and drops a
-// port. Anything else (a URL, a path, a wildcard elsewhere) is an error.
+// port (private hosts are names, not ports; an allowlist keeps its ports
+// through parseEntry). Anything else (a URL, a path, a wildcard elsewhere)
+// is an error.
 func normalizePattern(entry string) (string, error) {
 	h := strings.ToLower(strings.TrimSpace(entry))
 	if strings.ContainsAny(h, "/@?# \t") {
@@ -112,39 +167,40 @@ func matchHost(pattern, host string) bool {
 	return false
 }
 
-// allows reports whether the sandbox may reach host. An empty allowlist
-// denies everything.
-func (r *rules) allows(host string) bool {
-	for _, pat := range r.allow {
-		if matchHost(pat, host) {
+// allows reports whether the sandbox may reach host on port. An empty
+// allowlist denies everything.
+func (r *rules) allows(host, port string) bool {
+	for _, e := range r.allow {
+		if e.matches(host, port) {
 			return true
 		}
 	}
 	return false
 }
 
-// credentialsFor returns the credentials set on requests to host, without
-// the ones that have expired.
-func (r *rules) credentialsFor(host string, now time.Time) []sandbox.HostCredential {
+// credentialsFor returns the credentials set on requests to host on port,
+// without the ones that have expired. A credential is set only on the
+// ports its own host entry names, the default ones when it names none.
+func (r *rules) credentialsFor(host, port string, now time.Time) []sandbox.HostCredential {
 	var out []sandbox.HostCredential
 	for _, c := range r.creds {
-		if !matchHost(c.Host, host) {
+		if !c.at.matches(host, port) {
 			continue
 		}
 		if !c.Expires.IsZero() && !now.Before(c.Expires) {
 			continue
 		}
-		out = append(out, c)
+		out = append(out, c.HostCredential)
 	}
 	return out
 }
 
-// intercepts reports whether TLS to host must be terminated: it has a
-// credential, expired or not. An expired credential keeps the host
-// intercepted so a refreshed one applies without a new connection.
-func (r *rules) intercepts(host string) bool {
+// intercepts reports whether TLS to host on port must be terminated: it
+// has a credential there, expired or not. An expired credential keeps the
+// host intercepted so a refreshed one applies without a new connection.
+func (r *rules) intercepts(host, port string) bool {
 	for _, c := range r.creds {
-		if matchHost(c.Host, host) {
+		if c.at.matches(host, port) {
 			return true
 		}
 	}
@@ -173,46 +229,74 @@ func inject(h headerSetter, c sandbox.HostCredential) bool {
 	return false
 }
 
-// readOnlyRequest reports whether a request cannot change anything on a
-// forge: a safe HTTP method, or, on a host that serves git (gitFetch), the
-// POST of a git fetch or clone. A push is a POST to git-receive-pack and
-// every writing API call is a POST, PUT, PATCH or DELETE, so neither gets a
-// read-only credential.
+// readOnlyRequest reports whether a read-only credential may be set on a
+// request.
 //
-// Reads that hand out a token which can write are left out too (see
-// tokenPath): registry tokens and Actions runner registration tokens.
+// On a host that serves git (gitFetch) that is git's fetch and nothing else:
+// its ref discovery, GET .../info/refs?service=git-upload-pack (see
+// gitRefsPath), and its POST to .../git-upload-pack (see gitFetchPath). An
+// API read on that host gets no credential either: GitLab answers a
+// Maintainer's GET with a project's CI/CD variables and its runners token,
+// Forgejo an admin's with Actions variables and webhook secrets. A push is
+// a POST to git-receive-pack, so it never gets one.
 //
-// A POST counts as a fetch only when its URL, as forwarded, is exactly
+// On a host that serves only an API (api.github.com, api.bitbucket.org,
+// which a kit has to name) it is a safe HTTP method, except a read that
+// hands out a token which can write (see tokenPath): registry tokens and
+// Actions runner registration tokens.
+//
+// A request counts as git's only when its URL, as forwarded, is exactly
 // git's: no percent-escapes in the path (git does not escape it), a clean
-// path (no empty, "." or ".." segment, no trailing slash), whose last
-// segment is "git-upload-pack" after at least one other, and that is not
-// under a forge's API route (see apiRoute). That last rule keeps the writing
-// APIs out whose path ends in a name the caller chooses, such as GitLab's
+// path (no empty, "." or ".." segment, no trailing slash), at least one
+// segment before git's own, and not under a forge's API route (see
+// apiRoute). That last rule keeps the writing APIs out whose path ends in a
+// name the caller chooses, such as GitLab's
 // /api/v4/projects/:id/repository/files/:path, Forgejo's
 // /api/v1/repos/:owner/:repo/contents/:path and Bitbucket's
-// /!api/2.0/repositories/:workspace/:slug, which creates a repository.
+// /!api/2.0/repositories/:workspace/:slug, which creates a repository. The
+// token paths cannot end in git's segments, so they stay out on both kinds
+// of host.
 func readOnlyRequest(method string, u *url.URL, gitFetch bool) bool {
-	if u == nil {
+	if u == nil || tokenPath(u.Path) {
+		return false
+	}
+	if gitFetch {
+		switch method {
+		case "GET":
+			return gitRefsPath(u)
+		case "POST":
+			return gitFetchPath(u)
+		}
 		return false
 	}
 	switch method {
 	case "GET", "HEAD", "OPTIONS":
-		return !tokenPath(u.Path)
-	case "POST":
-		return gitFetch && gitFetchPath(u)
+		return true
 	}
 	return false
+}
+
+// gitRefsPath reports whether u is git's ref discovery for a fetch: a clean
+// path ending in /info/refs after at least one other segment, outside the
+// API routes, with exactly the query git sends (see readOnlyRequest).
+func gitRefsPath(u *url.URL) bool {
+	return u.RawQuery == "service=git-upload-pack" && gitPath(u, "/info/refs")
 }
 
 // gitFetchPath reports whether u is the path of git's fetch (see
 // readOnlyRequest).
 func gitFetchPath(u *url.URL) bool {
+	return gitPath(u, "/git-upload-pack")
+}
+
+// gitPath reports whether u's path is clean and unescaped, ends in suffix
+// after at least one other segment, and is not under an API route.
+func gitPath(u *url.URL, suffix string) bool {
 	p := u.Path
 	if u.RawPath != "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
 		return false
 	}
-	const fetch = "/git-upload-pack"
-	if !strings.HasSuffix(p, fetch) || len(p) == len(fetch) {
+	if !strings.HasSuffix(p, suffix) || len(p) == len(suffix) {
 		return false
 	}
 	return !apiRoute(strings.Split(p, "/"))

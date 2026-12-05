@@ -26,7 +26,7 @@ func TestNew(t *testing.T) {
 		wantErr  string
 	}{
 		{"gitlab.com by default", config.GitLab{Token: "t"}, "https://gitlab.com/api/v4", "gitlab.com", ""},
-		{"self-managed", config.GitLab{Token: "t", BaseURL: "https://git.example.com:8443/"}, "https://git.example.com:8443/api/v4", "git.example.com", ""},
+		{"self-managed", config.GitLab{Token: "t", BaseURL: "https://git.example.com:8443/"}, "https://git.example.com:8443/api/v4", "git.example.com:8443", ""},
 		{"relative root", config.GitLab{Token: "t", BaseURL: "https://example.com/gitlab"}, "https://example.com/gitlab/api/v4", "example.com", ""},
 		{"API root given", config.GitLab{Token: "t", BaseURL: "https://git.example.com/api/v4/"}, "https://git.example.com/api/v4", "git.example.com", ""},
 		{"no token", config.GitLab{BaseURL: "https://gitlab.com"}, "", "", "token is required"},
@@ -846,9 +846,8 @@ func TestCloneCredentials(t *testing.T) {
 	require.NoError(t, err)
 	expires := time.Date(2027, 6, 30, 0, 0, 0, 0, time.UTC)
 	assert.Equal(t, []sandbox.HostCredential{
-		{Name: "gitlab", Host: "127.0.0.1", Header: "Authorization", Value: basic, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true, GitFetch: true},
-		{Name: "gitlab", Host: "127.0.0.1", Header: "PRIVATE-TOKEN", Value: testToken, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true, GitFetch: true},
-	}, creds)
+		{Name: "gitlab", Host: api.srv.Listener.Addr().String(), Header: "Authorization", Value: basic, Placeholder: sandbox.Placeholder("gitlab"), Expires: expires, ReadOnly: true, GitFetch: true},
+	}, creds, "git's credential only: the proxy sets it on git's fetch, and the API on the same host gets nothing")
 
 	_, err = f.CloneCredentials(t.Context(), testRepo)
 	require.NoError(t, err)
@@ -868,8 +867,8 @@ func TestCloneCredentials(t *testing.T) {
 		_, f = newFake(t) // no route: 404, as GitLab before 15.5
 		creds, err = f.CloneCredentials(t.Context(), testRepo)
 		require.NoError(t, err)
-		require.Len(t, creds, 2)
-		assert.True(t, creds[1].Expires.IsZero())
+		require.Len(t, creds, 1)
+		assert.True(t, creds[0].Expires.IsZero())
 	})
 
 	t.Run("rejected token", func(t *testing.T) {

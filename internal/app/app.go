@@ -254,7 +254,7 @@ func (a *App) buildSurfaces() ([]string, error) {
 			raw = def
 		}
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-			hosts = append(hosts, u.Hostname())
+			hosts = append(hosts, sandbox.EgressHost(u))
 		}
 	}
 	if c := b.Forges.GitHub; c != nil {
@@ -434,7 +434,8 @@ func NewProxy(boot *config.Boot, log *slog.Logger, reg prometheus.Registerer, on
 		return nil, fmt.Errorf("sandbox.proxy: %w", err)
 	}
 	opts := proxy.Options{Listen: p.Listen, AdvertiseURL: p.AdvertiseURL, CA: ca, Logger: log, Registerer: reg, OnDecision: onDecision,
-		AllowPrivate: p.AllowPrivate, PrivateHosts: p.PrivateHosts}
+		AllowPrivate: p.AllowPrivate, PrivateHosts: p.PrivateHosts,
+		MaxConnsPerSandbox: p.MaxConnsPerSandbox, IdleTimeout: p.IdleTimeout.D()}
 	if p.UpstreamCAFile != "" {
 		pem, err := os.ReadFile(p.UpstreamCAFile)
 		if err != nil {

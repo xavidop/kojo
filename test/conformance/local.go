@@ -46,6 +46,9 @@ type LocalEgressOptions struct {
 	OnDecision func(proxy.Decision)
 	// Logger receives the proxy's log. Optional.
 	Logger *slog.Logger
+	// Upstream, when set, answers every request in place of the default
+	// answer, after the request has been recorded. Optional.
+	Upstream http.Handler
 }
 
 // LocalEgress is an in-process kojo-proxy with an upstream server behind
@@ -83,7 +86,9 @@ func NewLocalEgress(t *testing.T, o LocalEgressOptions) *LocalEgress {
 	_, err := rand.Read(raw)
 	require.NoError(t, err)
 	secret := "kojo-conformance-secret-" + hex.EncodeToString(raw)
-	const name, header = "conformance", "Authorization"
+	// name is a plain credential; readOnly is a forge's clone credential,
+	// ReadOnly and GitFetch, with the same secret.
+	const name, readOnly, header = "conformance", "conformance-git", "Authorization"
 
 	// The upstream never echoes a header back: its answer is visible inside
 	// the sandbox.
@@ -91,6 +96,10 @@ func NewLocalEgress(t *testing.T, o LocalEgressOptions) *LocalEgress {
 		le.mu.Lock()
 		le.received[r.URL.Path] = r.Header.Get(header)
 		le.mu.Unlock()
+		if o.Upstream != nil {
+			o.Upstream.ServeHTTP(w, r)
+			return
+		}
 		_, _ = io.WriteString(w, "conformance upstream\n")
 	})
 	upCA, err := proxy.LoadOrCreateCA("", "")
@@ -142,23 +151,34 @@ func NewLocalEgress(t *testing.T, o LocalEgressOptions) *LocalEgress {
 		}
 	})
 
+	// The upstream is on a port of its own, which the allowlist and the
+	// credentials name: an entry without a port is for 443 and 80.
+	entry := net.JoinHostPort(AllowedHost, securePort)
 	le.Credentials = sandbox.CredentialSourceFunc(func(_ context.Context, _ string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
-		if ref.Name != name {
-			return nil, fmt.Errorf("conformance: unknown credential %q", ref.Name)
+		switch ref.Name {
+		case name:
+			return []sandbox.HostCredential{{
+				Name: name, Host: entry, Header: header,
+				Value: "Bearer " + secret, Placeholder: sandbox.Placeholder(name),
+			}}, nil
+		case readOnly:
+			return []sandbox.HostCredential{{
+				Name: readOnly, Host: entry, Header: header,
+				Value: "Bearer " + secret, Placeholder: sandbox.Placeholder(name),
+				ReadOnly: true, GitFetch: true,
+			}}, nil
 		}
-		return []sandbox.HostCredential{{
-			Name: name, Host: AllowedHost, Header: header,
-			Value: "Bearer " + secret, Placeholder: sandbox.Placeholder(name),
-		}}, nil
+		return nil, fmt.Errorf("conformance: unknown credential %q", ref.Name)
 	})
 	le.Egress = &Egress{
-		AllowedURL:  "https://" + net.JoinHostPort(AllowedHost, securePort),
-		DeniedURL:   "https://" + net.JoinHostPort(DeniedHost, securePort),
-		Credential:  sandbox.CredentialRef{Name: name, Hosts: []string{AllowedHost}},
-		Header:      header,
-		Placeholder: sandbox.Placeholder(name),
-		Secret:      secret,
-		Received:    le.Received,
+		AllowedURL:         "https://" + net.JoinHostPort(AllowedHost, securePort),
+		DeniedURL:          "https://" + net.JoinHostPort(DeniedHost, securePort),
+		Credential:         sandbox.CredentialRef{Name: name, Hosts: []string{entry}},
+		ReadOnlyCredential: sandbox.CredentialRef{Name: readOnly, Hosts: []string{entry}},
+		Header:             header,
+		Placeholder:        sandbox.Placeholder(name),
+		Secret:             secret,
+		Received:           le.Received,
 	}
 	for _, h := range o.DirectHosts {
 		le.Egress.DirectURLs = append(le.Egress.DirectURLs,

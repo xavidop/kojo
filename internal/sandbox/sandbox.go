@@ -135,7 +135,9 @@ const WorkspacePath = "/workspace"
 
 // Policy is the egress allowlist and the credentials a sandbox may use.
 type Policy struct {
-	// EgressAllow lists hostnames. "*.example.com" matches subdomains.
+	// EgressAllow lists hostnames. "*.example.com" matches subdomains. An
+	// entry without a port allows ports 443 and 80; "host:8443" allows
+	// that port only (see EgressHost).
 	// Everything else is denied.
 	EgressAllow []string `json:"egress_allow,omitempty" yaml:"egress_allow,omitempty"`
 	// Credentials are injected by the proxy, never mounted.
@@ -163,23 +165,26 @@ type HostCredential struct {
 	// Placeholder is what the sandbox sees instead of the secret.
 	Placeholder string    `json:"placeholder"`
 	Expires     time.Time `json:"expires,omitempty"`
-	// ReadOnly limits where the proxy sets the credential to requests that
-	// cannot write: GET, HEAD and OPTIONS (except the routes that hand out a
-	// token that can write: the registry token endpoints .../jwt/auth and
-	// .../v2/token, Conan's .../conan/<version>/users/authenticate, and
-	// Actions' .../runners/registration-token), and on a GitFetch host git's
-	// fetch (a POST to
-	// .../git-upload-pack outside the forges' API routes). Every forge's
-	// clone credential sets it, so a token that could write (GitLab's and
-	// Forgejo's are the configured token) still cannot be used from a
-	// sandbox to push or to call a writing API. Docker Sandboxes' own proxy
-	// sets a credential on every request to its host, so the sbx driver
-	// adds deny rules for writes on those hosts instead
+	// ReadOnly limits where the proxy sets the credential. On a GitFetch
+	// host that is git's fetch and nothing else: GET
+	// .../info/refs?service=git-upload-pack and POST .../git-upload-pack,
+	// outside the forges' API routes. API reads there get nothing, since a
+	// token that reads a repository's settings reads its secrets too
+	// (GitLab's CI/CD variables and runners token for a Maintainer). On a
+	// host that serves only an API it is GET, HEAD and OPTIONS. On both,
+	// the routes that hand out a token that can write never get it: the
+	// registry token endpoints .../jwt/auth and .../v2/token, Conan's
+	// .../conan/<version>/users/authenticate, and Actions'
+	// .../runners/registration-token. Every forge's clone credential sets
+	// it, so a token that could write (GitLab's and Forgejo's are the
+	// configured token) can only fetch from a sandbox. Docker Sandboxes' own
+	// proxy sets a credential on every request to its host, so the sbx
+	// driver adds deny rules for everything else on those hosts instead
 	// (internal/sandbox/sbx readOnlyRules).
 	ReadOnly bool `json:"read_only,omitempty"`
 	// GitFetch says the host serves git over HTTP (github.com, a GitLab or
-	// Forgejo instance, bitbucket.org), so a read-only credential is also
-	// set on git's fetch there. A host that serves only an API
+	// Forgejo instance, bitbucket.org), so a read-only credential is set on
+	// git's fetch there and on nothing else. A host that serves only an API
 	// (api.github.com, api.bitbucket.org) leaves it false: a POST there is
 	// always a write.
 	GitFetch bool `json:"git_fetch,omitempty"`

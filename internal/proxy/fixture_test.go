@@ -172,11 +172,14 @@ type recorded struct {
 }
 
 // upstream is a test server reachable as host through the fixture resolver.
+// Entry is the allowlist entry for it: host:port, since the port is not
+// 443 or 80.
 type upstream struct {
-	URL  string
-	Port string
-	mu   sync.Mutex
-	reqs []recorded
+	URL   string
+	Port  string
+	Entry string
+	mu    sync.Mutex
+	reqs  []recorded
 }
 
 func (u *upstream) requests() []recorded {
@@ -219,6 +222,7 @@ func (f *fixture) newUpstream(host string, useTLS bool) *upstream {
 	require.NoError(f.t, err)
 	u.Port = port
 	u.URL = scheme + "://" + net.JoinHostPort(host, port)
+	u.Entry = net.JoinHostPort(host, port)
 	return u
 }
 

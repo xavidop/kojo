@@ -201,12 +201,12 @@ The outer limit of what any skill may reach. A skill whose kit asks for more is 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. |
+| `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. An entry without a port is for 443 and 80; `host:port` is for that port. |
 | `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo`, `bitbucket` |
 
 The seeded `allowed_hosts` are `proxy.golang.org`, `sum.golang.org`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `repo.maven.apache.org`, `rubygems.org`, `vuln.go.dev` and `api.osv.dev`, plus the hosts of the configured forges. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the list.
 
-Validation: each host is a hostname or a `*.domain` pattern. A bare `*` is refused, because it would turn deny-all into allow-all. See [kojo-proxy](/docs/sandboxes/proxy/#egress-allowlists) for how the allowlist is enforced.
+Validation: each host is a hostname or a `*.domain` pattern, with an optional `:port` from 1 to 65535. A kit's entry is covered only by one for the same port: `registry.example.com` does not cover `registry.example.com:5000`. A bare `*` is refused, because it would turn deny-all into allow-all. See [kojo-proxy](/docs/sandboxes/proxy/#egress-allowlists) for how the allowlist is enforced.
 
 In this example the org lets a kit reach the Go, npm and Python registries, GitHub and every host under `artifacts.example.com`, and use the `github` credential. The repository `github/acme/api` has a shorter list: a repository's object replaces the org's, it does not add to it.
 

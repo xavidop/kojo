@@ -814,6 +814,15 @@
         "upstream_ca_file": {
           "type": "string",
           "description": "UpstreamCAFile holds extra root certificates (PEM) the proxy trusts\nwhen it connects to a host it injects credentials on: a forge with a\nprivate CA."
+        },
+        "max_conns_per_sandbox": {
+          "type": "integer",
+          "description": "MaxConnsPerSandbox bounds what one sandbox has open through the proxy\nat once: tunnels, intercepted connections and plain HTTP requests in\nflight. One more gets HTTP 429, so one sandbox cannot take the\nconnections of the process the proxy runs in from the others.\nDefault 64."
+        },
+        "idle_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "IdleTimeout closes a tunnel through which nothing has gone either way\nfor that long, and a sandbox's keep-alive connection to the proxy\nthat sends no request for that long. Default 5m."
         }
       },
       "additionalProperties": false,

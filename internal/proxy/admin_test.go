@@ -38,8 +38,8 @@ func TestAdminClientRoundTrip(t *testing.T) {
 
 	require.NoError(t, c.Set(ctx, Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	}))
 	client := f.client("sb1", "tok", false)
 	status, _ := get(t, client, up.URL, "Authorization", "Bearer "+testPlaceholder)

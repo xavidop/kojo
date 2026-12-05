@@ -43,7 +43,7 @@ Skills that do not write end with a report. The report is posted as a comment wh
 
 ## What the kits have in common
 
-Every built-in kit leaves `image` empty, so the skill runs on the deployment's default sandbox image. None lists credentials: kōjō adds the repository's forge host and its clone credential itself. kojo-proxy sets that credential only on requests that cannot write, so a sandbox can fetch with it but not push, on every forge. On GitHub it is also short-lived and limited to the repository; on GitLab and Forgejo it is the configured token. With the `sbx` driver the read-only rule is not enforced; see [Security](/docs/security/).
+Every built-in kit leaves `image` empty, so the skill runs on the deployment's default sandbox image. None lists credentials: kōjō adds the repository's forge host and its clone credential itself. That credential is set only on git's fetch, so a sandbox can fetch with it but not push or read the forge's API, on every forge and every driver (with `sbx`, the driver's deny rules refuse the rest outright). On GitHub it is also short-lived and limited to the repository; on GitLab and Forgejo it is the configured token. See [Security](/docs/security/).
 
 Several kits allow the same ten package registry hosts. The skill pages call them "the package registries":
 

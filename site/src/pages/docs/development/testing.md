@@ -45,7 +45,7 @@ Two build tags exist. `integration` marks the suites that need something outside
 go test ./test/security/...
 ```
 
-Sandbox escapes, blocked egress and "no secret inside the sandbox" are covered by the driver conformance suite; credential injection that cannot write is covered by the tests of `internal/proxy`. [Security](/docs/security/) describes the trust boundary these tests defend.
+Sandbox escapes, blocked egress, "no secret inside the sandbox" and a clone credential that reaches git's fetch only are covered by the driver conformance suite; the exact rule of what a read-only credential is set on is covered by the tests of `internal/proxy`, and its sbx counterpart by `internal/sandbox/sbx`. [Security](/docs/security/) describes the trust boundary these tests defend.
 
 ### Integration tests
 

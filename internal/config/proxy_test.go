@@ -25,6 +25,17 @@ sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123
 	require.NoError(t, err, "one replica needs no CA file")
 	assert.Equal(t, 30*time.Second, b.Sandbox.Proxy.SyncTimeout.D(), "the default sync timeout")
 	assert.Empty(t, b.Sandbox.Proxy.AdminDiscovery)
+	assert.Equal(t, 64, b.Sandbox.Proxy.MaxConnsPerSandbox, "the default connection cap")
+	assert.Equal(t, 5*time.Minute, b.Sandbox.Proxy.IdleTimeout.D(), "the default idle timeout")
+
+	b, err = config.Parse([]byte(doc(`admin_url: "http://kojo-proxy:3129", max_conns_per_sandbox: 200, idle_timeout: 90s`)), lookup(nil))
+	require.NoError(t, err)
+	assert.Equal(t, 200, b.Sandbox.Proxy.MaxConnsPerSandbox)
+	assert.Equal(t, 90*time.Second, b.Sandbox.Proxy.IdleTimeout.D())
+	for _, bad := range []string{`max_conns_per_sandbox: -1`, `idle_timeout: 500ms`, `idle_timeout: -1m`} {
+		_, err = config.Parse([]byte(doc(`admin_url: "http://kojo-proxy:3129", `+bad)), lookup(nil))
+		assert.Error(t, err, bad)
+	}
 
 	b, err = config.Parse([]byte(doc(`admin_url: "http://kojo-proxy-admin.kojo.svc:3129", admin_discovery: dns, sync_timeout: 1m, `+ca)), lookup(nil))
 	require.NoError(t, err)
@@ -112,7 +123,7 @@ sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123
 	assert.Equal(t, []string{"gitlab.corp.internal", "*.git.internal", "forgejo"}, b.Sandbox.Proxy.PrivateHosts)
 	assert.False(t, b.Sandbox.Proxy.AllowPrivate)
 
-	for _, bad := range []string{`["*"]`, `["https://gitlab.corp.internal"]`, `["a.*.internal"]`, `[""]`} {
+	for _, bad := range []string{`["*"]`, `["https://gitlab.corp.internal"]`, `["a.*.internal"]`, `[""]`, `["forgejo:3000"]`} {
 		_, err := config.Parse([]byte(doc(bad)), lookup(nil))
 		assert.ErrorContains(t, err, "sandbox.proxy.private_hosts", bad)
 	}

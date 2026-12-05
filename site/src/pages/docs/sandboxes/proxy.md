@@ -26,10 +26,11 @@ For every request the proxy decides:
 
 | Decision | When | Answer to the sandbox |
 |---|---|---|
-| `allowed` | The host is on the sandbox's allowlist | The request is forwarded or tunneled |
-| `denied_host` | The host is not on the allowlist | HTTP 403 |
+| `allowed` | The host and port are on the sandbox's allowlist | The request is forwarded or tunneled |
+| `denied_host` | The host is not on the allowlist, or not for that port | HTTP 403 |
 | `unauthenticated` | No proxy credentials, wrong ones, or a sandbox whose policy is gone | HTTP 407 (403 inside an already open intercepted connection) |
 | `blocked_address` | The host is allowlisted but resolves to a non-public address | HTTP 403 |
+| `too_many_connections` | The sandbox already has `max_conns_per_sandbox` connections open through the proxy | HTTP 429 |
 
 A sandbox with no policy, or with an empty allowlist, reaches nothing.
 
@@ -40,6 +41,8 @@ What the proxy does with an allowed request depends on the host:
 - Plain `http://` requests are forwarded, with the credential header set when the host has one.
 
 A replaced or deleted policy takes effect on the next request, also on connections that are already open.
+
+One sandbox cannot use up the proxy, which in embedded mode is the `kojo serve` process. Each sandbox may have at most `sandbox.proxy.max_conns_per_sandbox` (default 64) connections open through it at once: tunnels, intercepted connections and plain HTTP requests in flight. One more gets HTTP 429 until one closes; other sandboxes are not affected. A tunnel through which nothing has gone either way for `sandbox.proxy.idle_timeout` (default 5 minutes) is closed at both ends; bytes going one way, such as a long download, keep it open. A sandbox's keep-alive connection to the proxy is closed after the same time without a request, and a client that has not sent a request's headers within 30 seconds is disconnected.
 
 ## Embedded and remote mode
 
@@ -63,6 +66,8 @@ The proxy runs in one of two modes:
 | `sandbox.proxy.private_hosts` | empty | Hosts that may resolve to private addresses: a forge on a private network. See [Private addresses](/docs/sandboxes/proxy/#private-addresses). |
 | `sandbox.proxy.allow_private` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `private_hosts`. |
 | `sandbox.proxy.upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
+| `sandbox.proxy.max_conns_per_sandbox` | `64` | Connections one sandbox may have open through the proxy at once; one more gets HTTP 429. At least 1. |
+| `sandbox.proxy.idle_timeout` | `5m` | How long a tunnel may carry nothing either way, and a keep-alive connection go without a request, before the proxy closes it. At least `1s`. |
 
 When the CA files are set and missing, the proxy generates the CA (ECDSA P-256) and writes it: the certificate with mode 0644, the key with mode 0600. When neither is set, the CA lives in memory and is new on every start. The CA key never leaves the proxy process; sandboxes get the certificate only.
 
@@ -118,7 +123,7 @@ A policy comes back only from the kōjō server that set it. If that server rest
 
 A sandbox's allowlist is built from three places.
 
-**1. The skill's kit.** `kit.yaml` lists the hosts the skill needs under `egress.allow`. Everything else is denied. An entry is a hostname or a `*.domain` pattern. The kit format is on the [kit.yaml](/docs/skills/kit/) page.
+**1. The skill's kit.** `kit.yaml` lists the hosts the skill needs under `egress.allow`. Everything else is denied. An entry is a hostname or a `*.domain` pattern, for ports 443 and 80, or either with a port, `registry.example.com:5000`, for that port only. The kit format is on the [kit.yaml](/docs/skills/kit/) page.
 
 ```yaml
 image: ghcr.io/example/toolchain-go:1.25
@@ -157,50 +162,55 @@ objects:
 
 A new install starts with the Go, npm, PyPI, crates.io, Maven Central and RubyGems registry hosts, the vulnerability databases `vuln.go.dev` and `api.osv.dev`, and the hosts of the configured forges, with the configured forges as allowed credentials. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the limits first.
 
-**3. The session's repository.** kōjō adds the host the repository is cloned from, and the forge's clone credential for it, to every sandbox of the session. A kit does not list the forge.
+**3. The session's repository.** kōjō adds the host the repository is cloned from, and the forge's clone credential for it, to every sandbox of the session. A kit does not list the forge. A forge whose `base_url` names a port other than 443 and 80 (the dev stack's Forgejo on 3000) is added with that port, and so is its credential.
 
 How they combine:
 
 - The limits never add a host to a sandbox. A sandbox gets its kit's hosts plus the clone host, and nothing more.
-- Every host in a kit must be covered by `allowed_hosts`: listed exactly, or inside an approved wildcard. A wildcard in a kit is only covered by the same or a broader wildcard. Every credential in a kit must be in `allowed_credentials`.
+- Every host in a kit must be covered by `allowed_hosts`: listed exactly, or inside an approved wildcard, for the same port. A wildcard in a kit is only covered by the same or a broader wildcard. An entry without a port is for 443 and 80, so it does not cover `host:8443`, and `host:443` does not cover `host`. Every credential in a kit must be in `allowed_credentials`.
 - A repository or org skill whose kit asks for more is dropped when the session resolves its skills, and reported as a problem. A skill draft that asks for more is refused. The dashboard shows the same errors when you validate a draft.
 - Built-in skills are exempt from the limits: their kits are part of the release.
 - The allowlist is the current skill's. Before each skill runs, the sandbox is narrowed to that skill's hosts.
 
 In kojo-proxy, `*.example.com` matches any subdomain at any depth and does not match `example.com` itself. A bare `*` is refused everywhere.
 
+Ports are part of an entry. `example.com` allows ports 443 and 80, which is what `https://` and `http://` URLs use; `example.com:8443` allows port 8443 and no other. A port is a number from 1 to 65535. This applies to `CONNECT` and to plain `http://` requests, and a refusal names the host and port it refused. Before this rule an entry allowed every port of its host: a kit that reached another port by name alone now has to name the port. On `sbx` an entry without a port still allows every port, because sbx's own proxy enforces the allowlist (see [sbx](/docs/sandboxes/sbx/)).
+
 ## Credential injection
 
-A kit never carries a secret. It names a credential, and optionally the hosts to use it on. Each host must also be in the kit's `egress.allow`.
+A kit never carries a secret. It names a credential, and optionally the hosts to use it on. Each host must also be in the kit's `egress.allow`. A credential is set only on the ports its own host entry allows: one for `forge.example` is not set on `forge.example:8443`, even when the allowlist names that port.
 
 A name resolves only when it is the forge of the session's own repository (`github`, `gitlab`, `forgejo` or `bitbucket`), and only to that repository's clone credentials. Any other name fails when the sandbox is created.
 
 | Credential | Hosts | Header the proxy sets | Lifetime and scope |
 |---|---|---|---|
 | `github` | the git host, and the API host when it differs (`github.com`, `api.github.com`) | `Authorization` (Basic on the git host, Bearer on the API host) | A GitHub App installation token for that one repository with `contents: read` and `metadata: read`. Short-lived. |
-| `gitlab` | the GitLab host | `Authorization` (Basic) and `PRIVATE-TOKEN` | The configured token. Not short-lived, and the token itself can write. |
+| `gitlab` | the GitLab host | `Authorization` (Basic) | The configured token. Not short-lived, and the token itself can write. |
 | `forgejo` | the Forgejo host | `Authorization` (Basic) | The configured token. Not short-lived, and the token itself can write. |
 | `bitbucket` | `bitbucket.org` and `api.bitbucket.org` | `Authorization` (Basic on `bitbucket.org`, Bearer on the API host) | The configured API token. Not short-lived, and the token itself can write. |
 
-Every forge credential is read-only at kojo-proxy, whatever the token behind it could do. Each forge marks the host it serves git from as a git host: `github.com` or the Enterprise Server host, the GitLab and Forgejo hosts, `bitbucket.org`. `api.github.com` and `api.bitbucket.org` serve only an API. The proxy sets the credential only on requests that cannot write:
+Every forge credential is read-only at kojo-proxy, whatever the token behind it could do. Each forge marks the host it serves git from as a git host: `github.com` or the Enterprise Server host, the GitLab and Forgejo hosts, `bitbucket.org`. `api.github.com` and `api.bitbucket.org` serve only an API. On a git host the proxy sets the credential on git's fetch and nothing else; on an API-only host, on reads:
 
 | Request | Git host | API-only host |
 |---|---|---|
-| `GET`, `HEAD`, `OPTIONS`, except the token paths below | yes | yes |
+| `GET …/info/refs?service=git-upload-pack`, git's ref discovery: see below | yes | yes |
+| `POST …/git-upload-pack`, git's fetch and clone: see below | yes | no |
+| Any other `GET`, `HEAD` or `OPTIONS`: the API's reads, web pages, archives, `info/refs` for a push, Git LFS | no | yes, except the token paths below |
 | `GET …/jwt/auth` (GitLab), `GET …/v2/token` (Forgejo, Gitea), `GET …/conan/<version>/users/authenticate` (GitLab, Forgejo, Gitea), `GET …/runners/registration-token` (Forgejo, Gitea) | no | no |
-| `POST` to git's fetch path (git fetch and clone): see below | yes | no |
 | `POST` to `/git-receive-pack` (git push) | no | no |
 | Any other `POST`, and every `PUT`, `PATCH` or `DELETE` | no | no |
 
-git's fetch path is matched exactly. Its last segment must be `git-upload-pack`, after at least one other segment, with or without `.git` before it: Go modules fetched through `GOPRIVATE`, Cargo and pip fetch from URLs without `.git`. The path must also be clean (no `//`, no `.` or `..` segment, no trailing slash), carry no percent-escapes, and not be under a forge's API route: a segment `api` followed by a version (`v1`, `v4`, `1.0`, `2.0`: digits with an optional `v` before them and an optional `.` and digits after), `graphql`, `forgejo` or `packages`, or a segment `!api`, in any case. `bitbucket.org` serves its API at both `/api/2.0` and `/!api/2.0`. A suffix alone is not enough: GitLab's `POST /api/v4/projects/:id/repository/files/:path` and Forgejo's `POST /api/v1/repos/:owner/:repo/contents/:path` create a file at a path the caller chooses, and Bitbucket's `POST /2.0/repositories/:workspace/:slug` (also `bitbucket.org/api/2.0/…`) creates a repository, so a path ending in `git-upload-pack` can be a write. A group named `api` below the top level (`/acme/api/users.git`) is not an API route, and fetches with the credential.
+git's requests are matched exactly. The ref discovery's query must be exactly `service=git-upload-pack` and its path must end in `/info/refs`; the fetch's last segment must be `git-upload-pack`. Each must come after at least one other segment, with or without `.git` before it: Go modules fetched through `GOPRIVATE`, Cargo and pip fetch from URLs without `.git`. The path must also be clean (no `//`, no `.` or `..` segment, no trailing slash), carry no percent-escapes, and not be under a forge's API route: a segment `api` followed by a version (`v1`, `v4`, `1.0`, `2.0`: digits with an optional `v` before them and an optional `.` and digits after), `graphql`, `forgejo` or `packages`, or a segment `!api`, in any case. `bitbucket.org` serves its API at both `/api/2.0` and `/!api/2.0`. A suffix alone is not enough: GitLab's `POST /api/v4/projects/:id/repository/files/:path` and Forgejo's `POST /api/v1/repos/:owner/:repo/contents/:path` create a file at a path the caller chooses, and Bitbucket's `POST /2.0/repositories/:workspace/:slug` (also `bitbucket.org/api/2.0/…`) creates a repository, so a path ending in `git-upload-pack` can be a write. A group named `api` below the top level (`/acme/api/users.git`) is not an API route, and fetches with the credential.
+
+On a git host the API gets no credential at all, reads included, because the token behind a clone credential reads more than code there: GitLab answers a Maintainer's `GET /api/v4/projects/:id/variables` with the project's CI/CD variables and includes its runners token in `GET /api/v4/projects/:id`, and Forgejo answers an administrator's `GET /api/v1/repos/:owner/:repo/actions/variables` and `…/hooks` with Actions variables and webhooks. A clone needs git's fetch only: nothing kōjō runs in a sandbox reads a forge's API, and kōjō does not clone with Git LFS, so LFS requests get no credential either.
 
 > **A GitLab subgroup named like an API route.** A fetch from a path such as `/acme/api/v4/project.git`, `/acme/api/2.0/project.git` or `/acme/api/graphql/project.git` (a subgroup `api` with a subgroup `v1`, `v4`, `2.0`, `graphql`, `packages` or `forgejo` under it) goes out without the credential on kojo-proxy, and is refused by sbx. A public project still clones; a private one does not.
 
-The token paths exchange the credential for a token that can write: GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` for a container registry token, which can push when the request asks for that scope; `GET …/conan/<version>/users/authenticate` for a Conan registry token, which uploads packages; Forgejo's and Gitea's `GET …/actions/runners/registration-token` (repository, organization, user or instance) for a runner registration token, which Forgejo creates on that read. A runner registered with it is sent the repository's jobs, each with a token that can push. None of them gets the credential, in any case and with or without an extension on the last segment, so the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox.
+The token paths exchange the credential for a token that can write: GitLab's `GET /jwt/auth` and Forgejo's `GET /v2/token` for a container registry token, which can push when the request asks for that scope; `GET …/conan/<version>/users/authenticate` for a Conan registry token, which uploads packages; Forgejo's and Gitea's `GET …/actions/runners/registration-token` (repository, organization, user or instance) for a runner registration token, which Forgejo creates on that read. A runner registered with it is sent the repository's jobs, each with a token that can push. None of them gets the credential, on either kind of host, in any case and with or without an extension on the last segment, so the forge's registries cannot be used, and no runner registered, with the clone credential from a sandbox. On a git host the rule above leaves them out already; this check is a second line.
 
-A request that could write still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy cannot use it to push or to call a writing API.
+A request the rule leaves out still goes out, without the credential, and the forge answers it as an anonymous one. So on GitLab, Forgejo and Bitbucket the token is the configured one, but a sandbox behind kojo-proxy can only fetch with it: it cannot push, call a writing API or read the API on the git host.
 
-> **On sbx.** kojo-proxy is not used with the `sbx` driver: Docker Sandboxes' own proxy sets the credential on every request to its host. The driver adds deny rules there that refuse writes with a `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)). GitHub's token is also read-only by its own permissions on every driver.
+> **On sbx.** kojo-proxy is not used with the `sbx` driver: Docker Sandboxes' own proxy sets the credential on every request to its host. The driver adds deny rules there that refuse, with a `403`, everything but git's fetch on a git host and every write on an API-only host (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)). GitHub's token is also read-only by its own permissions on every driver.
 
 A credential's `scope` key in a kit is documentation only. Nothing enforces it.
 
@@ -229,10 +239,10 @@ sequenceDiagram
     D->>S: run it with the proxy URL, the CA bundle and the placeholder
     S->>P: CONNECT to the forge host, as sandbox ID and token
     Note over P: The host is allowlisted and has a credential, so TLS ends at the proxy
-    S->>P: GET info/refs, POST git-upload-pack
+    S->>P: GET info/refs?service=git-upload-pack, POST git-upload-pack
     P->>F: the same requests, with the credential header set
     F-->>S: the pack, back through the proxy
-    S->>P: POST git-receive-pack, a push
+    S->>P: GET info/refs?service=git-receive-pack, a push
     P->>F: the same request, without the credential
     F-->>S: answered as an anonymous request
 ```
@@ -249,7 +259,7 @@ A credential with an expiry is no longer injected once it has expired. `ApplyPol
 
 By default the proxy refuses to connect to loopback, link-local, private and other non-public addresses, also for an allowlisted name. It resolves the name itself, checks every address, and connects to an address it checked, so a name that resolves differently a moment later cannot get past it. A name that mixes public and private addresses is refused. This stops a sandbox from using the proxy to reach the cloud metadata service or the network kōjō runs in.
 
-When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
+When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns, without a port: the allowlist decides the ports). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
 
 ```yaml
 sandbox:
@@ -265,7 +275,7 @@ With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names
 
 | Signal | Where | Content |
 |---|---|---|
-| `kojo_proxy_requests_total{decision}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), embedded mode only | Counter of requests by decision: `allowed`, `denied_host`, `unauthenticated`, `blocked_address` |
+| `kojo_proxy_requests_total{decision}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), embedded mode only | Counter of requests by decision: `allowed`, `denied_host`, `unauthenticated`, `blocked_address`, `too_many_connections` |
 | `kojo_proxy_policies_resent_total{replica}` | `kojo serve`'s `/metrics` (`server.metrics_listen`), remote mode only | Counter of sandbox policies kōjō sent a replica again because it had restarted, was new, or had missed them. `replica` is the replica's admin address. |
 | Log line `proxy decision` | debug level | `sandbox`, `method`, `host`, `decision`, `intercepted`, `injected` (credential names) |
 | Log line `proxy upstream request failed` | warn level | `sandbox`, `host`, `error` |
@@ -330,6 +340,8 @@ sandbox:
 | `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback, link-local and private addresses: a forge on a private network. |
 | `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback, link-local and private addresses. Prefer `private_hosts`. |
 | `upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on. |
+| `max_conns_per_sandbox` | `64` | Connections one sandbox may have open through a replica at once; one more gets HTTP 429. |
+| `idle_timeout` | `5m` | How long a tunnel may carry nothing, and a keep-alive connection go without a request, before the replica closes it. |
 
 Start it with the same file:
 
