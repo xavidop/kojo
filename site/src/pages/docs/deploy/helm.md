@@ -56,7 +56,7 @@ The chart builds `kojo.yaml` from three layers, the later ones winning:
 | `sandbox.k8s.namespace` | `sandbox.namespace` |
 | `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
 | `sandbox.k8s.proxy_image` | `image.*`. Informational: the chart sets it and the binary does not read it. |
-| `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+| `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `max_conns_per_sandbox` is `proxy.maxConnsPerSandbox`, `idle_timeout` is `proxy.idleTimeout`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
 ```yaml
 config:
@@ -111,6 +111,8 @@ The chart's README lists every value. These are the ones most installs touch:
 | `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
 | `proxy.privateHosts` | `[]` | Hosts that may resolve to private addresses: a forge on a private network. |
 | `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
+| `proxy.maxConnsPerSandbox` | `64` | The most one sandbox may have open through a proxy replica at once; one more gets HTTP 429. |
+| `proxy.idleTimeout` | `5m` | How long a tunnel may carry nothing either way before the proxy closes it (at least `1s`). |
 | `proxy.upstreamCA.existingSecret` | `""` | A Secret with extra root certificates the proxy trusts (key `ca.crt`): a forge with a private CA. |
 | `agentSandbox.install` | `false` | Install Agent Sandbox v1.0.12 with the release. |
 | `rbac.create`, `rbac.clusterRole` | `true`, `true` | The driver's Role, and the ClusterRole that reads RuntimeClasses. |

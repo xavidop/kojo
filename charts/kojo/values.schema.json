@@ -423,6 +423,16 @@
         "allowPrivate": {
           "type": "boolean"
         },
+        "maxConnsPerSandbox": {
+          "description": "The most connections one sandbox may have open through a proxy replica at once.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "idleTimeout": {
+          "description": "How long a tunnel may carry nothing either way before the proxy closes it; at least 1s.",
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"
+        },
         "upstreamCA": {
           "type": "object",
           "additionalProperties": false,

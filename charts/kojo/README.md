@@ -62,7 +62,7 @@ The chart builds the file from three layers, the later ones winning:
    | `sandbox.k8s.namespace` | `sandbox.namespace` |
    | `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
    | `sandbox.k8s.proxy_image` | `image.*` |
-   | `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+   | `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `max_conns_per_sandbox` is `proxy.maxConnsPerSandbox`, `idle_timeout` is `proxy.idleTimeout`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
 The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō pods. A change to it rolls them.
 
@@ -376,6 +376,8 @@ Every value the chart accepts, with its default and what it does.
 | `proxy.adminToken.existingSecret` / `existingSecretKey` | `""` / `KOJO_PROXY_ADMIN_TOKEN` | A Secret with the admin token, and its key. Empty generates one. |
 | `proxy.privateHosts` | `[]` | Hostnames or `*.domain` patterns that may resolve to private addresses: a forge on a private network. |
 | `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
+| `proxy.maxConnsPerSandbox` | `64` | The most one sandbox may have open through a proxy replica at once (tunnels, intercepted connections, plain requests in flight); one more gets HTTP 429. |
+| `proxy.idleTimeout` | `5m` | How long a tunnel may carry nothing either way before the proxy closes it (at least `1s`). |
 | `proxy.upstreamCA.existingSecret` / `existingSecretKey` | `""` / `ca.crt` | A Secret with extra root certificates the proxy trusts: a forge with a private CA. |
 | `proxy.service.annotations` / `labels` | `{}` | Metadata of the kojo-proxy Service (the proxy port). |
 | `proxy.resources` | `{}` | kojo-proxy container resources. |

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,6 +308,31 @@ func TestProxyPrivateHosts(t *testing.T) {
 	forgejo, err := url.Parse(get(kojoYAML(t, objs), "forges", "forgejo", "base_url").(string))
 	require.NoError(t, err)
 	assert.Equal(t, []string{forgejo.Hostname()}, p.PrivateHosts, "the host sandboxes clone from")
+}
+
+// TestProxyConnectionLimits: the proxy pods enforce the per-sandbox
+// connection cap and the idle timeout, and they read only the file the chart
+// renders for them, so both are chart values, rendered into both files.
+func TestProxyConnectionLimits(t *testing.T) {
+	objs := mustRender(t)
+	p := proxyConfig(t, objs)
+	assert.Equal(t, 64, p.MaxConnsPerSandbox)
+	assert.Equal(t, 5*time.Minute, p.IdleTimeout.D())
+
+	objs = mustRender(t, "proxy.maxConnsPerSandbox=16", "proxy.idleTimeout=90s")
+	p = proxyConfig(t, objs)
+	assert.Equal(t, 16, p.MaxConnsPerSandbox)
+	assert.Equal(t, 90*time.Second, p.IdleTimeout.D())
+	assert.EqualValues(t, 16, get(kojoYAML(t, objs), "sandbox", "proxy", "max_conns_per_sandbox"))
+	assert.Equal(t, "90s", get(kojoYAML(t, objs), "sandbox", "proxy", "idle_timeout"))
+
+	_, err := render(t, "config.sandbox.proxy.max_conns_per_sandbox=1000")
+	require.Error(t, err, "the chart owns the key")
+	assert.Contains(t, err.Error(), "sandbox.proxy.max_conns_per_sandbox")
+	for _, bad := range []string{"proxy.maxConnsPerSandbox=0", "proxy.idleTimeout=forever"} {
+		_, err = render(t, bad)
+		require.Error(t, err, bad)
+	}
 }
 
 // podSpecs returns the pod spec of every workload and pod the chart renders,

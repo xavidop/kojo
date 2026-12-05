@@ -292,6 +292,8 @@ sandbox:
     ca_key_file: /var/run/kojo/proxy-ca/tls.key
     allow_private: {{ .Values.proxy.allowPrivate }}
     private_hosts: {{ .Values.proxy.privateHosts | toJson }}
+    max_conns_per_sandbox: {{ .Values.proxy.maxConnsPerSandbox }}
+    idle_timeout: {{ .Values.proxy.idleTimeout }}
     {{- if .Values.proxy.upstreamCA.existingSecret }}
     upstream_ca_file: /var/run/kojo/upstream-ca/{{ .Values.proxy.upstreamCA.existingSecretKey }}
     {{- end }}
