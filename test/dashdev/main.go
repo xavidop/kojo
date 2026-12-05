@@ -183,8 +183,14 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 		{"Export the user list as CSV", "mention", "github", "build-feature", 421, store.SessionRunning, true, "", 1.12, 9 * time.Minute},
 		{"Scheduled: daily-digest", "schedule", "schedule", "daily-digest", 0, store.SessionRunning, true, "", 0.05, 2 * time.Minute},
 	} {
+		// A mention or a chat message is ana's: her sessions count against
+		// her limits (settings/limits people), as intake records them.
+		person := ""
+		if d.kind == store.KindMention || d.kind == store.KindChat {
+			person = "ana@acme.test"
+		}
 		ses, err := st.Enqueue(ctx, store.Request{Surface: d.surface, Kind: d.kind, Repo: repo, Number: d.number, Title: d.title,
-			Text: d.title, Skill: d.skill, Actor: store.Actor{ID: "ana", Trusted: true}})
+			Text: d.title, Skill: d.skill, Actor: store.Actor{ID: "ana", Trusted: true}, Person: person})
 		if err != nil {
 			return err
 		}
