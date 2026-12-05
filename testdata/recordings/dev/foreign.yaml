@@ -1,0 +1,24 @@
+# Replayed by the mock model provider in the development stacks, for the
+# scenario of test/e2e in which kōjō commits to a person's pull request
+# (TestCommitsToAPersonsPullRequest).
+#
+# Someone opens a pull request on the demo repository, a maintainer puts the
+# kojo:commit label on it and asks kōjō, with the marker below, to fix the
+# mean on that branch. The orchestrator delegates to fix-bug with a task
+# that names lib/mean.sh, so the subagent and the judge of demo.yaml do the
+# work, on the person's branch.
+
+- purpose: orchestrator
+  match: "kojo-e2e-person"
+  turns:
+    - text: "The maintainer wants the empty input of the mean handled on this pull request's branch."
+      tool_calls:
+        - name: delegate
+          input:
+            skill: fix-bug
+            task: |
+              On this pull request's branch, `sh lib/mean.sh` with no arguments fails with a division by zero instead of printing a number. Expected: it prints 0 when there is nothing to average.
+
+              The code is in lib/mean.sh and its tests in tests/mean_test.sh (run with `sh tests/mean_test.sh`). Add a case for the empty input to tests/mean_test.sh. Keep to POSIX sh.
+    - text: |
+        Fixed on the branch: `mean` now prints `0` for an empty input instead of dividing by zero, and `tests/mean_test.sh` has a case for it. The goal critic ran the test suite in the sandbox and accepted the change.
