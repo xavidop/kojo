@@ -323,7 +323,7 @@ func TestARedFixIsADraftWhateverThePolicy(t *testing.T) {
 		closing := regexp.MustCompile(`(?i)(fixes|closes)[\s*_\\\[` + "`" + `]*\\?#[34]`)
 		assert.NotRegexp(t, closing, opened[0].PR.Title)
 		assert.NotRegexp(t, closing, opened[0].PR.Body)
-		assert.Contains(t, opened[0].PR.Body, "f​ixes")
+		assert.Contains(t, opened[0].PR.Body, "f\u200bixes")
 	})
 }
 
