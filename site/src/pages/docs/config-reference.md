@@ -786,6 +786,7 @@ models:
 |---|---|---|
 | `per_session_usd` | number |  |
 | `per_day_usd` | number |  |
+| `per_month_usd` | number | PerMonthUSD caps the whole install's spend since the first of the calendar month, 00:00 UTC. |
 
 #### `models.embedder`
 
