@@ -161,6 +161,16 @@ func (r *run) seedFixturePR(ctx context.Context, sb sandbox.Sandbox) error {
 	}
 	out, err := sh(ctx, sb, seedFixturePRScript, nil, 0)
 	if err != nil {
+		_, _ = sh(ctx, sb, `rm -f .git/kojo-base-index .git/kojo-pr.diff`, nil, 0)
+		// Only an on_base check needs the base. A case for another skill,
+		// perhaps written before base commits existed, runs on repo/ as it
+		// did; its on_base checks, if a later skill has any, are unverified.
+		if r.set != nil {
+			if sk := r.set.Skills[req.Skill]; sk != nil && !sk.HasOnBase() {
+				r.st.PRBaseMissing = fmt.Sprintf("the eval fixture's diff of pull request #%d does not apply in reverse to repo/", req.Number)
+				return nil
+			}
+		}
 		return permanent("eval fixture %s: the diff of pull request #%d does not apply in reverse to its repository; repo/ must be the pull request's head: %v",
 			req.Inputs["KOJO_FIXTURE"], req.Number, err)
 	}

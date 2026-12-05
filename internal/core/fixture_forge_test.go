@@ -103,8 +103,8 @@ tools: [exec]
 
 Probe.
 `
-	goals := "max_attempts: 1\nchecks:\n  - name: base\n    run: test \"$(cat a.sh)\" = v1 && test -n \"$KOJO_PR_BASE\"\n    on_base: true\n"
-	run := func(t *testing.T, diff string) *store.Session {
+	onBase := "max_attempts: 1\nchecks:\n  - name: base\n    run: test \"$(cat a.sh)\" = v1 && test -n \"$KOJO_PR_BASE\"\n    on_base: true\n"
+	run := func(t *testing.T, diff string, goals ...string) *store.Session {
 		t.Helper()
 		seeded := forgetest.New("fixture")
 		repo := seeded.AddRepo("probe/case", "", nil)
@@ -112,7 +112,7 @@ Probe.
 		require.Equal(t, 3, seeded.AddPR(repo, forge.PullRequest{Number: 3, Title: "a.sh: v2", Head: "feature"}))
 		seeded.SetPRDiff(repo, 3, diff)
 		h := newHarness(t, probeRecordings, nil, nil)
-		h.putSkill("probe", map[string]string{"SKILL.md": fixtureProbe, "goals.yaml": goals})
+		h.putSkill("probe", map[string]string{"SKILL.md": fixtureProbe, "goals.yaml": append(goals, onBase)[0]})
 		h.engine.FixtureForge = func(string) (forge.Forge, forge.Repo, error) { return seeded, repo, nil }
 		h.engine.Fixtures = func(string) (fs.FS, error) {
 			return fstest.MapFS{"a.sh": {Data: []byte("v2\n"), Mode: 0o644}}, nil
@@ -136,5 +136,16 @@ Probe.
 		require.Equal(t, store.SessionFailed, ses.Status)
 		assert.Contains(t, ses.Error, "does not apply in reverse")
 		assert.Contains(t, ses.Error, "probe/case")
+	})
+
+	// A case written before base commits existed, for a skill with no
+	// on_base check (a review, a triage), does not need one: it runs as
+	// it did, on repo/.
+	t.Run("does not apply, no on_base check", func(t *testing.T) {
+		ses := run(t, "--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-v1\n+v3\n",
+			"max_attempts: 1\nchecks:\n  - name: head\n    run: test \"$(cat a.sh)\" = v2\n")
+		require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+		require.NotNil(t, ses.Result)
+		assert.True(t, ses.Result.Passed, ses.Result.Report)
 	})
 }

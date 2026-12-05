@@ -232,7 +232,7 @@ forge:
 
 Its `repo/` is the pull request's head, so the code the subagent reads and runs is the code under review, and `pr-42.diff` is what `get_pr_diff` returns.
 
-The workspace of a case whose `number` is a pull request with a `diff` gets two commits: the base, which is the diff applied in reverse to `repo/`, and `repo/` itself as the pull request's head on top of it. `KOJO_PR_BASE` then names the base, and a check with [`on_base`](/docs/skills/goals/#checks-against-the-code-from-before-the-pull-request) runs on it. So the diff must apply in reverse to `repo/`: a case whose diff does not fails at once, with an error that names the case. Write the diff with `git diff` between the base and `repo/` rather than by hand.
+The workspace of a case whose `number` is a pull request with a `diff` gets two commits: the base, which is the diff applied in reverse to `repo/`, and `repo/` itself as the pull request's head on top of it. `KOJO_PR_BASE` then names the base, and a check with [`on_base`](/docs/skills/goals/#checks-against-the-code-from-before-the-pull-request) runs on it. So for a skill with an `on_base` check the diff must apply in reverse to `repo/`: a case whose diff does not fails at once, with an error that names the case. A case of any other skill whose diff does not apply runs on `repo/` alone, with no base commit. Write the diff with `git diff` between the base and `repo/` rather than by hand.
 
 An issue under `forge.issues`:
 
