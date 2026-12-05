@@ -41,3 +41,6 @@ site/.astro/
 .superpowers/
 .claude/worktrees/
 .playwright-mcp/
+
+# Design notes and plans written while building (superpowers skills)
+/docs/superpowers/
