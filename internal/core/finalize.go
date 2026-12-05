@@ -177,6 +177,11 @@ func (r *run) finalize(ctx context.Context) error {
 		// So is a red default branch's fix (branchred.go).
 		dec = capForRed(dec)
 	}
+	if r.onFork(ctx) {
+		// And a pull request stacked on a fork's, which carries the fork's
+		// commits: the risk above measured this session's change only.
+		dec = capForFork(dec, req.Number)
+	}
 	if loweredBy != "" && passed {
 		dec.Reason += fmt.Sprintf(" (the policy of %s, which the change spans, is %s)", loweredBy, policy.Mode)
 	}
@@ -528,6 +533,33 @@ func (r *run) targetBranch(ctx context.Context) string {
 		return pr.Base
 	}
 	return pr.Head
+}
+
+// onFork reports whether the session works on a fork's pull request, so
+// that its own pull request goes against that pull request's base and
+// carries the fork's commits. A pull request that cannot be read counts
+// as one: publishing it is refused at targetBranch anyway.
+func (r *run) onFork(ctx context.Context) bool {
+	req := r.ses.Request
+	if !req.IsPR || req.Number == 0 || req.FollowUp != nil {
+		return false
+	}
+	f, ok := r.forge()
+	if !ok {
+		return false
+	}
+	pr, err := f.GetPR(ctx, r.repo(), req.Number)
+	return err != nil || pr.Fork
+}
+
+// capForFork keeps a pull request stacked on a fork's a draft that kōjō
+// never merges or asks about: it carries commits from outside the
+// repository that no risk rule looked at.
+func capForFork(dec decision, number int) decision {
+	if dec.Action == actDraftPR {
+		return dec
+	}
+	return decision{actDraftPR, fmt.Sprintf("the session worked on pull request #%d from a fork, so its pull request carries that fork's commits, which the risk score did not measure: it stays a draft for a person to review", number)}
 }
 
 var slugRE = regexp.MustCompile(`[^a-z0-9]+`)

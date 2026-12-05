@@ -278,6 +278,35 @@ func TestAForksPullRequestStacksOnItsBase(t *testing.T) {
 	assert.Equal(t, before, x.f.head(x.repo, "feature"), "the branch of that name here is not written to")
 }
 
+// The pull request stacked on a fork's carries the fork's commits, which
+// the merge policy's risk does not measure: it stays a draft that kōjō
+// never merges, whatever the policy.
+func TestAPullRequestOnAForksIsADraftWhateverThePolicy(t *testing.T) {
+	ctx := context.Background()
+	x := newForeignFixtureWith(t, config.RepoEntry{AllowAutoMerge: true}, nil, func(h *harness) {
+		_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+			config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+		require.NoError(t, err)
+	})
+	x.f.SetProtection(x.repo, "main", forge.Protection{Protected: true, RequiredChecks: []string{"ci"}})
+	x.f.EditPR(x.repo, x.pr, func(pr *forge.PullRequest) { pr.Fork, pr.HeadRepo = true, "ana/adder" })
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+
+	ses := x.latest(t)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.Equal(t, "draft_pr_opened", ses.Result.Outcome)
+	opened := x.f.callsOf("OpenPR")
+	require.Len(t, opened, 1)
+	assert.True(t, opened[0].PR.Draft)
+	assert.Equal(t, "main", opened[0].PR.Base)
+	assert.Contains(t, opened[0].PR.Body, "carries that fork's commits", "the description says what the pull request holds")
+	assert.Empty(t, x.f.callsOf("MergePR"))
+	merges := stepsOfKind(x.h, ses.ID, store.StepMerge)
+	require.Len(t, merges, 1)
+	assert.Contains(t, string(merges[0].Output), "a fork")
+}
+
 // ---- The foreign follow-up session ----
 
 func (x *fuFixture) lastComment(t *testing.T) string {
