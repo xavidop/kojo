@@ -109,7 +109,7 @@ A follow-up from a failed check is an event nobody asked for. It borrows the tru
 
 When the trust cannot be borrowed, nothing runs: an untrusted follow-up could not change code, and a comment about a check nobody asked about would only be noise. The session records the person it borrowed from as its requester.
 
-A check is followed up only when it is about the pull request's current head (a check of an earlier commit is left to the later commit's checks), at most once per commit however many of its checks fail, and not while any session on the pull request is open. It is matched to the pull request by the event's pull request number, or by its branch among the open pull requests kōjō recorded. When the repository sets `auto.check_failed`, the follow-up runs that skill; otherwise the orchestrator chooses.
+A check is followed up only when it is about the pull request's current head (a check of an earlier commit is left to the later commit's checks), at most once per commit however many of its checks fail, and not while any session on the pull request is open. It is matched to the pull request by the event's pull request number, or by its branch among the open pull requests kōjō recorded. When the repository sets `auto.check_failed`, the follow-up runs that skill, the first one when it lists several; otherwise the orchestrator chooses.
 
 ### Rounds
 
