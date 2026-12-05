@@ -171,6 +171,13 @@ func (r *run) sandboxFor(ctx context.Context, parent string, sk *skills.Skill) (
 				return nil, fmt.Errorf("sandbox %s: %w", ref.ID, err)
 			default:
 				sb = got
+				// kōjō stopped while the session used this sandbox, maybe
+				// in the middle of an on_base check.
+				if ref.Ready {
+					if err := r.undoOnBaseSwap(ctx, sb); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}

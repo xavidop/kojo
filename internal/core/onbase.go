@@ -209,6 +209,9 @@ func (r *run) execEnv(onBase bool) map[string]string {
 // what the critic judged.
 func (r *run) runOnBase(ctx context.Context, parent string, sb sandbox.Sandbox, c skills.Check, cmd string, timeout time.Duration) (CheckResult, error) {
 	res := CheckResult{Name: c.Name, OnBase: true}
+	if err := r.undoOnBaseSwap(ctx, sb); err != nil {
+		return res, err
+	}
 	// S: what the session changed since it started (staged by diffSince).
 	own, err := diffSince(ctx, sb, r.st.BaseSHA, false)
 	if err != nil {
@@ -264,6 +267,23 @@ func (r *run) runOnBase(ctx context.Context, parent string, sb sandbox.Sandbox, 
 	res.score(c, ran, timeout)
 	done(res, nil)
 	return res, nil
+}
+
+// undoOnBaseSwap puts back the files of an on_base check that kōjō stopped
+// in the middle of (a restart, a crash): their list is still in .git.
+// Without it, a skill run again in the session's sandbox would start from
+// the merge base's version of the pull request's files, and its change
+// would revert the pull request. The listed files are ones the session had
+// not changed, so they come back from where the workspace started.
+func (r *run) undoOnBaseSwap(ctx context.Context, sb sandbox.Sandbox) error {
+	if r.st.BaseSHA == "" {
+		return nil
+	}
+	script := `test ! -e ` + onBasePathsFile + ` || { ` + onBaseRestoreScript + ` && rm -f ` + onBasePathsFile + `; }`
+	if _, err := sh(ctx, sb, script, map[string]string{"KOJO_FROM": r.st.BaseSHA}, 0); err != nil {
+		return permanent("an on_base check was interrupted, and the files it checked out at the merge base could not be put back: %w", err)
+	}
+	return nil
 }
 
 // restoreHead puts the swapped files back from the pull request's head and

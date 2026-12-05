@@ -39,7 +39,8 @@ func onBaseWorkspace(t *testing.T) (*run, sandbox.Sandbox, string, string) {
 		t.Skip("git is not installed")
 	}
 	ctx := context.Background()
-	sb, err := fake.NewLocal(t.TempDir()).Create(ctx, sandbox.SandboxSpec{Image: "test"})
+	drv := fake.NewLocal(t.TempDir())
+	sb, err := drv.Create(ctx, sandbox.SandboxSpec{Image: "test"})
 	require.NoError(t, err)
 	write := func(files map[string]string) {
 		fsys := fstest.MapFS{}
@@ -62,7 +63,7 @@ func onBaseWorkspace(t *testing.T) (*run, sandbox.Sandbox, string, string) {
 	require.NoError(t, err)
 	head := lastLine(out)
 	write(map[string]string{"deps/lib.sh": "installed\n", "tests/unique_test.sh": uniqueTest})
-	r := &run{e: &Engine{Store: memory.New()}, ses: &store.Session{ID: "ses_1", Request: store.Request{IsPR: true, Number: 7}},
+	r := &run{e: &Engine{Store: memory.New(), Driver: drv}, ses: &store.Session{ID: "ses_1", Request: store.Request{IsPR: true, Number: 7}},
 		st: &state{BaseSHA: head, PRBase: base}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return r, sb, base, head
 }
@@ -194,6 +195,80 @@ func TestOnBaseRestoresAfterATimeout(t *testing.T) {
 	after, err := snapshotTree(ctx, sb)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
+}
+
+// swapLeft leaves the workspace as kōjō stopping in the middle of an on_base
+// check would: the pull request's files at the merge base, and their list
+// still in .git.
+func swapLeft(t *testing.T, r *run, sb sandbox.Sandbox) {
+	t.Helper()
+	ctx := context.Background()
+	out, err := sh(ctx, sb, `git diff --name-only -z --no-renames "$KOJO_PR_BASE" "$KOJO_START"`,
+		map[string]string{"KOJO_PR_BASE": r.st.PRBase, "KOJO_START": r.st.BaseSHA}, 1<<20)
+	require.NoError(t, err)
+	require.NoError(t, sb.CopyIn(ctx, sandbox.WorkspacePath, tarFile(onBasePathsFile, []byte(out), 0o600)))
+	_, err = sh(ctx, sb, onBaseRestoreScript, map[string]string{"KOJO_FROM": r.st.PRBase}, 0)
+	require.NoError(t, err)
+	require.Equal(t, countBase, readWS(t, sb, "bin/count.sh"), "the files are at the merge base")
+}
+
+func TestOnBaseSwapLeftByARestartIsUndone(t *testing.T) {
+	t.Parallel()
+	r, sb, _, _ := onBaseWorkspace(t)
+	ctx := context.Background()
+	before, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	swapLeft(t, r, sb)
+
+	require.NoError(t, r.undoOnBaseSwap(ctx, sb))
+	after, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the workspace is back at the pull request's head with the session's change")
+	assert.Equal(t, countHead, readWS(t, sb, "bin/count.sh"))
+	assert.True(t, exists(t, sb, "lib/new.sh"))
+	assert.False(t, exists(t, sb, "lib/old.sh"))
+	assert.Equal(t, uniqueTest, readWS(t, sb, "tests/unique_test.sh"))
+	assert.False(t, exists(t, sb, onBasePathsFile))
+
+	require.NoError(t, r.undoOnBaseSwap(ctx, sb), "without a swap left over it changes nothing")
+	again, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	assert.Equal(t, before, again)
+}
+
+func TestOnBaseCheckAfterARestartSwapsTheRightFiles(t *testing.T) {
+	t.Parallel()
+	r, sb, _, _ := onBaseWorkspace(t)
+	ctx := context.Background()
+	before, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	swapLeft(t, r, sb)
+
+	res, err := r.runCheck(ctx, "", sb, onBaseCheck("sh tests/unique_test.sh", true), nil)
+	require.NoError(t, err)
+	assert.True(t, res.Passed, res.Output)
+	after, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestAReattachedSandboxIsPutBackFromASwap(t *testing.T) {
+	t.Parallel()
+	r, sb, _, _ := onBaseWorkspace(t)
+	ctx := context.Background()
+	before, err := snapshotTree(ctx, sb)
+	require.NoError(t, err)
+	swapLeft(t, r, sb)
+	// After a restart the session finds its sandbox through the checkpoint.
+	r.st.Sandboxes = map[string]*sandboxRef{"test": {ID: sb.ID(), Image: "test", Ready: true}}
+	r.st.Current = sb.ID()
+	sk := &skills.Skill{Name: "write-tests", Kit: skills.Kit{Image: "test"}}
+
+	got, err := r.sandboxFor(ctx, "", sk)
+	require.NoError(t, err)
+	after, err := snapshotTree(ctx, got)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the skill starts from the pull request's head, not the merge base")
 }
 
 func TestOnBaseWithoutAPullRequestIsSkippedNotPassed(t *testing.T) {
