@@ -53,16 +53,17 @@ type treeEntry struct {
 	SHA  *string `json:"sha"`
 }
 
-// CommitFiles writes one commit on top of branch, which must be kojo/* and
-// exist, and returns the commit's SHA. It uploads a blob per file, builds a
-// tree on the branch's tree, commits it and moves the branch without force:
-// when the branch moved in the meantime the update fails and nothing is
-// lost. With forge.WithExpectedHead it starts only when the branch is at
-// that commit, and a branch that moved after it was read is
+// CommitFiles writes one commit on top of branch, which must exist, and
+// returns the commit's SHA. The branch is kojo/*, or the head of a person's
+// pull request that the write names (writableBranch). It uploads a blob per
+// file, builds a tree on the branch's tree, commits it and moves the branch
+// without force: when the branch moved in the meantime the update fails and
+// nothing is lost. With forge.WithExpectedHead it starts only when the
+// branch is at that commit, and a branch that moved after it was read is
 // forge.ErrHeadMoved too. The commit is authored by the App's bot and signed
 // by GitHub.
 func (f *Forge) CommitFiles(ctx context.Context, repo forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
-	if err := checkBranch(branch); err != nil {
+	if err := f.writableBranch(ctx, repo, branch); err != nil {
 		return "", err
 	}
 	if err := checkChanges(changes); err != nil {
@@ -151,6 +152,36 @@ func (f *Forge) CommitFiles(ctx context.Context, repo forge.Repo, branch, messag
 		return "", fmt.Errorf("github: moving branch %s to %s: %w", branch, commit.SHA, err)
 	}
 	return commit.SHA, nil
+}
+
+// writableBranch is the branch rule of CommitFiles. A kojo/* branch is
+// written as before. A branch outside kojo/* is written only when the
+// context names a pull request (forge.WithTargetPullRequest) and an expected
+// head (forge.WithExpectedHead), and that pull request, read here from
+// GitHub, is open, has exactly this head branch, comes from this repository
+// and not a fork, and the branch is not the default branch
+// (forge.CheckPullRequestBranch). Without either mark the kojo/* refusal
+// stands and no request is made.
+func (f *Forge) writableBranch(ctx context.Context, repo forge.Repo, branch string) error {
+	if strings.HasPrefix(branch, branchPrefix) {
+		return checkBranch(branch)
+	}
+	number, named := forge.TargetPullRequest(ctx)
+	if _, pinned := forge.ExpectedHead(ctx); !named || !pinned {
+		return checkBranch(branch)
+	}
+	if !validRefName(branch) {
+		return fmt.Errorf("github: %q is not a valid branch name", branch)
+	}
+	pr, err := f.GetPR(ctx, repo, number)
+	if err != nil {
+		return fmt.Errorf("github: reading pull request #%d before writing to its branch: %w", number, err)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("github: reading the repository before writing to a pull request's branch: %w", err)
+	}
+	return forge.CheckPullRequestBranch(repo, info.DefaultBranch, pr, branch)
 }
 
 // OpenPR opens a pull request from req.Head into req.Base, as a draft when

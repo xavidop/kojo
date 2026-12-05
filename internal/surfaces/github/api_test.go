@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -412,7 +414,7 @@ func TestPullRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 15, Title: "Fix crash", Body: "Fixes #12", State: "open", Draft: true, Author: "kojo[bot]",
-		Head: "kojo/fix-12", HeadSHA: "abc123", Base: "main", HTMLURL: "https://github.com/acme/widgets/pull/15",
+		Head: "kojo/fix-12", HeadSHA: "abc123", Fork: true, Base: "main", HTMLURL: "https://github.com/acme/widgets/pull/15",
 	}, pr)
 
 	for number, state := range map[int]string{16: "merged", 17: "merged", 18: "closed"} {
@@ -483,7 +485,7 @@ func TestListPullRequests(t *testing.T) {
 	}
 	assert.Equal(t, forge.PullRequest{
 		Number: 29, Title: "Fix crash", Body: "Fixes #12", State: "merged", Merged: true, Author: "ana",
-		Head: "fix-12", HeadSHA: "h29", Base: "main", BaseSHA: "b29", MergeCommitSHA: "m29",
+		Head: "fix-12", HeadSHA: "h29", Fork: true, Base: "main", BaseSHA: "b29", MergeCommitSHA: "m29",
 		HTMLURL:   "https://github.com/acme/widgets/pull/29",
 		CreatedAt: time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
 		MergedAt: time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC),
@@ -546,7 +548,7 @@ func TestPullRequestFromTheDocumentedExample(t *testing.T) {
 	closed := decodePR(p)
 	assert.Equal(t, &forge.PullRequest{
 		Number: 2, Title: "Update the README with new information.", Body: "This is a pretty simple change that we need to pull into master.",
-		State: "closed", Author: "Codertocat", Head: "changes", HeadSHA: "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+		State: "closed", Author: "Codertocat", Head: "changes", HeadSHA: "ec26c3e57ca3a959ca5aad62de7213c562f8c821", HeadRepo: "Codertocat/Hello-World",
 		Base: "master", BaseSHA: "f95f852bd8fca8fcc58a9a2d6c842781e32a215e", HTMLURL: "https://github.com/Codertocat/Hello-World/pull/2",
 		CreatedAt: time.Date(2019, 5, 15, 15, 20, 33, 0, time.UTC), UpdatedAt: time.Date(2019, 5, 15, 15, 21, 18, 0, time.UTC),
 	}, closed)
@@ -874,4 +876,76 @@ func TestCloneCredentials(t *testing.T) {
 
 	_, err = f.CloneCredentials(t.Context(), forge.Repo{Forge: Name, Path: "acme/elsewhere"})
 	require.ErrorIs(t, err, forge.ErrNotFound)
+}
+
+func TestPullRequestHeadRepoAndFork(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	base := obj{"ref": "main", "repo": obj{"full_name": "acme/widgets"}}
+	head := func(repo any) obj { return obj{"ref": "feature", "sha": "h1", "repo": repo} }
+	api.json("GET "+repoBase+"/pulls/1", 200, obj{"number": 1, "state": "open", "head": head(obj{"full_name": "acme/widgets"}), "base": base})
+	api.json("GET "+repoBase+"/pulls/2", 200, obj{"number": 2, "state": "open", "head": head(obj{"full_name": "ana/widgets"}), "base": base})
+	// GitHub answers "repo": null for the head of a fork that was deleted.
+	api.json("GET "+repoBase+"/pulls/3", 200, obj{"number": 3, "state": "open", "head": head(nil), "base": base})
+	api.json("GET "+repoBase+"/pulls/4", 200, obj{"number": 4, "state": "open", "head": head(obj{"full_name": "Acme/Widgets"}), "base": base})
+
+	for n, want := range map[int]struct {
+		headRepo string
+		fork     bool
+	}{
+		1: {"acme/widgets", false}, 2: {"ana/widgets", true}, 3: {"", true}, 4: {"Acme/Widgets", false},
+	} {
+		pr, err := f.GetPR(t.Context(), testRepo, n)
+		require.NoError(t, err)
+		assert.Equal(t, want.headRepo, pr.HeadRepo, n)
+		assert.Equal(t, want.fork, pr.Fork, n)
+	}
+}
+
+func TestLabelAddedBy(t *testing.T) {
+	t.Parallel()
+	api, f := newFake(t)
+	labeled := func(event, label, by string) obj {
+		return obj{"event": event, "actor": obj{"login": by}, "label": obj{"name": label, "color": "ededed"}}
+	}
+	timeline := func(pages ...[]obj) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			page := 1
+			if p := r.URL.Query().Get("page"); p != "" {
+				page, _ = strconv.Atoi(p)
+			}
+			if page < len(pages) {
+				w.Header().Set("Link", fmt.Sprintf(`<https://api.github.com/x?page=%d&per_page=100>; rel="next"`, page+1))
+			}
+			reply(w, 200, pages[page-1])
+		}
+	}
+	api.handle("GET "+repoBase+"/issues/7/timeline", timeline(
+		[]obj{
+			labeled("labeled", "kojo:commit", "ana"),
+			{"event": "commented", "actor": obj{"login": "ana"}, "body": "please fix"},
+			labeled("unlabeled", "kojo:commit", "bob"),
+		},
+		[]obj{labeled("labeled", "KOJO:Commit", "carol"), labeled("labeled", "bug", "dan")},
+	))
+	api.handle("GET "+repoBase+"/issues/8/timeline", timeline(
+		[]obj{labeled("labeled", "kojo:commit", "ana")},
+		[]obj{labeled("unlabeled", "kojo:commit", "bob")},
+	))
+	api.json("GET "+repoBase+"/issues/9/timeline", 200, []obj{labeled("labeled", "bug", "dan")})
+
+	by, err := f.LabelAddedBy(t.Context(), testRepo, 7, "kojo:commit")
+	require.NoError(t, err)
+	assert.Equal(t, "carol", by, "the latest addition, on the second page, compared without case")
+	q, err := url.ParseQuery(api.last("GET " + repoBase + "/issues/7/timeline").Query)
+	require.NoError(t, err)
+	assert.Equal(t, "100", q.Get("per_page"), "100 a page")
+	assert.Equal(t, "2", q.Get("page"))
+
+	by, err = f.LabelAddedBy(t.Context(), testRepo, 8, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "removed since")
+	by, err = f.LabelAddedBy(t.Context(), testRepo, 9, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by, "never added")
 }
