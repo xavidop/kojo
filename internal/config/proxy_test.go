@@ -91,6 +91,8 @@ sandbox:
 	assert.Equal(t, "0123456789abcdef0123", p.AdminToken)
 	assert.True(t, p.AllowPrivate)
 	assert.Equal(t, []string{"forgejo.kojo.svc"}, p.PrivateHosts)
+	assert.Equal(t, 64, p.MaxConnsPerSandbox)
+	assert.Equal(t, 5*time.Minute, p.IdleTimeout.D())
 
 	_, err = config.ParseProxy([]byte(proxyOnly), lookup(nil))
 	require.Error(t, err, "a variable the file names must still be set")
@@ -101,6 +103,10 @@ sandbox:
 		"half a CA":          "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, ca_cert_file: /ca/tls.crt } }",
 		"an unknown key":     "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, admin_tokn: x } }",
 		"a bad private host": `sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, private_hosts: ["*"] } }`,
+		// The checks of the proxy section are the ones kojo serve makes.
+		"a private host with a port":     `sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, private_hosts: ["forgejo:3000"] } }`,
+		"a connection cap under 1":       "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, max_conns_per_sandbox: -1 } }",
+		"an idle timeout under a second": "sandbox: { proxy: { mode: remote, admin_token: 0123456789abcdef0123, idle_timeout: 10ms } }",
 	} {
 		_, err := config.ParseProxy([]byte(doc), lookup(nil))
 		assert.Error(t, err, name)

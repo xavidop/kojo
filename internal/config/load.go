@@ -102,18 +102,37 @@ func ParseProxy(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 	if p.AdminToken == "" {
 		errs = append(errs, errors.New("sandbox.proxy.admin_token is required: kōjō drives the proxy through its admin API with it"))
 	}
-	if (p.CACertFile == "") != (p.CAKeyFile == "") {
-		errs = append(errs, errors.New("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither"))
-	}
-	for _, h := range p.PrivateHosts {
-		if err := ValidHostPattern(h); err != nil {
-			errs = append(errs, fmt.Errorf("sandbox.proxy.private_hosts: %w", err))
-		}
-	}
+	errs = append(errs, p.problems()...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return b, nil
+}
+
+// problems are the checks of sandbox.proxy that kojo serve (Validate) and a
+// standalone kojo-proxy (ParseProxy) both make: the settings the proxy itself
+// runs with.
+func (p ProxySettings) problems() []error {
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if (p.CACertFile == "") != (p.CAKeyFile == "") {
+		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
+	}
+	if p.MaxConnsPerSandbox < 1 {
+		bad("sandbox.proxy.max_conns_per_sandbox %d is less than 1", p.MaxConnsPerSandbox)
+	}
+	if p.IdleTimeout.D() < time.Second {
+		bad("sandbox.proxy.idle_timeout %s is less than 1s", p.IdleTimeout.D())
+	}
+	for _, h := range p.PrivateHosts {
+		if err := ValidHostPattern(h); err != nil {
+			bad("sandbox.proxy.private_hosts: %v", err)
+		} else if _, _, hasPort := SplitHostPattern(h); hasPort {
+			// The allowlist decides the ports; this names hosts.
+			bad("sandbox.proxy.private_hosts: %q: name the host without a port", h)
+		}
+	}
+	return errs
 }
 
 // decode expands the file's ${VAR} references, decodes it, refusing unknown
@@ -587,23 +606,7 @@ func (b *Boot) Validate() error {
 	default:
 		bad("sandbox.proxy.mode %q is not embedded or remote", p.Mode)
 	}
-	if (p.CACertFile == "") != (p.CAKeyFile == "") {
-		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
-	}
-	if p.MaxConnsPerSandbox < 1 {
-		bad("sandbox.proxy.max_conns_per_sandbox %d is less than 1", p.MaxConnsPerSandbox)
-	}
-	if p.IdleTimeout.D() < time.Second {
-		bad("sandbox.proxy.idle_timeout %s is less than 1s", p.IdleTimeout.D())
-	}
-	for _, h := range p.PrivateHosts {
-		if err := ValidHostPattern(h); err != nil {
-			bad("sandbox.proxy.private_hosts: %v", err)
-		} else if _, _, hasPort := SplitHostPattern(h); hasPort {
-			// The allowlist decides the ports; this names hosts.
-			bad("sandbox.proxy.private_hosts: %q: name the host without a port", h)
-		}
-	}
+	errs = append(errs, p.problems()...)
 
 	if !slices.Contains([]string{MergeDraftOnly, MergeAsk, MergeAuto}, b.Defaults.MergePolicy) {
 		bad("defaults.merge_policy %q is not draft_only, ask or auto_merge", b.Defaults.MergePolicy)
