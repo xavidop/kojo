@@ -131,6 +131,7 @@ func (s *Store) Enqueue(_ context.Context, req store.Request) (*store.Session, e
 		Trigger:   req.Kind,
 		Title:     store.SessionTitle(req),
 		Actor:     req.Actor.ID,
+		Person:    req.Person,
 		RunAfter:  now,
 		CreatedAt: now,
 		UpdatedAt: now,

@@ -308,7 +308,7 @@ func (h *holder) hold(s *store.Session, now time.Time) *Hold {
 	if (!queued && !due) || s.CancelRequested {
 		return nil
 	}
-	if c := h.caps.Hold(s.Repo, s.Trigger, h.tally); c != nil {
+	if c := h.caps.Hold(s.Repo, s.Trigger, s.Person, h.tally); c != nil {
 		return &Hold{Reason: c.String(), Cap: c}
 	}
 	if queued {

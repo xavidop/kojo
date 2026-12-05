@@ -17,8 +17,10 @@ import (
 // marks the one it picks running, and commits before the next one counts.
 // Under READ COMMITTED two claims that did not take turns would each count
 // without seeing the other's uncommitted session, and both start one for a
-// repository with one slot left. The lock is per schema, so it covers every
-// worker of every replica of one install. A claim holds it for one count
+// repository with one slot left. Running sessions are counted by
+// repository, trigger and person, so a person's cap holds across every
+// repository. The lock is per schema, so it covers every worker of every
+// replica of one install. A claim holds it for one count
 // and one update; FOR UPDATE SKIP LOCKED still keeps a claim from waiting
 // on a session another statement holds.
 func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Duration, caps store.Caps) (*store.Session, error) {
@@ -33,14 +35,14 @@ func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Durat
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kojo_claim:' || current_schema()))`); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `SELECT repo, trigger, count(*) FROM sessions WHERE status = 'running' GROUP BY repo, trigger`)
+	rows, err := tx.Query(ctx, `SELECT repo, trigger, person, count(*) FROM sessions WHERE status = 'running' GROUP BY repo, trigger, person`)
 	if err != nil {
 		return nil, err
 	}
 	var counts []store.RunningCount
 	for rows.Next() {
 		var c store.RunningCount
-		if err := rows.Scan(&c.Repo, &c.Trigger, &c.N); err != nil {
+		if err := rows.Scan(&c.Repo, &c.Trigger, &c.Person, &c.N); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -50,8 +52,8 @@ func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Durat
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Neither list is nil: repo = ANY(NULL) would be NULL and match nothing.
-	repos, triggers := caps.Blocked(counts)
+	// No list is nil: repo = ANY(NULL) would be NULL and match nothing.
+	repos, triggers, people := caps.Blocked(counts)
 	var id string
 	err = tx.QueryRow(ctx, `
 		UPDATE sessions SET status = 'running', locked_by = $1,
@@ -60,12 +62,13 @@ func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Durat
 		WHERE id = (
 			SELECT id FROM sessions
 			WHERE (status IN ('queued', 'waiting') AND run_after <= now()
-			       AND NOT (repo = ANY($3::text[])) AND NOT (trigger = ANY($4::text[])))
+			       AND NOT (repo = ANY($3::text[])) AND NOT (trigger = ANY($4::text[]))
+			       AND NOT (person = ANY($5::text[])))
 			   OR (status = 'running' AND locked_until < now())
 			ORDER BY run_after, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1)
-		RETURNING id`, worker, lease.Seconds(), repos, triggers).Scan(&id)
+		RETURNING id`, worker, lease.Seconds(), repos, triggers, people).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

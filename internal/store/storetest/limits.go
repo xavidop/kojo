@@ -18,6 +18,13 @@ func reqIn(repo, kind, text string) store.Request {
 	return r
 }
 
+// reqBy is a request on repo that counts against person ("" for none).
+func reqBy(repo, person, text string) store.Request {
+	r := reqIn(repo, store.KindManual, text)
+	r.Person = person
+	return r
+}
+
 func enqueue(t *testing.T, s store.Store, r store.Request) *store.Session {
 	t.Helper()
 	ses, err := s.Enqueue(context.Background(), r)
@@ -128,6 +135,73 @@ func testCaps(t *testing.T, s store.Store) {
 		require.NoError(t, s.Release(ctx, a.ID, "w1", store.SessionSucceeded, time.Time{}))
 	})
 
+	t.Run("person", func(t *testing.T) {
+		caps := store.Caps{People: map[string]int{"bo@acme.test": 1}}
+		b1 := enqueue(t, s, reqBy(api, "bo@acme.test", "bo one"))
+		b2 := enqueue(t, s, reqBy(api, "bo@acme.test", "bo two"))
+		a1 := enqueue(t, s, reqBy(web, "ana@acme.test", "ana one"))
+
+		got := claimWithin(t, s, "w1", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, b1.ID, got.ID)
+		assert.Equal(t, "bo@acme.test", got.Person, "the person is stored with the session")
+		got = claimWithin(t, s, "w2", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, a1.ID, got.ID, "bo is at his cap: his second session is passed over, not ana's")
+		assert.Nil(t, claimWithin(t, s, "w3", caps))
+		held, err := s.GetSession(ctx, b2.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.SessionQueued, held.Status)
+		assert.Equal(t, "bo@acme.test", held.Person)
+
+		require.NoError(t, s.Release(ctx, b1.ID, "w1", store.SessionSucceeded, time.Time{}))
+		got = claimWithin(t, s, "w3", caps)
+		require.NotNil(t, got)
+		assert.Equal(t, b2.ID, got.ID, "the held session runs once bo's slot frees")
+		require.NoError(t, s.Release(ctx, b2.ID, "w3", store.SessionSucceeded, time.Time{}))
+		require.NoError(t, s.Release(ctx, a1.ID, "w2", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("person default", func(t *testing.T) {
+		caps := store.Caps{PersonDefault: 1, People: map[string]int{"cy@acme.test": 0}}
+		a1 := enqueue(t, s, reqBy(api, "ana@acme.test", "ana one"))
+		enqueue(t, s, reqBy(api, "ana@acme.test", "ana two"))
+		c1 := enqueue(t, s, reqBy(web, "cy@acme.test", "cy one"))
+		c2 := enqueue(t, s, reqBy(web, "cy@acme.test", "cy two"))
+
+		var got []string
+		for i := 0; i < 4; i++ {
+			ses := claimWithin(t, s, "w"+string(rune('a'+i)), caps)
+			if ses == nil {
+				break
+			}
+			got = append(got, ses.ID)
+		}
+		assert.Equal(t, []string{a1.ID, c1.ID, c2.ID}, got, "ana is at the default cap; cy's empty entry exempts her from the default")
+		for i, id := range got {
+			require.NoError(t, s.Release(ctx, id, "w"+string(rune('a'+i)), store.SessionSucceeded, time.Time{}))
+		}
+		rest := claimWithin(t, s, "w-drain", store.Caps{})
+		require.NotNil(t, rest)
+		require.NoError(t, s.Release(ctx, rest.ID, "w-drain", store.SessionSucceeded, time.Time{}))
+	})
+
+	t.Run("no person", func(t *testing.T) {
+		caps := store.Caps{PersonDefault: 1}
+		var ids []string
+		for _, text := range []string{"event one", "event two", "event three"} {
+			ids = append(ids, enqueue(t, s, reqBy(api, "", text)).ID)
+		}
+		for i, want := range ids {
+			got := claimWithin(t, s, "w"+string(rune('a'+i)), caps)
+			require.NotNil(t, got, "a session without a person is never held by a person's cap")
+			assert.Equal(t, want, got.ID)
+		}
+		for i, id := range ids {
+			require.NoError(t, s.Release(ctx, id, "w"+string(rune('a'+i)), store.SessionSucceeded, time.Time{}))
+		}
+	})
+
 	t.Run("no caps", func(t *testing.T) {
 		a := enqueue(t, s, reqIn(api, store.KindManual, "free one"))
 		b := enqueue(t, s, reqIn(api, store.KindManual, "free two"))
@@ -209,6 +283,27 @@ func testCapsRace(t *testing.T, s store.Store) {
 		running, err := s.ListSessions(ctx, store.SessionFilter{Status: store.SessionRunning, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, running, 2)
+		finish(got)
+	}
+
+	bo := store.Caps{People: map[string]int{"bo@acme.test": 1}}
+	for round := 0; round < 25; round++ {
+		enqueue(t, s, reqBy(api, "bo@acme.test", "bo api"))
+		enqueue(t, s, reqBy(web, "bo@acme.test", "bo web"))
+		got := race(2, bo)
+		require.Len(t, got, 1, "round %d: two workers, one person capped at 1 on two repositories: exactly one session starts", round)
+		finish(got)
+	}
+
+	everyone := store.Caps{PersonDefault: 1}
+	for round := 0; round < 10; round++ {
+		for _, p := range []string{"ana@acme.test", "bo@acme.test"} {
+			enqueue(t, s, reqBy(api, p, "one"))
+			enqueue(t, s, reqBy(web, p, "two"))
+		}
+		got := race(4, everyone)
+		require.Len(t, got, 2, "round %d: four workers, everyone capped at 1: one session per person starts", round)
+		assert.NotEqual(t, got[0].Person, got[1].Person, "round %d", round)
 		finish(got)
 	}
 }

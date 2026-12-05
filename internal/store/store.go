@@ -223,6 +223,11 @@ type Request struct {
 	// Campaign is the campaign whose session this is, for one of its
 	// repositories.
 	Campaign string `json:"campaign,omitempty"`
+	// Person is who the session counts against in settings/limits people:
+	// an email, or "<surface>:<id>"; empty when no person asked for it
+	// (events, schedules, alerts). Engine.Submit sets it, whatever the
+	// caller put there; a surface never does.
+	Person string `json:"person,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -306,6 +311,9 @@ type Session struct {
 	Trigger string `json:"trigger"`
 	Title   string `json:"title,omitempty"`
 	Actor   string `json:"actor,omitempty"`
+	// Person is copied from the request for listing and claiming, like
+	// Repo: the claim caps running sessions per person.
+	Person string `json:"person,omitempty"`
 
 	CostUSD   float64 `json:"cost_usd"`
 	TokensIn  int64   `json:"tokens_in"`

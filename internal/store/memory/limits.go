@@ -14,7 +14,7 @@ func (s *Store) ClaimWithin(_ context.Context, worker string, lease time.Duratio
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	var blockedRepos, blockedTriggers []string
+	var blockedRepos, blockedTriggers, blockedPeople []string
 	if !caps.None() {
 		var running []store.Session
 		for _, ses := range s.sessions {
@@ -22,12 +22,13 @@ func (s *Store) ClaimWithin(_ context.Context, worker string, lease time.Duratio
 				running = append(running, *ses)
 			}
 		}
-		blockedRepos, blockedTriggers = caps.Blocked(store.CountRunning(running))
+		blockedRepos, blockedTriggers, blockedPeople = caps.Blocked(store.CountRunning(running))
 	}
 	for _, id := range s.order {
 		ses := s.sessions[id]
 		startable := (ses.Status == store.SessionQueued || ses.Status == store.SessionWaiting) && !ses.RunAfter.After(now) &&
-			!slices.Contains(blockedRepos, ses.Repo) && !slices.Contains(blockedTriggers, ses.Trigger)
+			!slices.Contains(blockedRepos, ses.Repo) && !slices.Contains(blockedTriggers, ses.Trigger) &&
+			!slices.Contains(blockedPeople, ses.Person)
 		lost := ses.Status == store.SessionRunning && ses.LockedUntil.Before(now)
 		if !startable && !lost {
 			continue

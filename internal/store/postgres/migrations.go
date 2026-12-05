@@ -279,6 +279,14 @@ CREATE INDEX requests_campaign ON requests ((body->>'campaign'));
 -- before it, which has only its author to go by.
 ALTER TABLE skill_drafts ADD COLUMN editors jsonb;
 `,
+	// 7: who asked for each session, for limits per person.
+	`
+-- store.Request.Person. '' is no person: sessions from events, schedules,
+-- alerts and before this migration count against no one. NOT NULL, because
+-- NOT (person = ANY(...)) on NULL would hold every session without one.
+ALTER TABLE sessions ADD COLUMN person text NOT NULL DEFAULT '';
+CREATE INDEX sessions_person ON sessions (person, id DESC) WHERE person <> '';
+`,
 }
 
 // vectorMigration adds the pgvector column of team memory. It is applied
