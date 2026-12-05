@@ -426,6 +426,10 @@ func (r *run) planPrompt(task string, prev *store.Plan, asks []store.SessionMess
 	case req.Kind == store.KindAlert:
 		// What an alert is, said outside the fence (alerts.go).
 		b.WriteString(alertFraming + "\n")
+	case req.Kind == store.KindBranchRed:
+		// What a red branch's request is, said outside the fence
+		// (branchred.go).
+		b.WriteString(redFraming + "\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString("\n" + untrusted("request", body) + "\n")

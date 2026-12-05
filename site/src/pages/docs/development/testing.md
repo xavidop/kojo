@@ -38,6 +38,7 @@ Two build tags exist. `integration` marks the suites that need something outside
 | `TestUntrustedRequestCannotReachASkillThatWrites` | A request from someone who may not trigger writes never reaches a skill that changes the workspace. |
 | `TestSubagentIsHeldToItsSkillAndItsWorkspace` | A subagent cannot use a tool its skill does not list, or a path outside its workspace. |
 | `TestOnlyKojoBranchesCanBeWritten` | Writes to a branch that is not `kojo/*` are refused. |
+| `TestAPersonsBranchIsWrittenOnlyAsItsPullRequestsHead` | A branch outside `kojo/*` is written only as the head of the open, same-repository pull request the write names, at the head the core read: not without both, not for another branch, a closed pull request, a fork's, or the default branch. |
 | `TestDryRunsAndDraftsStayInBounds` | A dry run is refused on a repository that is not enabled, and a skill draft never runs outside a dry run. |
 | `TestEvidenceCannotWidenASkillOrActivateAProposal` | Lessons and check output that carry instructions reach the proposing model of [self-improvement](/docs/self-improvement/) only inside a fence, cannot make a proposal widen the skill, and nothing in the loop activates a proposal. |
 

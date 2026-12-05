@@ -197,6 +197,15 @@ func (r *run) finalize(ctx context.Context) error {
 		// A production alert's change is always a draft (alerts.go).
 		dec = capForAlert(dec)
 	}
+	if req.Kind == store.KindBranchRed {
+		// So is a red default branch's fix (branchred.go).
+		dec = capForRed(dec)
+	}
+	if r.onFork(ctx) {
+		// And a pull request stacked on a fork's, which carries the fork's
+		// commits: the risk above measured this session's change only.
+		dec = capForFork(dec, req.Number)
+	}
 	if u := r.unverified(); len(u) > 0 {
 		dec = capForUnverified(dec, u)
 	}
@@ -531,7 +540,9 @@ func (r *run) mergeWhenGreen(ctx context.Context) error {
 
 // targetBranch is the branch the session's pull request goes against: the
 // default branch, or, for work on a pull request, that pull request's own
-// branch. It is empty when that branch cannot be read.
+// branch. A fork's branch name means nothing in the base repository, so
+// work on a fork's pull request goes against that pull request's base. It
+// is empty when the pull request cannot be read.
 func (r *run) targetBranch(ctx context.Context) string {
 	req := r.ses.Request
 	if !req.IsPR || req.Number == 0 || req.AfterMerge {
@@ -545,7 +556,37 @@ func (r *run) targetBranch(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
+	if pr.Fork {
+		return pr.Base
+	}
 	return pr.Head
+}
+
+// onFork reports whether the session works on a fork's pull request, so
+// that its own pull request goes against that pull request's base and
+// carries the fork's commits. A pull request that cannot be read counts
+// as one: publishing it is refused at targetBranch anyway.
+func (r *run) onFork(ctx context.Context) bool {
+	req := r.ses.Request
+	if !req.IsPR || req.Number == 0 || req.FollowUp != nil {
+		return false
+	}
+	f, ok := r.forge()
+	if !ok {
+		return false
+	}
+	pr, err := f.GetPR(ctx, r.repo(), req.Number)
+	return err != nil || pr.Fork
+}
+
+// capForFork keeps a pull request stacked on a fork's a draft that kōjō
+// never merges or asks about: it carries commits from outside the
+// repository that no risk rule looked at.
+func capForFork(dec decision, number int) decision {
+	if dec.Action == actDraftPR {
+		return dec
+	}
+	return decision{actDraftPR, fmt.Sprintf("the session worked on pull request #%d from a fork, so its pull request carries that fork's commits, which the risk score did not measure: it stays a draft for a person to review", number)}
 }
 
 var slugRE = regexp.MustCompile(`[^a-z0-9]+`)
@@ -595,7 +636,7 @@ func (r *run) publish(ctx context.Context, parts []repoChange, draft bool, dec d
 	if title == "" {
 		title = "Changes from kōjō session " + r.ses.ID
 	}
-	if req.Kind == store.KindAlert {
+	if req.Kind == store.KindAlert || req.Kind == store.KindBranchRed {
 		title = defuseClosing(title)
 	}
 	for i := range parts {
@@ -855,6 +896,8 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
 	// The production alert the request came from (alerts.go).
 	b.WriteString(alertLines(req.Alert))
+	// The failed check of a red default branch (branchred.go).
+	b.WriteString(redLines(req))
 	// The campaign the session is part of (campaign_run.go).
 	b.WriteString(r.campaignLine())
 	b.WriteString(r.changeSet(parts, i))
@@ -864,7 +907,9 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	// cut, in the room the rest leaves.
 	tail := b.String()
 	cuttable := head + r.provenanceSection(&parts[i], maxPRBody-len(head)-len(tail))
-	if req.Kind == store.KindAlert {
+	if req.Kind == store.KindAlert || req.Kind == store.KindBranchRed {
+		// The check's name and output, and what models wrote after
+		// reading them, close no issue when this merges.
 		cuttable, tail = defuseClosing(cuttable), defuseClosing(tail)
 	}
 	return fitBody(cuttable, tail)

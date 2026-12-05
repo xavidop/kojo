@@ -93,6 +93,12 @@ type state struct {
 	// says why none was found, once it was looked for.
 	PRBase        string `json:"pr_base,omitempty"`
 	PRBaseMissing string `json:"pr_base_missing,omitempty"`
+	// StackAnnounced is set once a session that stacks on a person's pull
+	// request said why it does not commit to its branch (foreign.go).
+	StackAnnounced bool `json:"stack_announced,omitempty"`
+	// Red is what a red default branch's fix found when it started
+	// (branchred.go).
+	Red *redState `json:"red,omitempty"`
 }
 
 type prRef struct {
@@ -275,6 +281,11 @@ func (r *run) advance(ctx context.Context) error {
 			r.stopListening(ctx)
 			return r.refuseRound(ctx)
 		}
+		if red := r.st.Red; red != nil && red.Green && len(r.st.Results) == 0 {
+			// The default branch is not red any more (branchred.go).
+			r.stopListening(ctx)
+			return r.alreadyGreen(ctx)
+		}
 		// A session that has not started waits while a budget it counts
 		// against is spent (the install's, its team's or its repository's),
 		// instead of starting and failing at its first model call.
@@ -397,6 +408,13 @@ func (r *run) load(ctx context.Context) error {
 	// A follow-up works on the branch of one of kōjō's pull requests, and
 	// commits to it (followup.go).
 	if err := r.loadFollowUp(ctx); err != nil {
+		return err
+	}
+	// Asked to commit to a person's branch that kōjō does not write to, it
+	// stacks and says why (foreign.go).
+	r.announceStack(ctx)
+	// The fix of a red default branch reads its checks again (branchred.go).
+	if err := r.loadRed(ctx); err != nil {
 		return err
 	}
 	// A request made with only a number (kojo run --issue 7) gets the title
@@ -538,6 +556,10 @@ func (r *run) taskText() string {
 	case req.Kind == store.KindAlert:
 		// What an alert is, said outside the fence (alerts.go).
 		b.WriteString(alertFraming + "\n\n")
+	case req.Kind == store.KindBranchRed:
+		// What a red branch's request is, said outside the fence
+		// (branchred.go).
+		b.WriteString(redFraming + "\n\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString(untrusted("request", body))

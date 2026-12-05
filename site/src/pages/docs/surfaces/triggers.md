@@ -14,6 +14,8 @@ kōjō decides who may trigger what before anything is queued. Every request is 
 |---|---|---|
 | Mention on a forge | The author has at least the repository's `trigger_permission` on the forge. | The request is rejected. Nothing is queued and nothing is posted. The rejection is written to the audit log as `request.reject`. |
 | Failed check on an open pull request kōjō opened, with `follow_up.checks` on | Whoever asked for the pull request still may: see [follow-ups](#follow-ups). | Nothing is queued; `request.reject` in the audit log. |
+| Failed check on a person's pull request with the `kojo:commit` label, with `follow_up.checks` on | Whoever added the label still has `trigger_permission`: see [commits on a person's pull request](/docs/red-ci/#failed-checks-on-a-labeled-pull-request). | Nothing is queued; `request.reject` in the audit log. |
+| Failed check on the head of the default branch, with `follow_up.default_branch` on | Always: the operator's setting is the trust. The session changes code in its repository and nothing more, and its pull request is always a draft that kōjō never merges. See [a red default branch](/docs/red-ci/#a-red-default-branch). | A fix already open, a stale commit or a fix declined in the last day starts nothing; `request.reject` in the audit log. |
 | Automatic trigger (`issue_opened`, `pr_opened`, `pr_updated`, `check_failed`) | The user who caused the event has at least `trigger_permission`. | The configured skill still runs, as an untrusted session. |
 | Push to the default branch | Not applicable. It starts no session. | Pushes to other branches are ignored. |
 | Chat DM or mention (Slack, Mattermost, Discord, Microsoft Teams) | The sender has the operator or admin role in kōjō. | The session runs untrusted. |
@@ -91,8 +93,8 @@ A message never stops a session, whatever it says: kōjō does not take "stop" o
 
 A pull request kōjō opened is continued, not stacked on. kōjō knows its own pull requests from its store, which records each one it opens, never from the branch name. While one of them is open:
 
-- **A mention** from someone with `trigger_permission` starts a follow-up: a session that works on the pull request's branch at its current head, commits people pushed included, and adds a commit to the same branch. No pull request is opened. On anyone else's pull request a mention works as before: kōjō opens a pull request against that pull request's branch.
-- **A failed check** starts a follow-up only where the repository opts in with `follow_up.checks` (below). Without it, the event goes the way of `auto.check_failed`, as on any pull request.
+- **A mention** from someone with `trigger_permission` starts a follow-up: a session that works on the pull request's branch at its current head, commits people pushed included, and adds a commit to the same branch. No pull request is opened. On a person's pull request, a mention by its author, or by anyone once someone with `trigger_permission` added the `kojo:commit` label, commits to that pull request's branch when kōjō may write there; any other mention opens a pull request of kōjō's own on top of it, as before, and when the author or the label asked, kōjō says on the pull request why it did not commit to the branch (see [commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)).
+- **A failed check** starts a follow-up only where the repository opts in with `follow_up.checks` (below). Without it, the event goes the way of `auto.check_failed`, as on any pull request. A failed check on a person's pull request that carries the label starts a round on its branch the same way; one on the default branch's head can start a draft fix: both are in [Fixing red CI](/docs/red-ci/).
 - **Review comments and reviews without a mention** stay what they were: material for [lessons](/docs/memory/). Nothing is pushed that nobody asked for.
 
 A mention while a session is working on the pull request and takes messages is a [message to that session](#talking-to-a-session-at-work). When a session on the pull request is open but no longer listens (it waits for an approval or is publishing), the mention is answered with that, and nothing is queued: mention kōjō again once that session is over.
@@ -122,7 +124,7 @@ repos:
       max_rounds: 3     # follow-ups per pull request; 0 or unset is 3, at most 20
 ```
 
-In the dashboard, the same two settings are under **Follow-ups on kōjō's pull requests** of a repository in Settings, Repositories.
+In the dashboard, the same two settings are under **Follow-ups and failed checks** of a repository in Settings, Repositories, next to the label and the red default branch of [Fixing red CI](/docs/red-ci/).
 
 `max_rounds` caps the follow-ups of one pull request, counted across sessions in the store: every follow-up session of the pull request counts, whatever it ended with, except one refused because the rounds were used up. The last round's comment says it was the last. After it, a mention is answered on the pull request that kōjō makes no more changes there, and a failed check is ignored, both written to the audit log as `request.reject`. When two follow-ups were queued for the last round at once, the later one finds it taken when it starts, says so, and ends with the outcome `round_limit`.
 
@@ -162,9 +164,9 @@ An event with no skill configured is ignored. An issue or pull request whose bod
 
 New commits that kōjō's own account pushed to a pull request start nothing, so `pr_updated: docs-sync` cannot loop on the commit `docs-sync` itself pushed, and such a push does not count as a person's edit of the pull request.
 
-A skill that changes code, such as `fix-bug` on `check_failed`, only runs when the user the forge names as the cause of the event has `trigger_permission`. When a failed check is attributed to a bot or to a user without that permission, the session fails instead of writing. A failed check on an open pull request kōjō opened, in a repository with `follow_up.checks` on, is a [follow-up](#follow-ups) instead, whoever the forge names as its cause.
+A skill that changes code, such as `fix-bug` on `check_failed`, only runs when the user the forge names as the cause of the event has `trigger_permission`. When a failed check is attributed to a bot or to a user without that permission, the session fails instead of writing. A failed check on an open pull request kōjō opened, in a repository with `follow_up.checks` on, is a [follow-up](#follow-ups) instead, whoever the forge names as its cause. So is one on a person's pull request that carries the `kojo:commit` label, and a failed check on the head of the default branch, with `follow_up.default_branch` on, starts a draft fix instead of `auto.check_failed`: see [Fixing red CI](/docs/red-ci/#where-a-failed-check-goes).
 
-Two more keys on a repository narrow what it may do: `skills` limits the repository to the listed skills (empty means all), and `allow_auto_merge` lets it use the `auto_merge` policy. `follow_up` says how kōjō continues its own pull requests: see [follow-ups](#follow-ups).
+Two more keys on a repository narrow what it may do: `skills` limits the repository to the listed skills (empty means all), and `allow_auto_merge` lets it use the `auto_merge` policy. `follow_up` says how kōjō continues its own pull requests (see [follow-ups](#follow-ups)), a person's pull request when asked, and a red default branch (see [Fixing red CI](/docs/red-ci/)).
 
 ## How forge permissions map
 

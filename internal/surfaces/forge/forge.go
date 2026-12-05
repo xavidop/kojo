@@ -9,7 +9,9 @@ package forge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +31,10 @@ var (
 	// ErrIgnored is returned by ParseWebhook for a delivery kōjō has no use
 	// for (a ping, an event type it does not handle, its own comment).
 	ErrIgnored = errors.New("forge: event ignored")
+	// ErrBranchRefused: CommitFiles was asked to write to a branch outside
+	// kojo/* that is not the head of the open, same-repository pull
+	// request the write names (CheckPullRequestBranch).
+	ErrBranchRefused = errors.New("forge: refusing to write to the branch")
 )
 
 // Repo names a repository on a forge: "owner/name" (GitLab: the full path).
@@ -85,6 +91,12 @@ type Forge interface {
 	// review, at most MaxReviewComments of them, the newest. The comments
 	// on its conversation are ListComments'. It only reads.
 	ListReviewComments(ctx context.Context, repo Repo, number int) ([]ReviewComment, error)
+	// LabelAddedBy is who added label to the issue or pull request number,
+	// as the forge's history says: the latest addition of a label that is
+	// on now, compared without case; empty when none or when the forge has
+	// no labels (Bitbucket). WithPullRequest on ctx says which kind number
+	// is. It only reads.
+	LabelAddedBy(ctx context.Context, repo Repo, number int, label string) (string, error)
 
 	// Comment posts a comment on an issue or pull request.
 	Comment(ctx context.Context, repo Repo, number int, body string) (*Comment, error)
@@ -214,8 +226,14 @@ type PullRequest struct {
 	Author  string `json:"author"`
 	Head    string `json:"head"` // branch
 	HeadSHA string `json:"head_sha"`
-	Base    string `json:"base"`
-	BaseSHA string `json:"base_sha,omitempty"`
+	// HeadRepo is owner/name of the repository the head branch is in,
+	// empty when the forge does not say. Fork is true when that is not the
+	// base repository, or is unknown: a pull request whose head repository
+	// is unknown counts as a fork, and kōjō never writes to it.
+	HeadRepo string `json:"head_repo,omitempty"`
+	Fork     bool   `json:"fork,omitempty"`
+	Base     string `json:"base"`
+	BaseSHA  string `json:"base_sha,omitempty"`
 	// MergeCommitSHA is empty unless Merged.
 	MergeCommitSHA string    `json:"merge_commit_sha,omitempty"`
 	HTMLURL        string    `json:"html_url"`
@@ -507,4 +525,49 @@ func WithExpectedHead(ctx context.Context, sha string) context.Context {
 func ExpectedHead(ctx context.Context) (sha string, ok bool) {
 	sha, ok = ctx.Value(expectedHeadKey{}).(string)
 	return sha, ok && sha != ""
+}
+
+type targetPRKey struct{}
+
+// WithTargetPullRequest marks ctx for CommitFiles with the pull request
+// whose head a write outside kojo/* is for: a person's pull request whose
+// author asked kōjō to commit to it. CommitFiles writes such a branch only
+// when the context also carries WithExpectedHead, and only after reading
+// that pull request from the forge and checking it with
+// CheckPullRequestBranch, so a mistake in the core cannot reach any other
+// branch. It is distinct from WithPullRequest, which says whether a number
+// passed to GetIssue is a pull request.
+func WithTargetPullRequest(ctx context.Context, number int) context.Context {
+	return context.WithValue(ctx, targetPRKey{}, number)
+}
+
+// TargetPullRequest reads the mark WithTargetPullRequest left. ok is false
+// when the context carries none.
+func TargetPullRequest(ctx context.Context) (number int, ok bool) {
+	number, ok = ctx.Value(targetPRKey{}).(int)
+	return number, ok && number > 0
+}
+
+// CheckPullRequestBranch is the rule every adapter applies before it writes
+// to a branch outside kojo/*: pr, read from the forge just before the write,
+// is open, its head branch is exactly branch, its head repository is repo
+// (not a fork, not unknown), and branch is not the default branch. It
+// returns nil, or an error wrapping ErrBranchRefused that names the reason
+// and the pull request's number, never its title.
+func CheckPullRequestBranch(repo Repo, defaultBranch string, pr *PullRequest, branch string) error {
+	switch {
+	case pr == nil:
+		return fmt.Errorf("%w %q: no pull request names it", ErrBranchRefused, branch)
+	case pr.State != PROpen:
+		return fmt.Errorf("%w %q: pull request #%d is %s", ErrBranchRefused, branch, pr.Number, pr.State)
+	case pr.Head != branch:
+		return fmt.Errorf("%w %q: it is not the head branch of pull request #%d", ErrBranchRefused, branch, pr.Number)
+	case pr.Fork || pr.HeadRepo == "":
+		return fmt.Errorf("%w %q: pull request #%d comes from a fork", ErrBranchRefused, branch, pr.Number)
+	case !strings.EqualFold(pr.HeadRepo, repo.Path):
+		return fmt.Errorf("%w %q: the head of pull request #%d is in another repository", ErrBranchRefused, branch, pr.Number)
+	case branch == defaultBranch:
+		return fmt.Errorf("%w %q: it is the default branch (pull request #%d)", ErrBranchRefused, branch, pr.Number)
+	}
+	return nil
 }

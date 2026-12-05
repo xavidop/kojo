@@ -65,6 +65,7 @@ On a pull request kōjō opened, a mention, or a failed check where the reposito
 - **The checks**, for `get_check_runs`: the commit statuses of the commit, the jobs of Actions among them, with their descriptions. The API kōjō uses keeps no job logs.
 - **Which pull request a failed check is about**: the pull request an `action_run_failure` names (`#N`), or else the branch a `workflow_run` or an `action_run_failure` names, among the open pull requests kōjō recorded. A `status` delivery names only a commit, so it starts no follow-up.
 - **The commit**: written through the contents API on top of the commit the session cloned. The branch is read first and must point there, and each updated or deleted file names its blob in that commit, so the forge refuses the commit when a push in between changed one of those files.
+- **A person's pull request** ([commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)): who added the `kojo:commit` label is the latest entry of type `label` in the pull request's timeline (`GET /issues/{n}/timeline`) that adds it and that no removal follows, read from at most 10 pages of 50; a longer timeline counts as no adder, with a warning. It counts only when the person who added it has `trigger_permission`. A pull request whose head repository is another one (a fork) is never written to. A failed check on such a pull request is matched as above, among the repository's open pull requests whose head is in the repository itself.
 
 ## Clone credentials
 

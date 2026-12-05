@@ -352,9 +352,13 @@ A mention on a pull request kōjō opened, or a failed check on one where the re
 
 After a push, kōjō writes the pull request's description again (see [what a pull request contains](#what-a-pull-request-contains)) and comments with the commit, the round number and what comes next. The session's outcome is `pushed`, or `merged` once the merge is made.
 
+**A person's pull request is outside the policy.** When its author, or the `kojo:commit` label, asks kōjō to commit to a pull request kōjō did not open, the policy decides nothing there: kōjō never merges such a pull request, marks it ready or changes its draft state, title or description, so `ask` asks nothing and a high risk does not hold the push back. Only a round the goal critic accepted is pushed, and the round's comment states its risk, measured on the whole pull request. See [commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request).
+
+**A red default branch's fix is always a draft.** A session that a failed check on the default branch started opens a draft pull request that kōjō never merges, marks ready or asks about, whatever the mode, as for production alerts; follow-up rounds on it never merge it either. See [a red default branch](/docs/red-ci/#a-red-default-branch).
+
 ## What a pull request contains
 
-The core pushes and opens the pull request through the forge API. Pushes only go to `kojo/*` branches.
+The core pushes and opens the pull request through the forge API. Pushes only go to `kojo/*` branches, and to the branch of a person's open pull request in the same repository when its author asked or someone with `trigger_permission` added the `kojo:commit` label (see [triggers](/docs/surfaces/triggers/)).
 
 | Part | Content |
 |---|---|
@@ -406,5 +410,9 @@ The body is at most 65,536 bytes, which keeps it within GitHub's limit of 65,536
 | A mention, or an opted-in failed check, on a pull request kōjō opened | A commit on that pull request's branch, decided as in [follow-ups](#follow-ups). Outcome `pushed`. |
 | The same, but the branch moved while the session worked | Nothing pushed. Outcome `branch_moved`. |
 | The same, past the pull request's rounds | Nothing queued; a mention is answered on the pull request |
+| A mention by its author, or with the `kojo:commit` label, on a person's pull request kōjō may write to | A commit on that pull request's branch when the critic accepted the round, whatever the mode; never merged. Outcome `pushed`. See [commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request). |
+| A mention on a pull request from a fork | A draft pull request against the fork's base, carrying the fork's commits, whatever the mode; never merged. See [which branches kōjō writes to](/docs/red-ci/#which-branches-kōjō-writes-to). |
+| A failed check on the head of the default branch, with `follow_up.default_branch` on | Draft pull request, whatever the mode; never merged. See [a red default branch](/docs/red-ci/#a-red-default-branch). |
+| The same, but no check of the head fails when the session starts | No pull request. Outcome `already_green`. |
 | Checks fail or do not finish in about two hours | Not merged. The pull request stays open. |
 | Dry run (a skill test or an eval) | Nothing is pushed. The diff is in the session result. |

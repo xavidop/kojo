@@ -85,7 +85,14 @@ The Overview shows the last seven days: sessions per day by status, spend agains
 
 A session's page shows what was asked, the result, the goal critic's report check by check, the risk assessment the merge policy made, and the config revisions and skill versions the session ran with. A change across [linked repositories](/docs/multi-repo/) lists its pull requests, one per repository. A running session can be cancelled from here. A session that a limit keeps from starting says which, and whether it waits for a slot or for the spend to fall back under the limit. At the bottom is the diff of the session's change.
 
-When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`.
+When kōjō continued one of the session's pull requests, **Follow-ups on #N** lists the rounds of that pull request, oldest first: each round's session, whether a mention (and whose) or a failed check (and which) started it, how it ended (`pushed`, `branch_moved`, `answered`, ...) and the commit it pushed, with how many of the repository's rounds are used. A [follow-up](/docs/surfaces/triggers/#follow-ups) session shows the same panel for the pull request it continued, marks itself in the list, and names the session that opened the pull request under **Request**. `GET /api/v1/sessions/{id}` returns the rounds as `follow_ups`. On [a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request), the panel is **Follow-ups on a person's pull request #N**: it names the pull request's branch, and no session opened it.
+
+A session that a [red default branch](/docs/red-ci/#a-red-default-branch) started has the trigger "red default branch", in the list too. Its **Request** names the failed check, linked, with the branch and the red commit, and folds the output of the failed checks.
+
+<figure>
+  <img src="/screenshots/dashboard-session-red.webp" alt="A session page titled Fix failing checks on main: outcome draft pr opened, the summary of a rounding fix, the critic report, a Request panel with the folded output of the failed checks, requester ci:main, trigger red default branch, the failed check unit on main at its commit, and a low risk assessment." width="2000" height="1265" loading="lazy" />
+  <figcaption>A red default branch's fix: the trigger, the failed check and its folded output.</figcaption>
+</figure>
 
 <figure>
   <img src="/screenshots/dashboard-session-followup.webp" alt="A follow-up session's page: a failed lint check started it; its summary, its critic report, a Follow-ups on #419 panel with two rounds, the first asked for by a reviewer and this one, each with its pushed commit, and the request naming the session that opened the pull request, round 2." width="2000" height="1265" loading="lazy" />
@@ -260,6 +267,13 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, limits, merge policy, egress and credentials, activation, skills source, access, memory, self-improvement, plan first and reports. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
 
 Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
+
+Each repository on the Repositories page has its automatic triggers, the skills it is limited to, its linked repositories and, under **Follow-ups and failed checks**, follow-up rounds on failed checks, the rounds per pull request, the label that lets kōjō commit to a person's pull request, and **Fix a red default branch** (see [Fixing red CI](/docs/red-ci/)). A repository's row says when it follows up failed checks and when it fixes a red default branch.
+
+<figure>
+  <img src="/screenshots/dashboard-settings-followup.webp" alt="The Repositories settings of github/acme/web open at Follow-ups and failed checks: Follow up on a failed check ticked, Rounds per pull request empty, the label field set to kojo:fixup, and Fix a red default branch ticked." width="2000" height="1265" loading="lazy" />
+  <figcaption>A repository's follow-up settings, with a label of its own and the red default branch turned on.</figcaption>
+</figure>
 
 <figure>
   <img src="/screenshots/dashboard-settings-models.webp" alt="The Models and budgets settings page, scrolled down: the strong tier with its provider, model, prices, request limit and fallbacks, the Budgets panel with per-session, per-day and per-month caps, and a history panel with revisions on the right." width="2000" height="1265" loading="lazy" />

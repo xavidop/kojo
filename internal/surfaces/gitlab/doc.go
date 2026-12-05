@@ -13,7 +13,12 @@
 //
 // # Writes
 //
-// CreateBranch and CommitFiles refuse any branch that is not kojo/*.
+// CreateBranch refuses any branch that is not kojo/*. CommitFiles also
+// writes the source branch of a person's open merge request in the same
+// project, when the context names that merge request and an expected head:
+// it reads the merge request first and refuses (forge.ErrBranchRefused)
+// unless it is open, its source branch is exactly that branch, it is not
+// from a fork, and the branch is not the default branch.
 // CommitFiles uses the commits API, one commit with one action per file, so
 // no git binary and no repository hook runs in the core. It accepts regular
 // files only: modes 100644 and 100755, and no path inside .git. With

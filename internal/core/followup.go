@@ -83,14 +83,19 @@ type followUpState struct {
 	Set      int               `json:"set,omitempty"`
 	Branches map[string]string `json:"branches,omitempty"`
 	// Alert is set when a production alert opened the pull request: kōjō
-	// never merges it, nor asks to, whoever asks for more on it.
+	// never merges it, nor asks to, whoever asks for more on it. Red, when
+	// the fix of a red default branch did (branchred.go): the same holds.
 	Alert bool `json:"alert,omitempty"`
+	Red   bool `json:"red,omitempty"`
 	// Commit is the commit the session added. Moved is where the branch
 	// was when the push was refused because it had moved.
 	Commit string `json:"commit,omitempty"`
 	Moved  string `json:"moved,omitempty"`
 	// Described is set once the description was written again.
 	Described bool `json:"described,omitempty"`
+	// Foreign is set when the pull request is a person's, not kōjō's: its
+	// branch is theirs, and kōjō only adds commits to it (foreign.go).
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // ---- Intake ----
@@ -147,29 +152,49 @@ func (e *Engine) roundsLeft(ctx context.Context, repoID string, number int, snap
 }
 
 // mentionFollowUp turns a trusted maintainer's mention on one of kōjō's
-// open pull requests into a follow-up request. It leaves req alone for any
-// other pull request: the mention then opens a pull request of its own
-// against that one's branch, as before. Past the cap it answers on the pull
+// open pull requests into a follow-up request. A pull request kōjō did not
+// open goes to mentionForeign (foreign.go): its author's mention, or its
+// label, commits to its branch; any other mention opens a pull request of
+// its own on top of it, as before. Past the cap it answers on the pull
 // request and refuses.
 func (e *Engine) mentionFollowUp(ctx context.Context, f forge.Forge, ev *forge.Event, snap *config.Snapshot, req *store.Request) error {
 	if !ev.IsPR || ev.Number <= 0 {
 		return nil
 	}
-	repoID := ev.Repo.String()
-	pr, err := e.ownOpenPR(ctx, repoID, ev.Number)
-	if err != nil || pr == nil {
+	pr, err := e.ownOpenPR(ctx, ev.Repo.String(), ev.Number)
+	if err != nil {
 		return err
 	}
+	if pr == nil {
+		return e.mentionForeign(ctx, f, ev, snap, req)
+	}
+	if stop, err := e.followUpGate(ctx, f, ev, snap, pr.SessionID); stop || err != nil {
+		return err
+	}
+	req.FollowUp = &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpMention, Thread: e.openerThread(ctx, pr.SessionID)}
+	return nil
+}
+
+// followUpGate refuses a follow-up round while a session on the pull
+// request is still open, and past the repository's cap on rounds, with an
+// answer on the pull request. footerSession is the session the answer is
+// signed with: the one that opened the pull request, or none.
+func (e *Engine) followUpGate(ctx context.Context, f forge.Forge, ev *forge.Event, snap *config.Snapshot, footerSession string) (stop bool, err error) {
+	repoID := ev.Repo.String()
 	answer := func(text string) {
-		if _, cerr := f.Comment(forge.WithPullRequest(ctx, true), ev.Repo, ev.Number, text+"\n\n"+footer(pr.SessionID)); cerr != nil {
-			e.Log.Warn("answer a mention on a pull request kōjō opened", "repo", repoID, "number", ev.Number, "err", cerr)
+		foot := "<sub>Posted by kōjō</sub>"
+		if footerSession != "" {
+			foot = footer(footerSession)
+		}
+		if _, cerr := f.Comment(forge.WithPullRequest(ctx, true), ev.Repo, ev.Number, text+"\n\n"+foot); cerr != nil {
+			e.Log.Warn("answer a mention on a pull request", "repo", repoID, "number", ev.Number, "err", cerr)
 		}
 	}
 	// A session that took the mention as a message was found before this
 	// (mentionToSession); one that is still open does not listen any more.
 	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repoID, Number: ev.Number, IsPR: true, Open: true, Limit: 1})
 	if err != nil {
-		return err
+		return true, err
 	}
 	if len(open) > 0 {
 		why := "it is finishing its work"
@@ -177,20 +202,19 @@ func (e *Engine) mentionFollowUp(ctx context.Context, f forge.Forge, ev *forge.E
 			why = firstNonEmpty(MessagesClosed(full), why)
 		}
 		answer(fmt.Sprintf("kōjō is still busy with this pull request in session %s (%s). Mention it again once that session is over.", open[0].ID, why))
-		return e.reject(ctx, ev.Actor, repoID, "a session is still busy with the pull request", map[string]any{"number": ev.Number, "session": open[0].ID})
+		return true, e.reject(ctx, ev.Actor, repoID, "a session is still busy with the pull request", map[string]any{"number": ev.Number, "session": open[0].ID})
 	}
 	had, max, err := e.roundsLeft(ctx, repoID, ev.Number, snap)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if had >= max {
 		answer(fmt.Sprintf("kōjō has made %d follow-up rounds on this pull request, as many as this repository allows (repos.%s.follow_up.max_rounds is %d), so it makes no more changes here. Push the change yourself, or ask an operator to raise the cap.",
 			had, repoID, max))
-		return e.reject(ctx, ev.Actor, repoID, "the pull request had all its follow-up rounds",
+		return true, e.reject(ctx, ev.Actor, repoID, "the pull request had all its follow-up rounds",
 			map[string]any{"number": ev.Number, "rounds": had, "max": max})
 	}
-	req.FollowUp = &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpMention, Thread: e.openerThread(ctx, pr.SessionID)}
-	return nil
+	return false, nil
 }
 
 // openerThread is the chat thread of the session that opened a pull
@@ -219,8 +243,13 @@ func (e *Engine) checkFollowUp(ctx context.Context, f forge.Forge, ev *forge.Eve
 		return false, nil
 	}
 	pr, err := e.checkedPR(ctx, repoID, ev)
-	if err != nil || pr == nil {
+	if err != nil {
 		return false, err
+	}
+	if pr == nil {
+		// A person's pull request that carries the follow-up label
+		// (foreign.go).
+		return e.checkForeign(ctx, f, ev, snap)
 	}
 	reject := func(reason string, detail map[string]any) (bool, error) {
 		if detail == nil {
@@ -273,7 +302,7 @@ func (e *Engine) checkFollowUp(ctx context.Context, f forge.Forge, ev *forge.Eve
 	sha := firstNonEmpty(ev.SHA, live.HeadSHA)
 	req := store.Request{
 		Surface: f.Name(), Kind: store.KindCheckFailed, Repo: repoID, Number: pr.Number, IsPR: true, Title: live.Title,
-		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: entry.Auto[string(forge.EventCheckFailed)].First(),
+		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: checkFailedSkill(entry),
 		FollowUp: &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpCheckFailed,
 			Check: &store.CheckRef{Name: clip(ev.Title, 200), SHA: sha, URL: ev.HTMLURL}, Thread: opener.Request.Thread},
 		// One follow-up per commit, however many of its checks fail.
@@ -323,6 +352,8 @@ func (e *Engine) borrowTrust(ctx context.Context, f forge.Forge, repo forge.Repo
 	switch {
 	case asked.Kind == store.KindAlert:
 		return actor, "a production alert asked for the pull request, and its trust is not lent to work nobody asked for", nil
+	case asked.Kind == store.KindBranchRed:
+		return actor, "a failed check on the default branch asked for the pull request, and nobody's trust is lent to work nobody asked for", nil
 	case !who.Trusted:
 		return actor, "whoever asked for the pull request could not trigger write actions", nil
 	case asked.Surface == f.Name() && who.ID != "":
@@ -358,6 +389,10 @@ func (r *run) loadFollowUp(ctx context.Context) error {
 	req := r.ses.Request
 	if !req.IsPR || req.Number <= 0 || req.Repo == "" {
 		return permanent("a follow-up needs a pull request")
+	}
+	if fu.Foreign {
+		// A person's pull request: its own checks (foreign.go).
+		return r.loadForeign(ctx)
 	}
 	if !strings.HasPrefix(fu.Branch, "kojo/") {
 		return permanent("a follow-up only pushes to kojo/* branches, and %s is not one", fu.Branch)
@@ -400,6 +435,7 @@ func (r *run) loadFollowUp(ctx context.Context) error {
 		return fmt.Errorf("read session %s, which opened pull request #%d: %w", fu.Session, req.Number, err)
 	}
 	st.Alert = opener.Request.Kind == store.KindAlert
+	st.Red = opener.Request.Kind == store.KindBranchRed
 	if opener.Result != nil {
 		st.Set = len(opener.Result.PullRequests)
 		for _, p := range opener.Result.PullRequests {
@@ -444,8 +480,15 @@ func (r *run) followUpNotes() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "- This session continues pull request #%d, which kōjō opened on the branch %s (follow-up round %d of at most %d). The workspace holds the pull request's current head, including commits people pushed to it: keep their work. What changes is committed to that pull request; no new pull request is opened.\n",
-		fu.Number, fu.Branch, fu.Round, fu.Max)
+	if fu.Foreign {
+		// The branch name, the author and the title are the person's text:
+		// they stay in the fenced request.
+		fmt.Fprintf(&b, "- This session adds commits to a person's pull request #%d, on that pull request's own branch (follow-up round %d of at most %d). The workspace holds the pull request's current head: keep its author's work. What changes is committed to that pull request; kōjō does not open a pull request, merge it, or change its title, description or draft state.\n",
+			fu.Number, fu.Round, fu.Max)
+	} else {
+		fmt.Fprintf(&b, "- This session continues pull request #%d, which kōjō opened on the branch %s (follow-up round %d of at most %d). The workspace holds the pull request's current head, including commits people pushed to it: keep their work. What changes is committed to that pull request; no new pull request is opened.\n",
+			fu.Number, fu.Branch, fu.Round, fu.Max)
+	}
 	switch req.FollowUp.Trigger {
 	case store.FollowUpCheckFailed:
 		b.WriteString("- It was started because a check failed on the pull request's head. The request holds the check's name and what the forge reported with it; get_check_runs reads the checks with their output.\n")
@@ -480,6 +523,10 @@ func (r *run) askThread() *store.ThreadRef {
 // merge is asked for or waited on as the decision says.
 func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []repoChange, passed bool) error {
 	fu, res := r.st.FollowUp, r.ses.Result
+	if fu.Foreign {
+		// A person's pull request: no merge policy, no description (foreign.go).
+		return r.finalizeForeign(ctx, sb, parts, passed)
+	}
 	res.PRNumber, res.PRURL, res.Branch = fu.Number, fu.URL, fu.Branch
 
 	policy := r.snap.MergePolicy
@@ -520,6 +567,9 @@ func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []
 		// The cap of the alert that opened it (capForAlert) holds for the
 		// whole pull request, whoever made it ready and asked for more.
 		dec = decision{actReadyPR, "a production alert opened this pull request, so kōjō does not merge it: it is left for review"}
+	case fu.Red:
+		// So does the cap of a red default branch's fix (capForRed).
+		dec = decision{actReadyPR, "a failed check on the default branch opened this pull request, so kōjō does not merge it: it is left for review"}
 	case !measured || fu.Set > 1:
 		dec = decision{actReadyPR, "kōjō does not merge this pull request (see the risk): it is left for review"}
 	}
@@ -665,12 +715,22 @@ func (r *run) commitRound(ctx context.Context, changes []forge.FileChange) error
 	repo := r.repo()
 	message := clip(firstLine(firstNonEmpty(r.st.Summary, fmt.Sprintf("Follow-up round %d", fu.Round))), 100) +
 		fmt.Sprintf("\n\nkōjō session %s, follow-up round %d on #%d", r.ses.ID, fu.Round, fu.Number)
-	if fu.Alert {
+	if fu.Alert || fu.Red {
 		message = defuseClosing(message)
 	}
 	_, done := r.step(ctx, "", store.StepSurface, "push to pull request", map[string]any{"number": fu.Number, "branch": fu.Branch,
 		"files": len(changes), "expected_head": r.st.BaseSHA})
-	sha, err := f.CommitFiles(forge.WithExpectedHead(ctx, r.st.BaseSHA), repo, fu.Branch, message, changes)
+	cctx := forge.WithExpectedHead(ctx, r.st.BaseSHA)
+	if fu.Foreign {
+		// The adapter writes a branch outside kojo/* only as the head of
+		// the pull request named here, which it reads itself.
+		cctx = forge.WithTargetPullRequest(cctx, fu.Number)
+	}
+	sha, err := f.CommitFiles(cctx, repo, fu.Branch, message, changes)
+	if errors.Is(err, forge.ErrBranchRefused) {
+		done(nil, err)
+		return permanent("the forge refused the push to pull request #%d: %v", fu.Number, err)
+	}
 	if errors.Is(err, forge.ErrHeadMoved) {
 		done(nil, err)
 		head := "an unknown commit"
@@ -788,8 +848,9 @@ func (r *run) followUpBody(ctx context.Context, dec decision) string {
 	}
 	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
 	tail := b.String()
-	if fu.Alert {
-		// What the alert's session and the rounds wrote (alerts.go).
+	if fu.Alert || fu.Red {
+		// What the alert's or the red branch's session and the rounds
+		// wrote (alerts.go, branchred.go).
 		head, tail = defuseClosing(head), defuseClosing(tail)
 	}
 	return fitBody(head, tail)
@@ -1030,8 +1091,10 @@ type PullRequestRounds struct {
 	Number int    `json:"number"`
 	URL    string `json:"url,omitempty"`
 	Branch string `json:"branch,omitempty"`
-	// OpenedBy is the session that opened the pull request.
+	// OpenedBy is the session that opened the pull request; empty for a
+	// person's pull request (Foreign), which kōjō did not open.
 	OpenedBy  string          `json:"opened_by"`
+	Foreign   bool            `json:"foreign,omitempty"`
 	MaxRounds int             `json:"max_rounds"`
 	Rounds    []FollowUpRound `json:"rounds"`
 }
@@ -1044,6 +1107,9 @@ func (e *Engine) Rounds(ctx context.Context, ses *store.Session) ([]PullRequestR
 	type target struct {
 		repo   string
 		number int
+	}
+	if fu := ses.Request.FollowUp; fu != nil && fu.Foreign {
+		return e.foreignRounds(ctx, ses)
 	}
 	var targets []target
 	opener := ses.ID

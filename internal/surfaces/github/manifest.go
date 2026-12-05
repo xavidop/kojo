@@ -25,7 +25,7 @@ type permission struct {
 // for exactly these and Check verifies them.
 var requiredPermissions = []permission{
 	{"metadata", "read"},       // repositories, collaborators, rulesets
-	{"contents", "write"},      // read files, commit to kojo/* branches
+	{"contents", "write"},      // read files, commit to kojo/* branches and to the branch of a pull request whose author asked
 	{"issues", "write"},        // read issues, comment
 	{"pull_requests", "write"}, // list, read, open, edit, comment on and merge pull requests
 	{"checks", "read"},         // check runs of a commit

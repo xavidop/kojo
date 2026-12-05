@@ -3,6 +3,7 @@ package config_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,5 +43,29 @@ func TestFollowUpValidates(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), c.want)
 		})
+	}
+}
+
+func TestFollowUpLabelAndDefaultBranch(t *testing.T) {
+	assert.Equal(t, "kojo:commit", config.PRFollowUp{}.LabelName())
+	assert.Equal(t, "fix-here", config.PRFollowUp{Label: "fix-here"}.LabelName())
+
+	repos := func(followUp string) []byte {
+		return fmt.Appendf(nil, `{"repos":{"github/acme/api":{"enabled":true,"follow_up":%s}}}`, followUp)
+	}
+	v, err := config.DecodeObject(config.ObjRepos, repos(`{"default_branch":true,"label":"kojo:commit"}`))
+	require.NoError(t, err)
+	e := v.(config.Repos).Repos["github/acme/api"]
+	assert.True(t, e.FollowUps().DefaultBranch)
+	assert.Equal(t, "kojo:commit", e.FollowUps().LabelName())
+
+	for name, label := range map[string]string{
+		"two lines":    `"a\nb"`,
+		"a line break": `"a\rb"`,
+		"too long":     fmt.Sprintf("%q", strings.Repeat("x", 101)),
+	} {
+		_, err := config.DecodeObject(config.ObjRepos, repos(`{"label":`+label+`}`))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "follow_up.label", name)
 	}
 }

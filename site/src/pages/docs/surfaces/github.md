@@ -60,7 +60,7 @@ The manifest asks for these repository permissions and nothing else:
 | Permission | Level | Used for |
 |---|---|---|
 | `metadata` | read | Repositories, collaborators, rulesets |
-| `contents` | write | Read files, commit to `kojo/*` branches |
+| `contents` | write | Read files, commit to `kojo/*` branches and to the branch of a person's pull request when they ask |
 | `issues` | write | Read issues, comment |
 | `pull_requests` | write | List, read, open, edit, comment on and merge pull requests, and read their reviews |
 | `checks` | read | Check runs of a commit, with their output |
@@ -111,6 +111,7 @@ On a pull request kōjō opened, a mention, or a failed check where the reposito
 - **The checks**, for `get_check_runs`: the check runs of the commit with their output's title, summary and text, then its commit statuses with their descriptions, each cut to its last 16 KiB.
 - **Which pull request a failed check is about**: the pull request the `check_run` or `check_suite` delivery names, or else its head branch among the open pull requests kōjō recorded.
 - **The commit**: written like any other, on top of the commit the session cloned. The branch is read first and must point there, and it is moved without force, so a push that lands in between makes GitHub refuse the move and nothing is overwritten.
+- **A person's pull request** ([commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)): who added the `kojo:commit` label is the latest `labeled` event of the pull request's issue timeline (`GET /issues/{n}/timeline`) that no `unlabeled` event follows, read from at most 10 pages of 100 events; a longer timeline counts as no adder, with a warning. On GitHub triage access is enough to add a label, so it counts only when the person who added it has `trigger_permission`. A pull request whose head repository is another one (a fork) is never written to. A failed check on such a pull request is matched by the pull request the delivery names, or else by its branch among the repository's open pull requests whose head is in the repository itself.
 
 ## Clone credentials
 
@@ -118,4 +119,4 @@ Installation tokens last about an hour and are renewed five minutes before they 
 
 ## Limits
 
-kōjō commits through the Git Data API and only to branches named `kojo/*`. It accepts regular files only (modes `100644` and `100755`) and no path inside `.git`.
+kōjō commits through the Git Data API, to branches named `kojo/*` and to the branch of a person's open pull request in the same repository when its author asked or someone with `trigger_permission` added the `kojo:commit` label; for that one the adapter reads the pull request before writing and refuses a closed one, a fork's, another branch or the default branch. It accepts regular files only (modes `100644` and `100755`) and no path inside `.git`.
