@@ -240,7 +240,7 @@ func (r *run) linkedAccess(ctx context.Context, l *linkedRepo, f forge.Forge) er
 	case !req.Actor.Trusted:
 		l.ReadOnly = "the request does not come from someone who may trigger write actions"
 	case !operatorTrusted(req):
-		l.ReadOnly = fmt.Sprintf("a production alert started the session, and it changes only %s, the repository the alert maps to", req.Repo)
+		l.ReadOnly = linkedReadOnly(req)
 	case publishes && !l.Private && r.st.Private:
 		l.ReadOnly = fmt.Sprintf("it is public and %s is private: work made from a private repository is not published where anyone can read it", req.Repo)
 	}
@@ -734,4 +734,14 @@ func (r *run) linkedSkipNotes() string {
 		return ""
 	}
 	return "\n\nLinked repositories this session did not read:" + b.String()
+}
+
+// linkedReadOnly is why a trusted request whose trust is narrow (a
+// production alert, a red default branch) changes no linked repository:
+// its setting lets it change code in its own repository and nothing more.
+func linkedReadOnly(req store.Request) string {
+	if req.Kind == store.KindBranchRed {
+		return fmt.Sprintf("a failed check on the default branch started the session, and it changes only %s, the repository whose branch is red", req.Repo)
+	}
+	return fmt.Sprintf("a production alert started the session, and it changes only %s, the repository the alert maps to", req.Repo)
 }

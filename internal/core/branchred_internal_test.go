@@ -61,3 +61,14 @@ func TestRedLines(t *testing.T) {
 	assert.NotContains(t, redLines(req), "javascript:", "only web addresses are linked")
 	assert.Empty(t, redLines(store.Request{Kind: store.KindMention}))
 }
+
+// A linked repository is read-only for a red fix, and the reason names
+// what started the session.
+func TestLinkedReadOnlyForNarrowTrust(t *testing.T) {
+	red := linkedReadOnly(store.Request{Kind: store.KindBranchRed, Repo: "github/acme/web", Actor: store.Actor{ID: "ci:main", Trusted: true}})
+	assert.Contains(t, red, "a failed check on the default branch started the session")
+	assert.Contains(t, red, "github/acme/web")
+	assert.NotContains(t, red, "alert")
+	alert := linkedReadOnly(store.Request{Kind: store.KindAlert, Repo: "github/acme/api", Actor: store.Actor{Trusted: true}})
+	assert.Contains(t, alert, "a production alert started the session")
+}
