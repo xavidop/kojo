@@ -2,6 +2,12 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.4.0](https://github.com/xavidop/kojo/compare/v0.3.0...v0.4.0) (2026-12-05)
+
+### Features
+
+* campaigns, Sentry and Datadog alerts, config export to .factory, and a security audit ([fcc57ca](https://github.com/xavidop/kojo/commit/fcc57ca95521119bbdd140f61b5ca3bc76978896))
+
 # [0.3.0](https://github.com/xavidop/kojo/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
