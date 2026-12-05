@@ -1,0 +1,37 @@
+diff --git a/README.md b/README.md
+index 39aa63c..7209900 100644
+--- a/README.md
++++ b/README.md
+@@ -3,5 +3,6 @@
+ Counts the lines of a file.
+ 
+ ```sh
+-sh bin/count.sh FILE    # the number of lines
++sh bin/count.sh FILE              # the number of lines
++sh bin/count.sh --unique FILE     # the number of distinct lines
+ ```
+diff --git a/bin/count.sh b/bin/count.sh
+index 4613ad8..ae22ecd 100644
+--- a/bin/count.sh
++++ b/bin/count.sh
+@@ -1,7 +1,17 @@
+ #!/bin/sh
+-# count FILE: print the number of lines of FILE.
++# count [--unique] FILE: print the number of lines of FILE; with --unique,
++# the number of distinct lines.
++unique=0
++if [ "$1" = "--unique" ]; then
++  unique=1
++  shift
++fi
+ if [ $# -ne 1 ]; then
+-  echo "usage: count FILE" >&2
++  echo "usage: count [--unique] FILE" >&2
+   exit 2
+ fi
+-wc -l < "$1" | tr -d ' '
++if [ "$unique" = 1 ]; then
++  sort -u "$1" | wc -l | tr -d ' '
++else
++  wc -l < "$1" | tr -d ' '
++fi

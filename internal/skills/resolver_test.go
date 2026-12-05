@@ -74,7 +74,7 @@ func TestLayering(t *testing.T) {
 	assert.Contains(t, set.Problems["repo/greedy"], "evil.example", "a kit beyond the scope's egress limits is dropped")
 	assert.Equal(t, "Run make test.", set.AgentsMD)
 	assert.Contains(t, set.Knowledge, "Wrap errors")
-	assert.Len(t, set.Skills, 12)
+	assert.Len(t, set.Skills, 14)
 
 	// Without a repository only the org's and the built-in skills resolve.
 	org, err := r.Resolve(ctx, "", cfg.Snapshot(""))
@@ -202,7 +202,7 @@ func TestSyncRepoAppliesFactoryFilesWithinLimits(t *testing.T) {
 	assert.Equal(t, []string{"nightly"}, schedules())
 	index, err := st.ListSkillIndex(ctx, id)
 	require.NoError(t, err)
-	assert.Len(t, index, 12, "the skill index is rebuilt")
+	assert.Len(t, index, 14, "the skill index is rebuilt")
 
 	// A file that stops parsing changes nothing: the last good state stays.
 	commit(f, repo, ".factory/schedules.yaml", "schedules:\n  - name: nightly\n    cron: whenever\n    skill: daily-digest\n", false)

@@ -35,9 +35,10 @@ The mode is the `mode` key of the merge policy.
 | `ask` | A human approves in chat before a pull request is opened. On approval it is opened ready for review, not as a draft. Without an answer by the deadline (`approval_timeout`), it is opened as a draft. |
 | `auto_merge` | Low-risk changes are opened ready for review and merged once their checks are green. Medium-risk changes are opened and a human is asked before the merge. High-risk changes are drafts. |
 
-Three rules apply in every mode and can only make the outcome more conservative:
+Four rules apply in every mode and can only make the outcome more conservative:
 
 - A result the goal critic did not accept is always a draft pull request, with the critic's report in its body.
+- A result with a check the critic could not verify is a draft too, with the reason in its body. That happens to an `on_base` check when the pull request's merge base is not found (see [checks against the code from before the pull request](/docs/skills/goals/#checks-against-the-code-from-before-the-pull-request)).
 - A mode that needs to ask a human falls back when the request has no chat thread to ask in.
 - `auto_merge` does nothing unless the repository was opted in and its base branch is protected. See [Auto-merge](#auto-merge).
 
@@ -340,6 +341,7 @@ A mention on a pull request kōjō opened, or a failed check on one where the re
 | `draft_only`, or a decision for a draft or a ready pull request | The commit is pushed. The pull request keeps its state. |
 | The critic rejected the round, the pull request is a draft | The commit is pushed, with a warning in the description |
 | The critic rejected the round, the pull request is ready for review | Nothing is pushed. The report is posted on the pull request; the change is in the session. |
+| A check of the round could not be verified | As a rejected round: pushed only to a draft |
 | `ask`, a chat thread to ask in | "Push follow-up round N to pull request #M?" On approval the commit is pushed; on denial nothing is. |
 | `ask`, nobody answers by the deadline, or there is no thread to ask in | Pushed only to a draft. A pull request ready for review gets nothing. |
 | `auto_merge`, low risk, a pull request ready for review | Pushed, then merged when the checks of that commit are green |
@@ -385,6 +387,7 @@ The body is at most 65,536 bytes, which keeps it within GitHub's limit of 65,536
 |---|---|
 | Default policy, the critic accepted the change | Draft pull request. Session `succeeded`, outcome `draft_pr_opened`. |
 | Any mode, the critic rejected the change after its last attempt | Draft pull request with a warning and the report. Session `failed`, outcome `failed_with_report`. |
+| Any mode, the critic accepted the change but could not verify a check | Draft pull request with a warning that names the check. Session `succeeded`, outcome `draft_pr_opened`. |
 | Any mode, the session ran out of budget or turns with a change in the workspace | Same as a rejected change |
 | The request came from an untrusted actor | No pull request. The answer is posted as a comment or reply. |
 | The skills changed nothing | No pull request. Outcome `answered`. |

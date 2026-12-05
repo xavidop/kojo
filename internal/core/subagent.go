@@ -32,6 +32,10 @@ type SkillResult struct {
 	// attempt.
 	Failures []string      `json:"failures,omitempty"`
 	Checks   []CheckResult `json:"checks,omitempty"`
+	// Unverified are the checks of the last attempt that could not be run
+	// (an on_base check without a merge base), one line each. A result
+	// with any is published only as a draft.
+	Unverified []string `json:"unverified,omitempty"`
 	// Outputs are the values the subagent recorded with set_output.
 	Outputs map[string]string `json:"outputs,omitempty"`
 	// ChangedFiles are the files this run changed.
@@ -92,6 +96,9 @@ func (s *SkillResult) forOrchestrator() map[string]any {
 	}
 	if len(s.Failures) > 0 {
 		out["unmet_criteria"] = s.Failures
+	}
+	if len(s.Unverified) > 0 {
+		out["unverified_checks"] = s.Unverified
 	}
 	if len(s.Outputs) > 0 {
 		out["outputs"] = s.Outputs
@@ -195,6 +202,12 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		if err := r.runSetup(ctx, stepID, sb, sk); err != nil {
 			return nil, err
 		}
+		// An on_base check needs to know where the pull request starts.
+		if sk.HasOnBase() {
+			if err := r.findPRBase(ctx, stepID, sb); err != nil {
+				return nil, err
+			}
+		}
 		// A session without a forge (an eval fixture) has no AGENTS.md from
 		// the default branch: read the workspace's own.
 		if r.ses.Repo == "" && r.set.AgentsMD == "" {
@@ -237,10 +250,10 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			return nil, err
 		}
 		res.Summary = final
-		all := map[string]string{}
-		for k, v := range values {
-			all[k] = v
-		}
+		// The checks read the request's inputs, what earlier skills
+		// declared, and what this run recorded; not every value shown in
+		// the prompt (checkValues).
+		all := r.checkValues(inputs)
 		for k, v := range a.outputs {
 			all[k] = v
 		}
@@ -255,7 +268,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		if err != nil {
 			verdict.fail("the subagent used all its %d steps without finishing", sk.Steps())
 		}
-		res.Passed, res.Failures, res.Checks = verdict.Passed, verdict.Failures, verdict.Checks
+		res.Passed, res.Failures, res.Checks, res.Unverified = verdict.Passed, verdict.Failures, verdict.Checks, verdict.Unverified
 		res.Outputs = a.outputs
 		if verdict.Diff != nil {
 			res.ChangedFiles, res.Added, res.Removed = verdict.Diff.paths(), verdict.Diff.Added, verdict.Diff.Removed

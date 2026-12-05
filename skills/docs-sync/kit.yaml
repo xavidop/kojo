@@ -1,0 +1,16 @@
+# A docs check may install its tool (a site generator, a link checker) from a
+# package registry, so the registries are allowed. No Docker: documentation
+# needs none.
+resources: { cpu: "2", memory: 4Gi, disk: 20Gi }
+egress:
+  allow:
+    - proxy.golang.org
+    - sum.golang.org
+    - registry.npmjs.org
+    - pypi.org
+    - files.pythonhosted.org
+    - crates.io
+    - static.crates.io
+    - index.crates.io
+    - repo.maven.apache.org
+    - rubygems.org

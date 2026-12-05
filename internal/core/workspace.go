@@ -171,6 +171,13 @@ func (r *run) sandboxFor(ctx context.Context, parent string, sk *skills.Skill) (
 				return nil, fmt.Errorf("sandbox %s: %w", ref.ID, err)
 			default:
 				sb = got
+				// kōjō stopped while the session used this sandbox, maybe
+				// in the middle of an on_base check.
+				if ref.Ready {
+					if err := r.undoOnBaseSwap(ctx, sb); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}
@@ -393,6 +400,11 @@ git rev-parse HEAD`, nil, 0)
 			return fmt.Errorf("seed the fixture: %w", err)
 		}
 		r.st.BaseSHA = lastLine(out)
+		// A case on a pull request with a diff: a base commit under the
+		// fixture, for on_base checks (onbase.go).
+		if err := r.seedFixturePR(ctx, sb); err != nil {
+			return err
+		}
 	case r.st.CloneURL != "":
 		// The URL carries no credentials: the proxy adds the read-only
 		// token on the way out. URL and ref travel as environment, never as

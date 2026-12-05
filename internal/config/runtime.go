@@ -151,22 +151,25 @@ type RepoEntry struct {
 	Enabled bool `json:"enabled" yaml:"enabled"`
 	// Skills limits the repository to these skills. Empty means all.
 	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
-	// Auto runs a skill on a forge event without anyone mentioning kōjō:
-	// issue_opened: triage, pr_opened: review-pr, pr_updated: review-pr,
-	// check_failed: fix-bug. Empty means kōjō only acts when mentioned. A
+	// Auto runs a skill, or a list of skills, on a forge event without
+	// anyone mentioning kōjō: issue_opened: triage, pr_opened: [review-pr,
+	// docs-sync], pr_updated: review-pr, check_failed: fix-bug. Each skill
+	// starts its own session. Empty means kōjō only acts when mentioned. A
 	// skill that changes code only runs when whoever caused the event has
 	// the repository's trigger permission: an outsider's pull request, or a
 	// CI bot's failed check, never starts one.
-	Auto map[string]string `json:"auto,omitempty" yaml:"auto,omitempty"`
+	Auto map[string]SkillList `json:"auto,omitempty" yaml:"auto,omitempty"`
 	// AllowAutoMerge lets this repository use the auto_merge policy. Only
 	// an admin sets it: a repository's own factory.yaml cannot opt itself in.
 	AllowAutoMerge bool `json:"allow_auto_merge,omitempty" yaml:"allow_auto_merge,omitempty"`
-	// OnMerge starts work on other repositories when a pull request is
-	// merged in this one. Each entry runs its skill on each of its
-	// repositories, with the merged pull request attached as the reference
-	// repository "source": the way a change to one SDK is ported to the
-	// others (skill port-sdk). The sessions may change code, as if an
-	// operator had started them; a target that is not enabled is skipped.
+	// OnMerge starts work when a pull request is merged in this
+	// repository. Each entry runs its skill on each of its repositories,
+	// with the merged pull request attached as the reference repository
+	// "source": the way a change to one SDK is ported to the others (skill
+	// port-sdk). A target that is this repository itself runs on its
+	// default branch after the merge, with no reference, and opens a pull
+	// request of its own. The sessions may change code, as if an operator
+	// had started them; a target that is not enabled is skipped.
 	OnMerge []FollowUp `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
 	// Linked are the other repositories of the same product, as
 	// forge/owner/name: an API and its web client, a service and its SDKs.
@@ -779,12 +782,12 @@ func DecodeObject(object string, content []byte) (any, error) {
 			if strings.Count(id, "/") < 2 {
 				return nil, fmt.Errorf("repository %q is not forge/owner/name", id)
 			}
-			for event, skill := range e.Auto {
+			for event, list := range e.Auto {
 				if !slices.Contains(AutoEvents, event) {
 					return nil, fmt.Errorf("repository %s: %q is not an event (one of %s)", id, event, strings.Join(AutoEvents, ", "))
 				}
-				if skill == "" {
-					return nil, fmt.Errorf("repository %s: event %s names no skill", id, event)
+				if err := list.validate(id, event); err != nil {
+					return nil, err
 				}
 			}
 			for _, fu := range e.OnMerge {
@@ -794,9 +797,6 @@ func DecodeObject(object string, content []byte) (any, error) {
 				for _, target := range fu.Repos {
 					if strings.Count(target, "/") < 2 {
 						return nil, fmt.Errorf("repository %s: on_merge target %q is not forge/owner/name", id, target)
-					}
-					if target == id {
-						return nil, fmt.Errorf("repository %s: on_merge cannot target the repository itself", id)
 					}
 				}
 			}

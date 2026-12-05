@@ -20,8 +20,8 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	assert.Equal(t, []string{"build-feature", "daily-digest", "dependency-review", "fix-bug", "flaky-test-hunt", "port-sdk", "release-watch",
-		"reproduce-bug", "review-pr", "security-audit", "stale-issue-triage", "triage"}, names)
+	assert.Equal(t, []string{"build-feature", "daily-digest", "dependency-review", "docs-sync", "fix-bug", "flaky-test-hunt", "port-sdk", "release-watch",
+		"reproduce-bug", "review-pr", "security-audit", "stale-issue-triage", "triage", "write-tests"}, names)
 
 	// The built-in kits must fit the allowlist a new install starts with.
 	limits := config.DefaultEgress(nil)
@@ -40,6 +40,21 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 	assert.False(t, got["daily-digest"].NeedsSandbox())
 	assert.True(t, got["fix-bug"].NeedsSandbox())
 	assert.Equal(t, "strong", got["fix-bug"].Tier())
+
+	wt := got["write-tests"]
+	require.NotNil(t, wt)
+	assert.True(t, wt.Writes())
+	assert.Equal(t, "strong", wt.Tier())
+	assert.True(t, wt.Kit.NeedsDocker)
+	assert.Equal(t, []string{"TEST_CMD"}, wt.Outputs, "NEW_TESTS_CMD is optional: a refactor has none")
+	assert.True(t, wt.HasOnBase())
+
+	ds := got["docs-sync"]
+	require.NotNil(t, ds)
+	assert.True(t, ds.Writes())
+	assert.Equal(t, "fast", ds.Tier())
+	assert.False(t, ds.Kit.NeedsDocker)
+	assert.NotContains(t, ds.Tools, "set_output", "DOCS_CHECK_CMD comes from the request, never from the model")
 }
 
 const skillMD = `---
@@ -63,6 +78,7 @@ checks:
 constraints:
   max_changed_lines: 300
   forbidden_paths: ["**/*_repro_test.go", ".github/**"]
+  allowed_paths: ["@tests", "docs/**"]
 judge:
   rubric: |
     - Fix addresses the root cause.
@@ -86,6 +102,7 @@ credentials:
 	assert.Equal(t, "4", s.Kit.Resources.CPU)
 	assert.True(t, s.Kit.NeedsDocker)
 	assert.Equal(t, []string{"REPRO_TEST"}, s.Goals.Checks[0].Vars())
+	assert.Equal(t, []string{skills.TestsPattern, "docs/**"}, s.Goals.Constraints.AllowedPaths)
 
 	cmd, unset := s.Goals.Checks[0].Expand(map[string]string{"REPRO_TEST": "pkg/x_test.go; rm -rf /"})
 	assert.Empty(t, unset)
@@ -111,6 +128,8 @@ func TestParseRejects(t *testing.T) {
 		"cred host blocked": {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "kit.yaml": "credentials:\n  - name: github\n    hosts: [github.com]\n"},
 		"empty check":       {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "checks:\n  - name: x\n    run: ''\n"},
 		"output no tool":    {"SKILL.md": "---\nname: a\ndescription: d\noutputs: [X]\n---\nbody"},
+		"bad allowed path":  {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "constraints:\n  allowed_paths: ['[']\n"},
+		"unknown class":     {"SKILL.md": "---\nname: a\ndescription: d\n---\nbody", "goals.yaml": "constraints:\n  allowed_paths: ['@docs']\n"},
 	}
 	for name, files := range cases {
 		t.Run(name, func(t *testing.T) {

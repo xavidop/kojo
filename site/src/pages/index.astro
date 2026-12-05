@@ -78,6 +78,11 @@ const work = [
     skills: ["port-sdk"],
   },
   {
+    name: "Keep tests and docs in step",
+    what: "On a pull request: tests for the lines it changed that fail without the change, and docs edits that follow from its code.",
+    skills: ["write-tests", "docs-sync"],
+  },
+  {
     name: "Review a pull request",
     what: "One comment on correctness bugs, missing tests and convention breaks.",
     skills: ["review-pr"],
@@ -101,6 +106,8 @@ const skillPage: Record<string, string> = {
   "reproduce-bug": "changing-code",
   "fix-bug": "changing-code",
   "port-sdk": "changing-code",
+  "write-tests": "changing-code",
+  "docs-sync": "changing-code",
   "review-pr": "reviews-and-audits",
   "security-audit": "reviews-and-audits",
   triage: "reviews-and-audits",
@@ -168,7 +175,7 @@ kojo run --repo github/acme/api \\
           }
         </ul>
         <p class="note">
-          These are the twelve skills in the binary. None runs until someone asks, an operator maps a forge event to
+          These are the fourteen skills in the binary. None runs until someone asks, an operator maps a forge event to
           it, or a schedule is created. <a href={doc("built-in-skills")}>Built-in skills</a>
         </p>
       </div>

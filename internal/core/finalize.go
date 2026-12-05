@@ -61,6 +61,25 @@ func (r *run) allPassed() bool {
 	return true
 }
 
+// unverified lists the checks of the session's skill runs that could not
+// be verified (an on_base check without a merge base), in order.
+func (r *run) unverified() []string {
+	var out []string
+	for _, res := range r.st.Results {
+		out = append(out, res.Unverified...)
+	}
+	return out
+}
+
+// capForUnverified publishes a result with an unverified check only as a
+// draft, as when the critic rejects: a person reads why first.
+func capForUnverified(dec decision, reasons []string) decision {
+	if dec.Action == actDraftPR {
+		return dec
+	}
+	return decision{actDraftPR, "a check of the goal critic could not be verified (" + reasons[0] + "), so the pull request stays a draft"}
+}
+
 // report is the goal critic's report over every delegated skill, in
 // Markdown. It goes into the pull request and the dashboard.
 func (r *run) report() string {
@@ -85,12 +104,12 @@ func (r *run) report() string {
 			fmt.Fprintf(&b, "  - stopped: %s\n", res.Stopped)
 		}
 		for _, c := range res.Checks {
-			state := "passed"
-			switch {
-			case c.Skipped:
-				state = "skipped"
-			case !c.Passed:
+			state := c.state()
+			if !c.Passed && !c.Skipped && !c.Unverified {
 				state = fmt.Sprintf("failed (exit %d)", c.ExitCode)
+			}
+			if c.OnBase {
+				state += " (on the code from before the pull request)"
 			}
 			fmt.Fprintf(&b, "  - check `%s`: %s\n", c.Name, state)
 		}
@@ -149,8 +168,10 @@ func (r *run) finalize(ctx context.Context) error {
 		return r.deliver(ctx, r.finalText(res))
 	}
 	if r.st.FollowUp != nil {
-		// A follow-up commits to the pull request it continues.
-		return r.finalizeFollowUp(ctx, sb, parts, passed)
+		// A follow-up commits to the pull request it continues. A round
+		// with a check that could not be verified is treated as one the
+		// critic rejected: it goes only to a draft.
+		return r.finalizeFollowUp(ctx, sb, parts, passed && len(r.unverified()) == 0)
 	}
 
 	// There is a change to publish: ask the merge policy. A change across
@@ -175,6 +196,9 @@ func (r *run) finalize(ctx context.Context) error {
 	if req.Kind == store.KindAlert {
 		// A production alert's change is always a draft (alerts.go).
 		dec = capForAlert(dec)
+	}
+	if u := r.unverified(); len(u) > 0 {
+		dec = capForUnverified(dec, u)
 	}
 	if loweredBy != "" && passed {
 		dec.Reason += fmt.Sprintf(" (the policy of %s, which the change spans, is %s)", loweredBy, policy.Mode)
@@ -510,7 +534,7 @@ func (r *run) mergeWhenGreen(ctx context.Context) error {
 // branch. It is empty when that branch cannot be read.
 func (r *run) targetBranch(ctx context.Context) string {
 	req := r.ses.Request
-	if !req.IsPR || req.Number == 0 {
+	if !req.IsPR || req.Number == 0 || req.AfterMerge {
 		return r.st.BaseBranch
 	}
 	f, ok := r.forge()
@@ -782,6 +806,9 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	if !r.allPassed() {
 		b.WriteString("> [!WARNING]\n> This change did **not** meet all of its acceptance criteria. It is published as a draft so the work and the reasons are not lost. Read the report before building on it.\n\n")
 	}
+	if u := r.unverified(); len(u) > 0 {
+		b.WriteString("> [!WARNING]\n> A check could not be verified, so this pull request is a draft: " + strings.Join(u, "; ") + ".\n\n")
+	}
 	if rep := r.report(); rep != "" {
 		b.WriteString("## Goal critic\n\n" + rep + "\n\n")
 	}
@@ -798,6 +825,14 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	// to fit maxPRBody: the issue, the other pull requests, the footer.
 	head := b.String()
 	b.Reset()
+	// The merged pull request a session after a merge follows (on_merge).
+	if req.AfterMerge && req.Number > 0 {
+		if parts[i].linked == nil {
+			fmt.Fprintf(&b, "Follows #%d.\n\n", req.Number)
+		} else {
+			fmt.Fprintf(&b, "Follows %s#%d.\n\n", r.repo().Path, req.Number)
+		}
+	}
 	if req.Number > 0 && !req.IsPR {
 		switch c := parts[i]; {
 		case c.linked == nil:

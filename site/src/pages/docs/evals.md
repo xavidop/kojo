@@ -232,6 +232,8 @@ forge:
 
 Its `repo/` is the pull request's head, so the code the subagent reads and runs is the code under review, and `pr-42.diff` is what `get_pr_diff` returns.
 
+The workspace of a case whose `number` is a pull request with a `diff` gets two commits: the base, which is the diff applied in reverse to `repo/`, and `repo/` itself as the pull request's head on top of it. `KOJO_PR_BASE` then names the base, and a check with [`on_base`](/docs/skills/goals/#checks-against-the-code-from-before-the-pull-request) runs on it. So for a skill with an `on_base` check the diff must apply in reverse to `repo/`: a case whose diff does not fails at once, with an error that names the case. A case of any other skill whose diff does not apply runs on `repo/` alone, with no base commit. Write the diff with `git diff` between the base and `repo/` rather than by hand.
+
 An issue under `forge.issues`:
 
 | Key | Default | Meaning |
@@ -264,7 +266,7 @@ The forge is only read. `comment` records the comment without posting it, as in 
 
 ### The fixtures shipped in this version
 
-Every built-in skill has one case:
+Every built-in skill has at least one case:
 
 | Skill | Case | What it holds | Reference fix |
 |---|---|---|---|
@@ -280,6 +282,10 @@ Every built-in skill has one case:
 | `flaky-test-hunt` | `shared-scratch` | A suite run in an order drawn from `SEED`, where one test fails whenever another left keys in the scratch directory they share: 6 of seeds 1 to 10, never alone. | no |
 | `daily-digest` | `one-day` | A day on the forge: three new issues (a regression and a direct question among them), one closed by a merged pull request, and a pull request waiting three days for review, named in a comment. Older issues stay out. | no |
 | `stale-issue-triage` | `old-issues` | Five stale issues, one per verdict (likely fixed, still valid, cannot tell, and two to close), checked against the code, and two recent ones that are not stale. | no |
+| `write-tests` | `unique-flag` | Pull request #12, which adds `--unique` to a line counter without a test. Tests of `--unique` must pass on its head and fail on the code from before it. | no |
+| `write-tests` | `refactor` | Pull request #13, which moves a rounding into a helper and changes no behaviour. The tests pass, `NEW_TESTS_CMD` stays unset, and the report says why behaviour is unchanged. | no |
+| `docs-sync` | `renamed-flag` | Pull request #21, which renames `--dry` to `--dry-run` and leaves `README.md` and `docs/usage.md` naming the old flag. The docs check (`DOCS_CHECK_CMD`) refuses the old name, and `CHANGELOG.md`, which names it too, must not change. | no |
+| `docs-sync` | `nothing-to-update` | Pull request #22, which changes how files are copied and nothing a reader sees. Nothing changes, and the report says what was searched. | no |
 
 Fixtures run offline. The `dependency-review` and `release-watch` cases cannot reach a package registry, so their repository keeps one: `mirror/` holds every published version, the release notes and the advisories, and `tools/deps.sh` is the package tool that reads it. Their AGENTS.md says so. The skills' own commands for real ecosystems (`npm outdated`, `go list -m -u all`) are not exercised by them.
 
@@ -344,7 +350,7 @@ The runner lists the pull requests merged since `--since`, newest merge first, l
 
 It stops at `--limit` cases. Every pull request it leaves out is listed with the reason.
 
-A file is a test when it is under a directory named `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `__snapshots__` or `__mocks__` (and a few more), or when it is named as the common languages name tests: `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `*.spec.js` and the other JavaScript and TypeScript extensions, `*_spec.rb`, `*Test.java`, `*Tests.kt`, `*Tests.cs`, `*Tests.swift`, `*_test.dart`, `*_test.exs`, `*_test.cc`, `*.bats`, `*.t`. Tests that live inside a source file, such as Rust's `#[cfg(test)]` modules, count as code. The rules are in [internal/eval/testpaths.go](https://github.com/xavidop/kojo/blob/main/internal/eval/testpaths.go).
+A file is a test when it is under a directory named `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `__snapshots__` or `__mocks__` (and a few more), or when it is named as the common languages name tests: `*_test.go`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `*.spec.js` and the other JavaScript and TypeScript extensions, `*_spec.rb`, `*Test.java`, `*Tests.kt`, `*Tests.cs`, `*Tests.swift`, `*_test.dart`, `*_test.exs`, `*_test.cc`, `*.bats`, `*.t`. Tests that live inside a source file, such as Rust's `#[cfg(test)]` modules, count as code. The rules are in [internal/testpaths/testpaths.go](https://github.com/xavidop/kojo/blob/main/internal/testpaths/testpaths.go).
 
 ### Checking each case, without a model
 

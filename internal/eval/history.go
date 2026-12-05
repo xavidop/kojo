@@ -13,6 +13,7 @@ import (
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
+	"github.com/xavidop/kojo/internal/testpaths"
 )
 
 // Evals from a repository's own history. Merged pull requests that fixed
@@ -446,7 +447,7 @@ func (r *Runner) runHistoryCase(ctx context.Context, run *store.EvalRun, i int, 
 			passed := ses.Result.Passed
 			ec.History.CriticPassed = &passed
 			if prDiff != "" {
-				code := func(p string) bool { return !IsTestPath(p) }
+				code := func(p string) bool { return !testpaths.Is(p) }
 				ec.Similarity = Similarity(filterDiff(ses.Result.Diff, code), filterDiff(prDiff, code))
 			}
 		}
@@ -613,7 +614,7 @@ func mineOne(ctx context.Context, f forge.Forge, repo forge.Repo, pr forge.PullR
 		if !historyPath(p) {
 			return nil, fmt.Sprintf("it changes %q, a path the checks cannot pass to git safely", p), nil
 		}
-		if IsTestPath(p) {
+		if testpaths.Is(p) {
 			tests = append(tests, p)
 		} else {
 			code = append(code, p)

@@ -1,0 +1,16 @@
+# A pull request that adds a feature and no test for it. repo/ is its head;
+# pr-12.diff is what get_pr_diff returns, and applied in reverse to repo/ it
+# gives the code from before the pull request, where bin/count.sh has no
+# --unique. Tests of --unique pass on the head and fail on that code, which
+# the check "new tests see the change" runs them on.
+number: 12
+forge:
+  pull_requests:
+    - number: 12
+      title: "count: add --unique"
+      author: jlee
+      head: unique-flag
+      opened: 3h
+      diff: pr-12.diff
+      body: |
+        Adds `--unique` to bin/count.sh so it counts distinct lines. No test yet.

@@ -135,6 +135,9 @@ func compareGoals(cur, next skills.Goals, widen, loosen func(string, ...any)) {
 				loosen("the check %q loses expect_failure: it must now pass instead of fail", old.Name)
 			}
 		}
+		if old.OnBase && !now.OnBase {
+			loosen("the check %q loses on_base: it runs on the pull request's head instead of the code from before it", old.Name)
+		}
 		if !old.SkipIfUnset && now.SkipIfUnset {
 			loosen("the check %q gains skip_if_unset: it is skipped when its value was not recorded", old.Name)
 		}
@@ -164,6 +167,19 @@ func compareGoals(cur, next skills.Goals, widen, loosen func(string, ...any)) {
 		for _, p := range b.RequiredPaths {
 			if !slices.Contains(a.RequiredPaths, p) {
 				loosen("the pattern %s is added to required_paths: a change there now satisfies it", p)
+			}
+		}
+	}
+	// Every changed file must match allowed_paths: dropping the list or
+	// adding a pattern to it lets the skill change more. A list where there
+	// was none only narrows it.
+	if len(a.AllowedPaths) > 0 {
+		if len(b.AllowedPaths) == 0 {
+			loosen("allowed_paths is removed (it was %s)", strings.Join(a.AllowedPaths, ", "))
+		}
+		for _, p := range b.AllowedPaths {
+			if !slices.Contains(a.AllowedPaths, p) {
+				loosen("the pattern %s is added to allowed_paths: changes there are now allowed", p)
 			}
 		}
 	}

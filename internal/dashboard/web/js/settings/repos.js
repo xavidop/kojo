@@ -8,13 +8,16 @@ import { banner, emptyState } from '../components/states.js';
 import { confirmDialog } from '../components/dialog.js';
 import { toastError } from '../components/toast.js';
 import { proposalToast } from '../components/factory.js';
-import { checkbox, checklist, field, numberInput, selectInput, textInput } from '../components/form.js';
+import { checkbox, checklist, field, numberInput, textInput } from '../components/form.js';
 
 export const meta = {
   object: 'repos',
   title: 'Repositories',
   intro: 'Which repositories the factory works on, which skills each may use, and what it does on its own when something happens there.',
 };
+
+// An event's skills: a name, or a list of names.
+const skillsOf = (v) => (Array.isArray(v) ? v : v ? [v] : []);
 
 const EVENTS = [
   ['issue_opened', 'An issue is opened'],
@@ -107,19 +110,34 @@ export function form(content, { readOnly, changed, extra }) {
       el.append(h('div', { class: 'repo__body' },
         h('fieldset', null,
           h('legend', null, 'Act without being mentioned'),
-          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => field(label, selectInput(
-            [{ value: '', label: 'Do nothing' }, ...extra.skills], auto[ev] || '',
-            {
-              disabled: readOnly,
-              onChange: (v) => {
-                const next = { ...(entry.auto || {}) };
-                if (v) next[ev] = v; else delete next[ev];
-                if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
-                drawTags();
-                changed();
-              },
-            })))),
-          h('p', { class: 'field__hint' }, 'With “Do nothing” everywhere, kōjō only acts in this repository when someone mentions it.')),
+          // One line per event, naming its skills; the checklist opens
+          // under it, so four lists of every skill do not fill the page.
+          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => {
+            const chosen = h('span', { class: 'repo__chosen' });
+            const show = (list) => set(chosen, list.length ? h('span', { class: 'mono' }, list.join(', ')) : h('span', { class: 'faint' }, 'Do nothing'));
+            show(skillsOf(auto[ev]));
+            return h('details', { class: 'repo__event' },
+              h('summary', null, h('span', { class: 'repo__evlabel' }, label), chosen),
+              checklist(label, extra.skills.map((s) => ({ value: s, label: s })), skillsOf(auto[ev]), {
+                disabled: readOnly, grid: 'hostgrid',
+                onChange: (ticked) => {
+                  // The list keeps its order (a follow-up runs the first skill
+                  // of check_failed); a newly ticked skill goes last. One
+                  // skill is saved as a name, as before lists existed.
+                  const next = { ...(entry.auto || {}) };
+                  const prev = skillsOf(next[ev]).filter((s) => ticked.includes(s));
+                  const list = prev.concat(ticked.filter((s) => !prev.includes(s)));
+                  if (list.length === 1) next[ev] = list[0];
+                  else if (list.length) next[ev] = list;
+                  else delete next[ev];
+                  if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
+                  show(list);
+                  drawTags();
+                  changed();
+                },
+              }));
+          })),
+          h('p', { class: 'field__hint' }, 'Each ticked skill starts its own session. With nothing ticked anywhere, kōjō only acts in this repository when someone mentions it.')),
         checklist('Limit to these skills', extra.skills.map((s) => ({ value: s, label: s })), entry.skills || [], {
           disabled: readOnly, grid: 'hostgrid',
           onChange: (v) => { if (v.length) entry.skills = v; else delete entry.skills; drawTags(); changed(); },

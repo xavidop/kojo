@@ -2,10 +2,12 @@ package eval_test
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,6 +46,54 @@ func TestFixturesAreWellFormed(t *testing.T) {
 	assert.Error(t, err)
 	_, err = open("../../etc")
 	assert.Error(t, err)
+}
+
+// Every case on a pull request that seeds the pull request's diff must have
+// repo/ as the pull request's head: the engine makes the base commit by
+// applying the diff in reverse, and a case whose diff does not apply would
+// fail every run.
+func TestPullRequestFixturesApplyInReverse(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed: the pull request fixtures were not checked")
+	}
+	open := eval.Fixture(evals.FS)
+	openForge := eval.FixtureForge(evals.FS)
+	checked := 0
+	for _, skill := range eval.Skills(evals.FS) {
+		cases, err := eval.Cases(evals.FS, skill)
+		require.NoError(t, err, skill)
+		for _, c := range cases {
+			name := skill + "/" + c.Name
+			if !c.IsPR() {
+				continue
+			}
+			f, repo, err := openForge(name)
+			require.NoError(t, err, name)
+			diff, err := f.GetPRDiff(context.Background(), repo, c.Number)
+			if err != nil || diff == "" {
+				continue
+			}
+			fsys, err := open(name)
+			require.NoError(t, err, name)
+			dir := t.TempDir()
+			require.NoError(t, os.CopyFS(dir, fsys), name)
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s: git %v: %s", name, args, out)
+			}
+			git("init", "-q")
+			git("add", "-A")
+			git("commit", "-q", "-m", "head")
+			patch := t.TempDir() + "/pr.diff"
+			require.NoError(t, os.WriteFile(patch, []byte(diff), 0o600))
+			git("apply", "--check", "-R", "--cached", patch)
+			checked++
+		}
+	}
+	assert.NotZero(t, checked, "at least one shipped case seeds a pull request's diff")
 }
 
 // A fixture may bring reference repositories: the directory references/,
@@ -126,6 +176,37 @@ func TestBuiltinSkillEvals(t *testing.T) {
 			if skill == "fix-bug" {
 				assert.InDelta(t, 1.0, run.Cases[0].Similarity, 1e-9, "the replayed fix is the reference fix")
 			}
+			if skill == "write-tests" {
+				// The new tests of a change in behaviour fail on the code
+				// from before the pull request; a refactor has none.
+				seen := map[string]core.CheckResult{}
+				for _, c := range run.Cases {
+					seen[c.Name] = criticCheck(t, st, c.SessionID, "new tests see the change")
+				}
+				unique := seen["unique-flag"]
+				assert.True(t, unique.OnBase)
+				assert.False(t, unique.Skipped)
+				assert.True(t, unique.Passed, unique.Output)
+				assert.NotZero(t, unique.ExitCode, "the new tests fail without the change")
+				assert.True(t, seen["refactor"].Skipped, "a refactor records no NEW_TESTS_CMD")
+			}
+			if skill == "docs-sync" {
+				// Only the docs the rename made untrue change; a change
+				// that keeps them true changes nothing, and the operator's
+				// docs check runs on both.
+				diffs := map[string]string{}
+				for _, c := range run.Cases {
+					ses, err := st.GetSession(ctx, c.SessionID)
+					require.NoError(t, err)
+					require.NotNil(t, ses.Result, c.Name)
+					diffs[c.Name] = ses.Result.Diff
+					check := criticCheck(t, st, c.SessionID, "docs check")
+					assert.False(t, check.Skipped, c.Name)
+					assert.True(t, check.Passed, "%s: %s", c.Name, check.Output)
+				}
+				assert.Empty(t, diffs["nothing-to-update"])
+				assert.Equal(t, []string{"README.md", "docs/usage.md"}, changedFiles(diffs["renamed-flag"]))
+			}
 			if skill == "daily-digest" {
 				// The digest finds its pull requests by listing them.
 				steps, err := st.ListSteps(ctx, run.Cases[0].SessionID)
@@ -148,4 +229,39 @@ func TestBuiltinSkillEvals(t *testing.T) {
 	cancel()
 	<-done
 	_ = store.ErrNotFound
+}
+
+// criticCheck is the named check of the last goal critic of a session.
+func criticCheck(t *testing.T, st store.Store, sessionID, name string) core.CheckResult {
+	t.Helper()
+	steps, err := st.ListSteps(context.Background(), sessionID)
+	require.NoError(t, err)
+	var found *core.CheckResult
+	for _, s := range steps {
+		if s.Kind != store.StepCritic {
+			continue
+		}
+		var v struct {
+			Checks []core.CheckResult `json:"checks"`
+		}
+		require.NoError(t, json.Unmarshal(s.Output, &v))
+		for i := range v.Checks {
+			if v.Checks[i].Name == name {
+				found = &v.Checks[i]
+			}
+		}
+	}
+	require.NotNil(t, found, "session %s has no check %q", sessionID, name)
+	return *found
+}
+
+// changedFiles lists the files of a unified diff, in its order.
+func changedFiles(diff string) []string {
+	var out []string
+	for _, line := range strings.Split(diff, "\n") {
+		if rest, ok := strings.CutPrefix(line, "+++ b/"); ok {
+			out = append(out, rest)
+		}
+	}
+	return out
 }

@@ -220,6 +220,10 @@ type Request struct {
 	// Plan asks the session to write a plan and wait for a person's
 	// go-ahead before a skill that changes code runs (kojo run --plan).
 	Plan bool `json:"plan,omitempty"`
+	// AfterMerge says Number names a pull request that was merged: the
+	// session works on the default branch and opens its own pull request
+	// against it (repos.<id>.on_merge naming the repository itself).
+	AfterMerge bool `json:"after_merge,omitempty"`
 	// Campaign is the campaign whose session this is, for one of its
 	// repositories.
 	Campaign string `json:"campaign,omitempty"`

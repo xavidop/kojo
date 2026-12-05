@@ -273,7 +273,7 @@ func (e *Engine) checkFollowUp(ctx context.Context, f forge.Forge, ev *forge.Eve
 	sha := firstNonEmpty(ev.SHA, live.HeadSHA)
 	req := store.Request{
 		Surface: f.Name(), Kind: store.KindCheckFailed, Repo: repoID, Number: pr.Number, IsPR: true, Title: live.Title,
-		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: entry.Auto[string(forge.EventCheckFailed)],
+		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: entry.Auto[string(forge.EventCheckFailed)].First(),
 		FollowUp: &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpCheckFailed,
 			Check: &store.CheckRef{Name: clip(ev.Title, 200), SHA: sha, URL: ev.HTMLURL}, Thread: opener.Request.Thread},
 		// One follow-up per commit, however many of its checks fail.
@@ -539,7 +539,11 @@ func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []
 		// A rejected result is only ever published as a draft, and kōjō
 		// cannot turn a pull request back into one.
 		res.Outcome = outcomeFailedReport
-		return r.deliver(ctx, r.followUpText(res, "Nothing was pushed: the goal critic did not accept the change, and this pull request is ready for review, where kōjō only adds work that was accepted. The change is in the session."))
+		why := "the goal critic did not accept the change"
+		if u := r.unverified(); len(u) > 0 && r.allPassed() {
+			why = "a check of the goal critic could not be verified (" + u[0] + ")"
+		}
+		return r.deliver(ctx, r.followUpText(res, "Nothing was pushed: "+why+", and this pull request is ready for review, where kōjō only adds work that was accepted. The change is in the session."))
 	case policy.Mode == config.MergeAsk && dec.Action != actAskOpen && !fu.Draft:
 		// The ask policy wanted a person to answer, and nobody could be
 		// asked: as with a question left unanswered, only a draft gets the

@@ -299,6 +299,14 @@ type run struct {
 	// running, so a limit raised in between never lets a writing skill run
 	// without its plan. Not checkpointed.
 	overSkills map[string]*BudgetHold
+	// prDiff is the diff of the pull request the session works on, once
+	// the judge read it (critic.go). It is not checkpointed.
+	prDiff *prDiffRead
+}
+
+type prDiffRead struct {
+	text string
+	ok   bool
 }
 
 type openedForge struct {
