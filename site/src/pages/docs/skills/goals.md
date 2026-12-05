@@ -48,6 +48,8 @@ The check runs in the workspace itself, not in a separate checkout, so installed
 
 The files are restored after a timeout or a failed run too. A file the session changed keeps the session's version during the run. Linked repositories are not swapped.
 
+Before a skill with an `on_base` check runs on a pull request, kōjō finds the pull request's merge base in the sandbox: it fetches the base branch, up to 200 commits, and asks git for the merge base with the pull request's head. When the base branch moved more than that, it fetches the commit the forge names as the pull request's base and up to 200 more commits of the head, and tries again. The result, or the reason there is none, is kept for the rest of the session. In an [eval case](/docs/evals/#issues-and-pull-requests) the base is the case's pull request diff applied in reverse.
+
 `KOJO_PR_BASE` holds the merge base's commit, in every `exec` of the subagent and every check, once it is known. A subagent can read the pull request's change to a file with `git diff "$KOJO_PR_BASE" -- <path>`.
 
 What the check reports when it cannot run:

@@ -46,6 +46,54 @@ func TestFixturesAreWellFormed(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// Every case on a pull request that seeds the pull request's diff must have
+// repo/ as the pull request's head: the engine makes the base commit by
+// applying the diff in reverse, and a case whose diff does not apply would
+// fail every run.
+func TestPullRequestFixturesApplyInReverse(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed: the pull request fixtures were not checked")
+	}
+	open := eval.Fixture(evals.FS)
+	openForge := eval.FixtureForge(evals.FS)
+	checked := 0
+	for _, skill := range eval.Skills(evals.FS) {
+		cases, err := eval.Cases(evals.FS, skill)
+		require.NoError(t, err, skill)
+		for _, c := range cases {
+			name := skill + "/" + c.Name
+			if !c.IsPR() {
+				continue
+			}
+			f, repo, err := openForge(name)
+			require.NoError(t, err, name)
+			diff, err := f.GetPRDiff(context.Background(), repo, c.Number)
+			if err != nil || diff == "" {
+				continue
+			}
+			fsys, err := open(name)
+			require.NoError(t, err, name)
+			dir := t.TempDir()
+			require.NoError(t, os.CopyFS(dir, fsys), name)
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s: git %v: %s", name, args, out)
+			}
+			git("init", "-q")
+			git("add", "-A")
+			git("commit", "-q", "-m", "head")
+			patch := t.TempDir() + "/pr.diff"
+			require.NoError(t, os.WriteFile(patch, []byte(diff), 0o600))
+			git("apply", "--check", "-R", "--cached", patch)
+			checked++
+		}
+	}
+	assert.NotZero(t, checked, "at least one shipped case seeds a pull request's diff")
+}
+
 // A fixture may bring reference repositories: the directory references/,
 // which the engine opens under its own name.
 func TestFixtureReferences(t *testing.T) {

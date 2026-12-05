@@ -133,6 +133,12 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		if err := r.runSetup(ctx, stepID, sb, sk); err != nil {
 			return nil, err
 		}
+		// An on_base check needs to know where the pull request starts.
+		if sk.HasOnBase() {
+			if err := r.findPRBase(ctx, stepID, sb); err != nil {
+				return nil, err
+			}
+		}
 		// A session without a forge (an eval fixture) has no AGENTS.md from
 		// the default branch: read the workspace's own.
 		if r.ses.Repo == "" && r.set.AgentsMD == "" {

@@ -3,7 +3,9 @@ package core_test
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,4 +90,51 @@ func TestEvalSessionsReadTheirFixturesForge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An eval case on a pull request with a diff gets a base commit, the diff
+// applied in reverse to repo/, so an on_base check has a merge base.
+func TestFixturePullRequestHasABaseCommit(t *testing.T) {
+	const fixtureProbe = `---
+name: probe
+description: Probe the fixture's base.
+tools: [exec]
+---
+
+Probe.
+`
+	goals := "max_attempts: 1\nchecks:\n  - name: base\n    run: test \"$(cat a.sh)\" = v1 && test -n \"$KOJO_PR_BASE\"\n    on_base: true\n"
+	run := func(t *testing.T, diff string) *store.Session {
+		t.Helper()
+		seeded := forgetest.New("fixture")
+		repo := seeded.AddRepo("probe/case", "", nil)
+		seeded.SeedCommit(repo, "feature", "change", nil)
+		require.Equal(t, 3, seeded.AddPR(repo, forge.PullRequest{Number: 3, Title: "a.sh: v2", Head: "feature"}))
+		seeded.SetPRDiff(repo, 3, diff)
+		h := newHarness(t, probeRecordings, nil, nil)
+		h.putSkill("probe", map[string]string{"SKILL.md": fixtureProbe, "goals.yaml": goals})
+		h.engine.FixtureForge = func(string) (forge.Forge, forge.Repo, error) { return seeded, repo, nil }
+		h.engine.Fixtures = func(string) (fs.FS, error) {
+			return fstest.MapFS{"a.sh": {Data: []byte("v2\n"), Mode: 0o644}}, nil
+		}
+		ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "eval", Kind: store.KindEval, Skill: "probe",
+			Text: "Probe #3.", Number: 3, IsPR: true, DryRun: true, Inputs: map[string]string{"KOJO_FIXTURE": "probe/case"},
+			Actor: store.Actor{ID: "ana", Trusted: true}})
+		require.NoError(t, err)
+		h.drain()
+		return h.session(ses.ID)
+	}
+
+	ses := run(t, "--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-v1\n+v2\n")
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	require.NotNil(t, ses.Result)
+	assert.True(t, ses.Result.Passed, ses.Result.Report)
+	assert.Contains(t, ses.Result.Report, "check `base`: passed (on the code from before the pull request)")
+
+	t.Run("does not apply", func(t *testing.T) {
+		ses := run(t, "--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-v1\n+v3\n")
+		require.Equal(t, store.SessionFailed, ses.Status)
+		assert.Contains(t, ses.Error, "does not apply in reverse")
+		assert.Contains(t, ses.Error, "probe/case")
+	})
 }
