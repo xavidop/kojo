@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -199,6 +200,122 @@ func (r *run) announceStack(ctx context.Context) {
 	}
 	r.st.StackAnnounced = true
 	r.save(ctx)
+}
+
+// ---- Failed checks ----
+
+// checkFailedSkill is the skill a repository runs on a failed check
+// (repos.<id>.auto.check_failed), or "" for the orchestrator. §17.7 turns
+// auto's values into lists; this is the one place new code reads it.
+func checkFailedSkill(entry config.RepoEntry) string {
+	return entry.Auto[string(forge.EventCheckFailed)]
+}
+
+// checkForeign turns a failed check on a person's pull request into a
+// round, as for kōjō's own, when the pull request carries the follow-up
+// label added by someone who may trigger work, and the repository opted in
+// to check rounds (checkFollowUp read that). The round runs with the
+// labeler's trust, read again now. queued is false when the check is not
+// about such a pull request: the event then goes the way it always went.
+// An author's own mention does not turn check rounds on.
+func (e *Engine) checkForeign(ctx context.Context, f forge.Forge, ev *forge.Event, snap *config.Snapshot) (queued bool, err error) {
+	repoID := ev.Repo.String()
+	pr, err := checkedForeignPR(ctx, f, ev)
+	if err != nil || pr == nil {
+		return false, err
+	}
+	info, err := f.GetRepo(ctx, ev.Repo)
+	if err != nil {
+		return false, fmt.Errorf("read repository %s: %w", repoID, err)
+	}
+	if pr.Head == info.DefaultBranch {
+		// A red default branch is not a pull request's round.
+		return false, nil
+	}
+	labeler, present, err := e.labeledBy(ctx, f, ev.Repo, pr.Number, snap)
+	if err != nil || !present {
+		return false, err
+	}
+	reject := func(reason string, detail map[string]any) (bool, error) {
+		if detail == nil {
+			detail = map[string]any{}
+		}
+		detail["number"], detail["check"], detail["sha"], detail["labeler"] = pr.Number, ev.Title, ev.SHA, labeler
+		return true, e.reject(ctx, ev.Actor, repoID, reason, detail)
+	}
+	if labeler == "" {
+		return reject("the label was not added by someone with the trigger permission", nil)
+	}
+	why, err := e.eligibleBranch(ctx, f, ev.Repo, pr)
+	if err != nil {
+		return true, err
+	}
+	if why != "" {
+		return reject(why, nil)
+	}
+	if ev.SHA != "" && pr.HeadSHA != ev.SHA {
+		// A later commit is on the way; its checks decide.
+		return reject("the check ran on an earlier commit of the pull request", map[string]any{"head": pr.HeadSHA})
+	}
+	if open, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repoID, Number: pr.Number, IsPR: true, Open: true, Limit: 1}); err != nil {
+		return true, err
+	} else if len(open) > 0 {
+		return reject("a session is working on the pull request", map[string]any{"session": open[0].ID})
+	}
+	had, max, err := e.roundsLeft(ctx, repoID, pr.Number, snap)
+	if err != nil {
+		return true, err
+	}
+	if had >= max {
+		return reject("the pull request had all its follow-up rounds", map[string]any{"rounds": had, "max": max})
+	}
+	text := fmt.Sprintf("Check failed: %s", firstNonEmpty(ev.Title, "a check"))
+	if out := strings.TrimSpace(ev.Text); out != "" {
+		text += "\n\n" + out
+	}
+	sha := firstNonEmpty(ev.SHA, pr.HeadSHA)
+	req := store.Request{
+		Surface: f.Name(), Kind: store.KindCheckFailed, Repo: repoID, Number: pr.Number, IsPR: true, Title: pr.Title,
+		Text: text, Ref: pr.Head, SHA: sha, Actor: store.Actor{ID: labeler, Trusted: true}, Skill: checkFailedSkill(snap.Repos.Repos[repoID]),
+		FollowUp: &store.FollowUp{Branch: pr.Head, Trigger: store.FollowUpCheckFailed, Foreign: true,
+			Check: &store.CheckRef{Name: clip(ev.Title, 200), SHA: sha, URL: ev.HTMLURL}},
+		// One round per commit, however many of its checks fail.
+		DedupeKey: fmt.Sprintf("%s:follow-up:%s#%d@%s", f.Name(), repoID, pr.Number, sha),
+	}
+	_, err = e.Submit(ctx, req)
+	if errors.Is(err, store.ErrDuplicate) {
+		return true, fmt.Errorf("%w: a follow-up on the checks of %s is queued already", ErrRejected, clipSHA(sha))
+	}
+	return true, err
+}
+
+// checkedForeignPR finds the pull request a failed check is about on the
+// forge: by its number when the event has one, otherwise the open pull
+// request of this repository whose head is the event's branch.
+func checkedForeignPR(ctx context.Context, f forge.Forge, ev *forge.Event) (*forge.PullRequest, error) {
+	if ev.IsPR && ev.Number > 0 {
+		pr, err := f.GetPR(ctx, ev.Repo, ev.Number)
+		if err != nil {
+			return nil, fmt.Errorf("read pull request #%d of %s: %w", ev.Number, ev.Repo, err)
+		}
+		return pr, nil
+	}
+	branch := strings.TrimPrefix(ev.Ref, "refs/heads/")
+	if branch == "" {
+		return nil, nil
+	}
+	open, err := f.ListPullRequests(ctx, ev.Repo, forge.ListPullRequestsOptions{State: forge.PROpen, Limit: maxBaseListed})
+	if err != nil {
+		return nil, fmt.Errorf("list the open pull requests of %s: %w", ev.Repo, err)
+	}
+	for i := range open {
+		p := &open[i]
+		if p.Head == branch && !p.Fork && strings.EqualFold(p.HeadRepo, ev.Repo.Path) {
+			// The list may leave fields out: read the pull request itself.
+			return f.GetPR(ctx, ev.Repo, p.Number)
+		}
+	}
+	return nil, nil
 }
 
 // ---- The session ----

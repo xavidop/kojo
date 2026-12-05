@@ -481,3 +481,143 @@ func TestForeignRoundsShowOnTheSession(t *testing.T) {
 	assert.Equal(t, "pushed", rounds[0].Rounds[0].Outcome)
 	assert.Equal(t, ses.ID, rounds[0].Rounds[0].SessionID)
 }
+
+// ---- Failed checks on a labeled pull request ----
+
+// checkFailed is the CI reporting a failed check on a commit; number is 0
+// when the forge's event names the branch only.
+func (x *fuFixture) checkFailed(sha string, number int, delivery string) error {
+	ev := &forge.Event{Kind: forge.EventCheckFailed, Repo: x.repo, Actor: "github-actions[bot]", SHA: sha, Title: "unit",
+		Text: "expected 5, got -1", HTMLURL: "https://github.test/runs/7", DeliveryID: delivery}
+	if number > 0 {
+		ev.Number, ev.IsPR = number, true
+	} else {
+		ev.Ref = "refs/heads/feature"
+	}
+	return x.h.engine.HandleForgeEvent(context.Background(), x.f, ev)
+}
+
+func (x *fuFixture) sessionsOnPR(t *testing.T) []store.Session {
+	t.Helper()
+	list, err := x.h.store.ListSessions(context.Background(), store.SessionFilter{Repo: fuRepoID, Number: x.pr, IsPR: true})
+	require.NoError(t, err)
+	return list
+}
+
+func (x *fuFixture) rejections(t *testing.T) []string {
+	t.Helper()
+	list, err := x.h.store.ListAudit(context.Background(), store.AuditFilter{Action: "request.reject"})
+	require.NoError(t, err)
+	var out []string
+	for _, a := range list {
+		out = append(out, string(a.Detail))
+	}
+	return out
+}
+
+var checkRounds = config.RepoEntry{FollowUp: &config.PRFollowUp{Checks: true}}
+
+func TestAFailedCheckOnALabeledPullRequestStartsARound(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	head := x.f.head(x.repo, "feature")
+	require.NoError(t, x.checkFailed(head, x.pr, "c-1"))
+
+	ses := x.latest(t)
+	assert.Equal(t, store.KindCheckFailed, ses.Request.Kind)
+	assert.Equal(t, store.Actor{ID: "bob", Trusted: true}, ses.Request.Actor, "the labeler's trust, read now")
+	assert.Equal(t, &store.FollowUp{Branch: "feature", Trigger: store.FollowUpCheckFailed, Foreign: true,
+		Check: &store.CheckRef{Name: "unit", SHA: head, URL: "https://github.test/runs/7"}}, ses.Request.FollowUp)
+	assert.Contains(t, ses.Request.Text, "expected 5, got -1")
+	assert.Empty(t, ses.Request.Skill, "no auto.check_failed: the orchestrator decides")
+
+	require.ErrorIs(t, x.checkFailed(head, x.pr, "c-2"), core.ErrRejected, "one round per commit")
+	x.h.drain()
+	ses = x.h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.Equal(t, "pushed", ses.Result.Outcome)
+	require.ErrorIs(t, x.checkFailed(head, x.pr, "c-3"), core.ErrRejected, "the same commit, after the round")
+	assert.Len(t, x.sessionsOnPR(t), 1)
+}
+
+func TestAFailedCheckFoundByBranchStartsARound(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	require.NoError(t, x.checkFailed(x.f.head(x.repo, "feature"), 0, "c-1"))
+	ses := x.latest(t)
+	assert.Equal(t, x.pr, ses.Request.Number)
+	require.NotNil(t, ses.Request.FollowUp)
+	assert.True(t, ses.Request.FollowUp.Foreign)
+}
+
+func TestALabelersLostPermissionStopsCheckRounds(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	x.f.SetPermission(x.repo, "bob", forge.PermissionRead)
+	err := x.checkFailed(x.f.head(x.repo, "feature"), x.pr, "c-1")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "the label was not added by someone with the trigger permission")
+	assert.Empty(t, x.sessionsOnPR(t))
+	require.Len(t, x.rejections(t), 1)
+	assert.Contains(t, x.rejections(t)[0], `"number":`)
+}
+
+func TestATriageLabelStartsNoCheckRound(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "tri")
+	err := x.checkFailed(x.f.head(x.repo, "feature"), x.pr, "c-1")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "the label was not added by someone with the trigger permission")
+	assert.Empty(t, x.sessionsOnPR(t))
+}
+
+func TestAnAuthorsMentionDoesNotTurnOnCheckRounds(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	require.NoError(t, x.mention("ana", "@kojo-bot fix the adder", "d-1"))
+	x.h.drain()
+	require.Equal(t, "pushed", x.latest(t).Result.Outcome)
+
+	err := x.checkFailed(x.f.head(x.repo, "feature"), x.pr, "c-1")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "no automatic skill", "the way a failed check always went")
+	assert.Len(t, x.sessionsOnPR(t), 1)
+}
+
+func TestCheckRoundsWaitForAnOpenSessionAndStopAtTheCap(t *testing.T) {
+	x := newForeignFixture(t, config.RepoEntry{FollowUp: &config.PRFollowUp{Checks: true, MaxRounds: 1}})
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	head := x.f.head(x.repo, "feature")
+	require.NoError(t, x.mention("carol", "@kojo-bot fix the adder", "d-1"))
+	err := x.checkFailed(head, x.pr, "c-1")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "a session is working on the pull request")
+	x.h.drain()
+
+	err = x.checkFailed(x.f.head(x.repo, "feature"), x.pr, "c-2")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "the pull request had all its follow-up rounds")
+	assert.Len(t, x.sessionsOnPR(t), 1)
+}
+
+func TestACheckOnAnEarlierCommitIsNotARound(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	earlier := x.f.head(x.repo, "feature")
+	x.f.push(x.repo, "feature", "ana pushes again", map[string]string{"README.md": "Edited by ana.\n"})
+	err := x.checkFailed(earlier, x.pr, "c-1")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "the check ran on an earlier commit of the pull request")
+}
+
+func TestACheckOnAPullRequestFromTheDefaultBranchIsNotARound(t *testing.T) {
+	x := newForeignFixture(t, checkRounds)
+	x.addBranch(t, "release", "main")
+	x.pr = x.addPR(t, forge.PullRequest{Title: "Release", Head: "main", Base: "release", Author: "ana"})
+	x.f.AddLabel(x.repo, x.pr, "kojo:commit", "bob")
+	ev := &forge.Event{Kind: forge.EventCheckFailed, Repo: x.repo, Actor: "github-actions[bot]", Number: x.pr, IsPR: true,
+		Ref: "main", SHA: x.f.head(x.repo, "main"), Title: "unit", DeliveryID: "c-1"}
+	err := x.h.engine.HandleForgeEvent(context.Background(), x.f, ev)
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "no automatic skill", "not a round: the way a failed check always went")
+	assert.Empty(t, x.sessionsOnPR(t))
+}

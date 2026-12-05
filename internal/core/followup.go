@@ -241,8 +241,13 @@ func (e *Engine) checkFollowUp(ctx context.Context, f forge.Forge, ev *forge.Eve
 		return false, nil
 	}
 	pr, err := e.checkedPR(ctx, repoID, ev)
-	if err != nil || pr == nil {
+	if err != nil {
 		return false, err
+	}
+	if pr == nil {
+		// A person's pull request that carries the follow-up label
+		// (foreign.go).
+		return e.checkForeign(ctx, f, ev, snap)
 	}
 	reject := func(reason string, detail map[string]any) (bool, error) {
 		if detail == nil {
@@ -295,7 +300,7 @@ func (e *Engine) checkFollowUp(ctx context.Context, f forge.Forge, ev *forge.Eve
 	sha := firstNonEmpty(ev.SHA, live.HeadSHA)
 	req := store.Request{
 		Surface: f.Name(), Kind: store.KindCheckFailed, Repo: repoID, Number: pr.Number, IsPR: true, Title: live.Title,
-		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: entry.Auto[string(forge.EventCheckFailed)],
+		Text: text, Ref: pr.Branch, SHA: sha, Actor: actor, Skill: checkFailedSkill(entry),
 		FollowUp: &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpCheckFailed,
 			Check: &store.CheckRef{Name: clip(ev.Title, 200), SHA: sha, URL: ev.HTMLURL}, Thread: opener.Request.Thread},
 		// One follow-up per commit, however many of its checks fail.
