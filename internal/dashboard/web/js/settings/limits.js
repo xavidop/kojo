@@ -15,7 +15,8 @@ export const meta = {
 
 // The request kinds a cap can name (config.TriggerKinds).
 const TRIGGERS = ['mention', 'issue_opened', 'pr_opened', 'pr_updated', 'check_failed', 'schedule', 'manual', 'chat',
-  'skill_test', 'eval', 'feedback', 'improve', 'alert', 'campaign'];
+  'skill_test', 'eval', 'feedback', 'improve', 'alert', 'campaign',
+  'branch_red'];
 
 export async function load() {
   const [rbac, repos] = await Promise.all([

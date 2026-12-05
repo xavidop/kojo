@@ -139,7 +139,8 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 		repo: {Enabled: true, Auto: map[string]string{"pr_opened": "review-pr"}, Linked: []string{"github/acme/web"},
 			Alerts: []config.AlertSource{{Source: config.AlertSentry, Project: "api", Environment: "production", Notify: "C0ENG"}}},
 		"github/acme/web": {Enabled: true,
-			Alerts: []config.AlertSource{{Source: config.AlertDatadog, Project: "web-ssr", Environment: "prod"}}},
+			Alerts:   []config.AlertSource{{Source: config.AlertDatadog, Project: "web-ssr", Environment: "prod"}},
+			FollowUp: &config.PRFollowUp{Checks: true, DefaultBranch: true, Label: "kojo:fixup"}},
 		"github/acme/docs": {Enabled: false},
 	}}, "dev@localhost", "enable the demo repositories"); err != nil {
 		return err
@@ -330,6 +331,10 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 		return err
 	}
 	if err := seedCampaigns(ctx, st, cfg); err != nil {
+		return err
+	}
+	// Red CI beyond kōjō's own pull requests (redci.go).
+	if err := seedRedCI(ctx, st, snap.Revisions); err != nil {
 		return err
 	}
 	for _, m := range []store.Memory{

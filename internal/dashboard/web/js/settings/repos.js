@@ -63,7 +63,8 @@ export function form(content, { readOnly, changed, extra }) {
         entry?.enabled && events > 0 && tag(`acts on ${events} event${events === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && limited > 0 && tag(`limited to ${limited} skill${limited === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && linked > 0 && tag(`linked to ${linked} other${linked === 1 ? '' : 's'}`, 'line'),
-        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'));
+        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'),
+        entry?.enabled && entry?.follow_up?.default_branch && tag('fixes a red default branch', 'line'));
     };
     drawTags();
     const auto = entry?.auto || {};
@@ -126,33 +127,45 @@ export function form(content, { readOnly, changed, extra }) {
             : 'Only an admin can change this.',
           onChange: (v) => { if (v) entry.allow_auto_merge = true; else delete entry.allow_auto_merge; drawTags(); changed(); },
         }),
-        followUp(entry)));
+        followUp(entry, drawTags)));
     }
     return el;
   }
 
-  // follow_up: how kōjō continues its own pull requests here. An empty
-  // setting is left out of the object.
-  function followUp(entry) {
+  // follow_up: how kōjō continues pull requests and fixes failed checks
+  // here. An empty setting is left out of the object.
+  function followUp(entry, drawTags) {
     const fu = { ...(entry.follow_up || {}) };
     const save = () => {
       if (!fu.checks) delete fu.checks;
       if (!fu.max_rounds) delete fu.max_rounds;
+      if (!fu.default_branch) delete fu.default_branch;
+      if (!fu.label) delete fu.label;
       if (Object.keys(fu).length) entry.follow_up = { ...fu }; else delete entry.follow_up;
+      drawTags();
       changed();
     };
     return h('fieldset', null,
-      h('legend', null, 'Follow-ups on kōjō’s pull requests'),
+      h('legend', null, 'Follow-ups and failed checks'),
       h('p', { class: 'field__hint' }, 'A mention on a pull request kōjō opened adds commits to it instead of opening another one.'),
       checkbox('Follow up on a failed check', !!fu.checks, {
         disabled: readOnly,
-        hint: 'A failed check on one of kōjō’s open pull requests starts a follow-up, with the trust of whoever asked for the pull request while they still have it.',
+        hint: 'A failed check on one of kōjō’s open pull requests, or on a person’s pull request that has the label below, starts a follow-up. On kōjō’s it has the trust of whoever asked for the pull request; on a person’s, that of whoever added the label, while they still have it.',
         onChange: (v) => { fu.checks = v; save(); },
       }),
       field('Rounds per pull request', numberInput({
         value: fu.max_rounds, min: 1, max: 20, step: 1, placeholder: '3', disabled: readOnly,
         onChange: (v) => { fu.max_rounds = v; save(); },
-      }), { hint: 'Follow-ups one pull request gets, counted across sessions. Empty means 3; at most 20.' }));
+      }), { hint: 'Follow-ups one pull request gets, counted across sessions. Empty means 3; at most 20.' }),
+      field('Label that lets kōjō commit to a person’s pull request', textInput({
+        value: fu.label || '', mono: true, placeholder: 'kojo:commit', disabled: readOnly,
+        onChange: (v) => { fu.label = v.trim(); save(); },
+      }), { hint: 'A mention by the pull request’s author always commits to its branch. With this label, added by someone with the trigger permission, anyone’s mention does too. Empty means kojo:commit.' }),
+      checkbox('Fix a red default branch', !!fu.default_branch, {
+        disabled: readOnly,
+        hint: 'A failed check on the head of the default branch queues one session that opens a draft pull request with a fix. Nobody asked for it, so kōjō never marks it ready or merges it.',
+        onChange: (v) => { fu.default_branch = v; save(); },
+      }));
   }
 
   const draw = () => {

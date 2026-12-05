@@ -92,6 +92,14 @@ export function words(s) {
   return String(s || '').replace(/[_:]/g, ' ');
 }
 
+// Trigger kinds whose plain words would not say what started the session.
+const TRIGGER_NAMES = { branch_red: 'red default branch' };
+
+/** A session's trigger kind in words: branch_red → "red default branch". */
+export function triggerName(kind) {
+  return TRIGGER_NAMES[kind] || words(kind);
+}
+
 /** A value for <input type="datetime-local"> as RFC 3339, or ''. */
 export function localToRFC3339(v) {
   if (!v) return '';
