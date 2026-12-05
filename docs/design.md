@@ -669,7 +669,7 @@ kojo/
 
 ## 17. Designs added after the first build
 
-The first build covered §1–§16. The designs below were approved after it: §17.1–§17.5 on 2026-12-04, built for 0.4.0, and §17.6–§17.8 on 2026-12-05. Each is written as it was approved. Review and the security audit of the same release changed parts of each; `CLAUDE.md` records what was built where it differs, as it does for §1–§16.
+The first build covered §1–§16. The designs below were approved after it: §17.1–§17.5 on 2026-12-04, built for 0.4.0, and §17.6–§17.9 on 2026-12-05. Each is written as it was approved. Review and the security audit of the same release changed parts of each; `CLAUDE.md` records what was built where it differs, as it does for §1–§16.
 
 ### 17.1 Production errors from Sentry
 
@@ -1564,6 +1564,116 @@ Decided:
 - A session from an `issue_opened` event: counts against no person.
 - Two kōjō replicas claiming at once: a person's cap is never exceeded (the advisory lock).
 - A viewer's `GET /limits`: no people rows.
+
+### 17.9 Repository settings edited in kōjō go to the repository
+
+Decided:
+- A repository that keeps a setting in `.factory/` gets edits to it as a pull request, which takes effect when it merges.
+- A repository without the file keeps edits in kōjō, as before. Moving it to git is a deliberate step: a "Move to the repository" button and `kojo config export --factory --pr` open one pull request that creates the files.
+
+**Intent.** Two objects at repository scope come from files:
+- `.factory/factory.yaml` gives `settings/merge_policy`.
+- `.factory/schedules.yaml` gives `schedules`.
+
+Before this design, an edit to either from the dashboard, the API, MCP or `kojo config apply` was saved only in kōjō. `SyncRepo` (`internal/skills/resolver.go`) copies the files into the scope on every push and before every session, so the next push or session silently undid the edit. Skills already work the right way: activating a skill kept in git opens a pull request (`openSkillPR`, `internal/dashboard/skills.go`).
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - An edit to a git-managed setting becomes a pull request that changes only that setting in the file.
+  - Comments and key order are kept.
+  - A second edit while the pull request is open adds to it.
+  - The dashboard and the CLI show the pending pull request.
+  - A repository moves to git in one step.
+- Non-goals:
+  - Org-scope settings: no repository file holds them.
+  - `repos.<id>` entries, which are the operator's and live in the org-scope `repos` object.
+  - Skills: they already open pull requests.
+  - A way to bypass the pull request. `SyncRepo` would undo it; an urgent change is a merged pull request.
+- Anti-goals:
+  - An edit that looks saved but is undone later.
+  - kōjō pushing to the default branch.
+  - A pull request that rewrites a file people formatted by hand.
+  - A file that no longer parses.
+  - `trigger_permission` reaching `factory.yaml`, which cannot set it.
+
+**When an object is git-managed.** Read at the default branch's head when the edit is made, through the same `ReadRepo` `SyncRepo` uses:
+- `settings/merge_policy` at a repository's scope is git-managed when `.factory/factory.yaml` exists, whether or not it has a `merge_policy` key yet.
+- `schedules` is git-managed when `.factory/schedules.yaml` exists.
+
+A file that exists but does not parse refuses the edit (422) with the parse error: fix the file in git first.
+
+**One path for every writer: `core.Engine.ProposeFactoryChange`**
+
+```go
+type FactoryProposal struct {
+    Repo, Object string          // repository id; config.ObjMergePolicy or config.ObjSchedules
+    Content      json.RawMessage // the new object, as PUT /config/object takes it
+    Actor, Message string        // who asked (identity(r).Actor()), their note
+}
+type FactoryResult struct {
+    GitManaged bool
+    PullRequest *forge.PullRequest // set when GitManaged
+    Updated     bool               // an open pull request got a new commit
+}
+func (e *Engine) ProposeFactoryChange(ctx context.Context, p FactoryProposal) (*FactoryResult, error)
+```
+
+- **Validation first.** The content is validated as the config manager validates a put. `trigger_permission` is dropped from a merge policy, as `SyncRepo` drops it, and the response says so.
+- **The branch.** Each object has a fixed branch: `kojo/config-merge-policy` or `kojo/config-schedules`.
+  - **When the branch has an open pull request** from kōjō, the new file is built from that branch's head, and committed there with `CommitFiles(WithExpectedHead(head))`. A moved head is retried once, after reading again.
+  - **When it has none,** the branch is created at the default branch's head, or reset to it if a stale branch is left from a closed pull request. The commit is made, and a pull request is opened against the default branch.
+- **Editing the file.**
+  - The file is edited as a `yaml.v3` node tree.
+  - **`factory.yaml`:** only the `merge_policy` mapping is replaced. Other keys, comments and order stay. A field equal to its default is still written when the person set it.
+  - **`schedules.yaml`:** the list is replaced. A schedule whose content did not change keeps its node, comments included, and changed or new schedules are written plainly.
+  - The result must parse back, through `skills` `FactoryFile` and `ParseSchedules`, into exactly the proposed object. Otherwise nothing is pushed and the error is returned (500, logged).
+- **The pull request:**
+  - **Title:** "Update the merge policy" or "Update the schedules".
+  - **Description:**
+    - who asked and their message;
+    - the change as a YAML diff of the object;
+    - "Merging this applies it: kōjō reads `.factory/` on the push.";
+    - for a merge policy that sets `auto_merge`, a line saying it applies only where an admin allowed auto-merge for the repository.
+  - **No `Fixes` line,** and the description is bounded by `maxPRBody` like other descriptions.
+- **No revision.** Nothing is written to kōjō's config. The live setting changes when the merge's push runs `SyncRepo`, as for any change made in git.
+- **Audit and metrics.**
+  - Audited `config.propose`, with the scope, the object and the pull request URL.
+  - `kojo_config_proposals_total{object, outcome=opened|updated|refused}`.
+
+**Writers that go through it** (each checks `GitManaged` before writing a revision):
+
+- **`PUT /api/v1/config/object`.** For a git-managed object it answers `202 Accepted` with `{"pull_request": {"number", "url"}, "updated": bool}`. Otherwise it answers 200 with a revision, as today. The role check and `guard` run before either.
+- **`POST /api/v1/config/apply`.** Each git-managed repository object becomes a proposal. The answer lists the revisions written and the pull requests opened or updated. `--dry-run` lists the pull requests it would open.
+- **MCP's config write tool,** if there is one, through the same handler.
+- **The dashboard's forms.**
+  - The merge policy form of a repository and the schedules screen filtered to a repository.
+  - For a git-managed object the Save button reads "Open pull request", and a banner names the open pull request with a link.
+  - `GET /config/object` gains `git_managed: bool` and `pending: {number, url}`. `pending` is found by listing open pull requests whose head is the object's branch, cached for 60 s per repository.
+  - The form's starting values are the live object, and the banner says the pending pull request may already change them.
+
+**Moving a repository to git**
+
+- **`POST /api/v1/repos/{id}/factory`** (admin) opens one pull request on `kojo/config-move-to-repository`.
+  - It creates `.factory/factory.yaml` from the scope's merge policy, when there is one and it is not `inherit`, and `.factory/schedules.yaml` from its schedules, when there are any.
+  - Files that already exist are left alone and named in the answer.
+  - The file builder is the one `kojo config export --factory` uses. Move it from `internal/cli/factory_export.go` into a package the CLI and the server can both import.
+  - Nothing is written when there is nothing to move (409, with the reason).
+- **`kojo config export --factory <dir> --scope repo:<id> --pr`** calls that endpoint instead of writing to `<dir>`. `--pr` is refused with `--scope org`.
+- **The dashboard's repository page** gets a "Move to the repository" button for an admin, shown when neither file exists.
+
+**Cases the build must hold**
+
+- A repository whose `factory.yaml` has comments, and keys other than `merge_policy`: only `merge_policy` changes, and the comments stay.
+- Two edits in a row: one pull request with two commits.
+- An edit after the pull request was closed unmerged: a new pull request, from the default branch's head.
+- A `factory.yaml` that does not parse: 422, and nothing pushed.
+- A merge policy with `trigger_permission`: dropped, and the answer says so.
+- A repository with no `.factory/` files: the edit is a revision, as today.
+- The branch moves between the read and the commit: one retry, then 409.
+- `kojo config apply` with three repositories, one git-managed: two revisions and one pull request.
+- After the pull request merges, the push's `SyncRepo` makes the scope's object equal the proposal (an end-to-end test with the fake forge).
+- A viewer cannot propose: same roles as today.
 
 ## 18. References
 

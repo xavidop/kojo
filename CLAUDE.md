@@ -2,7 +2,7 @@
 
 Guidance for agents working in this repository.
 
-- `docs/design.md` is the design the build started from (§1–§16), plus the designs approved after the first build (§17: Sentry and Datadog alerts, campaigns, export to `.factory/`, the read-only fetch rule, red CI beyond kōjō's pull requests, `write-tests` and `docs-sync`, limits for the month, skills and people); §n refers to its sections. Where the build and the design differ, the build is right and the difference is recorded below.
+- `docs/design.md` is the design the build started from (§1–§16), plus the designs approved after the first build (§17: Sentry and Datadog alerts, campaigns, export to `.factory/`, the read-only fetch rule, red CI beyond kōjō's pull requests, `write-tests` and `docs-sync`, limits for the month, skills and people, repository settings edited in kōjō going to the repository); §n refers to its sections. Where the build and the design differ, the build is right and the difference is recorded below.
 - The docs site (`site/`) describes what is built. It carries no notes about what is untested, planned or missing: this file is that record (see [Open items](#open-items) and [Verification](#verification)). When a change makes an entry here wrong, fix the entry in the same change.
 
 ## Layout
