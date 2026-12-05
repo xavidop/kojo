@@ -2,6 +2,7 @@ package eval_test
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -174,6 +175,20 @@ func TestBuiltinSkillEvals(t *testing.T) {
 			if skill == "fix-bug" {
 				assert.InDelta(t, 1.0, run.Cases[0].Similarity, 1e-9, "the replayed fix is the reference fix")
 			}
+			if skill == "write-tests" {
+				// The new tests of a change in behaviour fail on the code
+				// from before the pull request; a refactor has none.
+				seen := map[string]core.CheckResult{}
+				for _, c := range run.Cases {
+					seen[c.Name] = criticCheck(t, st, c.SessionID, "new tests see the change")
+				}
+				unique := seen["unique-flag"]
+				assert.True(t, unique.OnBase)
+				assert.False(t, unique.Skipped)
+				assert.True(t, unique.Passed, unique.Output)
+				assert.NotZero(t, unique.ExitCode, "the new tests fail without the change")
+				assert.True(t, seen["refactor"].Skipped, "a refactor records no NEW_TESTS_CMD")
+			}
 			if skill == "daily-digest" {
 				// The digest finds its pull requests by listing them.
 				steps, err := st.ListSteps(ctx, run.Cases[0].SessionID)
@@ -196,4 +211,28 @@ func TestBuiltinSkillEvals(t *testing.T) {
 	cancel()
 	<-done
 	_ = store.ErrNotFound
+}
+
+// criticCheck is the named check of the last goal critic of a session.
+func criticCheck(t *testing.T, st store.Store, sessionID, name string) core.CheckResult {
+	t.Helper()
+	steps, err := st.ListSteps(context.Background(), sessionID)
+	require.NoError(t, err)
+	var found *core.CheckResult
+	for _, s := range steps {
+		if s.Kind != store.StepCritic {
+			continue
+		}
+		var v struct {
+			Checks []core.CheckResult `json:"checks"`
+		}
+		require.NoError(t, json.Unmarshal(s.Output, &v))
+		for i := range v.Checks {
+			if v.Checks[i].Name == name {
+				found = &v.Checks[i]
+			}
+		}
+	}
+	require.NotNil(t, found, "session %s has no check %q", sessionID, name)
+	return *found
 }

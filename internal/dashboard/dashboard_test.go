@@ -351,7 +351,7 @@ func TestSkillDraftTestEvalActivate(t *testing.T) {
 		}
 	}
 	assert.True(t, found)
-	assert.Len(t, list.Skills, 12)
+	assert.Len(t, list.Skills, 13)
 
 	// Deleting it falls back to the built-in skill; every step was audited.
 	require.Equal(t, http.StatusOK, e.call(operatorTok, "DELETE", "/api/v1/skills/triage", nil, nil))

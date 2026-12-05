@@ -21,7 +21,7 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 	}
 	sort.Strings(names)
 	assert.Equal(t, []string{"build-feature", "daily-digest", "dependency-review", "fix-bug", "flaky-test-hunt", "port-sdk", "release-watch",
-		"reproduce-bug", "review-pr", "security-audit", "stale-issue-triage", "triage"}, names)
+		"reproduce-bug", "review-pr", "security-audit", "stale-issue-triage", "triage", "write-tests"}, names)
 
 	// The built-in kits must fit the allowlist a new install starts with.
 	limits := config.DefaultEgress(nil)
@@ -40,6 +40,14 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 	assert.False(t, got["daily-digest"].NeedsSandbox())
 	assert.True(t, got["fix-bug"].NeedsSandbox())
 	assert.Equal(t, "strong", got["fix-bug"].Tier())
+
+	wt := got["write-tests"]
+	require.NotNil(t, wt)
+	assert.True(t, wt.Writes())
+	assert.Equal(t, "strong", wt.Tier())
+	assert.True(t, wt.Kit.NeedsDocker)
+	assert.Equal(t, []string{"TEST_CMD"}, wt.Outputs, "NEW_TESTS_CMD is optional: a refactor has none")
+	assert.True(t, wt.HasOnBase())
 }
 
 const skillMD = `---

@@ -1,0 +1,84 @@
+# Replayed by `kojo eval write-tests` on the mock provider (evals/fixtures/write-tests).
+- purpose: subagent:write-tests
+  match: "counts distinct lines"
+  turns:
+    - tool_calls:
+        - { name: get_pr_diff, input: { number: 12 } }
+        - { name: read_file, input: { path: bin/count.sh } }
+        - { name: read_file, input: { path: tests/count_test.sh } }
+    - text: "The pull request adds --unique to bin/count.sh and no test of it. The repository has one test file per feature, so the tests go in tests/count_unique_test.sh."
+      tool_calls:
+        - name: write_file
+          input:
+            path: tests/count_unique_test.sh
+            content: |
+              #!/bin/sh
+              # Tests of count --unique. Run from the repository root: sh tests/count_unique_test.sh
+              set -e
+              dir=$(mktemp -d)
+              trap 'rm -rf "$dir"' EXIT
+
+              printf 'a\nb\na\nb\nc\n' > "$dir/dups"
+              got=$(sh bin/count.sh --unique "$dir/dups")
+              [ "$got" = 3 ] || { echo "duplicates counted once: expected 3, got $got"; exit 1; }
+
+              printf 'x\ny\n' > "$dir/distinct"
+              got=$(sh bin/count.sh --unique "$dir/distinct")
+              [ "$got" = 2 ] || { echo "no duplicates: expected 2, got $got"; exit 1; }
+
+              : > "$dir/empty"
+              got=$(sh bin/count.sh --unique "$dir/empty")
+              [ "$got" = 0 ] || { echo "an empty file: expected 0, got $got"; exit 1; }
+
+              echo ok
+    - tool_calls:
+        - { name: exec, input: { command: "sh tests/count_test.sh && sh tests/count_unique_test.sh" } }
+    - tool_calls:
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/count_test.sh && sh tests/count_unique_test.sh" } }
+        - { name: set_output, input: { name: NEW_TESTS_CMD, value: "sh tests/count_unique_test.sh" } }
+    - text: |
+        Added tests/count_unique_test.sh for `count --unique`: duplicates are counted once, a file without duplicates counts every line, and an empty file counts 0.
+
+        Run them with `sh tests/count_test.sh && sh tests/count_unique_test.sh`; the new tests alone with `sh tests/count_unique_test.sh`. Without the pull request, bin/count.sh refuses `--unique`, so the new tests fail there.
+- purpose: judge:write-tests
+  match: "counts distinct lines"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
+- purpose: subagent:write-tests
+  match: "No behaviour changes: the rounding"
+  turns:
+    - tool_calls:
+        - { name: get_pr_diff, input: { number: 13 } }
+        - { name: read_file, input: { path: lib/pages.sh } }
+        - { name: read_file, input: { path: tests/pages_test.sh } }
+    - text: "The pull request moves the expression ($1 + $2 - 1) / $2 into round_up() and calls it from pages and last_page_size. The helper is new; the callers compute what they computed before."
+      tool_calls:
+        - name: write_file
+          input:
+            path: tests/pages_round_test.sh
+            content: |
+              #!/bin/sh
+              # Tests of round_up. Run from the repository root: sh tests/pages_round_test.sh
+              . lib/pages.sh
+
+              check() {
+                [ "$2" = "$3" ] || { echo "$1: expected $3, got $2"; exit 1; }
+              }
+
+              check "an exact multiple" "$(round_up 6 3)" 2
+              check "one over" "$(round_up 7 3)" 3
+              check "zero" "$(round_up 0 3)" 0
+              echo ok
+    - tool_calls:
+        - { name: exec, input: { command: "sh tests/pages_test.sh && sh tests/pages_round_test.sh" } }
+        - { name: set_output, input: { name: TEST_CMD, value: "sh tests/pages_test.sh && sh tests/pages_round_test.sh" } }
+    - text: |
+        Added tests/pages_round_test.sh for the new round_up(): an exact multiple, one item over, and zero.
+
+        The pull request changes no behaviour: pages and last_page_size compute the same expression, ($1 + $2 - 1) / $2, now through round_up(), and tests/pages_test.sh, unchanged, still passes. So NEW_TESTS_CMD is not set: there is nothing the code from before would do differently.
+
+        Run them with `sh tests/pages_test.sh && sh tests/pages_round_test.sh`.
+- purpose: judge:write-tests
+  match: "No behaviour changes: the rounding"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
