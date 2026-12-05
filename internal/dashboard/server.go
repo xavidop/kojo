@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,7 +65,27 @@ type Server struct {
 	d       Deps
 	auth    *auth
 	mux     *http.ServeMux
+	table   []Route
 	reports *report.Service
+}
+
+// Route is a pattern the dashboard serves and the role it needs. Role is
+// empty for a route that is public by design: sign-in, the sign-in probe, a
+// report link (its token is the key), the API's 404 and the web UI.
+type Route struct {
+	Pattern string
+	Role    string
+}
+
+// Routes lists every pattern the dashboard serves, in the order they were
+// registered, so a test can walk each one as every role.
+func (s *Server) Routes() []Route { return slices.Clone(s.table) }
+
+// handle registers a pattern. Every route goes through here, so Routes is
+// the whole router.
+func (s *Server) handle(pattern, role string, h http.Handler) {
+	s.mux.Handle(pattern, h)
+	s.table = append(s.table, Route{Pattern: pattern, Role: role})
 }
 
 // New builds the dashboard. It contacts the OIDC issuer when one is
@@ -92,13 +113,14 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) routes() {
 	viewer, editor, operator, admin := config.RoleViewer, config.RoleSkillEdit, config.RoleOperator, config.RoleAdmin
 	api := func(method, path, role string, h http.HandlerFunc) {
-		s.mux.HandleFunc(method+" /api/v1"+path, s.auth.require(role, h))
+		s.handle(method+" /api/v1"+path, role, s.auth.require(role, h))
 	}
+	public := func(pattern string, h http.HandlerFunc) { s.handle(pattern, "", h) }
 
-	s.mux.HandleFunc("GET /auth/login", s.auth.login)
-	s.mux.HandleFunc("GET /auth/callback", s.auth.callback)
-	s.mux.HandleFunc("GET /auth/logout", s.auth.logout)
-	s.mux.HandleFunc("GET /api/v1/auth", s.authInfo)
+	public("GET /auth/login", s.auth.login)
+	public("GET /auth/callback", s.auth.callback)
+	public("GET /auth/logout", s.auth.logout)
+	public("GET /api/v1/auth", s.authInfo)
 
 	api("GET", "/me", viewer, s.me)
 	api("GET", "/stats", viewer, s.stats)
@@ -118,6 +140,15 @@ func (s *Server) routes() {
 	api("DELETE", "/sessions/{id}/report", admin, s.revokeReport)
 	api("POST", "/sessions/{id}/plan/approve", operator, s.approvePlan)
 	api("POST", "/sessions/{id}/plan/decline", operator, s.declinePlan)
+
+	// Campaigns: one task across many repositories (campaigns.go).
+	api("GET", "/campaigns", viewer, s.listCampaigns)
+	api("POST", "/campaigns", operator, s.createCampaign)
+	api("GET", "/campaigns/{id}", viewer, s.getCampaign)
+	api("POST", "/campaigns/{id}/confirm", operator, s.confirmCampaign)
+	api("POST", "/campaigns/{id}/continue", operator, s.continueCampaign)
+	api("POST", "/campaigns/{id}/cancel", operator, s.cancelCampaign)
+	api("POST", "/campaigns/{id}/retry", operator, s.retryCampaign)
 
 	api("GET", "/skills", viewer, s.listSkills)
 	api("GET", "/skills/{name}", viewer, s.getSkill)
@@ -174,12 +205,12 @@ func (s *Server) routes() {
 	api("GET", "/users", admin, s.listUsers)
 	api("GET", "/doctor", operator, s.doctor)
 
-	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+	public("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API endpoint")
 	})
 	// A report link: no sign-in, the token is the key.
-	s.mux.Handle("GET /r/{token}", s.reports)
-	s.mux.Handle("/", s.ui())
+	s.handle("GET /r/{token}", "", s.reports)
+	s.handle("/", "", s.ui())
 }
 
 // ui serves the embedded single-page app: real files as they are, every

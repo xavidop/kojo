@@ -109,7 +109,7 @@ func sh(t *testing.T, sb sandbox.Sandbox, script string) sandbox.ExecResult {
 }
 
 func credentialPolicy(e *env) sandbox.Policy {
-	return sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}, Credentials: []sandbox.CredentialRef{e.le.Egress.Credential}}
+	return sandbox.Policy{EgressAllow: []string{e.le.Egress.AllowedEntry()}, Credentials: []sandbox.CredentialRef{e.le.Egress.Credential}}
 }
 
 // kojo serve on the developer's host: an internal network and a relay.
@@ -130,6 +130,9 @@ func TestRelayTopology(t *testing.T) {
 	relay := "kojo-relay-" + e.network
 	nets := e.mustDocker(t, "container", "inspect", "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", relay)
 	assert.ElementsMatch(t, []string{"bridge", e.network}, strings.Fields(nets), "the relay bridges the sandbox network and the default one")
+	bounds := e.mustDocker(t, "container", "inspect", "--format", "{{.HostConfig.PidsLimit}} {{.HostConfig.Memory}} {{json .Args}}", relay)
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(bounds), "1040 268435456 "), "the relay's processes and memory are bounded: %s", bounds)
+	assert.Contains(t, bounds, "max-children=1024", "socat stops accepting at the bound instead of failing a fork")
 
 	sb := e.create(sandbox.SandboxSpec{
 		SessionID: "sess-42", Skill: "fix-bug",
@@ -197,10 +200,10 @@ func TestRelayTopology(t *testing.T) {
 	})
 
 	t.Run("exec_environment", func(t *testing.T) {
-		res := sh(t, sb, `printf '%s\n' "$HTTP_PROXY" "$HTTPS_PROXY" "$http_proxy" "$https_proxy" "[$NO_PROXY]" "[$no_proxy]" "$SSL_CERT_FILE" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$REQUESTS_CA_BUNDLE" "$NODE_EXTRA_CA_CERTS" "$KOJO_CRED_CONFORMANCE" "$FROM_SPEC" "$KOJO_SANDBOX_ID"`)
+		res := sh(t, sb, `printf '%s\n' "$HTTP_PROXY" "$HTTPS_PROXY" "$http_proxy" "$https_proxy" "[$NO_PROXY]" "[$no_proxy]" "$SSL_CERT_FILE" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$REQUESTS_CA_BUNDLE" "$NODE_EXTRA_CA_CERTS" "$KOJO_CRED_CONFORMANCE" "$FROM_SPEC" "$KOJO_SANDBOX_ID" "$GIT_HTTP_PROXY_AUTHMETHOD"`)
 		require.Equal(t, 0, res.ExitCode, res.Stderr)
 		lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-		require.Len(t, lines, 14)
+		require.Len(t, lines, 15)
 		for _, proxyURL := range lines[:4] {
 			assert.True(t, strings.HasPrefix(proxyURL, "http://"+sb.ID()+":"), "the proxy URL carries the sandbox ID: %s", proxyURL)
 			assert.True(t, strings.HasSuffix(proxyURL, "@kojo-relay:3128"), "sandboxes address the relay: %s", proxyURL)
@@ -212,6 +215,7 @@ func TestRelayTopology(t *testing.T) {
 		assert.Equal(t, e.le.Egress.Placeholder, lines[11], "the placeholder, never the secret")
 		assert.Equal(t, "yes", lines[12])
 		assert.Equal(t, sb.ID(), lines[13])
+		assert.Equal(t, "basic", lines[14], "git sends the proxy credentials with its first request")
 	})
 
 	t.Run("ca_bundle", func(t *testing.T) {
@@ -346,7 +350,7 @@ func TestRelayTopology(t *testing.T) {
 
 	t.Run("relay_is_repaired", func(t *testing.T) {
 		e.mustDocker(t, "rm", "--force", relay)
-		fresh := e.create(sandbox.SandboxSpec{Policy: sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}}})
+		fresh := e.create(sandbox.SandboxSpec{Policy: sandbox.Policy{EgressAllow: []string{e.le.Egress.AllowedEntry()}}})
 		res := sh(t, fresh, "curl -sS -k -m 20 -o /dev/null -w '%{http_code}' "+e.le.Egress.AllowedURL+"/relay/repaired")
 		assert.Equal(t, "200", res.Stdout, res.Stderr)
 	})
@@ -496,8 +500,11 @@ func TestDefaultNetworkIsCreatedInternal(t *testing.T) {
 	out, err := exec.Command(bin, "network", "inspect", "--format", "{{.Internal}}", docker.DefaultNetwork).Output()
 	require.NoError(t, err)
 	assert.Equal(t, "true", strings.TrimSpace(string(out)))
+	out, err = exec.Command(bin, "network", "inspect", "--format", "{{json .IPAM.Config}}", docker.DefaultNetwork).Output()
+	require.NoError(t, err)
+	assert.NotRegexp(t, `"Gateway":"[^"]`, string(out), "the host has no address on the sandbox network")
 
-	sb, err := d.Create(ctx, sandbox.SandboxSpec{Image: conformance.DockerImage(), TTL: time.Hour, Policy: sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}}})
+	sb, err := d.Create(ctx, sandbox.SandboxSpec{Image: conformance.DockerImage(), TTL: time.Hour, Policy: sandbox.Policy{EgressAllow: []string{le.Egress.AllowedEntry()}}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), sb.ID()) })
 	res := sh(t, sb, "curl -sS -k -m 20 -o /dev/null -w '%{http_code}' "+le.Egress.AllowedURL+"/default/allowed")

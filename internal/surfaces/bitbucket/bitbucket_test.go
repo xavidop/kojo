@@ -62,7 +62,7 @@ func TestBotLoginIsTheAccountID(t *testing.T) {
 
 func TestCloneCredentials(t *testing.T) {
 	t.Parallel()
-	_, f := newFake(t)
+	fake, f := newFake(t)
 	creds, err := f.CloneCredentials(t.Context(), testRepo)
 	require.NoError(t, err)
 	require.Len(t, creds, 2)
@@ -73,8 +73,10 @@ func TestCloneCredentials(t *testing.T) {
 	raw, err := base64.StdEncoding.DecodeString(git.Value[len("Basic "):])
 	require.NoError(t, err)
 	assert.Equal(t, "x-bitbucket-api-token-auth:"+testToken, string(raw))
-	assert.Equal(t, "127.0.0.1", api.Host, "the API host, here the fake's")
+	assert.Equal(t, fake.srv.Listener.Addr().String(), api.Host, "the API host, here the fake's, with its port")
 	assert.Equal(t, "Bearer "+testToken, api.Value)
+	assert.True(t, git.GitFetch, "bitbucket.org serves git")
+	assert.False(t, api.GitFetch, "the API host serves only the API: a POST there is a write")
 	for _, c := range creds {
 		assert.Equal(t, Name, c.Name)
 		assert.Equal(t, sandbox.Placeholder(Name), c.Placeholder)

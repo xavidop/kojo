@@ -6,7 +6,10 @@ description: >-
 type: application
 # The release workflow packages the chart at the release version (vX.Y.Z sets
 # both version and appVersion), so these are the values of an unreleased tree.
-version: 0.1.0
+# ct lint asks a pull request that changes the chart to raise version; set it
+# to the release the change will go out in. appVersion stays: it is the image
+# tag an install from a checkout pulls.
+version: 0.4.0
 appVersion: "0.1.0"
 kubeVersion: ">=1.25.0-0"
 home: https://xavidop.github.io/kojo/

@@ -245,6 +245,68 @@
         "runtimeClassName": {
           "type": "string",
           "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "podSecurity": {
+          "description": "Pod Security level of the namespace the chart creates. Empty: privileged for a Kata RuntimeClass, baseline otherwise.",
+          "enum": [
+            "",
+            "baseline",
+            "privileged"
+          ]
+        },
+        "limitRange": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "defaultRequest": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "memory": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              }
+            },
+            "default": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cpu": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "memory": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "admissionPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },
@@ -350,8 +412,26 @@
             }
           }
         },
+        "privateHosts": {
+          "description": "Hostnames or *.domain patterns that may resolve to private addresses.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*\\.)?[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?(\\.[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?)*$"
+          }
+        },
         "allowPrivate": {
           "type": "boolean"
+        },
+        "maxConnsPerSandbox": {
+          "description": "The most connections one sandbox may have open through a proxy replica at once.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "idleTimeout": {
+          "description": "How long a tunnel may carry nothing either way before the proxy closes it; at least 1s.",
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"
         },
         "upstreamCA": {
           "type": "object",

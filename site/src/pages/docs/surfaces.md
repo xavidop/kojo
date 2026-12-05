@@ -1,19 +1,20 @@
 ---
 layout: ../../layouts/DocsLayout.astro
 title: Surfaces
-description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo, Bitbucket), chat platforms (Slack, Mattermost, Discord, Microsoft Teams), issue trackers (Linear, Jira, Asana) and tools (the CLI, MCP), compared kind by kind."
+description: "How work reaches kōjō through code platforms (GitHub, GitLab, Forgejo, Bitbucket), chat platforms (Slack, Mattermost, Discord, Microsoft Teams), issue trackers (Linear, Jira, Asana), error tracking (Sentry, Datadog) and tools (the CLI, MCP), compared kind by kind."
 ---
 
 # Surfaces
 
-A surface is a place where a request reaches kōjō and where the answer goes back. There are four kinds:
+A surface is a place where a request reaches kōjō and where the answer goes back. There are five kinds:
 
 - **Code platforms**: GitHub, GitLab, Forgejo or Gitea, and Bitbucket Cloud, where the code lives and, except on Bitbucket, the issues. A webhook brings kōjō the mentions in issues and pull requests, and the events (a new issue, a new or updated pull request, a failed check) that can run a configured skill without a mention. kōjō answers in comments and opens pull requests there.
 - **Chat platforms**: Slack, Mattermost, Discord and Microsoft Teams. People ask in a direct message or with a mention, kōjō answers in the conversation, and asks there for approvals.
 - **Issue trackers**: Linear, Jira Cloud and Asana. A ticket assigned to kōjō's account, labelled for it, or a comment that mentions it starts work on the repository the ticket maps to. kōjō answers in comments on the ticket, and the pull request it opens names the ticket.
+- **Error tracking**: Sentry and Datadog Error Tracking. An alert rule or monitor that fires for an error in production starts a session on the repository the error's project or service maps to, which ends in a draft pull request kōjō never merges. Nothing is answered in the error tracker; the outcome can go to a chat channel.
 - **Tools**: the CLI and MCP. They call kōjō's API with an API token, can name the skill to run and make a dry run, and can follow, message and cancel a session.
 
-This page compares the surfaces of each kind and covers the CLI and MCP. Each code platform, chat platform and issue tracker has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
+This page compares the surfaces of each kind and covers the CLI and MCP. Each code platform, chat platform, issue tracker and error tracker has its own page with its setup, listed at the [end of this page](#platform-pages). The rules for whose requests may change code are on [Who may trigger what](/docs/surfaces/triggers/).
 
 <figure class="art">
   <img class="only-light" src="/illustrations/surfaces-light.webp" alt="Square chutes carrying parcels and round tubes carrying envelopes all feed one orange intake hopper on a conveyor." width="1584" height="672" />
@@ -82,7 +83,7 @@ The webhook paths are below `server.public_url`. A forge's webhook route exists 
 | Follow steps live | No | No | No | No |
 | Cancel a session | No | No | No | No |
 | Short-lived clone credentials, scoped to one repository | Yes | No | No | No |
-| Clone credentials a sandbox cannot write with | Yes | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver | With kojo-proxy; not with the `sbx` driver |
+| Clone credentials a sandbox can only fetch with | Yes | Yes, at kojo-proxy or sbx's proxy | Yes, at kojo-proxy or sbx's proxy | Yes, at kojo-proxy or sbx's proxy |
 | Needs inbound access from the internet | Yes | Yes (from the GitLab instance) | Yes (from the Forgejo instance) | Yes (from Bitbucket Cloud) |
 
 ### Webhook responses
@@ -94,8 +95,9 @@ The same responses apply to every forge:
 | `401` | The signature or token does not verify. |
 | `202` | The delivery was accepted, ignored, or rejected by the trigger rules. The body says which. A forge does not retry or disable the hook for an event kōjō has no use for. |
 | `400` | The payload could not be decoded. |
-| `413` | The body is larger than 25 MiB or could not be read. |
+| `413` | The body is larger than 25 MiB or could not be read, for example because it did not arrive within 30 seconds. |
 | `500` | The event could not be handled, for example because the forge API did not answer. |
+| `503` | kōjō is already reading or handling 64 deliveries. The answer comes at once, with `Retry-After`. Not every forge sends a refused delivery again by itself; its webhook settings list recent deliveries and can redeliver one. |
 
 Redeliveries are de-duplicated by the forge's delivery ID.
 
@@ -155,7 +157,25 @@ The paths are below `server.public_url`. A tracker's route exists only when it i
 
 A ticket that maps to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket. A ticket that already has a session at work does not start another when it is assigned or labelled again; a comment that mentions kōjō from someone with the operator role goes to that session as a message. A ticket's session has no chat thread, so an approval the [merge policy](/docs/merge-policy/) would ask for in chat takes the more careful outcome. A ticket's text is not known to be public, so its session gets no [shareable report](/docs/observability/reports/), and the report of a confidential skill is never posted on a ticket.
 
-kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB, and `500` when it could not handle it, which each of them retries. The same change delivered twice is handled once.
+kōjō answers a tracker's delivery with `200` when it handled, ignored or turned it down, `401` when the signature does not verify, `413` when the body is larger than 25 MiB or did not arrive within 30 seconds, `500` when it could not handle it, and `503` when 64 deliveries are already being read or handled, which each of them retries. The same change delivered twice is handled once.
+
+## Error tracking
+
+Teams that run Sentry or Datadog hear of an error in production before anyone files an issue. A Sentry issue alert rule whose action is kōjō's internal integration, or a Datadog Error Tracking monitor that notifies kōjō's webhook, sends kōjō the error each time it fires, and the session reproduces it and fixes it in the repository the `repos` object maps the error's project or service to.
+
+| Surface | Inbound | Authentication of the caller | Answer goes to |
+|---|---|---|---|
+| [Sentry](/docs/surfaces/sentry/) | `POST /webhooks/sentry` | Hex HMAC-SHA256 of the body (`Sentry-Hook-Signature`), keyed with the integration's Client Secret | A chat channel, when the mapping names one (`notify`); nothing is posted in Sentry |
+| [Datadog](/docs/surfaces/datadog/) | `POST /webhooks/datadog` | A secret of at least 32 bytes in `X-Kojo-Webhook-Secret`, from a hidden custom variable of the webhook (Datadog signs nothing) | A chat channel, when the mapping names one (`notify`); nothing is posted in Datadog |
+
+The path is below `server.public_url`, and a route exists only when its source (`alerts.sentry`, `alerts.datadog`) is configured in `kojo.yaml`.
+
+- **Which repository**: `repos.<id>.alerts`, by the Sentry project's slug or the Datadog service's name, and optionally the environment. An alert that maps to no enabled repository, or to several, starts nothing.
+- **What it may do**: an entry in `fix` mode (the default) lets the session change code; its pull request is always a draft that kōjō never merges, whatever the [merge policy](/docs/merge-policy/), because whoever can make the application fail chooses the error's message. An entry in `report` mode runs a read-only session.
+- **What the model sees**: the error, its stack trace and the source lines of the application's frames, as data inside the fence. The user, the request, breadcrumbs and other personal data of an event (on Datadog, a sample's RUM session, trace and event) are never read.
+- **Repeated alerts**: one session at a time and one open pull request per issue, three sessions per issue, and `max_per_day` per mapping (default 10).
+
+kōjō answers a delivery as soon as it is verified, since Sentry allows one second (Datadog fifteen): `200` when it accepted, ignored or dropped it, `401` when the signature or the secret does not verify, `400` when it cannot read the alert, `413` when the body is larger than 25 MiB (64 KiB for Datadog, whose secret header is checked before the body is read) or did not arrive within 30 seconds, and `503` when 64 deliveries are already being read or handled. A Datadog alert carries IDs only, so kōjō reads its issue before answering, for at most 8 seconds, and answers `503` when Datadog's API failed in a way that may pass, for Datadog to send the delivery again.
 
 ## Tools
 
@@ -259,6 +279,11 @@ Issue trackers:
 - [Linear](/docs/surfaces/linear/): a Linear user with an API key, a signed webhook, and teams or projects mapped to repositories.
 - [Jira](/docs/surfaces/jira/): an Atlassian account with an API token, a webhook with a secret, and projects mapped to repositories.
 - [Asana](/docs/surfaces/asana/): a user or service account with a token, webhooks per project with their handshake, and projects mapped to repositories.
+
+Error tracking:
+
+- [Sentry](/docs/surfaces/sentry/): an internal integration whose alert rule action sends errors to kōjō, projects mapped to repositories, draft pull requests and report mode.
+- [Datadog](/docs/surfaces/datadog/): an Error Tracking monitor that notifies kōjō's webhook, the secret header, services mapped to repositories, and what differs from Sentry.
 
 For every kind:
 

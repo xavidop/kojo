@@ -66,7 +66,7 @@ A personal memory saved by a session follows the person to every repository. One
 
 ### Which sessions read it
 
-Only a request a person made has a person: a mention on a forge, a chat message, or a run started by hand from the dashboard, the CLI or MCP. Such a session gets that person's memories when it starts (up to 20, newest first, for the orchestrator and for every subagent), and its `memory_search` searches them along with team memory. Each search result says whether it is `team` or `personal`.
+Only a request a person made has a person: a mention on a forge, a chat message, a run started by hand from the dashboard, the CLI or MCP, or a [campaign](/docs/campaigns/) (its sessions are the person's who created it). Such a session gets that person's memories when it starts (up to 20, newest first, for the orchestrator and for every subagent), and its `memory_search` searches them along with team memory. Each search result says whether it is `team` or `personal`.
 
 A session nobody asked for works for the team and reads no personal memory: an automatic trigger such as `issue_opened`, a schedule, a review to learn from. Dry runs (skill tests and evals) read and save none either, so their results do not depend on who started them.
 

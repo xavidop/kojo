@@ -62,9 +62,9 @@ On a merge request kōjō opened, a mention, or a failed pipeline where the repo
 
 > **Not short-lived.** GitLab has no equivalent of an installation token. For clones, kōjō hands the proxy the configured token itself. The token is not scoped to one repository, it can write, and it lives until its own expiry date.
 
-The token never enters the sandbox: the [proxy](/docs/sandboxes/proxy/#credential-injection) injects it. kojo-proxy treats it as read-only. It sets the token only on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch (`POST .../git-upload-pack`). A push or a writing API call goes out without the token, so a sandbox cannot use it to write.
+The token never enters the sandbox: the [proxy](/docs/sandboxes/proxy/#credential-injection) injects it, as Basic auth for git. kojo-proxy treats it as read-only. It sets the token only on git's fetch: `GET …/<project>/info/refs?service=git-upload-pack` and `POST …/<project>/git-upload-pack`, with or without `.git`, outside `/api/v4` and `/api/graphql`. Everything else goes out without it. A push or a writing API call cannot use it, and neither can an API read: for a Maintainer those include the project's CI/CD variables (`GET /api/v4/projects/:id/variables`) and its runners token (in `GET /api/v4/projects/:id`). `GET /jwt/auth` and `GET …/conan/<version>/users/authenticate`, which answer with a registry token that can push, are refused it on every host as well, so the GitLab container and Conan registries cannot be used with the clone credential from a sandbox.
 
-> **Not with sbx.** Docker Sandboxes' own proxy cannot enforce the read-only rule. With the `sbx` driver the token is set on every request to the GitLab host, and a sandbox can use it to push or to call a writing API. The egress allowlist does not prevent that, because the GitLab host is always on it.
+> **With sbx.** Docker Sandboxes' own proxy sets the token on every request to the GitLab host. The `sbx` driver adds deny rules there, so a push, a writing API call or a registry token request is refused with sbx's `403` (see [Read-only credentials](/docs/sandboxes/sbx/#read-only-credentials)).
 
 ## Limits
 

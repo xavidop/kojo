@@ -39,6 +39,7 @@ const (
 type env struct {
 	t      *testing.T
 	srv    *httptest.Server
+	dash   *dashboard.Server
 	store  *memory.Store
 	cfg    *config.Manager
 	forge  *forgetest.Fake
@@ -106,7 +107,7 @@ func newEnv(t *testing.T, mutate func(*config.Boot)) *env {
 	require.NoError(t, err)
 	srv := httptest.NewServer(dash.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, store: st, cfg: cfg, forge: f, evals: ev, engine: engine}
+	return &env{t: t, srv: srv, dash: dash, store: st, cfg: cfg, forge: f, evals: ev, engine: engine}
 }
 
 // call makes an API request and decodes the JSON answer into out.
@@ -189,6 +190,48 @@ func TestCookieSessionsNeedTheCSRFHeader(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+}
+
+// TestDevModeAnswersLocalNamesOnly: dev mode without OIDC makes every
+// request without a token a local admin. A web page whose name its owner
+// points at 127.0.0.1 (DNS rebinding) reaches a developer's kōjō from their
+// browser as same-origin, CSRF header and all; only the Host header tells it
+// apart. So the local admin is given only to requests made to a loopback
+// name or to the public URL's host. Tokens and cookies are not affected:
+// such a page has neither.
+func TestDevModeAnswersLocalNamesOnly(t *testing.T) {
+	e := newEnv(t, func(b *config.Boot) { b.Dev = true }) // public_url https://kojo.test
+	do := func(method, path, host, token string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(`{"text":"x"}`))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Kojo-Csrf", "1")
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		e.dash.Handler().ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+	for _, host := range []string{"localhost", "localhost:8080", "LocalHost:8080", "127.0.0.1:9", "127.1.2.3", "[::1]:8080", "::1", "kojo.test", "KOJO.test:443"} {
+		code, body := do("GET", "/api/v1/me", host, "")
+		assert.Equal(t, http.StatusOK, code, "%s: %s", host, body)
+	}
+	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", ""} {
+		code, body := do("GET", "/api/v1/me", host, "")
+		assert.Equal(t, http.StatusMisdirectedRequest, code, host)
+		assert.Contains(t, body, "public_url", host)
+		code, _ = do("POST", "/api/v1/sessions", host, "")
+		assert.Equal(t, http.StatusMisdirectedRequest, code, "%s: no session is started", host)
+		code, body = do("GET", "/api/v1/auth", host, "")
+		assert.Equal(t, http.StatusOK, code)
+		assert.Contains(t, body, `"signed_in":false`, host)
+	}
+	code, _ := do("GET", "/api/v1/me", "evil.example", adminTok)
+	assert.Equal(t, http.StatusOK, code, "a token works whatever the name")
+	list, err := e.store.ListSessions(context.Background(), store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Empty(t, list)
 }
 
 func TestUIIsServedWithSecurityHeaders(t *testing.T) {
@@ -368,6 +411,39 @@ func TestSecondReviewerAndGitSourceOfTruth(t *testing.T) {
 	assert.False(t, ok, "nothing changes in the dashboard: the skill goes live when the pull request lands")
 }
 
+// TestSecondReviewerIsNotAnEditor: with require_second_reviewer, whoever
+// activates a draft must have written none of it. Checking the author alone
+// let anyone who could edit a draft rewrite someone else's and activate the
+// result on their own.
+func TestSecondReviewerIsNotAnEditor(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	_, err := e.cfg.Put(ctx, store.ScopeOrg, config.ObjActivation, config.ActivationPolicy{RequireSecondReviewer: true}, "test", "")
+	require.NoError(t, err)
+	var errBody struct {
+		Error string `json:"error"`
+	}
+
+	var d store.SkillDraft
+	require.Equal(t, http.StatusCreated, e.call(editorTok, "POST", "/api/v1/drafts", map[string]any{"name": "triage", "files": map[string]string{"SKILL.md": draftSkill}}, &d))
+	assert.Equal(t, []string{"token:editor"}, d.Editors)
+	rewritten := strings.Replace(draftSkill, "Triage with our labels.", "Triage, rewritten by the operator.", 1)
+	require.Equal(t, http.StatusOK, e.call(operatorTok, "PUT", "/api/v1/drafts/"+d.ID, map[string]any{"files": map[string]string{"SKILL.md": rewritten}, "version": d.Version}, &d))
+	assert.Equal(t, []string{"token:editor", "token:operator"}, d.Editors, "everyone who wrote the draft is kept")
+
+	assert.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/drafts/"+d.ID+"/activate", nil, &errBody))
+	assert.Contains(t, errBody.Error, "second reviewer", "who edited the draft cannot activate it")
+	_, ok := e.cfg.Active(store.ScopeOrg, config.ObjSkillPrefix+"triage")
+	assert.False(t, ok)
+
+	// Someone who wrote none of it can.
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/drafts/"+d.ID+"/activate", nil, nil))
+	rev, ok := e.cfg.Active(store.ScopeOrg, config.ObjSkillPrefix+"triage")
+	require.True(t, ok)
+	assert.Equal(t, "token:admin", rev.Author)
+	assert.Contains(t, string(rev.Content), "rewritten by the operator")
+}
+
 func TestConfigRevisionsAndRollback(t *testing.T) {
 	e := newEnv(t, nil)
 	path := "/api/v1/config/object?scope=org&object="
@@ -492,6 +568,37 @@ func TestConfigRevisionsAndRollback(t *testing.T) {
 	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply", skillDoc("skill/tidy", md, "egress:\n  allow: [proxy.golang.org]\n"), &applied))
 	_, has = e.cfg.Active(store.ScopeOrg, "skill/tidy")
 	assert.True(t, has)
+}
+
+// The session list leaves out each result's diff and where its lines came
+// from; the session itself has them.
+func TestSessionListLeavesDiffsOut(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	ses, err := e.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: "forgejo/acme/api", Text: "fix it"})
+	require.NoError(t, err)
+	ses.Status = store.SessionSucceeded
+	ses.Result = &store.SessionResult{Outcome: "draft_pr_opened", PRURL: "https://forge/pr/1", Diff: "+x\n",
+		Provenance: &store.Provenance{Steps: map[string]store.ProvenanceStep{"stp_1": {Tool: "edit_file"}}}}
+	require.NoError(t, e.store.UpdateSession(ctx, ses))
+
+	var list struct {
+		Sessions []struct {
+			Result map[string]any `json:"result"`
+		} `json:"sessions"`
+	}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions", nil, &list))
+	require.Len(t, list.Sessions, 1)
+	res := list.Sessions[0].Result
+	assert.Equal(t, "draft_pr_opened", res["outcome"])
+	assert.Equal(t, "https://forge/pr/1", res["pr_url"])
+	assert.NotContains(t, res, "diff")
+	assert.NotContains(t, res, "provenance")
+
+	var one json.RawMessage
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/sessions/"+ses.ID, nil, &one))
+	assert.Contains(t, string(one), `"diff":"+x\n"`, "the session has its diff")
+	assert.Contains(t, string(one), `"provenance":`)
 }
 
 func TestAuditMemoryAndStats(t *testing.T) {

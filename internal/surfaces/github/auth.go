@@ -314,12 +314,16 @@ func (f *Forge) CloneCredentials(ctx context.Context, repo forge.Repo) ([]sandbo
 		Placeholder: sandbox.Placeholder(Name),
 		Expires:     expires,
 		ReadOnly:    true,
+		GitFetch:    true,
 	}
 	if f.apiHost == f.gitHost {
+		// Enterprise Server: the API is under /api/v3 and /api/graphql of
+		// the git host.
 		return []sandbox.HostCredential{git}, nil
 	}
 	api := git
 	api.Host = f.apiHost
 	api.Value = "Bearer " + token
+	api.GitFetch = false
 	return []sandbox.HostCredential{git, api}, nil
 }

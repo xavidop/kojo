@@ -292,6 +292,7 @@ type ReportLinkInput struct {
 
 // addAPITools registers one tool per API operation.
 func addAPITools(s *sdk.Server, c *client.Client) {
+	addCampaignTools(s, c) // campaigns.go
 	// Talking to a session at work.
 	add(s, c, "kojo_session_messages", "List a session's messages", "List what people told a kōjō session while it worked (mentions on its issue or pull request, messages in its chat thread, messages sent with kojo_session_message), each with who sent it, from where, when, and whether a model of the session read it. Also says whether the session takes more messages.", reads,
 		func(in SessionInput) call { return call{method: "GET", path: "/sessions/" + seg(in.ID) + "/messages"} })
@@ -343,7 +344,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in SkillFilesInput) call {
 			return call{method: "POST", path: "/skills/validate", body: map[string]any{"scope": scopeOr(in.Scope), "files": in.Files}}
 		})
-	add(s, c, "kojo_skill_delete", "Delete a skill", "Delete a dashboard-managed skill from a scope. Resolution falls back to the next layer (the org's skill or the built-in one). Needs the operator role.", changes,
+	add(s, c, "kojo_skill_delete", "Delete a skill", "Delete a dashboard-managed skill from a scope. Resolution falls back to the scope's git-backed skill of that name, or else the next layer (the org's skill or the built-in one). Needs the operator role.", changes,
 		func(in ScopedSkillInput) call {
 			return call{method: "DELETE", path: "/skills/" + seg(in.Name), query: query("scope", scopeOr(in.Scope))}
 		})

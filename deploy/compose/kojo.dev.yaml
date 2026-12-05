@@ -40,6 +40,18 @@ chat:
     signing_secret: "${SLACK_SIGNING_SECRET}"
     api_url: "${KOJO_DEV_SLACK_API_URL:-http://slackmock:8090/api/}"
 
+alerts:
+  # Production alerts from the fake Sentry API of the stack (test/sentrymock,
+  # the sentrymock service). scripts/dev-sbx.sh generates the client secret
+  # into .env.dev at every start, and writes it to .kojo/e2e.env, so the
+  # scenarios of test/e2e can sign deliveries to /webhooks/sentry. dev: true
+  # is what allows the http base_url and public_url.
+  sentry:
+    base_url: "${KOJO_DEV_SENTRY_URL:-http://sentrymock:8092}"
+    org: test-org
+    client_secret: "${SENTRY_CLIENT_SECRET}"
+    token: "${SENTRY_TOKEN}"
+
 models:
   gateway: embedded
   # With a recordings directory, the mock provider answers every model call
@@ -85,17 +97,23 @@ sandbox:
     # network, so a sandbox cannot reach the dashboard or the API.
     mode: remote
     listen: ":3128"
-    admin_listen: ":3129"
+    # The admin API takes the token below, which is no secret here, so it
+    # listens only on the address of the alias kojo-proxy-admin, which the
+    # proxy has on the default network and not on the sandbox network
+    # (docker-compose.dev.yml). Sandboxes do not reach it.
+    admin_listen: "kojo-proxy-admin:3129"
     # The proxy as sandboxes reach it, and its admin API as the server does.
     advertise_url: "http://kojo-proxy:3128"
-    admin_url: "${KOJO_DEV_PROXY_ADMIN_URL:-http://kojo-proxy:3129}"
+    admin_url: "${KOJO_DEV_PROXY_ADMIN_URL:-http://kojo-proxy-admin:3129}"
     admin_token: "${KOJO_PROXY_ADMIN_TOKEN}"
     # The proxy's CA, kept in its volume so that it survives a restart.
     ca_cert_file: /var/lib/kojo/proxy-ca.crt
     ca_key_file: /var/lib/kojo/proxy-ca.key
     # Forgejo is on a private address here. Without this the proxy refuses
     # private, loopback and link-local destinations, allowlisted or not.
-    allow_private: true
+    # Only Forgejo's name may resolve to one: every other host a sandbox is
+    # allowed still has to be public.
+    private_hosts: [forgejo.kojo.internal]
   ttl: 1h
 
 defaults:

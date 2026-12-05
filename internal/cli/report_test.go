@@ -55,8 +55,10 @@ func TestSessionsReport(t *testing.T) {
 	require.Equal(t, cli.ExitOK, code, errOut)
 	assert.Equal(t, []map[string]any{{}, {"ttl": "72h0m0s"}}, shared)
 
-	// --html writes the page itself, byte for byte.
+	// --html writes the page itself, byte for byte, into a private file,
+	// even over one that everyone could read.
 	file := filepath.Join(t.TempDir(), "report.html")
+	require.NoError(t, os.WriteFile(file, []byte("old"), 0o644)) //nolint:gosec // the mode under test
 	code, out, errOut = run(t, with("ses_1", "--html", file)...)
 	require.Equal(t, cli.ExitOK, code, errOut)
 	assert.Contains(t, out, "wrote the report of ses_1 to "+file)

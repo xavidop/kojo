@@ -19,10 +19,10 @@ Everything a screen does goes through the [HTTP API](/docs/manage/api/), so anyt
 
 The web UI signs people in with OpenID Connect, configured under `server.auth.oidc` in `kojo.yaml`.
 
-1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie that lasts 10 minutes.
+1. `GET /auth/login` starts the authorization code flow with PKCE (S256), a state and a nonce. They are kept in a signed cookie, `__Host-kojo_oidc`, whose signed value also holds when it expires, 10 minutes later: the callback refuses it after that, even from a client that sends it again.
 2. The identity provider redirects to `<public_url>/auth/callback`. Register that URL as the redirect URI.
-3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim. A token whose `email_verified` claim is false is refused. With `allowed_domains` set, other email domains are refused.
-4. The user is recorded and gets a session cookie: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The sign-in is recorded in the audit log as `auth.login`.
+3. kōjō checks the state, exchanges the code, verifies the ID token and its nonce, and requires an `email` claim and an `email_verified` claim that is true (see [verified email addresses](#verified-email-addresses)). An address with a character that lowercases into an ASCII letter (the Kelvin sign into `k`) is refused: emails are compared without case, so it would read as someone else's. With `allowed_domains` set, other email domains are refused.
+4. The user is recorded and gets a session cookie, `__Host-kojo_session`: signed with HMAC-SHA256, valid 12 hours, `HttpOnly`, `SameSite=Lax` and `Secure`. The `__Host-` prefix makes a browser keep a cookie only when it is `Secure` and set by this host for the whole site, so a sibling subdomain cannot plant a sign-in cookie of its own. When the public URL is http (development), the cookies are named `kojo_oidc` and `kojo_session`, without `Secure`. The sign-in is recorded in the audit log as `auth.login`. The browser then goes to the page the login link named in `next` (`/auth/login?next=/sessions`) when that is a path on this site, and to the home page otherwise: a value with a scheme, a host, a second leading slash, a backslash or a control character is not followed.
 5. `GET /auth/logout` clears the cookie.
 
 Set `server.auth.session_secret`. Without it kōjō generates a random secret at start, which signs everyone out on a restart and does not work with more than one replica.
@@ -34,9 +34,34 @@ A signed-in user whom `rbac` does not name gets `viewer` only when `server.auth.
 Other ways in:
 
 - **API tokens.** `server.auth.tokens` in `kojo.yaml` lists static tokens, each with a `name`, a `token` of at least 16 characters and a `role` (default `operator`). Send one as `Authorization: Bearer <token>`. The CLI and MCP clients use tokens (`--token` or `KOJO_TOKEN`). The web UI has no token sign-in: it works with the session cookie only.
-- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin. Do not expose such a server.
+- **Development mode.** With `dev: true` and no OIDC, every request without a token is a local admin, when it is made to `localhost`, a loopback address (`127.0.0.1`, `[::1]`, any port) or the host of `server.public_url`. A request to any other name gets `421`: a web page can point its own name at your machine (DNS rebinding) and reach kōjō from your browser, and the name it was made to is what tells it apart. Do not expose such a server.
 
 `kojo.yaml` must configure OIDC or at least one token, unless `dev: true` is set.
+
+### Verified email addresses
+
+Roles are given to email addresses, so the address in the ID token decides who someone is. An identity provider that does not vouch for an address may let a person set any address on their account, an admin's included. kōjō therefore signs someone in only when the ID token's `email_verified` claim is `true`:
+
+| `email_verified` | `trust_unverified_email` off (default) | `trust_unverified_email: true` |
+|---|---|---|
+| `true` | Signed in | Signed in |
+| `false` | Refused | Refused |
+| Missing | Refused, with a page that names the setting | Signed in |
+
+Some providers never send the claim; Microsoft Entra ID and AD FS are among them. For such a provider, set `server.auth.oidc.trust_unverified_email: true`, and only when the provider issues addresses your organization assigns (accounts in your own directory, not addresses users type in). `kojo doctor` warns while it is on.
+
+This is a change for providers that leave the claim out: earlier versions accepted a token without `email_verified` and refused only one where it was false. After an upgrade, people of such a provider cannot sign in until an admin sets `trust_unverified_email`; API tokens are not affected. Google sends the claim, so a Google sign-in works as before.
+
+```yaml
+server:
+  auth:
+    oidc:
+      issuer: https://login.microsoftonline.com/<tenant ID>/v2.0
+      client_id: "${OIDC_CLIENT_ID}"
+      client_secret: "${OIDC_CLIENT_SECRET}"
+      allowed_domains: [example.com]
+      trust_unverified_email: true
+```
 
 ## Sessions
 
@@ -71,6 +96,8 @@ When kōjō continued one of the session's pull requests, **Follow-ups on #N** l
   <img src="/screenshots/dashboard-session.webp" alt="A session page: status, outcome, cost and duration at the top, then the summary, the critic report with its checks, the follow-ups on its pull request, the request, the risk assessment and the revisions it ran with." width="2000" height="1265" loading="lazy" />
   <figcaption>A finished session: the summary, the critic's report, the follow-ups on its pull request, the risk score and the revisions it ran with.</figcaption>
 </figure>
+
+A session a production alert started has the trigger `alert via sentry` or `alert via datadog`. Its Request panel links the issue, with its [Sentry](/docs/surfaces/sentry/) project or [Datadog](/docs/surfaces/datadog/) service, environment and how often it happened (Sentry reports a count; for Datadog, which does not, the row says when the issue was first seen), and folds the error report the session was given.
 
 A session that wrote a [plan](/docs/plan-first/) before changing code shows it under **Plan**: what asked for it, the approach, the files likely to change, the risks, the tests, what the work leaves alone, the rough cost, the revision, and what writing it cost. While the plan waits, a banner says so, the panel shows the deadline, and an operator can **Approve plan** or **Decline** it there; a message from **Messages** asks for a revised plan instead. Once decided, the panel says who decided and when.
 
@@ -154,7 +181,7 @@ Activation checks, in order:
 1. The files validate.
 2. The kit stays inside the scope's `settings/egress`.
 3. `SKILL.md` names the same skill as the draft.
-4. With `require_second_reviewer`: the person activating is not the draft's author.
+4. With `require_second_reviewer`: the person activating wrote none of the draft. Its author and everyone who saved its files since are its editors, listed in the draft's `editors`, and none of them may activate it.
 5. With `require_eval`: the draft has an eval run that finished, with a pass rate of at least `min_eval_pass_rate`. A skill that has no eval fixtures cannot be measured that way. It needs a test run of this draft that the goal critic accepted instead. Saving a draft forgets its earlier tests, so the proof is always of the current content.
 
 What happens next depends on the scope's skills source:
@@ -181,7 +208,9 @@ A proposal's page (`/skills/proposals/<id>`) is where it is decided. It shows, f
 
 #### Deleting a skill
 
-Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
+Deleting a dashboard-managed skill writes a revision marked `deleted`. Resolution then uses the git-backed skill of that name in the same scope, if there is one, and otherwise falls through to the next layer: the org's skill, or the built-in one. Built-in skills and git-backed skills cannot be deleted from the dashboard.
+
+> **Changed after 0.3.0.** In 0.3.0 and earlier, a deleted dashboard copy also hid the git-backed skill of its name in that scope. It no longer does: deleting the copy hands the name back to git. If you deleted a copy to keep a git skill from running, remove the skill from git (`.factory/skills/<name>/` in the repository, or in the org's skills repository), or leave it out of the repository's `skills` list in `repos`.
 
 ## Evals
 
@@ -206,6 +235,15 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 <figure>
   <img src="/screenshots/dashboard-memory.webp" alt="The Memory screen on its Team tab: a search box with a repository filter, and three team memories with their topic, the repository they apply to, where each came from and when it was saved." width="2000" height="1265" loading="lazy" />
   <figcaption>The Team tab; the other two tabs hold what was learned from reviews and your own memories.</figcaption>
+</figure>
+
+## Campaigns
+
+**Campaigns** runs one task across many repositories, one session each, a few at a time, within a cost bound you confirm. The list shows each campaign's status, how many of its repositories are over and what it spent of its bound. **New campaign** takes the task and the repositories (ticked, a team's, or a pattern); nothing runs until you confirm the bound on the campaign's page. That page has a row per repository with its session, its pull request and the pull request's state, and the buttons to continue after the pilot, retry failed repositories, or cancel. [Campaigns](/docs/campaigns/) explains the bound, the pilot and the pace.
+
+<figure>
+  <img src="/screenshots/dashboard-campaigns-pilot.webp" alt="A campaign paused after its pilot: a banner with a Continue with 5 more button, and a table of its repositories with each session's status, outcome, pull request, pull request state and cost; one repository is skipped as not enabled." width="2000" height="1265" loading="lazy" />
+  <figcaption>A campaign after its pilot.</figcaption>
 </figure>
 
 ## Schedules
@@ -260,6 +298,8 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/` | Overview: the last seven days of sessions, one column per day, with spend, each team and repository against its limits, the goal critic's pass rate per skill, and the latest sessions |
 | `/sessions` | The session list, filtered by repository, status and surface, and the Run dialog |
 | `/sessions/<id>` | One session: what was asked, its plan with approve and decline, the result, the config revisions and skill versions it ran with, the messages people sent it and a box to send one, the replay, the diff with the step that wrote each block, cancel, and Share for a link to its read-only report. `?step=<step id>` opens that step of the replay |
+| `/campaigns` | Campaigns with their progress and spend; the New campaign dialog |
+| `/campaigns/<id>` | One campaign: its cost bound to confirm, a row per repository with its session and pull request, continue, retry and cancel |
 | `/schedules` | Every schedule with its last and next run; add, edit, disable and delete; the history of the org's schedule list |
 | `/skills` | The skills the org or one repository resolves to, with the layer each comes from and the layers it overrides, the proposals kōjō made, and the drafts in progress |
 | `/skills/drafts/<id>` | The Skills studio for one draft |

@@ -169,6 +169,10 @@ func (r *run) finalize(ctx context.Context) error {
 		}
 	}
 	dec := capForSet(parts, Decide(policy, risk, passed, r.chatThread() != nil, prot))
+	if req.Kind == store.KindAlert {
+		// A production alert's change is always a draft (alerts.go).
+		dec = capForAlert(dec)
+	}
 	if loweredBy != "" && passed {
 		dec.Reason += fmt.Sprintf(" (the policy of %s, which the change spans, is %s)", loweredBy, policy.Mode)
 	}
@@ -564,6 +568,9 @@ func (r *run) publish(ctx context.Context, parts []repoChange, draft bool, dec d
 	if title == "" {
 		title = "Changes from kōjō session " + r.ses.ID
 	}
+	if req.Kind == store.KindAlert {
+		title = defuseClosing(title)
+	}
 	for i := range parts {
 		c := &parts[i]
 		if r.prOf(c) != nil {
@@ -734,6 +741,9 @@ func (r *run) push(ctx context.Context, f forge.Forge, repo forge.Repo, branch, 
 		return nil, fmt.Errorf("create branch %s: %w", branch, err)
 	}
 	message := title + "\n\nkōjō session " + r.ses.ID
+	if req := r.ses.Request; req.Kind == store.KindAlert && req.Alert != nil {
+		message = alertCommitMessage(req.Alert) + "\n\nkōjō session " + r.ses.ID
+	}
 	sha, err := f.CommitFiles(ctx, repo, branch, message, changes)
 	if err != nil {
 		return nil, fmt.Errorf("commit to %s: %w", branch, err)
@@ -805,13 +815,21 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	}
 	// The tracker's ticket the request came from (tickets.go).
 	b.WriteString(ticketLines(req.Ticket, r.allPassed() && len(parts) == 1))
+	// The production alert the request came from (alerts.go).
+	b.WriteString(alertLines(req.Alert))
+	// The campaign the session is part of (campaign_run.go).
+	b.WriteString(r.campaignLine())
 	b.WriteString(r.changeSet(parts, i))
 	b.WriteString(r.referenceLinks())
 	fmt.Fprintf(&b, "Requested by %s via %s.%s\n\n%s", req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
 	// Where each block of the change came from closes the part that can be
 	// cut, in the room the rest leaves.
 	tail := b.String()
-	return fitBody(head+r.provenanceSection(&parts[i], maxPRBody-len(head)-len(tail)), tail)
+	cuttable := head + r.provenanceSection(&parts[i], maxPRBody-len(head)-len(tail))
+	if req.Kind == store.KindAlert {
+		cuttable, tail = defuseClosing(cuttable), defuseClosing(tail)
+	}
+	return fitBody(cuttable, tail)
 }
 
 // maxPRBody bounds a pull request's description, in bytes. GitHub refuses a

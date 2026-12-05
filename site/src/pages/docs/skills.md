@@ -111,7 +111,7 @@ The rules that follow from the code:
 - **The directory name must equal `name`** in the front matter, or the skill is reported as a problem.
 - **Kits must stay inside the admin's egress limits.** A repository or org skill whose kit names an egress host or a credential that the scope's limits do not allow is skipped and reported, and the next layer's version of that name is used instead. Built-in kits are part of the release and are not checked against the limits.
 - **A repository can be limited to some skills.** When the repository's entry in the `repos` config object lists `skills`, only those names resolve for it.
-- **Within a layer, the dashboard wins.** A skill activated in the dashboard for a scope replaces the git skill of the same name in that layer; a skill deleted in the dashboard is removed from that layer.
+- **Within a layer, the dashboard wins.** A skill activated in the dashboard for a scope replaces the git skill of the same name in that layer. Deleting the dashboard copy hands the name back: the layer's git skill of that name applies again, and without one the next layer's. A deleted copy does not hide a git skill (in 0.3.0 and earlier it did): to keep a git skill from running, remove it from git, or leave it out of the repository's `skills` list.
 - **Built-in skills are read-only.** "Customise" in the dashboard copies one into a draft for the org or a repository.
 - **The version is recorded.** When a session starts, the commit or revision of every skill it resolved is stored on the session, so its replay shows which version ran.
 

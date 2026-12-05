@@ -19,6 +19,7 @@ import (
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/alerts"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	"github.com/xavidop/kojo/internal/surfaces/tracker"
@@ -63,6 +64,8 @@ type Deps struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the issue trackers (trackers.go).
 	Trackers map[string]tracker.Tracker
+	// Alerts are the sources of production alerts (alerts.go).
+	Alerts map[string]alerts.Source
 	// Proxy is the client of a remote kojo-proxy; nil when the proxy is
 	// embedded or not used.
 	Proxy ProxyReplicas
@@ -317,6 +320,8 @@ func Run(ctx context.Context, d Deps) *Report {
 
 	// Issue trackers.
 	checkTrackers(ctx, d, add)
+	// Sources of production alerts.
+	checkAlerts(ctx, d, add)
 
 	// Sign-in.
 	if d.Boot != nil {
@@ -338,11 +343,27 @@ func Run(ctx context.Context, d Deps) *Report {
 		} else {
 			add("session reports", OK, "links are signed with a key derived from server.auth.session_secret; settings/reports decides which sessions get one")
 		}
+		if a.OIDC != nil {
+			if a.OIDC.TrustUnverifiedEmail {
+				add("sign-in email verification", Warn, "server.auth.oidc.trust_unverified_email is on: an ID token without email_verified is trusted, so the provider must only issue addresses your organization assigns")
+			} else {
+				add("sign-in email verification", OK, "an ID token must say its email address is verified")
+			}
+		}
 		if a.OIDC != nil && len(a.Admins) == 0 && d.Config != nil && !hasAdmin(d.Config.Snapshot("").RBAC) {
 			add("dashboard admins", Fail, "nobody has the admin role: set server.auth.admins")
 		}
 		if !strings.HasPrefix(d.Boot.Server.PublicURL, "https://") && !dev {
 			add("public URL", Warn, "%s is not https: session cookies and webhooks travel unencrypted", d.Boot.Server.PublicURL)
+		}
+		// Set by the Helm chart (server.network_policy); other installs do
+		// not say, and are not checked.
+		if np := d.Boot.Server.NetworkPolicy; np != nil {
+			if *np {
+				add("network policies", OK, "Postgres, kojo-proxy's admin port and the metrics port take connections only from the pods the chart names")
+			} else {
+				add("network policies", Warn, "the Helm chart's networkPolicy.enabled is false: any pod in the cluster can reach Postgres, kojo-proxy's admin port (its token is the only check) and the metrics port (no check at all). Set networkPolicy.enabled, with networkPolicy.ingressFrom for your ingress controller")
+			}
 		}
 	}
 	return r

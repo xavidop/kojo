@@ -333,10 +333,10 @@ func TestExecEnvironment(t *testing.T) {
 	sb, err := d.Create(ctx, s)
 	require.NoError(t, err)
 
-	res := sh(t, ctx, sb, `printf '%s|%s|%s|%s|%s|%s' "$HTTPS_PROXY" "$http_proxy" "$NO_PROXY" "$SSL_CERT_FILE" "$KOJO_CRED_GITHUB" "$KOJO_SANDBOX_ID"`)
+	res := sh(t, ctx, sb, `printf '%s|%s|%s|%s|%s|%s|%s' "$HTTPS_PROXY" "$http_proxy" "$NO_PROXY" "$SSL_CERT_FILE" "$KOJO_CRED_GITHUB" "$KOJO_SANDBOX_ID" "$GIT_HTTP_PROXY_AUTHMETHOD"`)
 	require.Equal(t, 0, res.ExitCode, res.Stderr)
 	fields := strings.Split(res.Stdout, "|")
-	require.Len(t, fields, 6)
+	require.Len(t, fields, 7)
 	pol, _ := r.proxy.policy(sb.ID())
 	want := "http://" + sb.ID() + ":" + pol.Token + "@" + proxyIP + ":3128"
 	assert.Equal(t, want, fields[0], "the proxy is named by address: the sandbox cannot look a name up")
@@ -345,6 +345,7 @@ func TestExecEnvironment(t *testing.T) {
 	assert.True(t, strings.HasSuffix(fields[3], "/etc/kojo/ca-bundle.crt"), fields[3])
 	assert.Equal(t, sandbox.Placeholder("github"), fields[4])
 	assert.Equal(t, sb.ID(), fields[5])
+	assert.Equal(t, "basic", fields[6], "git sends the proxy credentials with its first request")
 
 	// The proxy got the real credential; the sandbox only the placeholder.
 	require.Len(t, pol.Credentials, 1)

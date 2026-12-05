@@ -50,15 +50,45 @@ Skill kits and the runtime config name credentials; they do not hold them. A cre
 | Forge | What the core uses | What a sandbox's proxy injects for cloning |
 |---|---|---|
 | GitHub | A GitHub App. Installation tokens last about an hour, are cached per installation and renewed five minutes before they expire. | A separate installation token per request, limited to the session's repository with `contents: read` and `metadata: read`. Read-only twice: by its scope, and at the proxy. |
-| GitLab | The configured project or group access token, with the `api` scope | The same configured token. It is not short-lived and not scoped down. kojo-proxy sets it only on requests that cannot write. |
-| Forgejo and Gitea | The configured access token of the bot user | The same configured token. It does not expire and is not scoped down. kojo-proxy sets it only on requests that cannot write. |
-| Bitbucket Cloud | The configured API token of the bot account, with the scopes listed on [Bitbucket](/docs/surfaces/bitbucket/#set-up) | The same configured token, for `bitbucket.org` and `api.bitbucket.org`. It lasts until the expiry date chosen when it was created and is not scoped down to the repository. kojo-proxy sets it only on requests that cannot write. |
+| GitLab | The configured project or group access token, with the `api` scope | The same configured token. It is not short-lived and not scoped down. kojo-proxy sets it only on git's fetch. |
+| Forgejo and Gitea | The configured access token of the bot user | The same configured token. It does not expire and is not scoped down. kojo-proxy sets it only on git's fetch. |
+| Bitbucket Cloud | The configured API token of the bot account, with the scopes listed on [Bitbucket](/docs/surfaces/bitbucket/#set-up) | The same configured token, for `bitbucket.org` and `api.bitbucket.org`. It lasts until the expiry date chosen when it was created and is not scoped down to the repository. kojo-proxy sets it only on git's fetch on `bitbucket.org`, and only on reads on `api.bitbucket.org`. |
 
-Every forge's clone credential is marked read-only. kojo-proxy sets a read-only credential only on requests that cannot change anything on a forge: `GET`, `HEAD` and `OPTIONS`, and the `POST` of a git fetch or clone (a path that ends in `/git-upload-pack`). A push is a `POST` to `git-receive-pack`, and a writing API call is a `POST`, `PUT`, `PATCH` or `DELETE`: those requests still go out, but without the credential, so the forge treats them as anonymous.
+Every forge's clone credential is marked read-only, and each forge marks the host it serves git from (`github.com` or the Enterprise Server host, the GitLab and Forgejo hosts, `bitbucket.org`); `api.github.com` and `api.bitbucket.org` serve only an API. On a git host kojo-proxy sets a read-only credential on git's fetch and nothing else: its ref discovery, `GET …/info/refs?service=git-upload-pack`, and the `POST …/git-upload-pack` that follows, each on a clean path with no percent-escapes, after at least one other segment, outside the forges' API routes such as `/api/v4`, `/api/2.0` and `/!api` (the [proxy page](/docs/sandboxes/proxy/#credential-injection) has the exact rule). Every other request to that host goes out without it, the API's reads included: a token that can read a repository's settings reads its secrets there, such as a GitLab project's CI/CD variables (`GET /api/v4/projects/:id/variables`) and runners token (in `GET /api/v4/projects/:id`) for a Maintainer, or a Forgejo repository's Actions variables and webhooks for an administrator. Nothing kōjō runs in a sandbox reads a forge's API, and kōjō does not clone with Git LFS. On a host that serves only an API, which the core never adds to a sandbox (a kit has to name it), the credential is set on `GET`, `HEAD` and `OPTIONS`. A push is a `POST` to `git-receive-pack`, and a writing API call is a `POST`, `PUT`, `PATCH` or `DELETE`: like every request the rule leaves out, they still go out, but without the credential, so the forge treats them as anonymous.
 
-GitLab, Forgejo and Bitbucket have no equivalent of an installation token, so on those forges the credential behind the proxy is the configured token itself: not short-lived, and able to write. With kojo-proxy (the `k8s`, `e2b` and `docker` drivers) a sandbox cannot use it to write. It can still use it to read whatever that token can read on the forge host.
+On any host, and before the rule above, reads that answer with a token that can write are left out:
 
-The `sbx` driver is the exception. Docker Sandboxes' own proxy injects the credential and cannot apply the read-only rule, so with `sbx` code in a sandbox can act on a GitLab, Forgejo or Bitbucket host with the configured token's full rights. The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy. See [Known limits](#known-limits).
+- GitLab's `GET /jwt/auth` and Forgejo's and Gitea's `GET /v2/token` answer with a container registry token, which can push when the request asks for that scope.
+- `GET …/conan/<version>/users/authenticate` (GitLab, Forgejo, Gitea) answers with a Conan registry token, which uploads packages.
+- Forgejo's and Gitea's `GET …/actions/runners/registration-token` (of a repository, an organization, a user or the instance) creates a runner registration token if there is none and answers with it. A runner registered with it is sent the repository's jobs, each with a token that can push and with the workflow's secrets. Forgejo answers it to a repository administrator, which the bot is.
+
+None of them gets the clone credential, so a sandbox cannot use it to reach the forge's registries or to register a runner.
+
+GitLab, Forgejo and Bitbucket have no equivalent of an installation token, so on those forges the credential behind the proxy is the configured token itself: not short-lived, and able to write. With kojo-proxy (the `k8s`, `e2b` and `docker` drivers) a sandbox cannot use it to write, nor to read the forge's API. It can still fetch with it: any repository that token can read on the forge host.
+
+With the `sbx` driver, Docker Sandboxes' own proxy sets the credential, on every request to its host. There the driver adds sandbox-scoped deny rules for each host of a read-only credential, before the credential's value is stored: on a host that serves only an API every `POST`, `PUT`, `PATCH` and `DELETE`; on a git host everything but git's fetch (`HEAD`, `OPTIONS`, `PUT`, `PATCH` and `DELETE`, every `GET` whose path does not end in `/info/refs`, every `POST` whose last segment does not start with `git-u`, and both under the API routes). sbx's proxy answers a request they match with its own `403` and does not send it: where kojo-proxy sends a request without the credential, sbx refuses it, so on sbx a sandbox reaches a forge's git host for git's fetch only. sbx matches the path after decoding its escapes and cleaning it, and refuses a path with a `..` segment outright. It cannot express kojo-proxy's exact rule (a deny always beats an allow, its path globs cannot say "not this suffix", and its rules match no query), so its rules are a little wider: they let through git's ref discovery with another query, git's own paths written another way, and API versions no forge uses, where no forge writes or hands out a secret. The [sbx page](/docs/sandboxes/sbx/#read-only-credentials) lists them.
+
+What each driver does with a read-only credential:
+
+```mermaid
+flowchart TD
+    R["Request from a sandbox to a forge host with a read-only clone credential"] --> H{"What the host serves"}
+    H -- "an API only: api.github.com, api.bitbucket.org" --> AM{"Method"}
+    AM -- "GET, HEAD, OPTIONS" --> SET["Credential set, kojo-proxy and sbx"]
+    AM -- "POST, PUT, PATCH, DELETE" --> NO["kojo-proxy: sent without the credential. sbx: refused with its 403"]
+    H -- git --> A{"Under an API route: /api/ then v1, v4, 2.0 or another version, graphql, forgejo, packages; or /!api?"}
+    A -- yes --> NO
+    A -- no --> M{"Method and path, after another segment"}
+    M -- "GET …/info/refs" --> Q{"Query exactly service=git-upload-pack?"}
+    Q -- "no: a push's discovery, git's older protocol" --> W["kojo-proxy: sent without the credential. sbx: credential set"]
+    Q -- yes --> C{"Exactly git's path: clean, no percent-escapes?"}
+    M -- "POST whose last segment starts with git-u" --> C
+    M -- "anything else: API reads, web pages, archives, HEAD, OPTIONS, writes, git-receive-pack, LFS" --> NO
+    C -- yes --> SET
+    C -- "no: another case, a longer last segment, a path sbx cleans or decodes into one" --> W
+```
+
+The `kojo/*` branch rule is enforced by the core's forge adapters; it does not bind a request a sandbox sends through a proxy.
 
 When a [follow-up](/docs/surfaces/triggers/#follow-ups) adds a commit to one of kōjō's pull requests, the core names the commit the session cloned, and each adapter refuses to write when the branch is somewhere else:
 
@@ -80,12 +110,12 @@ A sandbox reaches the network only through a proxy that sits outside it.
 With the `k8s`, `e2b` and `docker` drivers this is **kojo-proxy**, part of the kōjō binary. It runs inside `kojo serve` (embedded mode) or as its own deployment (`kojo proxy`, remote mode, the default for `k8s`).
 
 - A sandbox authenticates to the proxy with its sandbox ID and a token of its own. The token selects that sandbox's policy and is not a credential for anything else. A request without valid proxy credentials gets 407.
-- A request to a host that is not on the sandbox's allowlist gets 403. An empty allowlist denies everything.
-- An allowlisted host that resolves to a loopback, link-local, private or otherwise non-public address gets 403, unless `sandbox.proxy.allow_private` is set. The proxy resolves the name itself and connects to the address it checked, so DNS rebinding does not get past the check. This stops a sandbox from reaching the cloud metadata service or the network kōjō runs in.
+- A request to a host that is not on the sandbox's allowlist gets 403, and so does one to a port its entry does not name: an entry without a port allows 443 and 80, `host:port` allows that port. An empty allowlist denies everything.
+- An allowlisted host that resolves to a loopback, link-local, private or otherwise non-public address gets 403, unless `sandbox.proxy.private_hosts` names it (a forge on a private network) or `sandbox.proxy.allow_private` is set (every host). The proxy resolves the name itself and connects to the address it checked, so DNS rebinding does not get past the check. This stops a sandbox from reaching the cloud metadata service or the network kōjō runs in.
 - For a host that has a credential, the proxy terminates TLS with a certificate signed by its own CA and sets the credential header. The sandbox trusts that CA; the CA's private key stays with the proxy.
 - Every other allowlisted host gets a blind tunnel that the proxy cannot read.
 - The header is set when the request has none, or when it carries the placeholder (plainly, or inside a Basic value, which is how git sends tokens). A header the sandbox filled with something else is left alone. An expired credential is not injected.
-- A credential marked read-only, which every forge clone credential is, is set only on `GET`, `HEAD` and `OPTIONS` requests and on git's fetch `POST`. Other requests to that host go out without it.
+- A credential marked read-only, which every forge clone credential is, is set only on `GET`, `HEAD` and `OPTIONS` requests (except the two registry token reads) and, on a host that serves git, on git's fetch `POST`. Other requests to that host go out without it.
 - The proxy never logs a header value or a token. It does not chain through another proxy from its environment.
 - In remote mode the core drives the proxy through an admin API protected by `sandbox.proxy.admin_token`. The admin API does not start without a token.
 - In remote mode the core also keeps, in its own memory, the last policy it sent for each sandbox it has not destroyed, credential values included, so that it can send it again to a proxy replica that restarted, appeared or missed it. It resolves the credentials again before it does, and never sends a value that has expired. Nothing of it is written to disk, the database or a log.
@@ -93,7 +123,7 @@ With the `k8s`, `e2b` and `docker` drivers this is **kojo-proxy**, part of the k
 
 Inside the sandbox, a credential appears as a placeholder: the environment variable `KOJO_CRED_<NAME>` with the value `kojo-placeholder-<name>`.
 
-With the `sbx` driver kojo-proxy is not involved. Docker Sandboxes has its own host-side proxy; kōjō hands credential values to it on standard input and generates a kit with the allowlist.
+With the `sbx` driver kojo-proxy is not involved. Docker Sandboxes has its own host-side proxy; kōjō hands credential values to it on standard input, generates a kit with the allowlist, and adds deny rules that keep read-only credentials to git's fetch.
 
 The proxy's deployment and settings are covered in [kojo-proxy](/docs/sandboxes/proxy/).
 
@@ -101,7 +131,7 @@ The proxy's deployment and settings are covered in [kojo-proxy](/docs/sandboxes/
 
 Egress is deny by default. What a sandbox may reach is the result of three layers:
 
-1. **The admin's limits.** `settings/egress` lists the hosts and credential names any kit may ask for. Hosts are hostnames or `*.domain` patterns; a bare `*` is refused. A skill whose kit asks for more is dropped when skills are resolved, and a draft that asks for more cannot be activated or tested. Built-in skills are exempt, because their kits are part of the release.
+1. **The admin's limits.** `settings/egress` lists the hosts and credential names any kit may ask for. Hosts are hostnames or `*.domain` patterns, for ports 443 and 80, or with `:port` for that port; a bare `*` is refused. A skill whose kit asks for more is dropped when skills are resolved, and a draft that asks for more cannot be activated or tested. Built-in skills are exempt, because their kits are part of the release.
 2. **The skill's kit.** `egress.allow` and `credentials` in `kit.yaml` say what that skill needs.
 3. **The session's repository.** The core adds the forge host and its clone credential.
 
@@ -119,9 +149,9 @@ A driver reports its isolation level. Only a microVM or gVisor counts as secure;
 | `k8s` with a Kata RuntimeClass | A microVM per pod | A NetworkPolicy or CiliumNetworkPolicy that only lets sandbox pods reach kojo-proxy | Yes |
 | `k8s` with a gVisor RuntimeClass | A user-space kernel | The same | No |
 | `e2b` | A microVM per sandbox, at an E2B-compatible service | The service's firewall, set per sandbox: all outbound traffic denied except to kojo-proxy's address | No |
-| `docker` | A plain container on the host's kernel. Development only. | A Docker network created with `--internal` | No |
+| `docker` | A plain container on the host's kernel. Development only. | A Docker network created with `--internal`, on which the host has no address | No |
 
-A skill's `needs_docker` is honoured where the driver can provide a Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so.
+A skill's `needs_docker` is honoured where the driver can provide a Docker daemon. Where it cannot, the skill runs without Docker and its subagent is told so. On `k8s` it takes a Kata RuntimeClass and a privileged container, whose privilege is the VM's as long as the container runtime keeps the node's devices out of the VM (`privileged_without_host_devices = true`; see [the k8s driver](/docs/sandboxes/k8s/#isolation)).
 
 ### sbx
 
@@ -129,6 +159,7 @@ A skill's `needs_docker` is honoured where the driver can provide a Docker daemo
 - The host needs hardware virtualization, a signed-in sbx (`sbx login`) and the deny-all network preset (`sbx policy init deny-all`). Under another preset every sandbox can also reach that preset's hosts; under `allow-all` the driver reports that egress is not enforced.
 - sbx fixes a sandbox's credential routes when the sandbox is created. kōjō therefore creates a sandbox with every credential the session's usable skills on that image declare.
 - `*.example.com` matches one label in sbx, not any depth.
+- An allowlist entry without a port allows every port of its host in sbx, where kojo-proxy allows 443 and 80. An entry with a port allows that port in both.
 - Everything the driver assumes beyond Docker's documentation is listed in [assumptions.go](https://github.com/xavidop/kojo/blob/main/internal/sandbox/sbx/assumptions.go).
 
 ### k8s
@@ -137,7 +168,9 @@ The `k8s` driver passed the driver conformance suite on kind with gVisor and wit
 
 - The driver refuses a RuntimeClass that is neither Kata nor gVisor. The exception is development mode with a RuntimeClass labelled `kojo.dev/insecure-dev=true`, which is how runc is used on kind.
 - No credential is written to the cluster. The pod spec, the claim and the ConfigMap hold the proxy's CA certificate and placeholders.
-- Sandbox pods do not mount a service account token.
+- Sandbox pods do not mount a service account token. Their containers run without capabilities or privilege escalation, under the `RuntimeDefault` seccomp profile, except the privileged container of a kit that needs Docker on Kata.
+- With the Helm chart, sandboxes run in a namespace of their own, `<release namespace>-sandboxes`, and kōjō's Role is there only: it may run commands in the pods of that namespace, never in its own, kojo-proxy's or Postgres's. The Role grants what the driver calls and nothing more (no Secrets, no pod creation or deletion, no logs or events).
+- That namespace enforces Pod Security `baseline` (`privileged` on Kata), and a ValidatingAdmissionPolicy refuses pods, SandboxTemplates and Sandboxes that use the node's namespaces, a hostPath, a privileged container (except on Kata), another RuntimeClass or ServiceAccount, or a mounted ServiceAccount token. So a compromised kōjō cannot use its Role to write a template that starts a pod on the node. A LimitRange bounds containers that name no resources.
 - The proxy environment variables direct traffic; they do not force it. What forces it is the network policy. The Helm chart ships one. The driver reports that egress is not enforced when no policy selects the sandbox pods.
 - The proxy settings are set per command, not in the pod spec. A daemon that the image starts by itself does not get them.
 
@@ -154,7 +187,7 @@ With the `e2b` driver the sandboxes run at an E2B-compatible service, which is s
 
 ### docker
 
-The `docker` driver needs `dev: true` in `kojo.yaml`. A container shares the host's kernel, so this driver is not a boundary for code you do not trust. It keeps the rest of the model so that a development setup behaves like a real one: credentials stay outside, egress goes through kojo-proxy on an internal network, and containers run with `no-new-privileges`, without `NET_RAW` and with a PID limit. Sandboxes on the same network can open connections to each other.
+The `docker` driver needs `dev: true` in `kojo.yaml`. A container shares the host's kernel, so this driver is not a boundary for code you do not trust. It keeps the rest of the model so that a development setup behaves like a real one: credentials stay outside, egress goes through kojo-proxy on an internal network on which the host has no address, and containers run with `no-new-privileges`, without `NET_RAW` and with a PID limit. Sandboxes on the same network can open connections to each other.
 
 ## Prompt injection
 
@@ -168,6 +201,8 @@ Whether a request may change code is decided at intake, from who sent it, not fr
 - An automatic event runs only the skill an operator configured for it, and may change code only when the event's author has that permission.
 - In chat, only users with the `operator` role may trigger write actions.
 - On an issue tracker (Linear, Jira, Asana), only people with the `operator` role may trigger write actions, looked up in the `rbac` object by an email the tracker's adapter vouches for. On Linear that is the address Linear reports for the user, which is the account's sign-in identity. Jira and Asana give a bot no address it can rely on (Jira leaves it out of webhooks and hides it unless the person shows it; Asana does not say whether it was verified), so there only `users` in `kojo.yaml`, which maps an account ID to an email, gives a person a role. Changes made by automations and apps have no email and are read-only. A ticket becomes work only on the one enabled repository the `repos` object maps it to; one that maps to none or to several starts nothing. See [Issue trackers](/docs/surfaces/#issue-trackers).
+- A production alert from Sentry starts work only on the one enabled repository whose `alerts` entry maps its project. Whoever can send an event to the project's DSN (public in a browser or mobile application) chooses the error's message, its environment, which frames are `in_app` and their source lines. Such a session may change code in that repository and nothing more: team memory is read-only to it, it cannot propose a schedule, its linked repositories are read-only, and its pull request is always a draft that kōjō never merges, whatever the merge policy, follow-ups included. Its commit is named after the Sentry issue only, and in its title and description a zero-width space breaks each closing or reopening keyword that a reference follows (`#12`, `owner/repo#12`, an address, a tracker key such as `ENG-12`; the [full list of forms](/docs/surfaces/sentry/#the-pull-request) is checked by tests of the pattern, not against live forges). The title still starts with the Sentry short ID, which a tracker that links pull requests by a key in the title can take for one of its own issues. An entry with `mode: report` runs it read-only. The event's user, request, contexts and breadcrumbs are never read. See [Sentry](/docs/surfaces/sentry/#what-a-session-may-do).
+- A production alert from Datadog is held to the same rules, with the issue's service in place of the project: whoever can make the service report an error chooses its message, its stack and, through its tags, the scope the monitor's group names. Before answering the delivery, kōjō reads the issue with Datadog's API and starts nothing when the issue belongs to another service than the scope's (`alert_mismatch`), or when the API refuses the request or answers about another issue (`alert_unread`), since the webhook carries no error of its own. When the API fails in a way that may pass, the delivery is answered `503` for Datadog to send again. A sample's RUM session, trace, user and event are never read. See [Datadog](/docs/surfaces/datadog/#what-the-session-sees).
 - A merged pull request starts work on another repository only where an operator listed that repository and a skill under the merged one's `on_merge`. Those sessions are trusted: the operator asked for them, and the forge let the merge happen.
 - A failed check on one of kōjō's own open pull requests starts a follow-up only where the repository opts in (`follow_up.checks`), and only with the trust of whoever asked for the pull request, read again when the check fails: their forge permission, or their operator role in the `rbac` object. When that cannot be read again (a schedule, an API token, a role a chat surface vouched for), nothing runs. Review comments without a mention never start one. See [Follow-ups](/docs/surfaces/triggers/#follow-ups).
 - A message to a session at work is decided the same way: a mention on the session's issue or pull request reaches it only when its author has `trigger_permission`, a message in its chat thread or a comment on its ticket only when its sender has the `operator` role, and the dashboard, API, MCP and CLI only take one from an operator. Anyone else's mention is rejected as before, and anyone else's chat message or ticket comment is a read-only request of its own. A message cannot make a session more trusted than its request, and a read-only session takes no messages. See [Talking to a session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work).
@@ -239,7 +274,7 @@ The table of sources and conditions is in [Concepts](/docs/concepts/). The setup
 
 kōjō has four roles: `viewer`, `skill:edit`, `operator` and `admin`. Every API route requires one. What decides how far the factory may go on its own (merge policy, egress and credential limits, RBAC, the skills source, the activation gate, auto-merge on a repository) needs `admin`. The full tables are in [Managing kōjō](/docs/manage/#roles).
 
-- **Sign-in** is OpenID Connect: authorization code flow with PKCE, state and nonce, a verified ID token, and an optional list of allowed email domains. The session cookie is signed with HMAC-SHA256, lasts 12 hours, and is `HttpOnly` and `SameSite=Lax`. Details: [sign-in](/docs/manage/dashboard/#sign-in).
+- **Sign-in** is OpenID Connect: authorization code flow with PKCE, state and nonce, a verified ID token, and an optional list of allowed email domains. The token must say its email address is verified (`email_verified: true`); a provider that never sends the claim is accepted only with `server.auth.oidc.trust_unverified_email`, which `kojo doctor` warns about. Earlier versions accepted a token without the claim. Details: [verified email addresses](/docs/manage/dashboard/#verified-email-addresses). The session cookie is signed with HMAC-SHA256, lasts 12 hours, and is `HttpOnly` and `SameSite=Lax`; with an https public URL it is `Secure` and named with the `__Host-` prefix, so no other host can set it. The sign-in flow's cookie carries its 10-minute expiry inside its signed value. Details: [sign-in](/docs/manage/dashboard/#sign-in).
 - **Roles are read on every request** from the `rbac` object, so removing a role applies at once.
 - **Unknown users get nothing by default.** A signed-in user whom the access settings do not name has no role and every API call answers 403. Only when `server.auth.oidc.allowed_domains` restricts sign-in to your own email domains does such a user get `viewer`.
 - **CSRF**: a state-changing request made with the session cookie must carry the `X-Kojo-Csrf` header. Details: [CSRF](/docs/manage/api/#csrf).
@@ -266,8 +301,10 @@ Every inbound webhook is verified before its body is decoded. A request that fai
 | Linear | `POST /webhooks/linear` | Hex HMAC-SHA256 of the body in `Linear-Signature`, keyed with `trackers.linear.webhook_secret`, compared in constant time. The body's `webhookTimestamp` must be within a minute, and a delivery from another workspace than the API key's is ignored. |
 | Jira Cloud | `POST /webhooks/jira` | `sha256=` and the hex HMAC-SHA256 of the body in `X-Hub-Signature`, keyed with `trackers.jira.webhook_secret`, compared in constant time. An unsigned delivery is refused. |
 | Asana | `POST /webhooks/asana` | Hex HMAC-SHA256 of the body in `X-Hook-Signature`, compared in constant time with each secret in `trackers.asana.webhook_secrets`. A handshake (`X-Hook-Secret`) is answered with its own secret and carries no events; kōjō does not keep that secret, so a webhook someone else creates to kōjō's address delivers nothing. |
+| Sentry | `POST /webhooks/sentry` | Hex HMAC-SHA256 of the body in `Sentry-Hook-Signature`, keyed with `alerts.sentry.client_secret`, compared in constant time. Sentry signs no timestamp, so a captured delivery can be sent again: a delivery whose ID is kept with a session it started starts nothing more, a delivery that started nothing (turned down, for example while the issue had a session open) can start one when sent again later, and the per-issue bounds (one session at a time, one open pull request, three sessions, `max_per_day`) limit what any of them can start. An event of another organization than `alerts.sentry.org` is ignored. |
+| Datadog | `POST /webhooks/datadog` | Datadog signs no webhook. The webhook sends `alerts.datadog.webhook_secret` (at least 32 bytes) in `X-Kojo-Webhook-Secret`, from a custom variable hidden from view, compared in constant time before the body is read; a body larger than 64 KiB is refused. A captured delivery can be sent again: its event ID is kept only with a session it started, so such a delivery starts nothing more, while one that started nothing (turned down, for example while the issue had a session open) can start one when sent again later. The per-issue bounds limit what any of them can start. Anyone who may edit Datadog's Webhooks integration can use the hidden variable in another webhook. The keys pin the organization: an issue of another one cannot be read, and then nothing starts. |
 
-A webhook body may be at most 25 MiB. A forge delivery is processed once: its delivery ID is the request's deduplication key.
+A webhook body may be at most 25 MiB, and the routes above read it before they can check its signature. So that a sender without the secret cannot hold the server with slow or large bodies, each of these routes, Teams' included, gives a body 30 seconds to arrive and then closes the connection, and at most 64 deliveries across them are read or handled at once: one more is answered `503` with `Retry-After` straight away, without being read. The dashboard, the API and `/mcp` are not behind either bound. A forge delivery is processed once: its delivery ID is the request's deduplication key.
 
 ## Shareable session reports
 
@@ -348,6 +385,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `session reports` | | `server.auth.session_secret` is not set, so no link to a [shareable report](/docs/observability/reports/) is made |
 | `dashboard admins` | OIDC is configured and nobody has the `admin` role | |
 | `public URL` | | `server.public_url` is not HTTPS |
+| `network policies` | | The Helm chart runs with `networkPolicy.enabled: false` (`server.network_policy: false`), so any pod in the cluster can reach Postgres, kojo-proxy's admin port and the metrics port. Installs that do not set `server.network_policy` get no line. |
 
 The egress probe is skipped when `sandbox.image` is not set, because there is no image to create the probe sandbox from.
 
@@ -361,13 +399,16 @@ These are the places where the build is weaker than the model above reads.
 
 - The `docker` driver does not isolate and is for development.
 - On Kubernetes, egress is only as strong as the network policy and the CNI that enforces it.
+- The sandbox namespace's admission policy needs Kubernetes 1.30 or later. Without it, Pod Security alone checks the sandbox pods, nothing checks the SandboxTemplates kōjō writes, and on Kata, where the level is `privileged`, nothing besides the driver's own pod spec keeps a sandbox off the node's namespaces.
 - With the `e2b` driver, egress is only as strong as the service's firewall. The driver checks what the service reports about each sandbox; it cannot see the firewall itself. A sandbox's proxy token crosses the network between the service and kojo-proxy unencrypted.
 - The egress probe needs `curl` or `wget` in the sandbox image.
 
 ### Limits of the forge credentials
 
-- GitLab, Forgejo and Bitbucket clone credentials are the configured token: not short-lived and not scoped to one repository. kojo-proxy sets it only on requests that cannot write, so with the `k8s`, `e2b` and `docker` drivers a sandbox cannot push or call a writing API with it. Code in a sandbox can still read with it: anything that token can read on the forge host, not only the session's repository. This includes code from a pull request by an untrusted author, when a skill that runs commands is configured to run automatically on pull requests. Give that token the narrowest role and scope that works.
-- With the `sbx` driver the read-only rule is not enforced, because Docker Sandboxes' own proxy injects the credential. There, code in a sandbox can send any request to a GitLab, Forgejo or Bitbucket host with the configured token, writes included. GitHub is not affected: its clone token is read-only by scope.
+- GitLab, Forgejo and Bitbucket clone credentials are the configured token: not short-lived and not scoped to one repository. kojo-proxy sets it only on git's fetch, so with the `k8s`, `e2b` and `docker` drivers a sandbox cannot push, call a writing API or read the forge's API with it; with `sbx`, deny rules refuse everything else on the forge's git host. Code in a sandbox can still fetch with it: any repository that token can read on the forge host, not only the session's repository. This includes code from a pull request by an untrusted author, when a skill that runs commands is configured to run automatically on pull requests. Give that token the narrowest role and scope that works.
+- With the `sbx` driver the read-only rule is a set of deny rules in sbx's proxy, not kojo-proxy's exact match. On a git host a `GET` of `…/info/refs` carries the credential there whatever its query (sbx's rules match none): a push's ref discovery and git's older protocol list the same refs as a fetch's. So does a request whose path sbx reads as git's written another way (another case, a longer last segment of a `POST` that starts with `git-u`, empty or `.` segments, a trailing slash or percent-escapes, which sbx cleans and decodes), and one under an API version no forge uses (`/api/v2`, `/api/3.0`); no forge has a writing endpoint or a secret at such a path. A method other than `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH` and `DELETE` also carries it. The rules are per host, so a credential that may write, set on the same host as a read-only one, is held to them too. sbx refuses what kojo-proxy would send without the credential, so a request to the forge's git host that works anonymously, such as a public repository's API, its pages and archives, or Git LFS, fails there. Each rule takes about 0.4 seconds to add: a sandbox with a forge's clone credential (one git host, 38 rules) takes about 15 seconds longer to create.
+- A fetch from a GitLab subgroup path that looks like an API route, `…/api/<v1|v4|2.0|graphql|packages|forgejo>/…` (a subgroup `api` with such a subgroup under it), goes out without the credential on kojo-proxy and is refused on sbx, so a private project there cannot be cloned from a sandbox.
+- The forge's container and Conan registries cannot be used with the clone credential from a sandbox, and no runner can be registered with it, on any driver: GitLab's `/jwt/auth`, Forgejo's `/v2/token`, `…/conan/<version>/users/authenticate` and `…/runners/registration-token` never get it.
 - kojo-proxy keeps sandbox policies in memory. A restarted replica holds none until the kōjō server that set a policy sends it again, a few seconds; with several replicas it is not ready until then, and a single replica answers 407 meanwhile. If that kōjō server restarted as well, the sandbox gets 407 from a restarted replica until its session runs its next skill, which applies the policy again.
 - A proxy replica that kōjō cannot reach, while sandboxes still can, keeps its policies as they were until kōjō reaches it again: a policy replaced or deleted in the meantime still applies there, so a deleted sandbox's token still selects its policy on that replica. kōjō retries every 2 seconds, gives up on a replica only when it restarts or is no longer discovered, and `kojo doctor` fails on a ready replica that lacks policies or deletes. A single `admin_url` with a load balancer in front of several replicas would leave all but one behind: kōjō logs it at error level and `kojo doctor` fails.
 - Branch protection is read when a repository is enabled, by `kojo doctor`, and before an auto-merge. It is not watched in between: protection removed on the forge later is found by the next doctor run, not at once.
@@ -394,13 +435,13 @@ These are the places where the build is weaker than the model above reads.
 - The session cookie is stateless. Signing out clears it in the browser; there is no server-side revocation. A person removed from the access settings loses their roles at once. Where `allowed_domains` is set they stay a `viewer` until the cookie expires, at most 12 hours later.
 - API tokens are static and do not expire. Rotating one means editing `kojo.yaml` and restarting.
 - A [shareable report](/docs/observability/reports/) link is a bearer link: it is tied to no person, so whoever has it, a forwarded copy included, can read the report until it expires or an admin revokes the session's links.
-- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks.
+- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks. The Helm chart serves it on `:9090`; with `networkPolicy.enabled` only the peers in `networkPolicy.metricsFrom` reach it, and with none named, no pod does.
 
 ### Limits of the audit log and budgets
 
 - The audit triggers refuse `UPDATE`, `DELETE` and `TRUNCATE`. A database role that owns the table can still drop them. Restrict who can connect to the database with such a role.
 - A failed audit write is logged and does not stop the work.
-- `proxy.deny` entries are written by the embedded proxy only. A standalone `kojo proxy` has no database: it logs every refusal as an `egress refused` line with the sandbox, the host, the method and the reason, and it has no audit entries and no metrics endpoint.
+- `proxy.deny` entries are written by the embedded proxy only. A standalone `kojo proxy` has no database: it logs every refusal as an `egress refused` line with the sandbox, the host, the port, the method and the reason, and it has no audit entries and no metrics endpoint.
 - kōjō ships no model price table. A tier without a configured price costs 0, so the USD budgets do not bound it.
 
 ## Reporting a vulnerability

@@ -281,7 +281,17 @@ func (s *sbxSandbox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
 		return err
 	}
 
+	// Read-only rules go in before a credential's value is stored, and come
+	// out only after it is gone, so a read-only credential is never set on
+	// a write.
+	readOnly := readOnlyHosts(creds)
+	if err := s.addReadOnlyRules(ctx, &st, readOnly); err != nil {
+		return err
+	}
 	if err := s.syncSecrets(ctx, &st, creds); err != nil {
+		return err
+	}
+	if err := s.removeReadOnlyRules(ctx, &st, staleReadOnly(st, readOnly)); err != nil {
 		return err
 	}
 	st.Credentials = st.Credentials[:0]

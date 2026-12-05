@@ -89,6 +89,87 @@ func TestLayering(t *testing.T) {
 	assert.Equal(t, []string{"review-pr", "triage"}, limited.Names())
 }
 
+// A dashboard copy shadows the git skill of its scope while it is there;
+// deleting it hands the name back to git, as moving a scope to .factory/
+// files needs. Without a git skill the name falls through to the next layer.
+func TestDeletingADashboardCopyHandsTheNameBackToGit(t *testing.T) {
+	r, cfg, _, _, repo := newResolver(t, map[string]string{".factory/skills/triage/SKILL.md": repoSkill})
+	ctx := context.Background()
+	id := repo.String()
+	dashboard := func(name string, files config.SkillFiles) {
+		t.Helper()
+		_, err := cfg.Put(ctx, store.RepoScope(id), config.ObjSkillPrefix+name, files, "ana", "")
+		require.NoError(t, err)
+	}
+	resolve := func() *skills.Set {
+		t.Helper()
+		set, err := r.Resolve(ctx, id, cfg.Snapshot(id))
+		require.NoError(t, err)
+		return set
+	}
+	copyOf := func(name string) config.SkillFiles {
+		return config.SkillFiles{Files: map[string]string{"SKILL.md": "---\nname: " + name + "\ndescription: The dashboard's copy.\ntools: [get_issue]\n---\nbody"}}
+	}
+
+	dashboard("triage", copyOf("triage"))
+	dashboard("review-pr", copyOf("review-pr"))
+	set := resolve()
+	assert.Equal(t, "The dashboard's copy.", set.Skills["triage"].Description, "the dashboard copy wins within its layer")
+	assert.Equal(t, "The dashboard's copy.", set.Skills["review-pr"].Description)
+
+	dashboard("triage", config.SkillFiles{Deleted: true})
+	dashboard("review-pr", config.SkillFiles{Deleted: true})
+	set = resolve()
+	assert.Equal(t, "This repository's own triage.", set.Skills["triage"].Description, "the git skill applies again")
+	assert.Equal(t, skills.LayerRepo, set.Skills["triage"].Layer)
+	assert.NotEmpty(t, set.Skills["triage"].SHA)
+	assert.Equal(t, skills.LayerBuiltin, set.Skills["review-pr"].Layer, "without a git skill the name falls through")
+}
+
+// The same holds for the org's scope and its skills repository: a deleted
+// org copy hands the name to the skills repository's skill.
+func TestDeletingAnOrgCopyHandsTheNameBackToTheSkillsRepository(t *testing.T) {
+	r, cfg, _, f, _ := newResolver(t, nil)
+	ctx := context.Background()
+	skillsRepo := f.AddRepo("acme/skills", "main", map[string]string{
+		".factory/skills/triage/SKILL.md": "---\nname: triage\ndescription: The skills repository's triage.\ntools: [get_issue]\n---\nbody",
+	})
+	_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjSkillsSource, config.SkillsSourceSetting{Org: "git", Repo: "git", SkillsRepo: skillsRepo.String()}, "ana", "")
+	require.NoError(t, err)
+	dashboard := func(name string, files config.SkillFiles) {
+		t.Helper()
+		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjSkillPrefix+name, files, "ana", "")
+		require.NoError(t, err)
+	}
+	resolve := func() *skills.Set {
+		t.Helper()
+		set, err := r.Resolve(ctx, "", cfg.Snapshot(""))
+		require.NoError(t, err)
+		return set
+	}
+	copyOf := func(name string) config.SkillFiles {
+		return config.SkillFiles{Files: map[string]string{"SKILL.md": "---\nname: " + name + "\ndescription: The org's dashboard copy.\ntools: [get_issue]\n---\nbody"}}
+	}
+
+	set := resolve()
+	require.Contains(t, set.Skills, "triage")
+	assert.Equal(t, "The skills repository's triage.", set.Skills["triage"].Description)
+
+	dashboard("triage", copyOf("triage"))
+	dashboard("review-pr", copyOf("review-pr"))
+	set = resolve()
+	assert.Equal(t, "The org's dashboard copy.", set.Skills["triage"].Description, "the dashboard copy wins within the org's layer")
+	assert.Equal(t, "The org's dashboard copy.", set.Skills["review-pr"].Description)
+
+	dashboard("triage", config.SkillFiles{Deleted: true})
+	dashboard("review-pr", config.SkillFiles{Deleted: true})
+	set = resolve()
+	assert.Equal(t, "The skills repository's triage.", set.Skills["triage"].Description, "the skills repository's skill applies again")
+	assert.Equal(t, skills.LayerOrg, set.Skills["triage"].Layer)
+	assert.NotEmpty(t, set.Skills["triage"].SHA)
+	assert.Equal(t, skills.LayerBuiltin, set.Skills["review-pr"].Layer, "without a git skill the name falls through")
+}
+
 func TestSyncRepoAppliesFactoryFilesWithinLimits(t *testing.T) {
 	r, cfg, st, f, repo := newResolver(t, map[string]string{
 		"README.md": "api",

@@ -667,7 +667,511 @@ kojo/
 
 ---
 
-## 17. References
+## 17. Designs added after the first build
+
+The first build covered §1–§16. The designs below were approved on 2026-12-04 and built for the release after 0.3.0. Each is written as it was approved. Review and the security audit of the same release changed parts of each; `CLAUDE.md` records what was built where it differs, as it does for §1–§16.
+
+### 17.1 Production errors from Sentry
+
+Decided: an alert may open a pull request, which is always a draft and is never merged automatically. A mapping can be set to `mode: report` for a read-only session.
+
+**Intent.** Bugs reach kōjō only when someone files an issue. A team running Sentry already knows about an error before anyone files one. An alert rule in Sentry should be able to start a session that reproduces the error and fixes it in the right repository, ending with a draft pull request that links the Sentry issue.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - Sentry issue alerts, on sentry.io and self-hosted, start sessions on a mapped repository.
+  - Repeated alerts for one Sentry issue do not pile up, and error storms are bounded.
+  - The outcome reaches a chat channel when asked.
+- Non-goals:
+  - PagerDuty and Grafana; the contract leaves room for them, and Datadog came next (§17.2).
+  - Writing back to Sentry: its public API documents no way to comment on an issue.
+  - Sentry `issue` webhooks (created, resolved) as triggers, and metric alerts.
+- Anti-goals:
+  - An attacker who can make the application throw an error, and so controls the message, gets a change merged or gets text into the instructions.
+  - Personal data from events (user, IP, cookies, headers, breadcrumbs) reaches a model, the store or a pull request.
+
+**How Sentry delivers** (docs.sentry.io, read 2026-12-04)
+
+- **Integration.** An internal integration with "Alert Rule Action" enabled can be chosen in an issue alert rule ("Send a notification via an integration"). Each firing is a POST to the integration's webhook URL.
+- **Headers:**
+  - `Content-Type`;
+  - `Request-ID`, unique per delivery;
+  - `Sentry-Hook-Resource`: `installation`, `event_alert`, `issue`, `metric_alert`, `error`, `comment`, `seer` or `preprod_artifact`;
+  - `Sentry-Hook-Timestamp`;
+  - `Sentry-Hook-Signature`.
+- **Signature:** the HMAC-SHA256 hex digest of the exact body bytes, keyed with the integration's client secret. The timestamp is not signed.
+- **Timing:** Sentry waits 1 second for an answer and then counts a timeout.
+- **The `event_alert` payload:** `action: "triggered"`, `data.triggered_rule`, and `data.event`, the whole event:
+  - the exceptions, `exception.values[].{type, value, stacktrace.frames[]}`, each frame with `filename`, `abs_path`, `function`, `module`, `lineno`, `colno`, `in_app`, `context_line`, `pre_context` and `post_context`;
+  - `issue_id`, `issue_url`, `web_url`, and `url` (`https://sentry.io/api/0/projects/{org}/{project}/events/{event_id}/`);
+  - `title`, `culprit`, `level`, `release`, and `environment` (or the `environment` tag);
+  - `tags`, `user`, `request`, `contexts` and `breadcrumbs`.
+
+  The adapter's test payload is built from the documented example.
+- **Issue details:** `GET /api/0/organizations/{org}/issues/{issue_id}/` with `Authorization: Bearer <token>`. It returns `shortId`, `title`, `culprit`, `permalink`, `level`, `status` (`resolved`, `unresolved` or `ignored`), `count` (a string), `userCount`, `firstSeen` and `lastSeen`.
+- **Base URL:** configurable: sentry.io, `us.sentry.io`, `de.sentry.io`, or self-hosted.
+
+**The contract: `internal/surfaces/alerts`.** A small package like `internal/surfaces/tracker`:
+
+```go
+type Frame struct { File, Function, Module string; Line int; InApp bool; Context []string /* pre, line, post */ }
+type Exception struct { Type, Value string; Frames []Frame /* oldest first, as Sentry sends */ }
+type Alert struct {
+    Source, IssueID, Project, Environment, Release, Title, Culprit, Level string
+    EventID, Rule, URL /* web URL of the issue */ string
+    ShortID string; Count, Users int; FirstSeen, LastSeen time.Time; Status string // filled by Enrich
+    Exceptions []Exception; Transaction string
+}
+type Delivery struct { Alerts []Alert; DeliveryID string }
+type Source interface {
+    Name() string
+    ParseWebhook(r *http.Request, body []byte) (*Delivery, error) // verify, parse; no network
+    Enrich(ctx context.Context, a *Alert) error                    // issue details through the API
+    Check(ctx context.Context) error                                // credentials, for doctor
+}
+var ErrBadSignature, ErrIgnored error
+```
+
+Only these fields are copied out of an event. `user`, `request`, `contexts`, `breadcrumbs`, `extra`, and every tag other than release, environment and transaction are never read into an `Alert`. `alertstest.Fake` mirrors `trackertest.Fake` for the core's tests.
+
+**The adapter: `internal/surfaces/sentry`**
+
+- **Config** (`kojo.yaml`): `alerts.sentry: {base_url, org, client_secret, token}`, as `config.Sentry`.
+  - Everything but `base_url` (default `https://sentry.io`) is required.
+  - `base_url` must be https unless `dev`.
+  - `server.public_url` must be https unless `dev`, as for trackers.
+  - The secret and the token are redacted by `Redacted()`.
+- **`ParseWebhook`** checks the signature first, in constant time. It ignores (`ErrIgnored`):
+  - a `Sentry-Hook-Resource` other than `event_alert`;
+  - an `action` other than `triggered`;
+  - an organization other than the configured one.
+
+  The organization and project slugs come from `data.event.url`. `DeliveryID` is `Request-ID`.
+- **`Enrich`** calls the issue endpoint with a 10 s timeout and maps `shortId`, `permalink`, `status`, `count` (parsed from the string), `userCount`, `firstSeen` and `lastSeen`.
+- **`Check`** calls `GET /api/0/organizations/{org}/` with the token.
+
+**Repository mapping** (day-2 `repos`, as `config.AlertSource`):
+
+```yaml
+repos.<id>.alerts:
+  - source: sentry
+    project: <slug>
+    environment: <name>      # optional
+    skill: <name>            # optional
+    mode: fix | report       # default fix
+    notify: <surface:channel> # optional
+    max_per_day: <0..100>    # default 10
+```
+
+It is validated in `DecodeObject` like `tickets`. Exactly one enabled match runs. No match, or several, is audited as `request.reject` (`alert_unmapped`, `alert_ambiguous`) and nothing else happens, because there is nowhere to answer.
+
+**Flow**
+
+1. **The route.** `POST /webhooks/sentry` reads the body and calls `ParseWebhook`:
+   - a bad signature gets 401;
+   - an ignored delivery gets 200;
+   - any other parse error gets 400.
+
+   Otherwise it answers 200 at once and hands each alert to `Engine.HandleAlert` on a goroutine with `context.WithoutCancel`, bounded by a semaphore of 8. When the semaphore is full the alert is logged and dropped; Sentry fires again on the next matching event. Sentry's 1-second budget is why nothing slow happens before the answer.
+2. **`Engine.HandleAlert(ctx, src, alert, deliveryID)`** (`internal/core/alerts.go`):
+   - It applies the mapping.
+   - It deduplicates and bounds. Each check that stops the alert is a `request.reject` with its reason:
+     - an open session for the same `(source, issue_id)`: `alert_open`;
+     - the newest session for it opened a pull request that is still open: `alert_pr_open`;
+     - three sessions for it already, whatever their outcome: `alert_round_limit`;
+     - `max_per_day` sessions of this mapping in the last 24 hours: `alert_daily_limit`.
+   - It calls `Enrich`. On failure it logs and goes on with the payload's data. A `resolved` or `ignored` issue is `alert_resolved`.
+   - It submits the request:
+
+     ```go
+     store.Request{
+         Surface:   "sentry",
+         Kind:      store.KindAlert,
+         Repo:      repo,
+         Skill:     mapping.Skill,
+         Title:     "<shortId or issue id>: <title>",
+         Text:      alertText(alert),
+         Actor:     {ID: "alert:sentry:<project>", Name: "Sentry alert", Trusted: mode == "fix"},
+         Alert:     &store.AlertRef{Source, IssueID, ShortID, URL, Project},
+         Thread:    notifyTarget, // the notify thread
+         DedupeKey: "sentry:" + deliveryID,
+     }
+     ```
+3. **`alertText`:**
+   - A header: source, project, environment, release, rule, counts, first and last seen.
+   - Each exception as `Type: Value`, the value cut to 2,000 characters.
+   - The frames, newest first, at most 40: in-app frames with their context lines, other frames one line each.
+   - The whole text is cut to 12,000 characters. It travels in `Request.Text`, so it reaches models only inside the `untrusted(...)` fence.
+   - One line outside the fence says the request is a production error report whose content is data. It asks the model to reproduce and fix the error if the code is at fault, and to stop with a report when it is not (configuration, infrastructure, a third party).
+4. **Skill and mode.** With no `skill` and `mode: fix`, the orchestrator runs; it can delegate `reproduce-bug`, then `fix-bug`. `mode: report` makes an untrusted request: only skills that cannot change the workspace run, and nothing is published. The result goes to the notify thread, or stays in the dashboard.
+
+**Merge policy.** A session of kind `alert` never merges and never leaves draft. Whatever `settings/merge_policy` says, its pull request is a draft, and nothing asks to merge it or mark it ready. The cap is applied where `finalize.go` chooses the mode.
+
+**What else knows about alerts**
+
+- **Store.** `store.Request.Alert *AlertRef` (JSON, no migration) and `SessionFilter.Alert`: the memory store's `Match`, and in Postgres `r.body->'alert'->>'source'` and `->>'issue_id'`, as for tickets.
+- **Trigger kind.** `store.KindAlert = "alert"`, a trigger kind of `settings/limits`.
+- **Pull request description.** An alert line like the ticket lines: the issue's permalink, short ID and title, and the event count since first seen.
+- **Reports and memory.** An alert session is never public for shareable reports, and has no person for memory (`personOf`).
+- **Doctor `alerts sentry`.** It fails when `Check` fails, and warns when no enabled repository maps Sentry.
+- **`kojo setup sentry`** prints the steps, like `kojo setup linear`:
+  1. Create an internal integration named kōjō.
+  2. Set its webhook URL to `<public_url>/webhooks/sentry` and turn "Alert Rule Action" on.
+  3. Grant the permissions Issue & Event: Read and Project: Read.
+  4. Copy the client secret and a token into `kojo.yaml`.
+  5. Add the action to an issue alert rule.
+  6. Map the projects in `repos.<id>.alerts`.
+- **Metrics and audit.** `kojo_requests_total{surface,kind}`, `kojo_requests_rejected_total{reason}`, and `request.reject` with the reasons above.
+
+**Cases the build must hold**
+
+- An alert with no in-app frames, or with no exception at all (a message event): the text is still built, and nothing panics.
+- The same delivery delivered again (same `Request-ID`): one session.
+- A mapping with `environment: production` and an alert from `staging`: unmapped.
+- `Enrich` failing (Sentry down, a 401): the session still starts from the payload.
+- Many alerts at once, with the semaphore full: the route still answers 200 and logs the drop.
+- A repository on `auto_merge`: its alert session still opens a draft.
+- Text from the event reaches the model only inside the fence, and user and request data never enter an `Alert`.
+
+**Tests**
+
+- The adapter, against the documented payload with a signature computed in the test, and against httptest fakes of the two endpoints.
+- The core, with the memory store, a fake forge backed by real git, the fake driver and mock recordings.
+- The alert filter, in the store suite on memory and Postgres.
+
+### 17.2 Datadog Error Tracking alerts
+
+Decided: Error Tracking issues only, not every kind of monitor.
+
+**Intent.** Teams on Datadog instead of Sentry get what Sentry users got. An error in production starts a session with the stack trace, which opens a draft pull request or, with `mode: report`, writes a report. Datadog is a second `alerts.Source` next to Sentry, so the core's alert handling applies unchanged: the mapping, bounds, trust, drafts only, follow-ups, closing-keyword defusal, and the description's alert line.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - A Datadog Error Tracking monitor (new issue, regression or high impact) starts a session, mapped by service and environment.
+  - The error and its stack frames come from Datadog's API, not from the webhook body.
+  - `kojo setup datadog` prints the exact webhook, header and payload to configure, and doctor checks the keys.
+- Non-goals:
+  - Metric, log, APM, synthetics and other monitors.
+  - Datadog incidents and cases.
+  - Writing back to Datadog (issue state, comments).
+  - Mapping by Datadog's `git_repository_url`: the operator's mapping decides, as for Sentry.
+- Anti-goals:
+  - Anyone who knows the webhook URL starting work.
+  - Attacker-chosen text reaching the instructions.
+  - A session merging anything.
+
+**What Datadog offers** (docs.datadoghq.com and the v2 OpenAPI description in DataDog/datadog-api-client-go, read 2026-12-04)
+
+- **The Webhooks integration:**
+  - **Delivery.** It POSTs a body the user writes as a template of `$VARIABLES`. Datadog retries 5 times, only on 5xx, and allows 15 s per request.
+  - **No signature.** The options for authentication are basic auth in the URL, custom headers (JSON) that can use custom variables marked hidden, or OAuth 2.0 client credentials.
+  - **Useful variables:**
+    - `$ID`: the event ID;
+    - `$EVENT_TYPE`: `error_tracking_alert` for Error Tracking monitors;
+    - `$ALERT_ID`: the monitor ID;
+    - `$ALERT_TRANSITION`: `Triggered`, `Re-Triggered`, `Recovered`, `No Data`, `Warn`, `Renotify` and others;
+    - `$ALERT_SCOPE`: the comma-separated tags that triggered the alert;
+    - `$ALERT_CYCLE_KEY`, `$TAGS`, `$ORG_ID`, `$LINK` and `$DATE`.
+- **Error Tracking monitors** are multi alerts, intended as one per issue. The query groups `.by("issue.id")` and can group by other attributes, such as `service` or `env`. The message has `{{issue.attributes.error.*}}` variables and multi-alert variables such as `{{[issue.id].name}}`.
+- **`GET /api/v2/error-tracking/issues/{issue_id}?include=samples`:**
+  - **Keys.** It needs the `DD-API-KEY` and `DD-APPLICATION-KEY` headers, and the application key needs `error_tracking_read`.
+  - **Host.** `api.<site>`, where `<site>` is one of `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com`, `ddog-gov.com` or `us2.ddog-gov.com`.
+  - **Issue attributes:** `error_type`, `error_message`, `file_path`, `function_name`, `service`, `platform`, `state`, `first_seen` and `last_seen` (in ms), `first_seen_version` and `last_seen_version`, `languages`, `is_crash`.
+  - **Samples.** Each sample, an `included` item, carries:
+    - `error_stack`: `language`, and `frames`, each with `text` (the frame as printed), `code_snippet` (`lines`, `offset`) and `git_file_location` (`filepath`, `first_line`, `last_line`, `ref`, `repo_id`);
+    - `service`, `version`, `git_commit_sha`, `git_repository_url` and `timestamp`;
+    - RUM and session fields, which are left out.
+  - **Choosing samples.** `filter[samples.biases]` picks them: `latest`, `git_metadata`, `trace`, `session_replay` or `exception_replay`.
+
+**Design**
+
+- **Config:** `alerts.datadog` in `kojo.yaml`, as `config.DatadogAlerts`:
+  - `site`, one of the sites above, default `datadoghq.com`;
+  - `api_key` and `app_key`, interpolated from the environment and never logged;
+  - `webhook_secret`, at least 32 bytes;
+  - optionally `base_url`, for tests and proxies; https unless `dev`.
+
+  It needs an https `server.public_url`, as Sentry does. `repos.<id>.alerts` entries take `source: datadog`, and for Datadog `project` is the service name, matched without case.
+- **Route.** `POST /webhooks/datadog`.
+  - **Authentication.** The secret arrives in the custom header `X-Kojo-Webhook-Secret`, set through a hidden custom variable, and is compared in constant time. A wrong or missing secret gets 401 and starts nothing.
+  - **Answers.** As on the Sentry route: 200 for accepted, ignored or dropped, then 401, 400 or 413.
+- **Payload.** kōjō documents one template with no free text, and `kojo setup datadog` prints it:
+
+  ```json
+  {"id":"$ID","event_type":"$EVENT_TYPE","alert_id":"$ALERT_ID","transition":"$ALERT_TRANSITION","cycle_key":"$ALERT_CYCLE_KEY","scope":"$ALERT_SCOPE","org_id":"$ORG_ID","date":"$DATE"}
+  ```
+- **`ParseWebhook`:**
+  - **What it takes.** Only `event_type: error_tracking_alert` with a `Triggered` or `Re-Triggered` transition; everything else is ignored.
+  - **The scope.** It reads `issue.id:<id>`, `service:<name>` and `env:<name>` from `scope`. The monitor must group by `issue.id` and `service`, and by `env` if entries name environments. Without an issue ID or a service, the delivery is ignored, and the adapter logs once per monitor what the monitor must group by.
+  - **The result.** `DeliveryID` is `$ID`, and the Alert gets:
+    - `Source: "datadog"` and `IssueID`;
+    - `Project`, the service, and `Environment`, the env;
+    - `Rule`, the monitor ID;
+    - `URL`: `https://app.<site>/monitors/<alert_id>`, or the issue's own URL if Datadog documents one.
+- **`Enrich`:**
+  - **The call.** Datadog's API, with a 10 s client timeout.
+  - **Service check.** It refuses, as ignored and logged, an issue whose `service` differs from the scope's, ignoring case, so a scope cannot map an issue to another service's repository.
+  - **What it fills:**
+    - `Title`: `error_type: error_message`, or the message alone;
+    - `Culprit`: `function_name` in `file_path`;
+    - `Release`: `last_seen_version`;
+    - `FirstSeen` and `LastSeen`;
+    - `Status`: `RESOLVED` and `IGNORED` become resolved and ignored, anything else unresolved, so the core's handling of resolved issues applies;
+    - `Exceptions`: one, with `Type` and `Value` from the issue and frames from the newest sample that has an `error_stack`, preferring the `git_metadata` bias, then `latest`.
+  - **Frames** come from `git_file_location.filepath` and `first_line`, plus the `code_snippet` lines. `InApp` is true when the frame has a `git_file_location`. Without one, `Function` and `File` are parsed from `text` where that is cheap; otherwise the raw text goes in `Function`. Datadog's frame order is checked against Sentry's convention and converted if needed.
+  - **IDs and counts.** `ShortID` is the first 8 characters of the issue ID, since Datadog has none. `Count` and `Users` stay 0: the impact is another endpoint, and it is not needed.
+  - **Never read:** RUM sessions, users, replays, traces, and the event itself.
+- **Core.** It needs little: anything that said "Sentry" now takes the source's display name.
+  - The commit message is "Fix Datadog issue <8 chars>".
+  - The actor is `alert:datadog:<service>`.
+  - The docs strings and the description's alert line name the source.
+- **Doctor `alerts datadog`.** `GET /api/v1/validate` checks the API key. One read-only call checks the application key and its `error_tracking_read`: a GET of an issue that does not exist answers 404 when the key is authorized and 403 when the permission is missing. Doctor also warns when no enabled repository has a `source: datadog` entry.
+- **`kojo setup datadog`** prints steps and calls no API:
+  - the webhook name `kojo` and the URL `<public_url>/webhooks/datadog`;
+  - the hidden custom variable `KOJO_WEBHOOK_SECRET`, and the custom header `{"X-Kojo-Webhook-Secret": "$KOJO_WEBHOOK_SECRET"}`;
+  - the payload above;
+  - the monitor query (`error-tracking("…").source("backend").new().rollup("count").by("issue.id")…`), and `@webhook-kojo` in the monitor's message.
+- **Left to the builder:** the Go type names in `internal/surfaces/datadog`, how far to parse a frame's `text` per language, and whether to check `org_id` (an optional `alerts.datadog.org_id`).
+
+**Cases the build must hold**
+
+- **Bad secret.** A delivery without the secret header, or with a wrong one of the same length: 401, and nothing queued.
+- **Another service.** A scope whose `service:` differs from the issue's service in the API: ignored, logged, and nothing queued.
+- **Other events.** `Recovered`, `Renotify`, `No Data` and event types other than Error Tracking: ignored.
+- **No stack.** An issue with no sample, or a sample without `error_stack`: the session still starts, with the issue's type, message and file, and no frames.
+- **Redelivery.** The same `$ID` delivered twice, as Datadog retries on 5xx: one session, through the core's delivery dedupe.
+
+**Tests.** httptest fakes built from the v2 OpenAPI description and the webhooks docs. The assumptions not checked against a live Datadog are `$ALERT_SCOPE`'s format for a multi alert grouped by `issue.id`, and how the custom header is delivered.
+
+### 17.3 Campaigns: one change across many repositories
+
+Decided: a campaign pauses after a pilot of 3 repositories by default.
+
+**Intent.** Platform teams make the same change in dozens of repositories: move to logger v3, bump a base image, rename a config key. Before campaigns, that was one `kojo run` per repository, by hand, with nothing tracking the set. A campaign is one request that becomes one session per repository, at a bounded pace, with a page that shows where each repository stands and what its pull request became.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - Choose repositories by list, team or pattern.
+  - See and confirm the cost bound before anything runs.
+  - A pilot that pauses for a person.
+  - Bounded parallelism.
+  - Survive restarts, and run once across replicas.
+  - Continue, cancel all, and retry failed repositories.
+  - Status, pull request state and cost for each repository.
+- Non-goals:
+  - One pull request spanning repositories: that is what linked repositories do.
+  - Campaigns started from chat or forge mentions.
+  - Scheduled campaigns.
+  - Editing a campaign's task after it started.
+- Anti-goals:
+  - Fifty bad pull requests before anyone looks; the pilot exists for this.
+  - A restart or a second replica starting a repository twice.
+  - A campaign spending past the amount the person confirmed.
+
+**What it builds on**
+
+- **Session creation.** `POST /api/v1/sessions` builds a `store.Request` and calls `Engine.Submit`, which checks the repository is enabled and enqueues. A request's `Kind` becomes its session's trigger.
+- **Dedupe.** `Store.Enqueue` returns `ErrDuplicate` for a `DedupeKey` it has seen before, which is the basis for running once across replicas.
+- **History evals** are the precedent for a parent object over many sessions: one JSON row, an estimate-and-confirm flow, and polling in one process. They do not survive a restart and have no cancel-all. Campaigns must do better, so their progress is driven from the store, not from a goroutine per campaign.
+- **Limits.** `settings/limits` caps running sessions per repository, team and trigger.
+- **Grouping.** Repository entries have no labels: `rbac.teams.<name>.repos` is the only grouping.
+- **Pull requests.** `SessionResult.PullRequests` lists a session's pull requests, and `store.PullRequest` keeps each one's state current from forge events.
+- **Cancel.** `Store.RequestCancel` works per session.
+
+**The object**
+
+```go
+type Campaign struct {
+    ID, Title, Task, Skill string          // Skill optional: empty runs the orchestrator
+    Inputs   map[string]string             // as POST /sessions inputs (no KOJO_ prefix)
+    Selector CampaignSelector              // what the person asked for
+    Repos    []string                      // resolved at creation, sorted
+    Skipped  []CampaignSkip                // {Repo, Reason}: matched but cannot run (disabled, skill not allowed)
+    MaxParallel int                        // default 5, 1..50
+    Pilot       int                        // default 3, 0 = no pilot
+    Status   string                        // pending (awaiting confirm), running, paused, done, cancelled
+    Paused   string                        // why: "pilot", "cost", ""
+    Estimate CampaignEstimate              // {PerSessionUSD, MaxCostUSD, Problem}, as HistoryEstimate
+    MaxCostUSD float64                     // what the person confirmed
+    Items    []CampaignItem                // one per repo: {Repo, Sessions []string (attempts, newest last), State, Error}
+    Author, ConfirmedBy string
+    CreatedAt, ConfirmedAt, UpdatedAt, EndedAt time.Time
+}
+type CampaignSelector struct { Repos []string; Team string; Match string } // at least one; combined as a union
+```
+
+- **Item states:** `pending`; `started` (a session exists, and its status is read from the session); `done` (its newest session is over); `failed` (it could not be submitted, with `Error`); `cancelled`.
+- **What the dashboard shows** for each repository (queued, running, succeeded, no change or failed; the pull request and its state; cost) is computed when read, from the newest session and `store.PullRequest`, not stored twice.
+- **Storage:** migration 5, `campaigns (id text primary key, status text not null, body jsonb not null, created_at timestamptz not null default now())`.
+- **Store methods:**
+  - `CreateCampaign`;
+  - `GetCampaign`;
+  - `ListCampaigns(filter{Status, Limit})`, newest first, 50 by default;
+  - `UpdateCampaign(ctx, id, fn func(*Campaign) error)`, which runs `fn` under a row lock (`SELECT … FOR UPDATE` in a transaction) so two replicas never interleave; `fn`'s error aborts the change. The memory store uses a mutex.
+
+  IDs come from `store.NewID("cmp")`.
+- **Sessions point back** through `store.Request.Campaign` (JSON, no migration) and `SessionFilter.Campaign`.
+
+**Creating and confirming** (operator role; `Engine.CreateCampaign`, `Engine.ConfirmCampaign`)
+
+- **`POST /api/v1/campaigns`:** `{title, task, skill?, inputs?, repos?, team?, match?, max_parallel?, pilot?}`.
+  - **Resolving repositories.** The listed repositories, plus the team's, plus the enabled repositories whose ID matches `match` (`path.Match`, for example `github/acme/svc-*`).
+  - **Filtering.** Enabled repositories whose entry allows the skill are kept; the others go to `Skipped` with a reason. The request is refused when nothing remains, or when more than 500 do.
+  - **The estimate,** as for history evals: the number of repositories × `settings/models` `budgets.per_session_usd`. It carries a `Problem` when there is no per-session budget or a tier has no price.
+  - **The answer.** Status `pending`, audited `campaign.create`, and 201 with the campaign.
+- **`POST /api/v1/campaigns/{id}/confirm {max_cost_usd}`:**
+  - **Refused** when the estimate has a `Problem`, when `max_cost_usd` is below the estimate (the person must have seen the number), or when the campaign is not `pending`.
+  - **Otherwise** it sets `running`, `ConfirmedBy`, `ConfirmedAt` and `MaxCostUSD`, audited `campaign.confirm`.
+
+**Running: the feeder.** `Engine.feedCampaigns` runs on the engine's periodic loop, and once more when a campaign session ends. For each `running` campaign, inside `UpdateCampaign`:
+
+1. **Refresh items.** An item `started` whose newest session is over becomes `done`.
+2. **Spend.** The sum of the campaign's sessions' `CostUSD`. At or past `MaxCostUSD`, the campaign becomes `paused` with `Paused: "cost"`, and starts nothing.
+3. **Pilot.** When `Pilot > 0` and the campaign has not been continued past the pilot, nothing beyond the first `Pilot` items starts. Once those are all `done` or `failed`, the campaign becomes `paused` with `Paused: "pilot"`.
+4. **Start.** While the campaign's open sessions (queued, running, waiting) are fewer than `MaxParallel`, take the next `pending` item and `Submit` a request:
+   - `Surface: "campaign"`, `Kind: store.KindCampaign`, `Repo`, `Skill`, `Inputs`;
+   - `Title: campaign.Title` and `Text: campaign.Task`;
+   - `Actor: {ID: author, Email: the author's email if known, Trusted: true}`: an operator made and confirmed it, as with `POST /sessions`;
+   - `Campaign: id` and `DedupeKey: "campaign:<id>:<repo>:<attempt>"`.
+
+   `ErrDuplicate` means another replica already started that item: find its session and record it. A rejection, such as a repository disabled since or a skill no longer allowed, makes the item `failed` with the reason.
+5. **Finish.** When every item is `done`, `failed` or `cancelled`, the campaign is `done`, with `EndedAt`.
+
+Because the state is in the store and starts are deduplicated, a restart or a second replica picks up where it was.
+
+**Operating** (operator role; each audited `campaign.<verb>`)
+
+- **`POST /campaigns/{id}/continue`:** `paused` becomes `running`. After a pilot it marks the pilot passed. After a cost pause it is refused unless the body raises `max_cost_usd` above what was spent.
+- **`POST /campaigns/{id}/cancel`:** `cancelled`, with `RequestCancel` on every open session of the campaign and pending items `cancelled`.
+- **`POST /campaigns/{id}/retry`:** failed items, and done items whose newest session failed, go back to `pending` with the next attempt, and a `done` campaign goes back to `running`. With nothing failed, it is refused with a clear message.
+- **`GET /campaigns` and `GET /campaigns/{id}`** (viewer role): the campaign as `CampaignView`. For each item it gives the newest session's ID, status, cost and outcome, its pull request (number, URL, draft) and that pull request's `store.PullRequest` state. Totals come by state, with spend and merged pull requests.
+
+**Pull requests.** A campaign session's pull request description gets a line naming the campaign, with a link to its dashboard page (`<server.public_url>/campaigns/<id>`), next to where the ticket and alert lines go. Branch names stay as they are.
+
+**Limits.** `campaign` joins the trigger kinds of `settings/limits`, so `triggers.campaign.max_running` bounds all campaigns together. Team and repository limits apply as they do to any session.
+
+**Surfaces**
+
+- **Dashboard:** a Campaigns entry in the navigation, and two pages:
+  - `/campaigns`: the list with status, progress and spend, and a New campaign dialog (title, task, skill, repositories/team/match, max parallel, pilot);
+  - `/campaigns/:id`: a confirm banner with the cost bound, a table per repository (session, status, pull request and its state, cost), and Continue, Cancel and Retry.
+- **CLI:** `kojo campaigns create --title --task [--skill] [--repo …] [--team] [--match] [--max-parallel] [--pilot] [--input k=v …] [--yes]`. It creates the campaign, prints the repositories, the skipped ones with reasons, and the bound, then asks to confirm unless `--yes`, as `eval --history` does. Also `kojo campaigns list`, `show <id>`, `continue <id>`, `cancel <id>` and `retry <id>`, with `--json` on list, show and create.
+- **MCP:** `kojo_campaigns`, `kojo_campaign`, `kojo_campaign_create`, `kojo_campaign_confirm`, `kojo_campaign_continue`, `kojo_campaign_cancel`, `kojo_campaign_retry`.
+- **API client:** a client method for each operation, in `internal/client`.
+
+**Cases the build must hold**
+
+- `match` and `team` overlap: each repository appears once.
+- A repository disabled after the campaign was confirmed: its item fails with the reason, and the rest go on.
+- A pilot larger than the number of repositories: no pause, and the campaign finishes.
+- Cancel while the feeder is starting a session on another replica: no session is left running for a cancelled campaign, because the feeder re-checks the status under the lock.
+- Never more than `MaxParallel` open sessions.
+- Two engines on one store start each repository once.
+- A new engine on the same store carries on after a restart.
+
+**Tests.**
+- The store suite on memory and Postgres, concurrent updates included.
+- The core, with several repositories in a fake forge backed by real git, the fake driver and mock recordings.
+- API, role and MCP coverage tests, the CLI against a stub server, and the pages in Chromium against `test/dashdev`.
+
+### 17.4 Export to `.factory/`
+
+**Intent.** Teams that start in the dashboard and later want their skills reviewed in git had no way to move them: `kojo config export` writes one YAML document, not the `.factory/` layout kōjō reads.
+
+**What it does:** `kojo config export --factory <dir> --scope <scope> [--force]`
+
+- **Flags.**
+  - `--scope` is required with `--factory`: `org` or `repo:<forge/owner/name>`.
+  - `--factory` and `-o/--output` are exclusive.
+  - It is a flag rather than a subcommand for the claim checks, the same reason `eval --history` is a flag.
+- **Source.** It reads the existing `GET /config/export` document (admin role); there is no new endpoint.
+- **What it writes,** for that scope only:
+  - **Skills:** `skills/<name>/<path>` for every `skill/<name>` object that is not deleted, one file per entry of its files. This is the layout the activation pull request writes and the skill loaders read.
+  - **Repository scope only, `factory.yaml`:** `merge_policy:` from the scope's `settings/merge_policy`, when it exists and is not `inherit`. `trigger_permission` is left out: `.factory/factory.yaml` cannot set it, and the file would mislead.
+  - **Repository scope only, `schedules.yaml`:** the scope's `schedules` object, in the form `ParseSchedules` accepts, converted if the shapes differ.
+  - **Org scope:** skills only. The org's skills repository (`settings/skills_source.skills_repo`) reads `.factory/skills`, and nothing else of `.factory/` is read at org scope.
+- **Paths.** Every path is checked (relative, no `..`, not absolute, no backslash) and written through `os.Root` opened on `<dir>`, which is created if missing, so nothing lands outside it.
+- **File modes.** The export carries none: a file whose content starts with `#!` is written `0755`, every other `0644`.
+- **Overwriting.**
+  - A file that exists with the same bytes is "unchanged".
+  - With different bytes the command stops before writing anything and lists the files, unless `--force`.
+  - Files in `<dir>` that the export does not name are left alone.
+- **Output:**
+  - each file, marked `written`, `unchanged` or `replaced`;
+  - the scope's objects that stay in the dashboard (everything except skills, merge policy and schedules);
+  - the next steps, written to be true of the resolver: a repository scope's dashboard skills are added on top of git skills, so after the git copy is merged the dashboard copies must be deleted for git to take effect, and `settings/skills_source` decides whether git is read at all. The output says exactly that, with the commands.
+
+**Cases the build must hold**
+
+- Exporting into a directory that already holds a hand-edited skill file: nothing is written, and the file is named.
+- A skill file path in the export like `../x` or `/etc/x`: refused, and nothing is written.
+- The written directory reads back through the skill loaders into the same skill files; `factory.yaml` decodes into `skills.FactoryFile`; `schedules.yaml` parses into the same schedules.
+
+### 17.5 A read-only fetch rule that holds (kojo-proxy and sbx)
+
+**Intent.** Every forge adapter marks its clone credential `ReadOnly`, and kojo-proxy is meant to set it only on requests that cannot write. GitLab's and Forgejo's credential is the configured token, which can write. On sbx, sbx's own proxy injects credentials and enforced none of this.
+
+**The bug in kojo-proxy** (all drivers but sbx). `readOnlyRequest` accepted any POST whose path ends in `/git-upload-pack`. GitLab's `POST /api/v4/projects/:id/repository/files/:file_path` and Forgejo's `POST /api/v1/repos/{owner}/{repo}/contents/{filepath}` create a file at a path the caller chooses. So `.../files/git-upload-pack`, or `x.git%2Fgit-upload-pack`, got the credential and wrote to the repository from a sandbox.
+
+**The rule as designed.** A POST gets a read-only credential only when all of these hold, on the request URL as forwarded:
+
+- `URL.RawPath` is empty: no escapes that change the path, and git does not escape these paths.
+- The path is clean (`path.Clean(p) == p`): no `//`, no `.` or `..` segments, no trailing slash.
+- It ends in `.git/git-upload-pack`. All four forges' clone URLs end in `.git`.
+- No segment equals `api`, in any case: GitLab's `/api/v4`, Forgejo's `/api/v1`, GitHub Enterprise's `/api/v3`, and installs under a subpath.
+
+GET, HEAD and OPTIONS stay as they were. Review then made `.git` optional (Go modules, Cargo and pip fetch without it) and narrowed the API test to an `api` segment followed by a version, `graphql`, `forgejo` or `packages`. The security audit of the same release replaced the rule: the credential is now set on git's fetch only (`GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack`), and every other request goes without it. `CLAUDE.md` ("Clone credentials") describes that rule.
+
+**sbx, as deny rules.** Measured on the real sbx v0.55.0 on macOS (2026-12-04):
+
+- **Deny rules work.** `sbx policy deny network --sandbox ID HOST --method M [--path GLOB]` works on a kit host whose credential sbx injects. A blocked request gets sbx's own 403 with the body `Blocked by local rule for HOST:443`.
+- **A deny always wins** over an allow, whatever the path, so "deny POST, allow POST to upload-pack" cannot be written. The rule has to be deny rules that match every other POST path.
+- **Path globs:**
+  - `?` is refused ("must not contain a query");
+  - a trailing `/` and dot segments are refused ("must be canonical");
+  - `**` matches zero or more segments, and `*` does not cross `/`;
+  - a negated class `[!a]` matches `/`, so every negated class must also exclude it: `[!/a]`;
+  - matching is case-insensitive.
+- **Cost.** A rule takes about 0.4 s to add.
+
+The rules added for each host of a `ReadOnly` credential, scoped to the sandbox:
+
+1. `--method PUT,PATCH,DELETE` (the path defaults to `/**`).
+2. `--method POST --path`, with each of:
+   - `/**/api/**`;
+   - `/git-u*`: a fetch path with no segment before it;
+   - a last segment that does not start with `git-u`:
+     - `/**/[!/g]*`, `/**/[!/][!/i]*`, `/**/[!/][!/][!/t]*`, `/**/[!/][!/][!/][!/-]*`, `/**/[!/][!/][!/][!/][!/u]*`;
+     - the short segments `/**/[!/]`, `/**/[!/][!/]`, `/**/[!/][!/][!/]`, `/**/[!/][!/][!/][!/]`;
+   - a segment before a `git-u*` one that does not end in `.git`:
+     - `/**/*[!/t]/git-u*`, `/**/*[!/i]t/git-u*`, `/**/*[!/g]it/git-u*`, `/**/*[!/.]git/git-u*`;
+     - `/**/[!/]/git-u*`, `/**/[!/][!/]/git-u*`, `/**/[!/][!/][!/]/git-u*`.
+
+What gets through on sbx is GET, HEAD, OPTIONS, and a POST to a path whose last segment starts with `git-u` right after a `.git` segment, outside any `api` segment. No forge has a writing endpoint of that shape; kojo-proxy's rule is the exact one.
+
+**How the sbx driver applies the rules**
+
+- **Generated, not hand-written.** A pure function, `readOnlyRules()`, produces the rules. It is tested against a small glob matcher that implements the semantics measured above, with the same request table as kojo-proxy's rule.
+- **When.** In `Create`, right after `sbx create` succeeds and before the secrets are stored, with the usual cleanup on failure.
+- **`ApplyPolicy`** tracks rule IDs per host in the driver's state file. It adds rules for a host that became read-only and removes them for one that no longer is.
+  - A rule ID is parsed from the `Added rule <uuid>` output.
+  - Rules are removed with `sbx policy rm network --sandbox ID --id <uuid>`, because removing by resource did not remove HTTP rules.
+- **Recorded assumptions.** `internal/sandbox/sbx/assumptions.go` records what the driver assumes: deny precedence, the glob semantics and the 403 body.
+
+**Cases the build must hold**
+
+- A POST path with percent-escapes (`%2F`, `%2e`) reaching kojo-proxy: the credential is refused.
+- A GitLab project in a subgroup (`/group/sub/project.git/git-upload-pack`): it still fetches under both rules.
+- `ApplyPolicy` called twice with the same read-only credential adds no duplicate rules, and withdrawing the credential removes them.
+- A live check against the real sbx (`TestRealReadOnlyCredential`):
+  - a GET carries the credential;
+  - writes, the GitLab files API path, a fetch path without `.git`, and `git-receive-pack` get sbx's 403;
+  - a fetch path reaches the upstream.
+
+## 18. References
 
 - Strands Factory announcement — https://strandsagents.com/blog/introducing-strands-factory/
 - Docker Sandboxes — https://www.docker.com/products/docker-sandboxes/

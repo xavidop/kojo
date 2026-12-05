@@ -477,8 +477,8 @@ func referencePolicy(ref *reference) sandbox.Policy {
 	}
 	forgeName, _, _ := strings.Cut(ref.Repo, "/")
 	return sandbox.Policy{
-		EgressAllow: []string{u.Hostname()},
-		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{u.Hostname()}, Scope: "contents:read"}},
+		EgressAllow: []string{sandbox.EgressHost(u)},
+		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{sandbox.EgressHost(u)}, Scope: "contents:read"}},
 	}
 }
 

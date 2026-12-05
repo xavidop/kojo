@@ -45,6 +45,13 @@ type Store struct {
 	msgDedupe map[string]bool
 	schedules map[string]store.ScheduleState
 	leaders   map[string]bool
+
+	// Campaigns have a mutex of their own, and a lock per campaign that
+	// UpdateCampaign holds while its function calls the store
+	// (campaign.go).
+	campMu    sync.Mutex
+	campaigns map[string]*store.Campaign
+	campLocks store.IDLocks
 }
 
 var _ store.Store = (*Store)(nil)
@@ -212,6 +219,9 @@ func (s *Store) ListSessions(_ context.Context, f store.SessionFilter) ([]store.
 		}
 		c := cloneSession(ses)
 		c.Checkpoint = nil // listings never carry checkpoints
+		if f.WithoutDiff && c.Result != nil {
+			c.Result.Diff, c.Result.Provenance = "", nil
+		}
 		out = append(out, *c)
 	}
 	return out, nil

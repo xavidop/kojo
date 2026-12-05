@@ -93,6 +93,22 @@ type Engine struct {
 	// spent keeps the month's older spend for the monthly limits (limits.go).
 	spent spendCache
 
+	// alertMu makes the last look at an alert's bounds and its queueing
+	// one step (alerts.go).
+	alertMu sync.Mutex
+	// campaignKick wakes the campaign feeder (RunCampaigns) when a
+	// campaign session ends; kicked holds the campaigns to look at
+	// (campaign_run.go).
+	campaignKick chan struct{}
+	kickMu       sync.Mutex
+	kicked       map[string]bool
+
+	// budgets holds the per-session budget of the settings/models
+	// revisions campaign sessions pinned, by revision ID (revisions never
+	// change), for the campaign feeder (campaign_run.go).
+	budgetMu sync.Mutex
+	budgets  map[string]float64
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
@@ -129,6 +145,7 @@ func (e *Engine) init() {
 		e.workerID = fmt.Sprintf("%s-%d-%s", host, os.Getpid(), store.NewID("w")[2:10])
 		e.tracer = otel.Tracer("github.com/xavidop/kojo/internal/core")
 		e.wake = make(chan struct{}, 1)
+		e.campaignKick = make(chan struct{}, 1)
 	})
 }
 
@@ -243,6 +260,8 @@ func (e *Engine) runClaimed(ctx context.Context, ses *store.Session) {
 		// The session's status says it is over, so no message can be added
 		// any more: the ones no model read are closed (messages.go).
 		e.closeMessages(rctx, ses)
+		// A campaign starts its next repository soon (campaign_run.go).
+		e.campaignSessionEnded(ses)
 	}
 }
 

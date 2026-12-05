@@ -82,6 +82,9 @@ type followUpState struct {
 	// session clones its linked repositories from, read-only.
 	Set      int               `json:"set,omitempty"`
 	Branches map[string]string `json:"branches,omitempty"`
+	// Alert is set when a production alert opened the pull request: kōjō
+	// never merges it, nor asks to, whoever asks for more on it.
+	Alert bool `json:"alert,omitempty"`
 	// Commit is the commit the session added. Moved is where the branch
 	// was when the push was refused because it had moved.
 	Commit string `json:"commit,omitempty"`
@@ -312,12 +315,14 @@ func (e *Engine) checkedPR(ctx context.Context, repoID string, ev *forge.Event) 
 // trigger permission; a person who asked in chat, the dashboard, the API,
 // MCP or the CLI must still have the operator role in the rbac object, by
 // email. Roles a chat surface vouched for once cannot be read again, and a
-// schedule or an API token is nobody: such pull requests get no follow-up
-// from a check. why says why not; it is empty when actor may.
+// schedule, an API token or a production alert is nobody: such pull
+// requests get no follow-up from a check. why says why not; it is empty when actor may.
 func (e *Engine) borrowTrust(ctx context.Context, f forge.Forge, repo forge.Repo, asked store.Request, snap *config.Snapshot) (actor store.Actor, why string, err error) {
 	who := asked.Actor
 	actor = store.Actor{ID: who.ID, Name: who.Name, Email: who.Email, Trusted: true}
 	switch {
+	case asked.Kind == store.KindAlert:
+		return actor, "a production alert asked for the pull request, and its trust is not lent to work nobody asked for", nil
 	case !who.Trusted:
 		return actor, "whoever asked for the pull request could not trigger write actions", nil
 	case asked.Surface == f.Name() && who.ID != "":
@@ -390,7 +395,12 @@ func (r *run) loadFollowUp(ctx context.Context) error {
 	// The other pull requests of a change across linked repositories:
 	// their branches are cloned, read-only, so the session sees the change
 	// as a whole.
-	if opener, err := r.e.Store.GetSession(ctx, fu.Session); err == nil && opener.Result != nil {
+	opener, err := r.e.Store.GetSession(ctx, fu.Session)
+	if err != nil {
+		return fmt.Errorf("read session %s, which opened pull request #%d: %w", fu.Session, req.Number, err)
+	}
+	st.Alert = opener.Request.Kind == store.KindAlert
+	if opener.Result != nil {
 		st.Set = len(opener.Result.PullRequests)
 		for _, p := range opener.Result.PullRequests {
 			if p.Repo == req.Repo || p.Branch == "" {
@@ -504,7 +514,13 @@ func (r *run) finalizeFollowUp(ctx context.Context, sb sandbox.Sandbox, parts []
 		}
 	}
 	dec := Decide(policy, risk, passed, r.askThread() != nil, prot)
-	if (!measured || fu.Set > 1) && (dec.Action == actAutoMerge || dec.Action == actAskMerge) {
+	switch {
+	case dec.Action != actAutoMerge && dec.Action != actAskMerge:
+	case fu.Alert:
+		// The cap of the alert that opened it (capForAlert) holds for the
+		// whole pull request, whoever made it ready and asked for more.
+		dec = decision{actReadyPR, "a production alert opened this pull request, so kōjō does not merge it: it is left for review"}
+	case !measured || fu.Set > 1:
 		dec = decision{actReadyPR, "kōjō does not merge this pull request (see the risk): it is left for review"}
 	}
 	var deadline time.Time
@@ -645,6 +661,9 @@ func (r *run) commitRound(ctx context.Context, changes []forge.FileChange) error
 	repo := r.repo()
 	message := clip(firstLine(firstNonEmpty(r.st.Summary, fmt.Sprintf("Follow-up round %d", fu.Round))), 100) +
 		fmt.Sprintf("\n\nkōjō session %s, follow-up round %d on #%d", r.ses.ID, fu.Round, fu.Number)
+	if fu.Alert {
+		message = defuseClosing(message)
+	}
 	_, done := r.step(ctx, "", store.StepSurface, "push to pull request", map[string]any{"number": fu.Number, "branch": fu.Branch,
 		"files": len(changes), "expected_head": r.st.BaseSHA})
 	sha, err := f.CommitFiles(forge.WithExpectedHead(ctx, r.st.BaseSHA), repo, fu.Branch, message, changes)
@@ -764,7 +783,12 @@ func (r *run) followUpBody(ctx context.Context, dec decision) string {
 		b.WriteString(". ")
 	}
 	fmt.Fprintf(&b, "Round %d requested by %s via %s.%s\n\n%s", fu.Round, req.Actor.ID, req.Surface, r.sessionLinks(), footer(r.ses.ID))
-	return fitBody(head, b.String())
+	tail := b.String()
+	if fu.Alert {
+		// What the alert's session and the rounds wrote (alerts.go).
+		head, tail = defuseClosing(head), defuseClosing(tail)
+	}
+	return fitBody(head, tail)
 }
 
 // roundLine is one line of a pull request's record of rounds. A person's

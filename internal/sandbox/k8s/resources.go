@@ -60,6 +60,7 @@ const (
 	annWorkspace     = "kojo.dev/workspace"
 	annCredentials   = "kojo.dev/credentials"
 	annSpecHash      = "kojo.dev/spec-hash"
+	annEnsuredAt     = "kojo.dev/ensured-at"
 	annPodSession    = "kojo.dev/session"
 	annPodSandboxID  = "kojo.dev/sandbox-id"
 	annLegacyPodName = "agents.x-k8s.io/pod-name"
@@ -93,9 +94,17 @@ const shutdownGrace = 10 * time.Minute
 // in Exec.
 const keepAlive = `trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done`
 
+// templateIdle is how long a template that no claim uses is kept after the
+// last EnsureTemplate of it. Reap deletes it, and its warm pool, after that.
+const templateIdle = time.Hour
+
+// ensuredRefresh is how often EnsureTemplate writes the time it last saw a
+// template it did not otherwise change: well inside templateIdle, so that a
+// template in use is never idle, and rare enough to cost nothing.
+const ensuredRefresh = 10 * time.Minute
+
 // templateInput is what a SandboxTemplate is built from.
 type templateInput struct {
-	Name         string
 	Skill        string
 	Image        string
 	RuntimeClass string
@@ -106,21 +115,39 @@ type templateInput struct {
 	Privileged   bool
 }
 
-// templateName is the name of a skill's SandboxTemplate and SandboxWarmPool.
-func templateName(skill string) string {
+// templateName is the name of the SandboxTemplate and SandboxWarmPool of one
+// kit of a skill: the skill and the hash of the template's spec. Two kits of
+// one skill (a repository's override and the built-in kit, two repositories'
+// overrides, two revisions) get two templates. They must not share one: the
+// controller builds a claim's pod from whatever template the claim's warm
+// pool points at when it gets to the claim, so a shared template could start
+// one repository's session in a pod of another repository's kit.
+func templateName(skill, hash string) string {
 	s := slug(skill)
 	if s == "" {
 		s = "default"
 	}
+	suffix := "-" + hash[:min(len(hash), 10)]
 	name := "kojo-" + s
-	if len(name) > 63 {
-		sum := sha256.Sum256([]byte(skill))
-		name = strings.TrimRight(name[:54], "-") + "-" + hex.EncodeToString(sum[:])[:8]
+	if len(name)+len(suffix) > 63 {
+		name = strings.TrimRight(name[:63-len(suffix)], "-")
 	}
-	return name
+	return name + suffix
 }
 
-// newTemplate builds the SandboxTemplate of a skill.
+// specHash is the hash of an object's spec that its name (for a template)
+// and its annSpecHash annotation carry.
+func specHash(spec map[string]any) (string, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])[:16], nil
+}
+
+// newTemplate builds the SandboxTemplate of a skill's kit. Its name comes
+// from its spec; see templateName.
 func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured, error) {
 	resources, err := containerResources(in.Resources)
 	if err != nil {
@@ -151,8 +178,20 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 	}
 	if in.Privileged {
 		// Only reached with a Kata RuntimeClass: the privilege is inside the
-		// pod's own VM, where the session's Docker daemon needs it.
+		// pod's own VM, where the session's Docker daemon needs it. dockerd
+		// needs what privileged gives and none of the settings below allow:
+		// every capability (SYS_ADMIN for its mounts and cgroups, NET_ADMIN
+		// for its bridge and iptables), the devices, and no seccomp filter.
+		// Kubernetes also refuses allowPrivilegeEscalation: false next to
+		// privileged.
 		container["securityContext"] = map[string]any{"privileged": true}
+	} else {
+		// Code in the sandbox needs no privilege: no setuid binary may raise
+		// it (allowPrivilegeEscalation), a root image gets no capability,
+		// and the runtime's default seccomp profile applies. A kit whose
+		// setup must install system packages (apt-get switches users and
+		// changes owners) brings them in its image instead.
+		container["securityContext"] = unprivileged()
 	}
 
 	podSpec := map[string]any{
@@ -160,12 +199,14 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 		"enableServiceLinks":            false,
 		"terminationGracePeriodSeconds": int64(5),
 		// A fresh volume belongs to root. The image's user must be able to
-		// write to its workspace, whoever that is.
+		// write to its workspace, whoever that is, so root opens it up. As the
+		// directory's owner, root needs no capability to chmod it, so the
+		// container keeps none and cannot write its own filesystem.
 		"initContainers": []any{map[string]any{
 			"name":            "workspace-init",
 			"image":           in.Image,
 			"command":         []any{"sh", "-c", `chmod 0777 "$1"`, "workspace-init", in.Workspace},
-			"securityContext": map[string]any{"runAsUser": int64(0)},
+			"securityContext": initSecurityContext(),
 			"volumeMounts":    []any{workspaceMount},
 		}},
 		"containers": []any{container},
@@ -202,7 +243,30 @@ func newTemplate(namespace string, in templateInput) (*unstructured.Unstructured
 			"spec":     claimSpec,
 		}},
 	}
-	return newObject(extensionsGroupVersion, "SandboxTemplate", namespace, in.Name, in.Skill, spec)
+	hash, err := specHash(spec)
+	if err != nil {
+		return nil, fmt.Errorf("k8s: encode SandboxTemplate: %w", err)
+	}
+	return newObject(extensionsGroupVersion, "SandboxTemplate", namespace, templateName(in.Skill, hash), in.Skill, spec)
+}
+
+// unprivileged is the securityContext of a sandbox container whose kit does
+// not need Docker.
+func unprivileged() map[string]any {
+	return map[string]any{
+		"allowPrivilegeEscalation": false,
+		"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
+	}
+}
+
+// initSecurityContext is the securityContext of the workspace init
+// container: root without capabilities, on a read-only root filesystem.
+func initSecurityContext() map[string]any {
+	sc := unprivileged()
+	sc["runAsUser"] = int64(0)
+	sc["readOnlyRootFilesystem"] = true
+	return sc
 }
 
 // newWarmPool builds the SandboxWarmPool that links claims to a template.
@@ -221,11 +285,10 @@ func newWarmPool(namespace, name, skill string, replicas int) (*unstructured.Uns
 // of its spec. The hash is how EnsureTemplate notices that an object needs to
 // be written again without comparing against server-side defaults.
 func newObject(apiVersion, kind, namespace, name, skill string, spec map[string]any) (*unstructured.Unstructured, error) {
-	raw, err := json.Marshal(spec)
+	hash, err := specHash(spec)
 	if err != nil {
 		return nil, fmt.Errorf("k8s: encode %s: %w", kind, err)
 	}
-	sum := sha256.Sum256(raw)
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": apiVersion,
 		"kind":       kind,
@@ -233,7 +296,7 @@ func newObject(apiVersion, kind, namespace, name, skill string, spec map[string]
 			"name":        name,
 			"namespace":   namespace,
 			"labels":      map[string]any{labelManagedBy: managedBy, LabelSkill: labelValue(skill)},
-			"annotations": map[string]any{annSpecHash: hex.EncodeToString(sum[:])[:16]},
+			"annotations": map[string]any{annSpecHash: hash},
 		},
 		"spec": spec,
 	}}

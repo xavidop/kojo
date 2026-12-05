@@ -62,6 +62,82 @@ func Load(path string) (*Boot, error) {
 
 // Parse is Load on bytes, with the environment passed in.
 func Parse(raw []byte, env func(string) (string, bool)) (*Boot, error) {
+	b, err := decode(raw, env)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.Validate(); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// LoadProxy reads the kojo.yaml of a standalone kojo-proxy (`kojo proxy`).
+// The proxy reads sandbox.proxy and nothing else, so that is all the file
+// needs and all that is checked: the Helm chart gives the proxy pods a file
+// of their own, and with it none of kōjō's credentials (the database URL,
+// the session secret, forge and model keys). A whole kojo.yaml is read as
+// well. As with Load, unknown keys are errors and every ${VAR} the file
+// names must be set.
+func LoadProxy(path string) (*Boot, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	b, err := ParseProxy(raw, os.LookupEnv)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	return b, nil
+}
+
+// ParseProxy is LoadProxy on bytes, with the environment passed in.
+func ParseProxy(raw []byte, env func(string) (string, bool)) (*Boot, error) {
+	b, err := decode(raw, env)
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	p := b.Sandbox.Proxy
+	if p.AdminToken == "" {
+		errs = append(errs, errors.New("sandbox.proxy.admin_token is required: kōjō drives the proxy through its admin API with it"))
+	}
+	errs = append(errs, p.problems()...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// problems are the checks of sandbox.proxy that kojo serve (Validate) and a
+// standalone kojo-proxy (ParseProxy) both make: the settings the proxy itself
+// runs with.
+func (p ProxySettings) problems() []error {
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if (p.CACertFile == "") != (p.CAKeyFile == "") {
+		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
+	}
+	if p.MaxConnsPerSandbox < 1 {
+		bad("sandbox.proxy.max_conns_per_sandbox %d is less than 1", p.MaxConnsPerSandbox)
+	}
+	if p.IdleTimeout.D() < time.Second {
+		bad("sandbox.proxy.idle_timeout %s is less than 1s", p.IdleTimeout.D())
+	}
+	for _, h := range p.PrivateHosts {
+		if err := ValidHostPattern(h); err != nil {
+			bad("sandbox.proxy.private_hosts: %v", err)
+		} else if _, _, hasPort := SplitHostPattern(h); hasPort {
+			// The allowlist decides the ports; this names hosts.
+			bad("sandbox.proxy.private_hosts: %q: name the host without a port", h)
+		}
+	}
+	return errs
+}
+
+// decode expands the file's ${VAR} references, decodes it, refusing unknown
+// keys, and applies the defaults.
+func decode(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 	expanded, err := Interpolate(raw, env)
 	if err != nil {
 		return nil, err
@@ -73,9 +149,6 @@ func Parse(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 		return nil, err
 	}
 	b.ApplyDefaults()
-	if err := b.Validate(); err != nil {
-		return nil, err
-	}
 	return &b, nil
 }
 
@@ -178,6 +251,7 @@ func (b *Boot) ApplyDefaults() {
 			b.Server.Auth.Tokens[i].Role = RoleOperator
 		}
 	}
+	b.applyAlertDefaults()
 	if o := b.Server.Auth.OIDC; o != nil && len(o.Scopes) == 0 {
 		o.Scopes = []string{"openid", "email", "profile"}
 	}
@@ -235,6 +309,12 @@ func (b *Boot) ApplyDefaults() {
 	if p.SyncTimeout <= 0 {
 		p.SyncTimeout = Duration(30 * time.Second)
 	}
+	if p.MaxConnsPerSandbox == 0 {
+		p.MaxConnsPerSandbox = 64
+	}
+	if p.IdleTimeout == 0 {
+		p.IdleTimeout = Duration(5 * time.Minute)
+	}
 	if b.Defaults.MergePolicy == "" {
 		b.Defaults.MergePolicy = MergeDraftOnly
 	}
@@ -290,6 +370,9 @@ func (b *Boot) Validate() error {
 	}
 	if b.Database.URL == "" {
 		bad("database.url is required")
+	}
+	if b.Database.MaxConns < 0 || b.Database.MaxConns == 1 {
+		bad("database.max_conns is %d: use 0 for the default, or at least 2", b.Database.MaxConns)
 	}
 
 	if g := b.Forges.GitHub; g != nil {
@@ -413,6 +496,7 @@ func (b *Boot) Validate() error {
 		}
 	}
 	errs = append(errs, b.validateTrackers()...)
+	errs = append(errs, b.validateAlerts()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -522,9 +606,7 @@ func (b *Boot) Validate() error {
 	default:
 		bad("sandbox.proxy.mode %q is not embedded or remote", p.Mode)
 	}
-	if (p.CACertFile == "") != (p.CAKeyFile == "") {
-		bad("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither")
-	}
+	errs = append(errs, p.problems()...)
 
 	if !slices.Contains([]string{MergeDraftOnly, MergeAsk, MergeAuto}, b.Defaults.MergePolicy) {
 		bad("defaults.merge_policy %q is not draft_only, ask or auto_merge", b.Defaults.MergePolicy)
@@ -755,6 +837,7 @@ func (b *Boot) Redacted() *Boot {
 		c.Chat.Mattermost = &m
 	}
 	c.Trackers = b.Trackers.redacted(mask)
+	c.Alerts = b.Alerts.redacted(mask)
 	mask(&c.Models.GatewayAPIKey)
 	mask(&c.Models.Providers.Anthropic.APIKey)
 	mask(&c.Models.Providers.OpenAI.APIKey)

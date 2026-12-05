@@ -29,6 +29,9 @@ var (
 	// ErrLimit is returned by AddSessionMessage for a session that already
 	// holds as many messages as it may.
 	ErrLimit = errors.New("store: limit reached")
+	// ErrLocked is returned by TryUpdateCampaign when another update holds
+	// the campaign.
+	ErrLocked = errors.New("store: locked by another update")
 )
 
 // NewID returns a unique ID with a prefix: ses_01j.... IDs made by one
@@ -82,6 +85,51 @@ func (t *TicketRef) Name() string {
 	return t.Tracker + " ticket " + t.ID
 }
 
+// AlertRef is the production alert a request came from (Sentry): the
+// source's issue, which repeated alerts of one error share. Nothing is
+// posted back to it.
+type AlertRef struct {
+	// Source is sentry.
+	Source string `json:"source"`
+	// IssueID is the source's ID of the issue.
+	IssueID string `json:"issue_id,omitempty"`
+	// ShortID is the issue's short name, such as FRONT-END-1F, when the
+	// source could be read.
+	ShortID     string `json:"short_id,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Project     string `json:"project,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	// Title, Count and FirstSeen are the issue's when the alert came: what
+	// the pull request says of it.
+	Title     string    `json:"title,omitempty"`
+	Count     int       `json:"count,omitempty"`
+	FirstSeen time.Time `json:"first_seen,omitzero"`
+	// Delivery is the webhook delivery that started the session: the same
+	// delivery again starts nothing.
+	Delivery string `json:"delivery,omitempty"`
+	// Entry is the repos entry that took the alert: its project and
+	// environment, lowercased, as project/environment (project/ for an
+	// entry that names none). Its day is counted by it, whatever the case
+	// the events wrote.
+	Entry string `json:"entry,omitempty"`
+}
+
+// Name is how a person refers to the issue: its short ID, or its source's
+// ID.
+func (a *AlertRef) Name() string {
+	if a.ShortID != "" {
+		return a.ShortID
+	}
+	return a.Source + " issue " + a.IssueID
+}
+
+// covers reports whether an alert is one of the filter's: the same source,
+// and the same issue and entry where the filter names them.
+func (a *AlertRef) covers(o *AlertRef) bool {
+	return o != nil && o.Source == a.Source && (a.IssueID == "" || o.IssueID == a.IssueID) &&
+		(a.Entry == "" || o.Entry == a.Entry)
+}
+
 // Request kinds.
 const (
 	KindMention     = "mention"
@@ -106,6 +154,12 @@ const (
 	// writes a proposal (ProposalID), has it measured by evals, and leaves
 	// it for a person to approve.
 	KindImprove = "improve"
+	// KindAlert is a production alert (Sentry) for an error of a
+	// repository's application (Request.Alert).
+	KindAlert = "alert"
+	// KindCampaign is one repository's session of a campaign: the same
+	// task run across many repositories (Request.Campaign).
+	KindCampaign = "campaign"
 )
 
 // Request is the one shape every surface normalizes into: who, where, what,
@@ -136,6 +190,9 @@ type Request struct {
 	CommentID string     `json:"comment_id,omitempty"`
 	Ref       string     `json:"ref,omitempty"`
 	SHA       string     `json:"sha,omitempty"`
+	// Alert is the production alert, when the request came from one
+	// (Sentry).
+	Alert *AlertRef `json:"alert,omitempty"`
 	// DryRun runs the session without pushing or commenting anywhere
 	// (skill tests from the dashboard, evals).
 	DryRun bool `json:"dry_run,omitempty"`
@@ -163,6 +220,9 @@ type Request struct {
 	// Plan asks the session to write a plan and wait for a person's
 	// go-ahead before a skill that changes code runs (kojo run --plan).
 	Plan bool `json:"plan,omitempty"`
+	// Campaign is the campaign whose session this is, for one of its
+	// repositories.
+	Campaign string `json:"campaign,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -430,11 +490,24 @@ type SessionFilter struct {
 	// Ticket lists the sessions whose request came from one ticket of an
 	// issue tracker (its Tracker and ID).
 	Ticket *TicketRef
+	// Alert lists the sessions whose request came from a production alert
+	// of Alert.Source: of one issue, project or environment when Alert
+	// names it.
+	Alert *AlertRef
+	// Campaign lists the sessions of one campaign.
+	Campaign string
+	// DedupeKey lists the session whose request has this dedupe key
+	// (unique, so at most one).
+	DedupeKey string
+	// WithoutDiff leaves each result's Diff and Provenance out, the
+	// large part of a session, for listings that do not show them:
+	// Postgres does not send them.
+	WithoutDiff bool
 }
 
-// Match reports whether a session passes the filter's Open, Number, Thread
-// and Ticket conditions: the part of the filter both stores read from the
-// request.
+// Match reports whether a session passes the filter's Open, Number, Thread,
+// Ticket, Alert, Campaign and DedupeKey conditions: the part of the filter
+// both stores read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -444,6 +517,12 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Thread != nil && (s.Request.Thread == nil || *s.Request.Thread != *f.Thread):
 		return false
 	case f.Ticket != nil && (s.Request.Ticket == nil || s.Request.Ticket.Tracker != f.Ticket.Tracker || s.Request.Ticket.ID != f.Ticket.ID):
+		return false
+	case f.Alert != nil && !f.Alert.covers(s.Request.Alert):
+		return false
+	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
+		return false
+	case f.DedupeKey != "" && s.Request.DedupeKey != f.DedupeKey:
 		return false
 	}
 	return true
@@ -557,6 +636,11 @@ type SkillDraft struct {
 	// Files are the skill's files by name: SKILL.md, goals.yaml, kit.yaml.
 	Files  map[string]string `json:"files"`
 	Author string            `json:"author"`
+	// Editors are everyone who wrote the draft's content: its author, then
+	// each person who saved its files, in the order they first did. With
+	// require_second_reviewer none of them may activate it. A draft saved
+	// before editors were kept has only Author to go by.
+	Editors []string `json:"editors,omitempty"`
 	// Version increases with every save; an update must name the version
 	// it edited.
 	Version int `json:"version"`
@@ -694,6 +778,10 @@ type Proposal struct {
 	Note string `json:"note,omitempty"`
 	// EditedBy is the last person who changed the proposal's draft.
 	EditedBy string `json:"edited_by,omitempty"`
+	// Editors are everyone who changed the proposal's draft, in the order
+	// they first did. With require_second_reviewer none of them may
+	// approve it.
+	Editors []string `json:"editors,omitempty"`
 	// DecidedBy approved or rejected it; Reason is why it was rejected.
 	DecidedBy string `json:"decided_by,omitempty"`
 	Reason    string `json:"reason,omitempty"`
@@ -1143,6 +1231,25 @@ type Store interface {
 	GetEvalRun(ctx context.Context, id string) (*EvalRun, error)
 	// ListEvalRuns lists runs newest first. An empty skill lists them all.
 	ListEvalRuns(ctx context.Context, skill string, limit int) ([]EvalRun, error)
+
+	// CreateCampaign stores a new campaign, setting its ID and times when
+	// unset.
+	CreateCampaign(ctx context.Context, c *Campaign) error
+	GetCampaign(ctx context.Context, id string) (*Campaign, error)
+	// ListCampaigns lists campaigns newest first (by ID).
+	ListCampaigns(ctx context.Context, f CampaignFilter) ([]Campaign, error)
+	// UpdateCampaign runs fn on the stored campaign while holding its row
+	// lock and saves what fn left, so two replicas never interleave
+	// changes to one campaign. It waits for an update that holds the lock.
+	// An error from fn changes nothing and is returned. fn may call the
+	// store, but must not update a campaign, this one or another: this
+	// one's update would wait for itself, and on Postgres another's takes
+	// a second campaign slot, which with a pool of 2 waits until ctx ends.
+	UpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
+	// TryUpdateCampaign is UpdateCampaign without the wait: when another
+	// update, of this process or another, holds the campaign it returns
+	// ErrLocked and runs nothing.
+	TryUpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)

@@ -36,10 +36,17 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"approvals": testApprovals,
 		"messages":  testSessionMessages,
 		"open":      testOpenSessions,
+		"alerts":    testAlertSessions,
 		"misc":      testMisc,
 		"caps":      testCaps,
 		"caps race": testCapsRace,
 		"spend":     testSpendByRepo,
+
+		"campaigns":                  testCampaigns,
+		"campaign update":            testCampaignUpdate,
+		"campaign update serializes": testCampaignUpdateSerializes,
+		"campaign try update":        testCampaignTryUpdate,
+		"campaign session filter":    testCampaignSessions,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
@@ -134,6 +141,7 @@ func testSessions(t *testing.T, s store.Store) {
 	a.Sandboxes = []string{"sbx-1"}
 	a.Checkpoint = json.RawMessage(`{"phase":"fix"}`)
 	a.Result = &store.SessionResult{Outcome: "draft_pr_opened", PRURL: "https://forge/pr/1", Passed: true,
+		Diff: "--- a/page.ts\n+++ b/page.ts\n@@ -3 +3,3 @@\n-x\n+y\n+z\n+w\n",
 		PullRequests: []store.PullRequestLink{
 			{Repo: "github/acme/api", Number: 1, URL: "https://forge/pr/1", Branch: "kojo/x-1", Draft: true},
 			{Repo: "github/acme/web", Number: 4, URL: "https://forge/web/pr/4", Branch: "kojo/x-1", Draft: true}},
@@ -171,6 +179,26 @@ func testSessions(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	require.Len(t, paged, 1)
 	assert.Equal(t, a.ID, paged[0].ID)
+	require.NotNil(t, paged[0].Result)
+	assert.Equal(t, a.Result.Diff, paged[0].Result.Diff, "a listing carries the diff unless told not to")
+
+	lean, err := s.ListSessions(ctx, store.SessionFilter{Before: b.ID, WithoutDiff: true})
+	require.NoError(t, err)
+	require.Len(t, lean, 1)
+	require.NotNil(t, lean[0].Result)
+	assert.Empty(t, lean[0].Result.Diff, "the diff is left out")
+	assert.Nil(t, lean[0].Result.Provenance, "and where its lines came from")
+	assert.Equal(t, "draft_pr_opened", lean[0].Result.Outcome, "the rest of the result stays")
+	assert.Equal(t, a.Result.PullRequests, lean[0].Result.PullRequests)
+	assert.InDelta(t, 1.25, lean[0].CostUSD, 1e-9)
+	kept, err := s.GetSession(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, a.Result.Diff, kept.Result.Diff, "the session keeps them")
+	assert.Equal(t, a.Result.Provenance, kept.Result.Provenance)
+	unended, err := s.ListSessions(ctx, store.SessionFilter{Repo: "github/acme/web", WithoutDiff: true})
+	require.NoError(t, err)
+	require.Len(t, unended, 1)
+	assert.Nil(t, unended[0].Result, "a session with no result has none")
 
 	re := req("an eval case")
 	re.Kind = store.KindEval
@@ -373,25 +401,30 @@ func testWatch(t *testing.T, s store.Store) {
 
 func testDrafts(t *testing.T, s store.Store) {
 	ctx := context.Background()
-	d := &store.SkillDraft{Scope: store.ScopeOrg, Name: "fix-bug", Author: "ana",
+	d := &store.SkillDraft{Scope: store.ScopeOrg, Name: "fix-bug", Author: "ana", Editors: []string{"ana"},
 		Files: map[string]string{"SKILL.md": "---\nname: fix-bug\n---\nv1"}}
 	require.NoError(t, s.PutDraft(ctx, d))
 	require.NotEmpty(t, d.ID)
 	assert.Equal(t, 1, d.Version)
+	got, err := s.GetDraft(ctx, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ana"}, got.Editors)
 
 	stale := *d
 	d.Files["SKILL.md"] = "---\nname: fix-bug\n---\nv2"
 	d.Tests = []string{"ses_1"}
+	d.Editors = []string{"ana", "bo"}
 	require.NoError(t, s.PutDraft(ctx, d))
 	assert.Equal(t, 2, d.Version)
 
 	stale.Files = map[string]string{"SKILL.md": "lost update"}
 	assert.ErrorIs(t, s.PutDraft(ctx, &stale), store.ErrConflict, "an edit of a stale version is refused")
 
-	got, err := s.GetDraft(ctx, d.ID)
+	got, err = s.GetDraft(ctx, d.ID)
 	require.NoError(t, err)
 	assert.Contains(t, got.Files["SKILL.md"], "v2")
 	assert.Equal(t, []string{"ses_1"}, got.Tests)
+	assert.Equal(t, []string{"ana", "bo"}, got.Editors, "who wrote the draft is kept")
 
 	list, err := s.ListDrafts(ctx, store.ScopeOrg)
 	require.NoError(t, err)
@@ -906,6 +939,60 @@ func testMisc(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	require.True(t, ok3, "leadership is free again after release")
 	release2()
+}
+
+// testAlertSessions covers the filter alert intake uses: the sessions of one
+// issue of a source, and those of one project and environment.
+func testAlertSessions(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	// entry is the repos entry that took the alert, as the core writes it.
+	alert := func(issue, project, env, entry string) store.Request {
+		r := req("an alert")
+		r.Surface, r.Kind = "sentry", store.KindAlert
+		r.Alert = &store.AlertRef{Source: "sentry", IssueID: issue, ShortID: "API-" + issue, URL: "https://sentry.io/organizations/acme/issues/" + issue + "/",
+			Project: project, Environment: env, Entry: entry, Title: "TypeError: x is undefined", Count: 37,
+			FirstSeen: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Delivery: "d-" + issue}
+		return r
+	}
+	onFirst := alert("101", "api", "production", "api/production")
+	first, err := s.Enqueue(ctx, onFirst)
+	require.NoError(t, err)
+	second, err := s.Enqueue(ctx, alert("102", "api", "Production", "api/production"))
+	require.NoError(t, err)
+	other, err := s.Enqueue(ctx, alert("103", "api", "staging", "api/"))
+	require.NoError(t, err)
+	_, err = s.Enqueue(ctx, req("not an alert"))
+	require.NoError(t, err)
+
+	ids := func(f store.SessionFilter) []string {
+		t.Helper()
+		list, err := s.ListSessions(ctx, f)
+		require.NoError(t, err)
+		var out []string
+		for _, ses := range list {
+			out = append(out, ses.ID)
+		}
+		return out
+	}
+	// An issue is found by its source and ID.
+	assert.Equal(t, []string{first.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}, Open: true}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "datadog", IssueID: "101"}}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "104"}}))
+	// The entry that took them, for the daily bound, whatever the case the
+	// events wrote their environment in.
+	assert.ElementsMatch(t, []string{first.ID, second.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "api/production"}}))
+	assert.Equal(t, []string{other.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "api/"}}))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", Entry: "web/"}}))
+	assert.ElementsMatch(t, []string{first.ID, second.ID, other.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry"}}),
+		"every alert of the source, and nothing else")
+	got, err := s.GetSession(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, onFirst.Alert, got.Request.Alert, "the alert is kept with the request")
+	assert.Equal(t, store.KindAlert, got.Trigger)
+
+	require.NoError(t, s.RequestCancel(ctx, first.ID))
+	assert.Empty(t, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}, Open: true}), "a session that is over is not open")
+	assert.Equal(t, []string{first.ID}, ids(store.SessionFilter{Alert: &store.AlertRef{Source: "sentry", IssueID: "101"}}))
 }
 
 // testOpenSessions covers the filters intake uses to find the session a

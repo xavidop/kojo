@@ -136,7 +136,7 @@ Seeded empty: no team, repository or trigger has a limit. Only an `admin` change
 
 A session counts against its repository, the repository's team and the install. A session without a repository counts against the install only, and against its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
 
-Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback` or `improve`) with a `max_running` of at least 1. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before.
+Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert` or `campaign`) with a `max_running` of at least 1. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before.
 
 This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. Evals run at most two at a time, so they never take every worker.
 
@@ -201,12 +201,12 @@ The outer limit of what any skill may reach. A skill whose kit asks for more is 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. |
+| `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. An entry without a port is for 443 and 80; `host:port` is for that port. |
 | `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo`, `bitbucket` |
 
 The seeded `allowed_hosts` are `proxy.golang.org`, `sum.golang.org`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `repo.maven.apache.org`, `rubygems.org`, `vuln.go.dev` and `api.osv.dev`, plus the hosts of the configured forges. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the list.
 
-Validation: each host is a hostname or a `*.domain` pattern. A bare `*` is refused, because it would turn deny-all into allow-all. See [kojo-proxy](/docs/sandboxes/proxy/#egress-allowlists) for how the allowlist is enforced.
+Validation: each host is a hostname or a `*.domain` pattern, with an optional `:port` from 1 to 65535. A kit's entry is covered only by one for the same port: `registry.example.com` does not cover `registry.example.com:5000`. A bare `*` is refused, because it would turn deny-all into allow-all. See [kojo-proxy](/docs/sandboxes/proxy/#egress-allowlists) for how the allowlist is enforced.
 
 In this example the org lets a kit reach the Go, npm and Python registries, GitHub and every host under `artifacts.example.com`, and use the `github` credential. The repository `github/acme/api` has a shorter list: a repository's object replaces the org's, it does not add to it.
 
@@ -241,7 +241,7 @@ objects:
 |---|---|---|
 | `require_eval` | `seed.activation.require_eval` (`false`) | A draft needs a finished eval before it can be activated. For a skill without eval fixtures, an accepted test run of the draft takes the eval's place. |
 | `min_eval_pass_rate` | `seed.activation.min_eval_pass_rate` (`0`) | The pass rate that eval must reach, from 0 to 1 |
-| `require_second_reviewer` | `false` | The draft's author cannot activate it; someone else must |
+| `require_second_reviewer` | `false` | Nobody who wrote the draft, its author or anyone who edited it, can activate it; someone else must |
 
 Validation: `min_eval_pass_rate` must be between 0 and 1. `kojo doctor` warns when skill changes can go live without an eval.
 
@@ -296,6 +296,7 @@ Seeded empty: no repository is enabled after install. kōjō rejects requests fo
 | `repos.<id>.follow_up.checks` | `false` | A failed check on an open pull request kōjō opened here starts a [follow-up](/docs/surfaces/triggers/#follow-ups) that commits to it, with the trust of whoever asked for the pull request while they still have it. A mention on such a pull request starts one whatever this says. |
 | `repos.<id>.follow_up.max_rounds` | `3` | How many follow-ups one pull request gets, counted across sessions. `0` or unset means 3. |
 | `repos.<id>.tickets` | None | [Issue trackers](/docs/surfaces/#issue-trackers): the Linear teams or projects, Jira projects and Asana projects whose tickets are work on this repository. Each entry has a `tracker` (`linear`, `jira` or `asana`), a `team` (Linear only: the team's key), a `project` (a Linear project's name or ID, a Jira project's key, an Asana project's ID) and an optional `label` that narrows it to the tickets with that label (on Asana, that tag). |
+| `repos.<id>.alerts` | None | Production alerts from [Sentry](/docs/surfaces/sentry/) and [Datadog](/docs/surfaces/datadog/): the Sentry projects and Datadog services whose errors are work on this repository. Each entry has a `source` (`sentry` or `datadog`), a `project` (a Sentry project's slug, or a Datadog service's name), an optional `environment`, an optional `skill` to run instead of letting the orchestrator choose, a `mode` (`fix`, the default, or `report` for a read-only session), an optional `notify` channel for the outcome (a channel ID, or `surface:channel`) and `max_per_day` (1 to 100; `0` or unset means 10). |
 
 The events of `auto` are `issue_opened`, `pr_opened`, `pr_updated` and `check_failed`. An automatic run may change code only when the author of the event has the repository's `trigger_permission`.
 
@@ -303,9 +304,11 @@ Validation: every key of `repos` must have the form `forge/owner/name`, and ever
 
 A `tickets` entry for Linear names a `team` or a `project` or both, one for Jira a `project` and no `team`, one for Asana a `project` that is the project's numeric ID and no `team`. A ticket belongs to the entries whose tracker, team, project and label all match it, names compared without case. A ticket that belongs to no enabled repository, or to several, starts nothing, and kōjō says so on the ticket: two repositories that share a team or a project tell their tickets apart with `label`.
 
+An `alerts` entry needs a `source` of `sentry` or `datadog` and a `project`: for Sentry a slug (letters, digits, `-` and `_`), for Datadog a service name (a letter, then letters, digits and `_ - : . /`, at most 200 characters); its `skill`, `mode`, `notify` and `max_per_day` are checked as above, and an entry may not repeat the project and environment of another of the same repository, compared without case. An alert belongs to the entries whose project and, when the entry names one, environment match it, compared without case; entries that name its environment win over entries that name none. An alert that belongs to no enabled repository, or to several, starts nothing and is audited as `request.reject`. A session an alert started opens only draft pull requests, whatever the merge policy.
+
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web` and the tasks of one Asana project.
+This example enables two repositories. `github/acme/api` is limited to four skills, gets a triage of every new issue and a review of every new pull request without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
 
 ```yaml
 version: 1
@@ -324,6 +327,8 @@ objects:
           tickets:
             - { tracker: linear, team: ENG, label: api }
             - { tracker: jira, project: PAY }
+          alerts:
+            - { source: sentry, project: api, environment: production, notify: C0ENG }
         github/acme/web:
           enabled: true
           allow_auto_merge: true
@@ -333,6 +338,8 @@ objects:
           tickets:
             - { tracker: linear, team: ENG, label: web }
             - { tracker: asana, project: "1209876543210" }
+          alerts:
+            - { source: datadog, project: web-ssr, environment: prod }
 ```
 
 ## rbac
@@ -563,7 +570,7 @@ An object named `skill/` plus the skill's name, for example `skill/fix-bug`. It 
 | Key | Default | Meaning |
 |---|---|---|
 | `files` | None | A map from file name to content: `SKILL.md`, `goals.yaml`, `kit.yaml`. The formats are described in [Skills](/docs/skills/). |
-| `deleted` | `false` | `true` marks the skill as removed from this scope, so resolution falls through to the next layer |
+| `deleted` | `false` | `true` marks the dashboard copy as removed from this scope: resolution uses the scope's git-backed skill of that name, if any, and otherwise falls through to the next layer. It does not hide a git skill (in 0.3.0 and earlier it did); to keep one from running, remove it from git |
 
 Validation: `files` must hold a `SKILL.md` unless `deleted` is `true`.
 

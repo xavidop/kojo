@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -421,6 +422,15 @@ func (e *Engine) ProposalEdited(ctx context.Context, id, by string, files map[st
 	return e.updateProposal(ctx, id, func(p *store.Proposal) bool {
 		if !store.ProposalOpen(p.Status) {
 			return false
+		}
+		// Everyone who edited it, not only the last: none of them may
+		// approve it under require_second_reviewer. A proposal edited
+		// before editors were kept starts from its last editor.
+		if len(p.Editors) == 0 && p.EditedBy != "" {
+			p.Editors = []string{p.EditedBy}
+		}
+		if !slices.Contains(p.Editors, by) {
+			p.Editors = append(p.Editors, by)
 		}
 		p.EditedBy, p.Files, p.Loosens = by, maps.Clone(files), change.Loosens
 		p.EvalRunID, p.PassRate = "", 0

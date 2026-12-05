@@ -73,7 +73,7 @@ func TestResolveEndpoints(t *testing.T) {
 		}},
 		{"https://ghe.example.com:8443/api/v3/", endpoints{
 			api: "https://ghe.example.com:8443/api/v3", graphql: "https://ghe.example.com:8443/api/graphql",
-			web: "https://ghe.example.com:8443", apiHost: "ghe.example.com", gitHost: "ghe.example.com",
+			web: "https://ghe.example.com:8443", apiHost: "ghe.example.com:8443", gitHost: "ghe.example.com:8443",
 		}},
 	}
 	for _, tt := range tests {
@@ -840,10 +840,10 @@ func TestCloneCredentials(t *testing.T) {
 	expires := api.clock.now().Add(time.Hour)
 	require.Len(t, creds, 1)
 	assert.Equal(t, sandbox.HostCredential{
-		Name: "github", Host: "127.0.0.1", Header: "Authorization",
+		Name: "github", Host: api.srv.Listener.Addr().String(), Header: "Authorization",
 		Value:       "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_token1")),
 		Placeholder: sandbox.Placeholder("github"), Expires: expires,
-		ReadOnly: true,
+		ReadOnly: true, GitFetch: true,
 	}, creds[0])
 
 	body := bodyOf(t, api.last("POST /app/installations/7/access_tokens"))
@@ -859,6 +859,7 @@ func TestCloneCredentials(t *testing.T) {
 	require.Len(t, creds, 2)
 	assert.Equal(t, "github.com", creds[0].Host)
 	assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_token2")), creds[0].Value)
+	assert.True(t, creds[0].GitFetch, "github.com serves git")
 	assert.Equal(t, sandbox.HostCredential{
 		Name: "github", Host: "api.github.com", Header: "Authorization", Value: "Bearer ghs_token2",
 		Placeholder: sandbox.Placeholder("github"), Expires: expires,

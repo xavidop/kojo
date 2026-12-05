@@ -331,6 +331,66 @@ func TestCreateRefusesBeforeTouchingDocker(t *testing.T) {
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
+// An internal network on which Docker gave the host an address (its
+// gateway, which a plain docker network create --internal has) lets a
+// sandbox reach every service of the host that listens on all interfaces.
+// The driver says egress is not enforced there, and why.
+func TestInternalNetworkWithAHostAddress(t *testing.T) {
+	health := func(t *testing.T, inspect string, network string) sandbox.Health {
+		t.Helper()
+		bin, _ := fakeDocker(t, `case "$1 $2" in
+"version --format") echo 29.0.0;;
+"network inspect") printf '`+inspect+`';;
+"run --rm") echo "HTTP/1.1 200 OK";;
+*) exit 0;;
+esac`)
+		d, err := New(Options{Proxy: &stubProxy{endpoint: proxy.Endpoint{URL: "http://kojo-proxy:3128"}}, Binary: bin, Network: network})
+		require.NoError(t, err)
+		h, err := d.Health(context.Background())
+		require.NoError(t, err)
+		return h
+	}
+
+	h := health(t, `true\t[{"Subnet":"172.21.0.0/16","Gateway":"172.21.0.1"}]\n`, "my-net")
+	assert.False(t, h.EgressEnforced, "the host is reachable at its address on the network")
+	assert.Contains(t, h.Detail, "egress NOT enforced")
+	assert.Contains(t, h.Detail, "172.21.0.1")
+	assert.Contains(t, h.Detail, "-o com.docker.network.bridge.inhibit_ipv4=true")
+	assert.NotContains(t, h.Detail, "docker network rm", "a configured network is the operator's")
+
+	h = health(t, `true\t[{"Subnet":"172.21.0.0/16","Gateway":"172.21.0.1"}]\n`, "")
+	assert.False(t, h.EgressEnforced)
+	assert.Contains(t, h.Detail, "docker network rm kojo-sandbox", "kōjō's own network can be removed and made again")
+
+	// Docker 29 leaves the gateway out of the JSON; older versions print it
+	// empty.
+	for _, config := range []string{`[{"Subnet":"172.21.0.0/16"}]`, `[{"Subnet":"172.21.0.0/16","Gateway":""}]`} {
+		h = health(t, `true\t`+config+`\n`, "my-net")
+		assert.True(t, h.EgressEnforced, h.Detail)
+		assert.Contains(t, h.Detail, "egress enforced: internal network \"my-net\", proxy reachable on it at kojo-proxy:3128")
+	}
+}
+
+// The network the driver creates is internal and gives the host no address.
+func TestDefaultNetworkGivesTheHostNoAddress(t *testing.T) {
+	dir := t.TempDir()
+	created := filepath.Join(dir, "created")
+	bin, log := fakeDocker(t, `case "$1 $2" in
+"network inspect") if [ -e '`+created+`' ]; then printf 'true\t[{"Subnet":"172.30.0.0/16"}]\n'; else echo "Error response from daemon: network kojo-sandbox not found" >&2; exit 1; fi;;
+"network create") : > '`+created+`';;
+"run --rm") echo "HTTP/1.1 200 OK";;
+*) exit 0;;
+esac`)
+	d, err := New(Options{Proxy: &stubProxy{endpoint: proxy.Endpoint{URL: "http://kojo-proxy:3128"}}, Binary: bin})
+	require.NoError(t, err)
+	h, err := d.Health(context.Background())
+	require.NoError(t, err)
+	assert.True(t, h.EgressEnforced, h.Detail)
+	raw, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "network create --internal --opt com.docker.network.bridge.inhibit_ipv4=true --label kojo.managed=true kojo-sandbox")
+}
+
 func TestMissingConfiguredNetwork(t *testing.T) {
 	bin, _ := fakeDocker(t, `case "$1 $2" in
 "network inspect") echo "Error response from daemon: network my-net not found" >&2; exit 1;;

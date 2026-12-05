@@ -260,6 +260,25 @@ CREATE TABLE session_messages (
 );
 CREATE INDEX session_messages_pending ON session_messages (session_id, seq) WHERE status = 'pending';
 `,
+	// 5: campaigns, one task run across many repositories.
+	`
+-- body holds store.Campaign; status is copied out of it for listings.
+CREATE TABLE campaigns (
+    id          text PRIMARY KEY,
+    status      text NOT NULL,
+    body        jsonb NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX campaigns_status ON campaigns (status, id DESC);
+-- The feeder lists a campaign's sessions on every pass.
+CREATE INDEX requests_campaign ON requests ((body->>'campaign'));
+`,
+	// 6: everyone who wrote a skill draft.
+	`
+-- store.SkillDraft.Editors, a JSON array of actors. NULL on a draft saved
+-- before it, which has only its author to go by.
+ALTER TABLE skill_drafts ADD COLUMN editors jsonb;
+`,
 }
 
 // vectorMigration adds the pgvector column of team memory. It is applied

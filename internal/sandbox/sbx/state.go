@@ -32,6 +32,19 @@ type state struct {
 	Services []Service `json:"services,omitempty"`
 	// Secrets are the services that currently have a stored value.
 	Secrets []string `json:"secrets,omitempty"`
+	// ReadOnly holds, per host of a read-only credential, the IDs of the
+	// sandbox-scoped deny rules that keep the credential off writes
+	// (readOnlyRules), in the order of those rules. A host with fewer IDs
+	// than there are rules was interrupted after that many.
+	ReadOnly map[string][]string `json:"read_only,omitempty"`
+	// ReadOnlyRules names, per host, the rule set the IDs in ReadOnly come
+	// from (rulesFingerprint). When the current set differs (a release
+	// changed the rules, or the host changed kind), the host's IDs move to
+	// ReadOnlyRetired and the current rules are added.
+	ReadOnlyRules map[string]string `json:"read_only_rules,omitempty"`
+	// ReadOnlyRetired holds the IDs of rules from an earlier set, removed
+	// once the current set is complete.
+	ReadOnlyRetired map[string][]string `json:"read_only_retired,omitempty"`
 	// Credentials are the names the sandbox has placeholders for.
 	Credentials []string  `json:"credentials,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`

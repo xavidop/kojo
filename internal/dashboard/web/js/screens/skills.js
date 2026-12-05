@@ -170,7 +170,7 @@ function skillTable(list, { repo, scope, drafts, proposals, improvement, refresh
 async function removeSkill(sk, scope, refresh) {
   const ok = await confirmDialog({
     title: `Remove ${sk.name} from this scope?`,
-    message: `Sessions will use the next layer’s ${sk.name} (${(sk.overrides || []).join(', ') || 'none: the skill disappears'}). The removal is a revision, so it can be rolled back.`,
+    message: `Sessions will use this scope’s git-backed ${sk.name} if it has one, otherwise the next layer’s (${(sk.overrides || []).join(', ') || 'none: the skill disappears'}). The removal is a revision, so it can be rolled back.`,
     confirmLabel: 'Remove skill', danger: true,
   });
   if (!ok) return;

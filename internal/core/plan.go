@@ -405,6 +405,9 @@ func (r *run) planPrompt(task string, prev *store.Plan, asks []store.SessionMess
 		fmt.Fprintf(&b, "It is about pull request #%d.\n", req.Number)
 	case req.Number > 0:
 		fmt.Fprintf(&b, "It is about issue #%d.\n", req.Number)
+	case req.Kind == store.KindAlert:
+		// What an alert is, said outside the fence (alerts.go).
+		b.WriteString(alertFraming + "\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString("\n" + untrusted("request", body) + "\n")

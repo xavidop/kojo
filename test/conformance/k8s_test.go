@@ -5,6 +5,7 @@ package conformance_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -59,10 +61,33 @@ func TestK8s(t *testing.T) {
 	require.NoError(t, err, "load %s", kubeconfig)
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
+	dyn, err := dynamic.NewForConfig(config)
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, err = client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: k8sNamespace}}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	// The namespace enforces the Pod Security level the Helm chart gives a
+	// sandbox namespace: baseline, or privileged on Kata, where a kit that
+	// needs Docker runs a privileged container. With the chart's admission
+	// policy (installAdmissionPolicy), every case below also shows that the
+	// driver's templates and pods are admitted there.
+	level := "baseline"
+	if strings.HasPrefix(runtimeClass, "kata") {
+		level = "privileged"
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: k8sNamespace, Labels: map[string]string{
+		"pod-security.kubernetes.io/enforce": level, "pod-security.kubernetes.io/enforce-version": "latest"}}}
+	_, err = client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		var got *corev1.Namespace
+		if got, err = client.CoreV1().Namespaces().Get(ctx, k8sNamespace, metav1.GetOptions{}); err == nil {
+			if got.Labels == nil {
+				got.Labels = map[string]string{}
+			}
+			maps.Copy(got.Labels, ns.Labels)
+			_, err = client.CoreV1().Namespaces().Update(ctx, got, metav1.UpdateOptions{})
+		}
+	}
+	if err != nil {
 		t.Skipf("missing capability: the cluster in %s does not answer (%v); the k8s conformance cases did not run", kubeconfig, err)
 	}
 
@@ -98,6 +123,8 @@ func TestK8s(t *testing.T) {
 	endpoint, err := le.Proxy.Endpoint(ctx)
 	require.NoError(t, err)
 	installProxyOnlyPolicy(t, client, endpoint.URL)
+	// The chart's admission policy too, when helm can render it.
+	noAdmission := installAdmissionPolicy(t, client, dyn, runtimeClass)
 
 	conformance.Run(t, conformance.Harness{
 		NewDriver:    newDriver,
@@ -108,6 +135,15 @@ func TestK8s(t *testing.T) {
 			_, err := d.(*k8s.Driver).Reap(ctx)
 			return err
 		},
+	})
+	t.Run("cluster_isolation", func(t *testing.T) {
+		k8sClusterIsolation(t, client, newDriver(t), conformance.DockerImage(), runtimeClass)
+	})
+	t.Run("admission_policy", func(t *testing.T) {
+		if noAdmission != "" {
+			t.Skipf("missing capability: %s; the admission policy cases did not run", noAdmission)
+		}
+		k8sAdmissionPolicy(t, client, dyn, runtimeClass, level == "privileged")
 	})
 }
 

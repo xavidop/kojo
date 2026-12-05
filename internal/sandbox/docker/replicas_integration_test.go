@@ -102,7 +102,7 @@ func TestProxyReplicas(t *testing.T) {
 	var resolutions atomic.Int32
 	creds := sandbox.CredentialSourceFunc(func(_ context.Context, _ string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		n := resolutions.Add(1)
-		return []sandbox.HostCredential{{Name: ref.Name, Host: upstreamHost, Header: "Authorization",
+		return []sandbox.HostCredential{{Name: ref.Name, Host: net.JoinHostPort(upstreamHost, upPort), Header: "Authorization",
 			Value: fmt.Sprintf("Bearer token-%d", n), Placeholder: sandbox.Placeholder(ref.Name)}}, nil
 	})
 	d, err := docker.New(docker.Options{Binary: bin, Network: network, Proxy: client, Credentials: creds})
@@ -117,7 +117,7 @@ func TestProxyReplicas(t *testing.T) {
 	defer cancel()
 	sb, err := d.Create(ctx, sandbox.SandboxSpec{
 		SessionID: "sess-replicas", Skill: "fix-bug", Image: conformance.DockerImage(), TTL: time.Hour,
-		Policy: sandbox.Policy{EgressAllow: []string{upstreamHost}, Credentials: []sandbox.CredentialRef{{Name: "replicas", Hosts: []string{upstreamHost}}}},
+		Policy: sandbox.Policy{EgressAllow: []string{net.JoinHostPort(upstreamHost, upPort)}, Credentials: []sandbox.CredentialRef{{Name: "replicas", Hosts: []string{net.JoinHostPort(upstreamHost, upPort)}}}},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {

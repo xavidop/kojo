@@ -615,10 +615,12 @@ func (f *Fake) CloneCredentials(_ context.Context, id forge.Repo) ([]sandbox.Hos
 		Placeholder: sandbox.Placeholder(f.name),
 		Expires:     f.now().Add(credentialLifetime),
 		ReadOnly:    true,
+		GitFetch:    true,
 	}
 	api := git
 	api.Host = "api." + f.name + ".test"
 	api.Value = "Bearer " + token
+	api.GitFetch = false
 	return []sandbox.HostCredential{git, api}, nil
 }
 

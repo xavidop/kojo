@@ -144,7 +144,7 @@ means defined as code in your repositories.`,
 		&cobra.Group{ID: "setup", Title: "Set up and check:"})
 	root.AddCommand(
 		serveCmd(g), proxyCmd(g), migrateCmd(g),
-		runCmd(g), sessionsCmd(g), evalCmd(g), configCmd(g), skillsCmd(g), mcpCmd(g),
+		runCmd(g), sessionsCmd(g), campaignsCmd(g), evalCmd(g), configCmd(g), skillsCmd(g), mcpCmd(g),
 		doctorCmd(g), setupCmd(g), schemaCmd(g), versionCmd(g),
 	)
 	return root

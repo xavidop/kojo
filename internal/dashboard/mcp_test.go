@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
 )
 
@@ -84,6 +86,8 @@ func TestMCPCoversTheAPI(t *testing.T) {
 		"kojo_schedules", "kojo_schedule_propose",
 		"kojo_audit", "kojo_evals", "kojo_eval", "kojo_eval_start", "kojo_eval_history", "kojo_eval_confirm",
 		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase",
+		"kojo_campaigns", "kojo_campaign", "kojo_campaign_create", "kojo_campaign_confirm", "kojo_campaign_continue",
+		"kojo_campaign_cancel", "kojo_campaign_retry",
 	}
 	for _, n := range want {
 		assert.Contains(t, names, n)
@@ -223,13 +227,15 @@ func TestMCPToolsObeyRoles(t *testing.T) {
 	_, text, failed := tool(t, viewer, "kojo_config_get", map[string]any{"object": "settings/activation"})
 	require.False(t, failed, text)
 	for name, args := range map[string]map[string]any{
-		"kojo_config_put":     {"object": "settings/activation", "content": map[string]any{"require_eval": false}},
-		"kojo_config_export":  nil,
-		"kojo_draft_create":   {"name": "fix-bug"},
-		"kojo_memory_add":     {"topic": "x", "content": "y"},
-		"kojo_run":            {"text": "do something"},
-		"kojo_users":          nil,
-		"kojo_proposal_start": {"skill": "triage"},
+		"kojo_config_put":      {"object": "settings/activation", "content": map[string]any{"require_eval": false}},
+		"kojo_config_export":   nil,
+		"kojo_draft_create":    {"name": "fix-bug"},
+		"kojo_memory_add":      {"topic": "x", "content": "y"},
+		"kojo_run":             {"text": "do something"},
+		"kojo_users":           nil,
+		"kojo_proposal_start":  {"skill": "triage"},
+		"kojo_campaign_create": {"task": "x", "match": "forgejo/acme/*"},
+		"kojo_campaign_cancel": {"id": "cmp_x"},
 	} {
 		_, text, failed := tool(t, viewer, name, args)
 		assert.True(t, failed, "%s must be refused for a viewer: %s", name, text)
@@ -242,4 +248,50 @@ func TestMCPToolsObeyRoles(t *testing.T) {
 	_, text, failed = tool(t, operator, "kojo_config_put", map[string]any{"object": "settings/activation", "content": map[string]any{"require_eval": false}})
 	assert.True(t, failed, text)
 	assert.Contains(t, text, "admin")
+}
+
+// TestMCPRefusesAnUnknownTokenFirst checks that /mcp asks the API about the
+// token before it builds a server with every tool for the request. Building
+// one costs about 18 ms and 7 MB of allocations, which any request with any
+// bearer value used to get, along with the tool list.
+func TestMCPRefusesAnUnknownTokenFirst(t *testing.T) {
+	e := newEnv(t, nil)
+	h := mcp.Handler(e.srv.Config.Handler, "test")
+	call := func(token, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
+	for _, body := range []string{list, initialize} {
+		rec := call("not-a-token-0123456789", body)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		assert.Equal(t, `Bearer realm="kojo"`, rec.Header().Get("WWW-Authenticate"))
+		assert.NotContains(t, rec.Body.String(), "kojo_run")
+	}
+	rec := call(viewerTok, initialize)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// In dev mode without OIDC, MCP without a token is the local admin, at
+	// a local name only: the tools' calls carry the request's Host.
+	dev := newEnv(t, func(b *config.Boot) { b.Dev = true })
+	devMCP := mcp.Handler(dev.srv.Config.Handler, "test")
+	for host, want := range map[string]int{"localhost:8080": http.StatusOK, "evil.example:8080": http.StatusUnauthorized} {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(initialize))
+		r.Host = host
+		r.Header.Set("Authorization", "Bearer ")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		devMCP.ServeHTTP(rec, r)
+		assert.Equal(t, want, rec.Code, "%s: %s", host, rec.Body.String())
+	}
+
+	allocs := testing.AllocsPerRun(20, func() { call("not-a-token-0123456789", list) })
+	assert.Less(t, allocs, 5000.0, "an unknown token costs no more than the API's own check")
 }

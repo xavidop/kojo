@@ -109,6 +109,32 @@ The answer has:
 curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/limits"
 ```
 
+## Campaigns
+
+A [campaign](/docs/campaigns/) runs one task as one session per repository.
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/campaigns` | `viewer` | Lists campaigns, newest first. Query: `status` (`pending`, `running`, `paused`, `done`, `cancelled`), `limit` (default 50) |
+| `POST` | `/api/v1/campaigns` | `operator` | Creates a pending campaign; answers `201` with it |
+| `GET` | `/api/v1/campaigns/{id}` | `viewer` | A campaign and where each of its repositories stands |
+| `POST` | `/api/v1/campaigns/{id}/confirm` | `operator` | Starts a pending campaign. Body: `max_cost_usd`, at least the estimate as it is now |
+| `POST` | `/api/v1/campaigns/{id}/continue` | `operator` | Starts a paused campaign again. Body (optional): `max_cost_usd`, the new bound |
+| `POST` | `/api/v1/campaigns/{id}/cancel` | `operator` | Cancels a campaign and asks its open sessions to stop. On a cancelled campaign, asks its open sessions again |
+| `POST` | `/api/v1/campaigns/{id}/retry` | `operator` | Runs the failed repositories again, each as its next attempt |
+
+The body of `POST /api/v1/campaigns` has `task` (required unless `skill` is given), `title` (one line, at most 200 characters), `skill`, `inputs` (no name may start with `KOJO_`), the repositories as any of `repos` (a list of `forge/owner/name`), `team` (a team of `rbac`) and `match` (a pattern over enabled repositories, where `*` does not cross a `/`), `max_parallel` (1 to 50, default 5) and `pilot` (default 3, 0 for none). The answer is the campaign: `repos` it will run on, `skipped` with a `reason` each, `items` (one per repository: `state`, `sessions`, `error`, `cost_usd`), `estimate` (`per_session_usd`, `max_cost_usd`, and `problem` when the cost cannot be bounded), `status`, `paused` (`pilot`, `cost` or `bound`), `problem` (why the cost is not bounded, while paused at `bound`), `max_cost_usd` once confirmed, and who created and confirmed it.
+
+`GET /api/v1/campaigns/{id}` adds `rows`, one per repository: `status` (the newest session's, or `pending`, `failed` or `cancelled` when it has none), `session_id`, `cost_usd` (every attempt), `outcome`, `pull_request` (`repo`, `number`, `url`, `branch`, `draft`), `pr_state` (`open`, `merged`, `closed`), `attempts` and `error`; and `totals`: `repos`, `by_status`, `over` (done, failed or cancelled), `spent_usd`, `merged` and `open` pull requests. A listing has `totals` and no `rows`.
+
+Mistakes (a refused selection, a title too long, a bound below the estimate, continuing a campaign that is not paused or whose cost is not bounded) answer `400` with the reason; an unknown ID `404`. A cancel that could not ask every open session to stop answers `500` (the server log names the sessions); the campaign is cancelled all the same, and cancelling it again asks them again.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" -H "Content-Type: application/json" \
+  -d '{"title": "Logger v3", "task": "Move from logger v2 to v3.", "match": "github/acme/svc-*"}' \
+  "$KOJO_SERVER/api/v1/campaigns"
+```
+
 ## Skills and drafts
 
 | Method | Path | Role | Does |
@@ -140,7 +166,7 @@ The changes kōjō proposes to its own skills. See [Self-improvement](/docs/self
 | `GET` | `/api/v1/proposals` | `viewer` | Lists proposals, newest first, without their files. Query: `scope`, `skill`, `open=true` (only those being written, measured or waiting for a person), `limit` (default 100, at most 500) |
 | `POST` | `/api/v1/proposals` | `operator` | Asks kōjō to propose a change to one skill now. Body: `skill`, `scope` (default `org`). Refused (400) when self-improvement is off for the skill, when the evidence is below `min_evidence`, or while the skill has an open proposal. Answers 202 with the `proposal` and its `session` |
 | `GET` | `/api/v1/proposals/{id}` | `viewer` | One proposal with its `draft`, the `active` version in use, the `change` it makes against that version now (`widens`, `loosens`), its `eval` and the `baseline` eval of the version in use, `has_fixtures` and `accepted_test` |
-| `POST` | `/api/v1/proposals/{id}/approve` | `operator`, a person | Activates the proposal's draft through the activation gate. Body: `message`. Refused with 403 for an API token, whatever its role; refused with 400 unless the proposal is `ready`, when it would widen the skill in use, or when the approver edited it and the policy needs a second reviewer |
+| `POST` | `/api/v1/proposals/{id}/approve` | `operator`, a person | Activates the proposal's draft through the activation gate. Body: `message`. Refused with 403 for an API token, whatever its role; refused with 400 unless the proposal is `ready`, when it would widen the skill in use, or when the approver edited it, last or at any time before, and the policy needs a second reviewer |
 | `POST` | `/api/v1/proposals/{id}/reject` | `operator` | Closes an open proposal and deletes its draft. Body: `reason` (optional), kept so the same change is not proposed again |
 
 Start one and read it back:

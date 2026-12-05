@@ -66,6 +66,35 @@ func TestOfflineCommands(t *testing.T) {
 	assert.Equal(t, cli.ExitUsage, code)
 }
 
+// `kojo proxy` starts from a file with sandbox.proxy alone: the Helm chart
+// gives the proxy pods no database URL, session secret or other credential
+// of kōjō's. Only the CA's certificate file exists here, so the command
+// stops where it would start serving, after the file was accepted.
+func TestProxyReadsOnlyItsOwnSection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kojo.yaml")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "half.crt"), nil, 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(`
+sandbox:
+  proxy:
+    mode: remote
+    listen: 127.0.0.1:0
+    admin_listen: 127.0.0.1:0
+    admin_token: 0123456789abcdef0123
+    ca_cert_file: `+filepath.Join(dir, "half.crt")+`
+    ca_key_file: `+filepath.Join(dir, "half.key")+`
+`), 0o600))
+	code, _, errOut := run(t, "proxy", "-f", path)
+	assert.Equal(t, cli.ExitUsage, code)
+	assert.NotContains(t, errOut, "public_url", "the server's settings are not asked for")
+	assert.Contains(t, errOut, "sandbox.proxy:", "the file was accepted, and the CA is what is missing")
+
+	require.NoError(t, os.WriteFile(path, []byte("sandbox: { proxy: { mode: embedded, admin_token: 0123456789abcdef0123 } }\n"), 0o600))
+	code, _, errOut = run(t, "proxy", "-f", path)
+	assert.Equal(t, cli.ExitUsage, code)
+	assert.Contains(t, errOut, "needs sandbox.proxy.mode: remote")
+}
+
 func TestConfigValidate(t *testing.T) {
 	dir := t.TempDir()
 	good, bad := filepath.Join(dir, "kojo.yaml"), filepath.Join(dir, "bad.yaml")

@@ -117,6 +117,11 @@ func (f *publicFacts) public(req *store.Request) bool {
 		// cannot tell is public (tickets.go).
 		return false
 	}
+	if req.Alert != nil {
+		// The request is a production error: its message and stack come
+		// from a running application, not from the repository (alerts.go).
+		return false
+	}
 	for _, l := range f.Linked {
 		if l.Private && l.Skipped == "" {
 			return false

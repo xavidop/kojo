@@ -54,8 +54,10 @@ Written by the engine:
 | `skill.proposal.close` | `scope/skill` | `proposal`, `status`, `note`, and `refused` (what it tried to widen) or `same_as` (a rejected proposal with the same files) |
 | `skill.proposal.approve` | `scope/skill` | `proposal`, `draft`, `via`, `revision` or `pull_request`, `loosens`. The actor is the person who approved it. |
 | `skill.proposal.reject` | `scope/skill` | `proposal`, `reason`. The actor is who rejected it. |
-| `request.reject` | Repository, approval or session | `reason`. The actor is the author of the refused request, or of a refused message to a session. |
-| `proxy.deny` | Host | none. The actor is `sandbox:<id>`. |
+| `request.reject` | Repository, approval, session, or for a production alert `<source>:<issue ID>` (`sentry:5123964221`, `datadog:<UUID>`) | `reason`. The actor is the author of the refused request, or of a refused message to a session; for an alert it is `alert:<source>:<project>` (the Sentry project or the Datadog service), and the detail adds `project`, `environment` and `issue`. An alert's reason is a code: `alert_unmapped`, `alert_ambiguous`, `alert_open`, `alert_pr_open`, `alert_round_limit`, `alert_daily_limit` or `alert_resolved` (see [Sentry](/docs/surfaces/sentry/#when-an-alert-starts-nothing)), or `alert_mismatch` or `alert_unread` (see [Datadog](/docs/surfaces/datadog/#when-an-alert-starts-nothing)). For those two the detail adds `error`, in fixed words: `the issue is not the one the alert named`, or `issue could not be read`, alone or followed by the HTTP status (`: HTTP 403`) or `: the API answered about another issue`. What the source's API answered stays in the server's log, since it can hold anything. |
+| `proxy.deny` | Host, with `:port` when the port is not 443 or 80 | none. The actor is `sandbox:<id>`. |
+| `campaign.pause` | Campaign ID | `reason` (`pilot`, `cost` or `bound`), `spent_usd`, and for `bound` the `problem` and `stopped`, the queued sessions it cancelled. A [campaign](/docs/campaigns/) paused after its pilot, at its cost bound, or because `settings/models` no longer bounds what a session costs; the actor is `kojo`. |
+| `campaign.done` | Campaign ID | `spent_usd`. Every repository of the campaign is over; the actor is `kojo`. |
 
 Written by the dashboard and the API:
 
@@ -79,6 +81,11 @@ Written by the dashboard and the API:
 | `report.link` | Session ID | `expires_at`. A person made a link to the session's [shareable report](/docs/observability/reports/); the link itself is not recorded. Links kōjō puts in pull request descriptions are not audited. |
 | `report.revoke` | Session ID | none. An admin revoked every link to the session's report made so far. The number of these entries is the revocation count every link carries. |
 | `report.export` | Session ID | none. An operator saved the session's report page as a file. |
+| `campaign.create` | Campaign ID | `repos`, `skipped` (how many), `skill`, `max_cost_usd` (the estimate). Nothing runs yet. |
+| `campaign.confirm` | Campaign ID | `max_cost_usd`: the bound the person confirmed. |
+| `campaign.continue` | Campaign ID | `after` (`pilot` or `cost`), `max_cost_usd` |
+| `campaign.cancel` | Campaign ID | `sessions`: the IDs of the open sessions asked to stop; `failed`: how many could not be asked; `again`: the campaign was cancelled already. |
+| `campaign.retry` | Campaign ID | `repos`: the repositories that run again. |
 
 A session is marked over last. When it ends, its sandboxes are destroyed (`sandbox.destroy`) and `session.end` is written before the terminal status is stored. Once a session shows `succeeded` or `failed`, its `session.end` entry exists and nothing of it is still running.
 

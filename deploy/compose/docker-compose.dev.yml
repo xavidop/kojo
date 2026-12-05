@@ -15,6 +15,8 @@
 #               webhook to kōjō.
 #   slackmock   the Slack mock of test/slackmock. It records what kōjō
 #               posts and delivers mentions and button clicks on request.
+#   sentrymock  the fake Sentry API of test/sentrymock: kōjō reads an
+#               alert's issue from it (alerts.sentry in kojo.dev.yaml).
 #   mock models kojo.dev.yaml points models.recordings at
 #               testdata/recordings/dev, so the mock provider answers every
 #               model call. KOJO_LIVE_MODELS=1 switches to the real providers.
@@ -65,6 +67,8 @@ services:
         condition: service_healthy
       slackmock:
         condition: service_started
+      sentrymock:
+        condition: service_started
     ports:
       - "127.0.0.1:${KOJO_DEV_PORT:-8080}:8080"
     # ---------------------------------------------------------------------
@@ -96,7 +100,11 @@ services:
   # The egress proxy of the sandboxes. It reads the same kojo.dev.yaml as the
   # server (sandbox.proxy), and opens neither Postgres nor the forge on its
   # own: it forwards what a sandbox's allowlist names, and the server drives
-  # it through the admin API on 3129 with KOJO_PROXY_ADMIN_TOKEN.
+  # it through the admin API on 3129 with KOJO_PROXY_ADMIN_TOKEN. That token
+  # is in dev.env for anyone to read, so the admin API listens only on the
+  # default network, at the alias kojo-proxy-admin (admin_listen in
+  # kojo.dev.yaml): on the sandbox network, a sandbox could rewrite its own
+  # allowlist with it.
   kojo-proxy:
     <<: *kojo
     command: ["proxy", "-f", "/etc/kojo/kojo.yaml"]
@@ -106,10 +114,12 @@ services:
     cap_drop:
       - ALL
     networks:
-      # default: the way out, and where the server reaches the admin API.
-      # sandbox: where sandboxes reach it, on port 3128.
-      - default
-      - sandbox
+      # default: the way out, and where the server reaches the admin API, at
+      # an alias no other network has.
+      # sandbox: where sandboxes reach it, on port 3128 only.
+      default:
+        aliases: [kojo-proxy-admin]
+      sandbox: {}
 
   forgejo:
     image: codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04
@@ -181,6 +191,35 @@ services:
       retries: 60
       start_period: 30s
 
+  sentrymock:
+    # The part of Sentry's API kōjō reads (an organization and its issues),
+    # from the working tree like the Slack mock. The scenarios of test/e2e
+    # sign and send the alerts themselves, with the client secret that
+    # scripts/dev-sbx.sh generates.
+    image: golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+    restart: unless-stopped
+    working_dir: /src
+    command: ["go", "run", "./test/sentrymock/cmd/sentrymock"]
+    environment:
+      SENTRYMOCK_LISTEN: ":8092"
+      SENTRYMOCK_ORG: test-org
+      SENTRYMOCK_TOKEN: ${SENTRY_TOKEN:?run with --env-file dev.env}
+      GOFLAGS: -mod=readonly
+      GOCACHE: /go/cache/build
+      GOMODCACHE: /go/cache/mod
+    ports:
+      # For kōjō on the host (the sbx mode of scripts/dev-sbx.sh).
+      - "127.0.0.1:${KOJO_DEV_SENTRYMOCK_PORT:-8092}:8092"
+    volumes:
+      - ../..:/src:ro
+      - go-cache:/go/cache
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8092/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+
 networks:
   default: {}
   sandbox:
@@ -190,6 +229,12 @@ networks:
     # the network the driver creates for a kōjō that runs on the host.
     name: kojo-dev-sandbox
     internal: true
+    # No address for the host on it: Docker gives an internal network a
+    # gateway on the host otherwise, where a sandbox reaches every service
+    # the host (Docker Desktop's VM) serves on all interfaces. The driver
+    # reports egress as not enforced on a network that has one.
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
 
 volumes:
   docker-cli: {}

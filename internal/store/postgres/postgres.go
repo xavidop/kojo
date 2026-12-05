@@ -30,6 +30,11 @@ type Store struct {
 	pool   *pgxpool.Pool
 	log    *slog.Logger
 	vector bool
+	// campaignLocks runs this process's updates of one campaign one at a
+	// time, and campaignSlots bounds how many connections its campaign
+	// updates hold at once (campaign.go).
+	campaignLocks store.IDLocks
+	campaignSlots chan struct{}
 }
 
 var _ store.Store = (*Store)(nil)
@@ -37,7 +42,9 @@ var _ store.Store = (*Store)(nil)
 // Options configure Open.
 type Options struct {
 	// URL is a Postgres connection string.
-	URL      string
+	URL string
+	// MaxConns is the pool's size: pgx's default (or the URL's
+	// pool_max_conns) when 0. It must be at least 2.
 	MaxConns int
 	Logger   *slog.Logger
 }
@@ -51,6 +58,10 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if o.MaxConns > 0 {
 		cfg.MaxConns = int32(o.MaxConns)
 	}
+	if cfg.MaxConns < 2 {
+		// A campaign update holds a connection while it calls the store.
+		return nil, fmt.Errorf("postgres: the connection pool needs at least 2 connections, not %d", cfg.MaxConns)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
@@ -59,7 +70,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Store{pool: pool, log: log}
+	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1)}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -347,7 +358,13 @@ func (s *Store) GetSession(ctx context.Context, id string) (*store.Session, erro
 
 // ListSessions implements store.Store.
 func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]store.Session, error) {
-	q := `SELECT ` + sessionCols + ` FROM sessions s JOIN requests r ON r.id = s.request_id WHERE true`
+	cols := sessionCols
+	if f.WithoutDiff {
+		// The large part of a result stays in the database.
+		cols = strings.Replace(cols, "s.result,",
+			"CASE WHEN jsonb_typeof(s.result) = 'object' THEN s.result - 'diff' - 'provenance' ELSE s.result END,", 1)
+	}
+	q := `SELECT ` + cols + ` FROM sessions s JOIN requests r ON r.id = s.request_id WHERE true`
 	var args []any
 	add := func(cond string, v any) {
 		args = append(args, v)
@@ -386,6 +403,20 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if f.Ticket != nil {
 		add("r.body->'ticket'->>'tracker' = ?", f.Ticket.Tracker)
 		add("r.body->'ticket'->>'id' = ?", f.Ticket.ID)
+	}
+	if a := f.Alert; a != nil {
+		add("r.body->'alert'->>'source' = ?", a.Source)
+		for _, kv := range [][2]string{{"issue_id", a.IssueID}, {"entry", a.Entry}} {
+			if kv[1] != "" {
+				add("r.body->'alert'->>'"+kv[0]+"' = ?", kv[1])
+			}
+		}
+	}
+	if f.Campaign != "" {
+		add("r.body->>'campaign' = ?", f.Campaign)
+	}
+	if f.DedupeKey != "" {
+		add("r.dedupe_key = ?", f.DedupeKey)
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -807,15 +838,15 @@ func (s *Store) PutDraft(ctx context.Context, d *store.SkillDraft) error {
 		d.Version = 1
 		d.CreatedAt, d.UpdatedAt = now, now
 		_, err := s.pool.Exec(ctx, `INSERT INTO skill_drafts
-			(id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $10, $11)`,
-			d.ID, d.Scope, d.Name, d.BaseRevision, d.BaseSHA, jsonb(d.Files), d.Author, jsonb(d.Tests), d.EvalRunID, now, d.ProposalID)
+			(id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id, editors)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $10, $11, $12)`,
+			d.ID, d.Scope, d.Name, d.BaseRevision, d.BaseSHA, jsonb(d.Files), d.Author, jsonb(d.Tests), d.EvalRunID, now, d.ProposalID, jsonb(d.Editors))
 		return err
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE skill_drafts SET name = $2, files = $3, tests = $4, eval_run_id = $5,
-			version = version + 1, updated_at = $6
+			version = version + 1, updated_at = $6, editors = $8
 		WHERE id = $1 AND version = $7`,
-		d.ID, d.Name, jsonb(d.Files), jsonb(d.Tests), d.EvalRunID, now, d.Version)
+		d.ID, d.Name, jsonb(d.Files), jsonb(d.Tests), d.EvalRunID, now, d.Version, jsonb(d.Editors))
 	if err != nil {
 		return err
 	}
@@ -830,19 +861,20 @@ func (s *Store) PutDraft(ctx context.Context, d *store.SkillDraft) error {
 	return nil
 }
 
-const draftCols = `id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id`
+const draftCols = `id, scope, name, base_revision, base_sha, files, author, version, tests, eval_run_id, created_at, updated_at, proposal_id, editors`
 
 func scanDraft(row pgx.Row) (*store.SkillDraft, error) {
 	var (
-		d            store.SkillDraft
-		files, tests []byte
+		d                     store.SkillDraft
+		files, tests, editors []byte
 	)
 	if err := row.Scan(&d.ID, &d.Scope, &d.Name, &d.BaseRevision, &d.BaseSHA, &files, &d.Author, &d.Version,
-		&tests, &d.EvalRunID, &d.CreatedAt, &d.UpdatedAt, &d.ProposalID); err != nil {
+		&tests, &d.EvalRunID, &d.CreatedAt, &d.UpdatedAt, &d.ProposalID, &editors); err != nil {
 		return nil, notFound(err)
 	}
 	unjson(files, &d.Files)
 	unjson(tests, &d.Tests)
+	unjson(editors, &d.Editors)
 	return &d, nil
 }
 

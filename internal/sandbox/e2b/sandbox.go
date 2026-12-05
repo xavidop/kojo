@@ -340,6 +340,10 @@ func (s *e2bSandbox) execEnv(ctx context.Context, extra map[string]string) (map[
 		// Only what stays inside the sandbox bypasses the proxy.
 		const local = "localhost,127.0.0.1,::1"
 		env["NO_PROXY"], env["no_proxy"] = local, local
+		// git otherwise sends its first request without the credentials to
+		// learn the proxy's method (http.proxyAuthMethod anyauth), which the
+		// proxy refuses and records as an unauthenticated refusal.
+		env["GIT_HTTP_PROXY_AUTHMETHOD"] = "basic"
 	}
 	for _, k := range caVars {
 		env[k] = CABundlePath

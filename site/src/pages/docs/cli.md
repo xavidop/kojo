@@ -20,6 +20,8 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo run` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo sessions list`, `show`, `logs` | against a server | `--server`, `--token` (role `viewer`) |
 | `kojo sessions cancel`, `message`, `approve`, `decline`, `report` | against a server | `--server`, `--token` (role `operator`; `admin` for `report --revoke`) |
+| `kojo campaigns list`, `show` | against a server | `--server`, `--token` (role `viewer`) |
+| `kojo campaigns create`, `continue`, `cancel`, `retry` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo eval` | against a server | `--server`, `--token` (role `skill:edit`) |
 | `kojo eval --local` | locally | `kojo.yaml`; no Postgres, no forge |
 | `kojo config export`, `apply` | against a server | `--server`, `--token` (role `admin`) |
@@ -37,6 +39,7 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo setup teams` | locally | the bot's Microsoft App ID |
 | `kojo setup linear`, `jira` | locally | nothing |
 | `kojo setup asana` | locally | with `--project`: `ASANA_TOKEN`, access to Asana, and kōjō serving at its public URL |
+| `kojo setup sentry`, `datadog` | locally | nothing |
 | `kojo schema`, `kojo version`, `kojo completion` | locally | nothing |
 
 The client commands send the token as a `Bearer` token to the server's API under `/api/v1`. Tokens and their roles are set in `server.auth.tokens` of `kojo.yaml`; see the [kojo.yaml reference](/docs/config-reference/) and [Managing kōjō](/docs/manage/) for roles.
@@ -113,7 +116,7 @@ kojo serve -f kojo.yaml --log-format json --log-level debug
 
 ## kojo proxy
 
-Runs kojo-proxy as its own process: the egress and credential proxy of the sandboxes. It needs `sandbox.proxy.mode: remote` with `admin_url` and `admin_token` in `kojo.yaml`; with `embedded`, `kojo serve` runs the proxy itself and this command exits with code 2. The proxy listens on `sandbox.proxy.listen` (default `:3128`) and serves its admin API on `sandbox.proxy.admin_listen` (default `:3129`). The admin listener also answers `GET /readyz`: 503 until a kōjō server has sent the proxy the sandbox policies, or until `sandbox.proxy.sync_timeout` (default 30s) has passed, so that a new replica takes no sandbox traffic before it knows the sandboxes.
+Runs kojo-proxy as its own process: the egress and credential proxy of the sandboxes. It needs `sandbox.proxy.mode: remote` with `admin_token` in `kojo.yaml`; with `embedded`, `kojo serve` runs the proxy itself and this command exits with code 2. It reads the `sandbox.proxy` section and nothing else, so the file may hold that section alone. The proxy listens on `sandbox.proxy.listen` (default `:3128`) and serves its admin API on `sandbox.proxy.admin_listen` (default `:3129`). The admin listener also answers `GET /readyz`: 503 until a kōjō server has sent the proxy the sandbox policies, or until `sandbox.proxy.sync_timeout` (default 30s) has passed, so that a new replica takes no sandbox traffic before it knows the sandboxes.
 
 ```text
 kojo proxy [flags]
@@ -327,6 +330,102 @@ kojo sessions report "$SESSION" --html report.html
 kojo sessions report "$SESSION" --revoke
 ```
 
+## kojo campaigns
+
+Runs one task across many repositories, one session per repository, at a bounded pace and within a cost bound a person confirmed. [Campaigns](/docs/campaigns/) explains how repositories are chosen, the bound, the pilot and the pace. Listing and showing need the `viewer` role; the other subcommands need `operator`.
+
+### kojo campaigns create
+
+Creates a campaign, prints the repositories it will run in, the ones it skipped with the reason, and the most it can cost, then asks before starting it. Nothing runs until the bound is confirmed.
+
+```text
+kojo campaigns create [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--task` | | What every session is asked to do. Required unless `--skill` is given. |
+| `--title` | the task's first line, or the skill | A name for the campaign: one line, at most 200 characters. |
+| `--skill` | empty | Run this skill directly in every repository. Without it, the orchestrator chooses. |
+| `--repo` | | A repository as `forge/owner/name`. Repeatable. |
+| `--team` | empty | Every repository the team owns (`rbac.teams.<name>.repos`). |
+| `--match` | empty | Every enabled repository whose ID matches this pattern, such as `github/acme/svc-*`. |
+| `--max-parallel` | `5` | At most this many open sessions, 1 to 50. |
+| `--pilot` | `3` | Run this many repositories first, then pause until someone continues; `0` for no pilot. |
+| `--input` | | A named value for the skills, as `name=value`. Repeatable. |
+| `--yes`, `-y` | `false` | Start without asking. |
+| `--json` | `false` | Print the campaign as JSON instead of the summary. |
+
+`--repo`, `--team` and `--match` add up; at least one is needed. Without `--yes` and without an answer it exits 2, and answering anything but `y` leaves the campaign pending, to be confirmed in the dashboard. It exits 2, with the campaign pending, when the cost cannot be bounded (no per-session budget, a tier without a price).
+
+```sh
+kojo campaigns create --title "Logger v3" --task "Move from logger v2 to v3; keep the log format." --match 'github/acme/svc-*'
+kojo campaigns create --task "Turn on the race detector in CI." --team platform --pilot 0 --max-parallel 10 --yes
+```
+
+### kojo campaigns list
+
+Lists campaigns, newest first, as a table with the columns `ID`, `STATUS`, `REPOS`, `OVER`, `SPENT`, `BOUND`, `AGE` and `TITLE`.
+
+```text
+kojo campaigns list [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--status` | empty | `pending`, `running`, `paused`, `done` or `cancelled`. |
+| `--limit` | `30` | At most this many. |
+| `--json` | `false` | Print JSON. |
+
+### kojo campaigns show
+
+Shows a campaign's totals, then one line per repository: the status of its newest session, the session, its cost, the pull request and that pull request's state.
+
+```text
+kojo campaigns show <campaign> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | `false` | Print JSON. |
+
+```sh
+kojo campaigns show "$CAMPAIGN"
+```
+
+### kojo campaigns continue
+
+Starts a paused campaign again: after its pilot, or after it reached its bound, with a higher one. A campaign paused because `settings/models` no longer bounds what a session costs continues once it does again.
+
+```text
+kojo campaigns continue <campaign> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-cost-usd` | the current bound | Raise the bound to this many dollars. A campaign paused at its bound needs it. |
+
+```sh
+kojo campaigns continue "$CAMPAIGN"
+kojo campaigns continue "$CAMPAIGN" --max-cost-usd 120
+```
+
+### kojo campaigns cancel
+
+Cancels a campaign: no session starts after this, and the open ones are asked to stop. Pull requests already opened stay open. On a cancelled campaign it asks the open sessions again, for when the first cancel could not reach them all.
+
+```text
+kojo campaigns cancel <campaign>
+```
+
+### kojo campaigns retry
+
+Runs again the repositories whose session failed or could not be started, each as a new session, within the bound.
+
+```text
+kojo campaigns retry <campaign>
+```
+
 ## kojo eval
 
 Runs a skill against its eval fixtures, or on issues a repository already fixed (`--history`), and reports the pass rate, the attempts, the cost and how close each diff is to the reference fix. [Evals](/docs/evals/) explains fixtures, evals from history and the activation gate.
@@ -375,12 +474,18 @@ Writes everything that is changed live in the dashboard (skills, repositories, s
 kojo config export [flags]
 ```
 
+With `--factory` and `--scope` it writes one scope as the `.factory/` files kōjō reads from git instead: `skills/<name>/` for each dashboard-managed skill, and for a repository `factory.yaml` (its merge policy, without `trigger_permission`) and `schedules.yaml`. A file that exists with other content stops it before anything is written, unless `--force`. It then lists what stays in the dashboard and the next steps. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git).
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-o`, `--output` | empty | Write to this file instead of standard output. |
+| `--factory` | empty | Write one scope as `.factory/` files into this directory. Not with `--output`. |
+| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. |
+| `--force` | `false` | With `--factory`: replace files whose content differs from the export. |
 
 ```sh
 kojo config export -o kojo-state.yaml
+kojo config export --factory .factory --scope repo:github/acme/api
 ```
 
 ### kojo config apply
@@ -557,7 +662,7 @@ kojo doctor --remote --json
 
 ## kojo setup
 
-Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear and Jira, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
+Creates the GitHub App, prints the manifest of the Slack app, writes the Microsoft Teams app package, prints the Discord invite link, prints what to configure for Linear, Jira, Sentry and Datadog, or creates the Asana webhooks. [Install](/docs/install/#create-the-github-app) walks through both.
 
 ### kojo setup github
 
@@ -701,6 +806,38 @@ A project ID that is not a number, or a missing `ASANA_TOKEN`, exits with code 2
 ```sh
 kojo setup asana --public-url https://kojo.example.com
 ASANA_TOKEN=... kojo setup asana --public-url https://kojo.example.com --project 1209876543210
+```
+
+### kojo setup sentry
+
+Prints the steps that connect kōjō to a Sentry organization: the internal integration (its webhook address, the alert rule action, its permissions, its Client Secret and token), the `alerts.sentry` block for `kojo.yaml`, how a project maps to a repository, and the alert rule that sends errors to kōjō. Nothing is sent anywhere: an organization owner or manager creates the integration in Sentry's settings. [Sentry](/docs/surfaces/sentry/) walks through them.
+
+```text
+kojo setup sentry [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Sentry sends webhooks to `/webhooks/sentry` under it. Must be `https`. Required. |
+
+```sh
+kojo setup sentry --public-url https://kojo.example.com
+```
+
+### kojo setup datadog
+
+Prints the steps that connect kōjō to Datadog Error Tracking: the application key and its `error_tracking_read` permission, the webhook secret, the webhook (its address, the hidden custom variable that holds the secret, the header that sends it, and the payload), the `alerts.datadog` block for `kojo.yaml` with every site, how a service maps to a repository, and the monitor that sends errors to kōjō. Nothing is sent anywhere: someone who may edit Datadog's integrations and monitors makes the webhook and the monitor. [Datadog](/docs/surfaces/datadog/) walks through them.
+
+```text
+kojo setup datadog [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--public-url` | empty | kōjō's public URL (`server.public_url`). Datadog sends webhooks to `/webhooks/datadog` under it. Must be `https`. Required. |
+
+```sh
+kojo setup datadog --public-url https://kojo.example.com
 ```
 
 ## kojo schema

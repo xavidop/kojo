@@ -51,6 +51,20 @@ kojo sessions decline <session>
 
 `kojo sessions logs` prints the same replay the dashboard shows: orchestrator turns, subagents, tool calls, sandbox commands and the goal critic's verdicts.
 
+## Campaigns
+
+A [campaign](/docs/campaigns/) runs one task in many repositories. `create` prints the repositories, the ones it skipped and the most it can cost, and asks before anything runs:
+
+```sh
+kojo campaigns create --title "Logger v3" --task "Move from logger v2 to v3." --match 'github/acme/svc-*'
+kojo campaigns show <campaign>
+kojo campaigns continue <campaign>
+kojo campaigns retry <campaign>
+kojo campaigns cancel <campaign>
+```
+
+A campaign with a pilot pauses after its first repositories; look at their pull requests, then `continue`.
+
 ## Skills
 
 ```sh
@@ -90,6 +104,9 @@ kojo config export -o kojo-config.yaml
 | Flag | Meaning |
 |---|---|
 | `-o`, `--output` | Write to this file instead of standard output |
+| `--factory` | Write one scope as `.factory/` files into this directory instead of one document. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git). |
+| `--scope` | With `--factory`: `org` or `repo:<forge/owner/name>` |
+| `--force` | With `--factory`: replace files whose content differs |
 
 The document has a `version` (always `1`) and a list of `objects`, each with `scope`, `object` and `content`. Its schema is [config-export.schema.json](/schema/config-export.schema.json).
 

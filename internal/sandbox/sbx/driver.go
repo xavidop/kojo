@@ -226,6 +226,12 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.
 		return nil, err
 	}
 	sb := &sbxSandbox{d: d, id: id}
+	// sbx's proxy would set a read-only credential on every request to its
+	// host: its deny rules go in before the value does.
+	if err := sb.restrictReadOnly(ctx, creds); err != nil {
+		d.cleanup(id)
+		return nil, err
+	}
 	if err := sb.storeSecrets(ctx, creds); err != nil {
 		d.cleanup(id)
 		return nil, err
@@ -501,19 +507,26 @@ func (d *Driver) run(ctx context.Context, args []string, stdin []byte) (stdout, 
 // must runs one sbx command that has to succeed. args must not hold a secret:
 // they end up in the error.
 func (d *Driver) must(ctx context.Context, what string, args []string, stdin []byte) error {
-	_, stderr, code, err := d.run(ctx, args, stdin)
+	_, err := d.mustOutput(ctx, what, args, stdin)
+	return err
+}
+
+// mustOutput is must for a command whose output matters: it returns what the
+// command printed, stdout then stderr.
+func (d *Driver) mustOutput(ctx context.Context, what string, args []string, stdin []byte) (string, error) {
+	stdout, stderr, code, err := d.run(ctx, args, stdin)
 	if err != nil {
-		return fmt.Errorf("sbx: %s: %w", what, err)
+		return "", fmt.Errorf("sbx: %s: %w", what, err)
 	}
 	if code != 0 {
 		err := fmt.Errorf("sbx: %s: `%s %s` exited %d: %s", what, d.binary, strings.Join(args, " "), code, cliMessage(stderr))
 		if notSignedIn(stderr) || policyUninitialized(stderr) {
 			// Not a failure a retry fixes.
-			return fmt.Errorf("%w: %w", sandbox.ErrUnavailable, err)
+			return "", fmt.Errorf("%w: %w", sandbox.ErrUnavailable, err)
 		}
-		return err
+		return "", err
 	}
-	return nil
+	return stdout + stderr, nil
 }
 
 // lock returns the mutex guarding the state of one sandbox.

@@ -62,9 +62,11 @@ The chart builds the file from three layers, the later ones winning:
    | `sandbox.k8s.namespace` | `sandbox.namespace` |
    | `sandbox.k8s.runtime_class` | `sandbox.runtimeClassName` |
    | `sandbox.k8s.proxy_image` | `image.*` |
-   | `sandbox.proxy.*` | `proxy.*` (`allow_private` is `proxy.allowPrivate`, `upstream_ca_file` is `proxy.upstreamCA`) |
+   | `sandbox.proxy.*` | `proxy.*` (`private_hosts` is `proxy.privateHosts`, `allow_private` is `proxy.allowPrivate`, `max_conns_per_sandbox` is `proxy.maxConnsPerSandbox`, `idle_timeout` is `proxy.idleTimeout`, `upstream_ca_file` is `proxy.upstreamCA`) |
 
-The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō and the kojo-proxy pods. A change to it rolls both.
+The result goes into the ConfigMap `<fullname>-config`, mounted at `/etc/kojo/kojo.yaml` in the kōjō pods. A change to it rolls them.
+
+The kojo-proxy pods get a file of their own, `<fullname>-proxy-config`, with the `sandbox.proxy` section and nothing else, made from the `proxy.*` values (also when `existingConfigMap` is set). `kojo proxy` reads that section alone, so the proxy needs none of kōjō's credentials.
 
 ```yaml
 config:
@@ -107,7 +109,7 @@ Secret values do not go in `config`. `config` names a variable, and the chart pu
 
 The model providers read their usual variables from the same place: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`.
 
-The kojo-proxy pods run `kojo proxy` on the same `kojo.yaml`, so they get the same environment as the kōjō pods.
+The kojo-proxy pods get none of it: their environment is `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`. A credential the proxy injects into sandbox requests travels from kōjō over the admin API, per sandbox, and is never in the proxy's environment.
 
 ### What the chart generates
 
@@ -151,11 +153,11 @@ helm upgrade kojo oci://ghcr.io/xavidop/charts/kojo -n kojo --reuse-values \
 
 ## Sandboxes
 
-`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
+`sandbox.driver: k8s` runs each session in a [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox). kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template, and a SandboxClaim per session. The chart ships the permissions for that, and nothing else of them.
 
-- **`sandbox.namespace`** is where sandboxes run. Empty means the release namespace. Another namespace must exist; the chart puts the Role, the RoleBinding and the egress policies there.
+- **`sandbox.namespace`** is where sandboxes run. Empty: the chart creates `<release namespace>-sandboxes`, and `helm uninstall` deletes it with every sandbox in it. A namespace you name must exist; the chart puts the Role, the RoleBinding, the LimitRange and the egress policies there and leaves its labels to you. It cannot be the release namespace, because kōjō may run commands in every pod of the sandbox namespace. See [The sandbox namespace](#the-sandbox-namespace).
 - **`sandbox.runtimeClassName`** is the RuntimeClass of the sandbox pods. The chart does not install a runtime: the RuntimeClass must exist.
-  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization.
+  - `kata` (the default) gives each sandbox its own kernel in a small VM. It is what a session needs to run its own Docker daemon. The nodes need hardware virtualization: bare metal, or VMs with nested virtualization. A session with its own Docker daemon runs in a privileged container, so the nodes' containerd or CRI-O must set `privileged_without_host_devices = true` for the Kata handler (kata-deploy sets it); otherwise Kata passes every device of the node into the VM.
   - `gvisor` runs sandboxes on a user-space kernel, for nodes that cannot run VMs. A session cannot run Docker inside it.
   - `kojo doctor` refuses a RuntimeClass that does not isolate (plain `runc`) outside development mode.
 - **The sandbox image** is the skill's: its kit names it. A kit that names none runs `config.sandbox.image`, which defaults to `ghcr.io/xavidop/kojo-toolchain` at the version of kōjō: a Debian with git, a C toolchain, Python, Node.js and Go, running as the user `agent` (uid 1000) in `/workspace`. An image of your own needs sh, git, tar and the usual coreutils, and that same user.
@@ -178,22 +180,32 @@ With `agentSandbox.keepCRDs: true` (the default) the CRDs carry `helm.sh/resourc
 
 ### RBAC
 
-`rbac.create` binds the kōjō ServiceAccount to a Role in the sandbox namespace:
+`rbac.create` binds the kōjō ServiceAccount to a Role in the sandbox namespace, and nowhere else. It grants what the k8s driver calls and nothing more:
 
 | API group | Resources | Verbs |
 |---|---|---|
-| `agents.x-k8s.io` | `sandboxes` | read, write, delete |
-| `extensions.agents.x-k8s.io` | `sandboxtemplates`, `sandboxclaims`, `sandboxwarmpools` | read, write, delete |
-| `agents.x-k8s.io`, `extensions.agents.x-k8s.io` | the `/status` of the above | get |
-| core | `pods` | get, list, watch, delete |
+| `agents.x-k8s.io` | `sandboxes` | get |
+| `extensions.agents.x-k8s.io` | `sandboxtemplates`, `sandboxwarmpools` | get, list, create, update, patch, delete |
+| `extensions.agents.x-k8s.io` | `sandboxclaims` | get, list, create, patch, delete |
+| core | `pods` | get, list |
 | core | `pods/exec` | get, create |
-| core | `pods/log` | get |
-| core | `configmaps`, `persistentvolumeclaims` | read, write, delete |
-| core | `events` | get, list, watch |
-| `networking.k8s.io` | `networkpolicies` | get, list, watch |
-| `cilium.io` | `ciliumnetworkpolicies` | get, list, watch |
+| core | `configmaps` | get, create, update |
+| `networking.k8s.io` | `networkpolicies` | list |
+| `cilium.io` | `ciliumnetworkpolicies` | list |
 
-`rbac.clusterRole` adds a ClusterRole to read RuntimeClasses (`node.k8s.io`), which are cluster-scoped. `kojo doctor` uses it to check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
+The Agent Sandbox controller makes the Sandbox, its pod and its workspace volume, so kōjō creates none of them. `rbac.clusterRole` adds a ClusterRole to read RuntimeClasses (`node.k8s.io`), which are cluster-scoped. `kojo doctor` uses it to check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
+
+### The sandbox namespace
+
+- **Pod Security.** The namespace the chart creates is labelled `pod-security.kubernetes.io/enforce` with `sandbox.podSecurity`: `baseline` by default, `privileged` when `sandbox.runtimeClassName` starts with `kata`. On Kata a kit that needs Docker runs a privileged container inside the pod's own VM, which `baseline` refuses; the admission policy keeps the rest of `baseline` there. `restricted` is not offered: it needs `runAsNonRoot`, and the workspace's init container runs as root, as most kit images do.
+- **`sandbox.limitRange`** gives a container that names no requests or limits 250m CPU and 512Mi requested, and 2 CPUs and 4Gi as its limit: the workspace's init container, and a kit without `resources`. The built-in kits name CPU and memory, which `config.sandbox.max_resources` caps. There is no maximum, which would refuse a kit's pod.
+- **`sandbox.admissionPolicy`** adds a ValidatingAdmissionPolicy and its binding for the sandbox namespace (Kubernetes 1.30 and later). It refuses pods, SandboxTemplates and Sandboxes that use the node's network, process or IPC namespace, mount a hostPath, run a privileged container (allowed when the level is `privileged`), use a RuntimeClass other than `sandbox.runtimeClassName` or a ServiceAccount other than `default`, or mount a ServiceAccount token. Pod Security looks at pods only; the policy also covers the templates kōjō writes. It is rendered when the cluster serves the API. With `helm template`, pass `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`.
+
+**Upgrading from a chart that ran sandboxes in the release namespace.** An empty `sandbox.namespace` used to mean the release namespace. The upgrade moves sandboxes to `<release namespace>-sandboxes` and removes kōjō's Role from the release namespace. Upgrade when no session is running (a running session loses its sandbox and fails), and unset `sandbox.namespace` if it named the release namespace. The claims, warm pools, templates and `kojo-proxy-ca` ConfigMap kōjō made in the release namespace stay there, unmanaged; the sandbox egress policy stays there too, and NOTES lists them. Delete them:
+
+```bash
+kubectl -n kojo delete sandboxclaims,sandboxwarmpools,sandboxtemplates,configmaps -l app.kubernetes.io/managed-by=kojo
+```
 
 ### Sandboxes at an E2B-compatible service
 
@@ -231,25 +243,27 @@ A sandbox runs untrusted code: the repository's, and what the model writes. Two 
 - A replica's readiness probe is `/readyz`: a new or restarted replica takes no sandbox traffic until a kōjō server has sent it the policies, or until `proxy.syncTimeout` (default `30s`) has passed with no kōjō server to do it, after which it holds nothing and refuses every sandbox.
 - `proxy.pdb` keeps one replica available through node drains; `proxy.podAntiAffinity: soft` prefers a node per replica (`hard` requires it), and `proxy.topologySpreadConstraints` can spread them over zones.
 - Every replica mounts the CA from one Secret, so a sandbox trusts whichever replica it reaches. Only the proxy pods mount the CA's private key. A render without access to the cluster (`helm template`, Argo CD) cannot find the generated CA Secret and makes a new CA each time; with several replicas, use `proxy.ca.existingSecret` there.
-- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. A forge on a private network (a Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your LAN) needs `proxy.allowPrivate: true`, and `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA.
+- The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. Name a forge on a private network (a Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your LAN) in `proxy.privateHosts`: those hosts may resolve to private addresses, every other host still may not. Add `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA. `proxy.allowPrivate: true` opens private addresses to every allowlisted host.
 
 **The sandbox egress policy** (`networkPolicy.sandboxEgress.enabled`, on by default) selects the pods labelled `kojo.dev/sandbox: "true"` and allows them:
 
 - no ingress at all (kōjō reaches a sandbox through the Kubernetes API, not over the pod network);
 - egress to the kojo-proxy pods on port 3128;
-- egress to DNS (`networkPolicy.sandboxEgress.dns.peers`, by default the `kube-dns` pods in `kube-system`), to resolve the proxy's name.
+- no DNS: the k8s driver gives sandboxes the proxy's address, not its name.
 
-Everything else is dropped: the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
+Everything else is dropped: DNS, the internet, the Kubernetes API, other pods, other sandboxes and the proxy's admin port.
 
-`networkPolicy.cilium.enabled` adds the same rules as a `CiliumNetworkPolicy`, for clusters where Cilium is the CNI. DNS then goes through Cilium's DNS proxy, and `networkPolicy.cilium.dnsPatterns` can narrow the names a sandbox may resolve. `["*.svc.cluster.local"]` is enough to find the proxy and closes DNS as a way to leak data.
+DNS stays closed because it is a way out of a sandbox: the cluster's resolver forwards any name it is asked for, so code in a sandbox that looks up `<data>.<a domain its author owns>` sends the data to that domain's name servers, and reads answers back. `networkPolicy.sandboxEgress.dns.enabled` opens it, to the peers in `networkPolicy.sandboxEgress.dns.peers` (by default the `kube-dns` pods in `kube-system`). Turn it on only when kōjō cannot resolve the proxy's name itself, which is when it runs outside the cluster: the sandboxes then get the name.
+
+`networkPolicy.cilium.enabled` adds the same rules as a `CiliumNetworkPolicy`, for clusters where Cilium is the CNI. With DNS on, DNS then goes through Cilium's DNS proxy and is allowed by the `CiliumNetworkPolicy` only, and `networkPolicy.cilium.dnsPatterns` (default `["*"]`) narrows the names a sandbox may resolve. In a pattern `*` stands for one label, and Cilium refuses a name no pattern matches, which ends the resolver's walk through its search list: `["*.svc.cluster.local"]` does not match `kojo-proxy.kojo.svc.cluster.local`, and the patterns have to match the search-list names the resolver tries before the proxy's.
 
 Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The k8s driver looks for it and reports egress as enforced only when it finds one in the sandbox namespace. A policy needs a CNI that enforces it; `kojo doctor` starts a test sandbox and tries a blocked connection to make sure.
 
-`networkPolicy.enabled` is separate. It adds NetworkPolicies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom`, the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only.
+`networkPolicy.enabled` is separate. It adds NetworkPolicies for the pods the chart runs: kōjō's HTTP port from `networkPolicy.ingressFrom`, its metrics port from `networkPolicy.metricsFrom` only (empty: from no pod, since metrics take no credentials), the proxy's port 3128 from sandboxes only and its admin port from kōjō only, and Postgres from kōjō only. It is off by default, because an ingress controller's namespace has to be named in `networkPolicy.ingressFrom` first; until it is on, `kojo doctor` warns that any pod can reach Postgres, the proxy's admin port and the metrics port (the chart sets `server.network_policy` in kojo.yaml).
 
 ## Environment variables set by the chart
 
-The chart sets these variables in the kōjō and kojo-proxy containers. The rendered `kojo.yaml` reads the first four; an `existingConfigMap` can read all of them.
+The chart sets these variables in the kōjō container. The rendered `kojo.yaml` reads the first four; an `existingConfigMap` can read all of them. The kojo-proxy container gets `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, nothing else.
 
 | Variable | When | Value |
 |---|---|---|
@@ -259,7 +273,7 @@ The chart sets these variables in the kōjō and kojo-proxy containers. The rend
 | `KOJO_PROXY_ADMIN_TOKEN` | `proxy.enabled` | from `<fullname>-generated`, or `proxy.adminToken.existingSecret` |
 | `KOJO_PROXY_ADVERTISE_URL` | `proxy.enabled` | `http://<fullname>-proxy.<namespace>.svc:3128`, or `proxy.advertiseURL` |
 | `KOJO_PROXY_ADMIN_URL` | `proxy.enabled` | `http://<fullname>-proxy-admin.<namespace>.svc:3129`, the headless Service of the replicas' admin ports |
-| `KOJO_SANDBOX_NAMESPACE` | always | `sandbox.namespace`, or the release namespace |
+| `KOJO_SANDBOX_NAMESPACE` | always | `sandbox.namespace`, or `<release namespace>-sandboxes` |
 | `KOJO_POSTGRES_PASSWORD` | `postgresql.enabled` | the bundled Postgres password, which `DATABASE_URL` expands |
 | the keys of `secrets.existingSecret` and `secrets.create` | when set | `envFrom` |
 
@@ -341,8 +355,13 @@ Every value the chart accepts, with its default and what it does.
 | `postgresql.nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | Bundled Postgres scheduling. |
 | `postgresql.podLabels` / `podAnnotations` | `{}` | Bundled Postgres pod metadata. |
 | `sandbox.driver` | `k8s` | `k8s`; `e2b` for sandboxes at an E2B-compatible service; or `fake` with `config.dev: true` for tests of the chart. |
-| `sandbox.namespace` | `""` | Namespace of the sandboxes. Empty means the release namespace. |
+| `sandbox.namespace` | `""` | Namespace of the sandboxes. Empty: `<release namespace>-sandboxes`, created by the chart. Not the release namespace. |
 | `sandbox.runtimeClassName` | `kata` | RuntimeClass of the sandbox pods (`kata`, `gvisor`, or your cluster's name). |
+| `sandbox.podSecurity` | `""` | Pod Security level of the namespace the chart creates: `baseline` or `privileged`. Empty: `privileged` for a `kata*` RuntimeClass, else `baseline`. |
+| `sandbox.limitRange.enabled` | `true` | A LimitRange in the sandbox namespace. |
+| `sandbox.limitRange.defaultRequest` | `{cpu: 250m, memory: 512Mi}` | Requests of a sandbox container that names none. |
+| `sandbox.limitRange.default` | `{cpu: "2", memory: 4Gi}` | Limits of a sandbox container that names none. |
+| `sandbox.admissionPolicy.enabled` | `true` | A ValidatingAdmissionPolicy on the sandbox namespace, when the cluster serves the API. |
 | `proxy.enabled` | `true` | Deploy kojo-proxy. Required by the k8s and e2b drivers. |
 | `proxy.advertiseURL` | `""` | The address under which sandboxes reach kojo-proxy. Empty is the proxy's Service in the cluster. Required by the e2b driver. |
 | `proxy.external.enabled` | `false` | A second Service with the proxy port only, for sandboxes outside the cluster (the e2b driver). |
@@ -355,7 +374,10 @@ Every value the chart accepts, with its default and what it does.
 | `proxy.topologySpreadConstraints` | `[]` | Topology spread constraints of the proxy pods. |
 | `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
 | `proxy.adminToken.existingSecret` / `existingSecretKey` | `""` / `KOJO_PROXY_ADMIN_TOKEN` | A Secret with the admin token, and its key. Empty generates one. |
-| `proxy.allowPrivate` | `false` | Let sandboxes reach allowlisted hosts on private addresses. Needed for a forge on a private network. |
+| `proxy.privateHosts` | `[]` | Hostnames or `*.domain` patterns that may resolve to private addresses: a forge on a private network. |
+| `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
+| `proxy.maxConnsPerSandbox` | `64` | The most one sandbox may have open through a proxy replica at once (tunnels, intercepted connections, plain requests in flight); one more gets HTTP 429. |
+| `proxy.idleTimeout` | `5m` | How long a tunnel may carry nothing either way before the proxy closes it (at least `1s`). |
 | `proxy.upstreamCA.existingSecret` / `existingSecretKey` | `""` / `ca.crt` | A Secret with extra root certificates the proxy trusts: a forge with a private CA. |
 | `proxy.service.annotations` / `labels` | `{}` | Metadata of the kojo-proxy Service (the proxy port). |
 | `proxy.resources` | `{}` | kojo-proxy container resources. |
@@ -370,15 +392,15 @@ Every value the chart accepts, with its default and what it does.
 | `rbac.clusterRole` | `true` | Create the ClusterRole that reads RuntimeClasses. |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for the kōjō, kojo-proxy and Postgres pods. |
 | `networkPolicy.ingressFrom` | `[]` | Peers allowed to kōjō's HTTP port. Empty allows any peer. |
-| `networkPolicy.metricsFrom` | `[]` | Peers allowed to kōjō's metrics port (9090), such as your Prometheus's namespace. Empty allows any peer. |
+| `networkPolicy.metricsFrom` | `[]` | Peers allowed to kōjō's metrics port (9090), such as your Prometheus's namespace. Empty allows no peer. |
 | `networkPolicy.egress` | `[]` | Egress rules of the kōjō pods. Empty allows all egress. |
 | `networkPolicy.sandboxEgress.enabled` | `true` | The lock-down of the sandbox pods. |
-| `networkPolicy.sandboxEgress.dns.enabled` | `true` | Let sandboxes reach DNS. |
+| `networkPolicy.sandboxEgress.dns.enabled` | `false` | Let sandboxes reach DNS: only for a kōjō outside the cluster, which cannot resolve the proxy's name. |
 | `networkPolicy.sandboxEgress.dns.peers` | `kube-dns` in `kube-system` | Where DNS runs. |
 | `networkPolicy.sandboxEgress.ingressFrom` | `[]` | Peers allowed to reach sandboxes. Empty denies all ingress. |
 | `networkPolicy.sandboxEgress.extraEgress` | `[]` | Extra egress rules of sandboxes. They bypass the proxy. |
 | `networkPolicy.cilium.enabled` | `false` | Also create the equivalent CiliumNetworkPolicy. |
-| `networkPolicy.cilium.dnsPatterns` | `["*"]` | Names a sandbox may resolve. |
+| `networkPolicy.cilium.dnsPatterns` | `["*"]` | Names a sandbox may resolve, with DNS on. |
 | `networkPolicy.cilium.dnsEndpointLabels` | `kube-dns` in `kube-system` | Labels of the DNS pods, for Cilium. |
 | `service.type` | `ClusterIP` | Service type. |
 | `service.port` | `8080` | Service port. The container listens on 8080. |
@@ -421,7 +443,7 @@ Every value the chart accepts, with its default and what it does.
 | `imagePullSecrets` | `[]` | Registry pull secrets. |
 | `extraArgs` | `[]` | Arguments after `serve -f /etc/kojo/kojo.yaml`. |
 | `extraEnv` | `[]` | More environment for the kōjō container. |
-| `extraEnvFrom` | `[]` | More `envFrom` sources, for kōjō and kojo-proxy. |
+| `extraEnvFrom` | `[]` | More `envFrom` sources for the kōjō container (not kojo-proxy). |
 | `extraVolumes` / `extraVolumeMounts` | `[]` | More volumes for the kōjō pods. |
 | `livenessProbe` / `readinessProbe` / `startupProbe` | `/healthz`, `/readyz`, `/healthz` on `http` | Probes. |
 | `lifecycle` | `{}` | Lifecycle hooks, such as `{preStop: {sleep: {seconds: 5}}}`. The image has no shell. |

@@ -3,26 +3,44 @@ The egress lock-down of the sandbox pods (every pod the k8s driver starts
 carries kojo.dev/sandbox: "true").
 
 A sandbox runs untrusted code: the repository's and the model's. It may open
-connections to kojo-proxy on port 3128 and to DNS, and to nothing else: not
-the internet, not the Kubernetes API, not other pods, not other sandboxes.
-The proxy then allows the hosts of the skill's allowlist only and sets the
-real credentials, so none exists inside the sandbox.
+connections to kojo-proxy on port 3128 and to nothing else: not DNS, not the
+internet, not the Kubernetes API, not other pods, not other sandboxes. The
+proxy then allows the hosts of the skill's allowlist only and sets the real
+credentials, so none exists inside the sandbox.
+
+The k8s driver gives sandboxes the proxy's address, not its name, so they need
+no DNS. DNS would be a way out: the cluster's resolver forwards any name it is
+asked for, so a lookup of <data>.<a domain someone owns> reaches that domain's
+name servers. networkPolicy.sandboxEgress.dns.enabled turns it on, for a kōjō
+that cannot resolve the proxy's name itself (it runs outside the cluster).
+With Cilium, DNS is then the CiliumNetworkPolicy's rule alone: next to a
+NetworkPolicy rule for port 53, which has no L7 part, Cilium lets every name
+through, whatever networkPolicy.cilium.dnsPatterns says.
 
 The driver finds these policies by the label
 app.kubernetes.io/component: sandbox-egress and reports egress as enforced
 only when one exists in the sandbox namespace. A NetworkPolicy does nothing
 without a CNI that enforces it.
+
+The same policies are also rendered in the release namespace, where
+sandboxes ran before they got a namespace of their own: a sandbox pod left
+there by an upgrade stays locked down until it is deleted.
 */ -}}
 {{- if and (eq .Values.sandbox.driver "k8s") .Values.networkPolicy.sandboxEgress.enabled }}
 {{- $name := include "kojo.componentName" (dict "root" . "suffix" "sandbox-egress") }}
 {{- $np := .Values.networkPolicy.sandboxEgress }}
+{{- $namespaces := list (include "kojo.sandboxNamespace" .) .Release.Namespace | uniq }}
+{{- range $i, $ns := $namespaces }}
+{{- if $i }}
+---
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ $name }}
-  namespace: {{ include "kojo.sandboxNamespace" . }}
+  namespace: {{ $ns }}
   labels:
-    {{- include "kojo.labels" . | nindent 4 }}
+    {{- include "kojo.labels" $ | nindent 4 }}
     app.kubernetes.io/component: sandbox-egress
 spec:
   podSelector:
@@ -44,15 +62,15 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
           podSelector:
             matchLabels:
-              {{- include "kojo.proxySelectorLabels" . | nindent 14 }}
+              {{- include "kojo.proxySelectorLabels" $ | nindent 14 }}
       ports:
         - port: 3128
           protocol: TCP
-    {{- if and $np.dns.enabled $np.dns.peers }}
-    # DNS, to resolve kojo-proxy's Service name.
+    {{- if and $np.dns.enabled $np.dns.peers (not $.Values.networkPolicy.cilium.enabled) }}
+    # DNS, to resolve kojo-proxy's Service name when kōjō could not.
     - to:
         {{- toYaml $np.dns.peers | nindent 8 }}
       ports:
@@ -64,17 +82,18 @@ spec:
     {{- with $np.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-{{- if .Values.networkPolicy.cilium.enabled }}
+{{- if $.Values.networkPolicy.cilium.enabled }}
 ---
-# The same rules for Cilium. DNS goes through Cilium's DNS proxy, so
-# networkPolicy.cilium.dnsPatterns can narrow the names a sandbox may resolve.
+# The same rules for Cilium. DNS, when it is on, goes through Cilium's DNS
+# proxy, so networkPolicy.cilium.dnsPatterns can narrow the names a sandbox may
+# resolve; the NetworkPolicy above then has no DNS rule, which would widen it.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: {{ $name }}
-  namespace: {{ include "kojo.sandboxNamespace" . }}
+  namespace: {{ $ns }}
   labels:
-    {{- include "kojo.labels" . | nindent 4 }}
+    {{- include "kojo.labels" $ | nindent 4 }}
     app.kubernetes.io/component: sandbox-egress
 spec:
   endpointSelector:
@@ -91,8 +110,8 @@ spec:
   egress:
     - toEndpoints:
         - matchLabels:
-            "k8s:io.kubernetes.pod.namespace": {{ .Release.Namespace }}
-            {{- include "kojo.proxySelectorLabels" . | nindent 12 }}
+            "k8s:io.kubernetes.pod.namespace": {{ $.Release.Namespace }}
+            {{- include "kojo.proxySelectorLabels" $ | nindent 12 }}
       toPorts:
         - ports:
             - port: "3128"
@@ -100,16 +119,17 @@ spec:
     {{- if $np.dns.enabled }}
     - toEndpoints:
         - matchLabels:
-            {{- toYaml .Values.networkPolicy.cilium.dnsEndpointLabels | nindent 12 }}
+            {{- toYaml $.Values.networkPolicy.cilium.dnsEndpointLabels | nindent 12 }}
       toPorts:
         - ports:
             - port: "53"
               protocol: ANY
           rules:
             dns:
-              {{- range .Values.networkPolicy.cilium.dnsPatterns }}
+              {{- range $.Values.networkPolicy.cilium.dnsPatterns }}
               - matchPattern: {{ . | quote }}
               {{- end }}
     {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

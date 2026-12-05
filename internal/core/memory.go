@@ -58,15 +58,16 @@ func PersonKey(ms config.MemorySettings, surface string, a store.Actor) string {
 
 // personOf returns the person a request's session reads and writes personal
 // memory for, or "" when it has none. Only a request a person made has one:
-// a mention, a chat message, a run started by hand. A session an event or a
-// schedule started (a new issue, a failed check) works for the team, and a
-// dry run must not depend on who started it.
+// a mention, a chat message, a run started by hand, a campaign (its
+// creator). A session an event or a schedule started (a new issue, a failed
+// check) works for the team, and a dry run must not depend on who started
+// it.
 func personOf(ms config.MemorySettings, req store.Request) string {
 	if !ms.PersonalOn() || req.DryRun {
 		return ""
 	}
 	switch req.Kind {
-	case store.KindMention, store.KindChat, store.KindManual:
+	case store.KindMention, store.KindChat, store.KindManual, store.KindCampaign:
 		return PersonKey(ms, req.Surface, req.Actor)
 	}
 	return ""
@@ -160,7 +161,7 @@ func (r *run) saveMemory(ctx context.Context, scope, topic, content, skill strin
 		m.Person = person
 		note = "Saved to the personal memory of the person who asked. Only their own later requests see it."
 	} else {
-		if !r.ses.Request.Actor.Trusted {
+		if !operatorTrusted(r.ses.Request) {
 			return nil, errors.New("team memory is read-only in this session")
 		}
 		m.Repo, m.Skill = r.ses.Repo, skill

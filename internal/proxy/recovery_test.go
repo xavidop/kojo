@@ -77,8 +77,8 @@ func TestClientSendsPoliciesAgainAfterARestart(t *testing.T) {
 
 	require.NoError(t, c.Set(ctx, Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	}))
 	status, _ := get(t, f.client("sb1", "tok", false), up.URL, "Authorization", "Bearer "+testPlaceholder)
 	require.Equal(t, http.StatusOK, status)
@@ -150,7 +150,7 @@ func TestASetOrDeleteDuringAResendWins(t *testing.T) {
 	release()
 	assert.Never(t, func() bool {
 		p := f.current().policy("sb1")
-		return p == nil || !p.allows("new.test") || p.allows("old.test")
+		return p == nil || !p.allows("new.test", "443") || p.allows("old.test", "443")
 	}, 100*time.Millisecond, tick, "the policy being sent again does not replace the one set meanwhile")
 
 	// The same with a delete.
@@ -174,7 +174,7 @@ func TestClientResolvesCredentialsAgain(t *testing.T) {
 	// credential source reads, and it has ended by the time of the restart.
 	type refKey struct{}
 	setCtx, cancel := context.WithCancel(context.WithValue(context.Background(), refKey{}, "reference-repo"))
-	stale := bearerCredential("api.forge.test")
+	stale := bearerCredential(up.Entry)
 	stale.Value, stale.Expires = "Bearer stale-token", time.Now().Add(time.Hour)
 	refresh := func(ctx context.Context) ([]sandbox.HostCredential, error) {
 		if ctx.Value(refKey{}) != "reference-repo" {
@@ -183,12 +183,12 @@ func TestClientResolvesCredentialsAgain(t *testing.T) {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("refresh got an ended context: %w", err)
 		}
-		fresh := bearerCredential("api.forge.test")
+		fresh := bearerCredential(up.Entry)
 		fresh.Value, fresh.Expires = "Bearer fresh-token", time.Now().Add(time.Hour)
 		return []sandbox.HostCredential{fresh}, nil
 	}
 	require.NoError(t, c.Set(setCtx, Policy{
-		SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"},
+		SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry},
 		Credentials: []sandbox.HostCredential{stale}, Refresh: refresh,
 	}))
 	cancel()
@@ -236,7 +236,7 @@ func TestClientNeverResendsAnExpiredValue(t *testing.T) {
 		p := f.current().policy(id)
 		require.Len(t, p.creds, 1, id)
 		assert.Equal(t, "github", p.creds[0].Name, "%s: the expired credential is left out", id)
-		assert.True(t, p.allows("git.forge.test"), "%s: the allowlist is whole", id)
+		assert.True(t, p.allows("git.forge.test", "443"), "%s: the allowlist is whole", id)
 	}
 }
 
@@ -302,7 +302,7 @@ func TestTwoReplicasEndWithTheNewerPolicy(t *testing.T) {
 			runClient(t, second)
 			require.Eventually(t, func() bool {
 				p := f.current().policy("sb1")
-				return p != nil && p.allows("b.test") && !p.allows("a.test")
+				return p != nil && p.allows("b.test", "443") && !p.allows("a.test", "443")
 			}, waitFor, tick, "the policy replica b set wins")
 			if order == "newer first" {
 				require.Eventually(t, func() bool { return !a.remembers("sb1") }, waitFor, tick,
@@ -330,7 +330,7 @@ func TestServerRestore(t *testing.T) {
 	assert.True(t, applied, "nothing held")
 	applied, _ = srv.Restore(ctx, pol("one.test"), t1)
 	assert.False(t, applied, "an older restore does not replace a newer one")
-	assert.True(t, srv.policy("sb1").allows("two.test"))
+	assert.True(t, srv.policy("sb1").allows("two.test", "443"))
 	applied, _ = srv.Restore(ctx, pol("two-again.test"), t2)
 	assert.True(t, applied, "the same policy sent again, with fresh credentials, applies")
 	applied, _ = srv.Restore(ctx, pol("three.test"), t3)
@@ -339,7 +339,7 @@ func TestServerRestore(t *testing.T) {
 	require.NoError(t, srv.Set(ctx, pol("set.test")))
 	applied, _ = srv.Restore(ctx, pol("later.test"), time.Now().Add(time.Hour))
 	assert.False(t, applied, "a policy set on this instance is never replaced by a restore")
-	assert.True(t, srv.policy("sb1").allows("set.test"))
+	assert.True(t, srv.policy("sb1").allows("set.test", "443"))
 
 	other, err := New(Options{})
 	require.NoError(t, err)
@@ -380,7 +380,7 @@ func TestAdminAPIInstanceAndRestore(t *testing.T) {
 	setAt := "2026-12-03T10:00:00.123456789Z"
 	resp, _ = do(http.MethodPut, "/v1/policies/sb1?restore="+setAt, "admin-secret", `{"token":"t","egress_allow":["a.test"]}`)
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
-	assert.True(t, f.srv.policy("sb1").allows("a.test"))
+	assert.True(t, f.srv.policy("sb1").allows("a.test", "443"))
 	resp, _ = do(http.MethodPut, "/v1/policies/sb1?restore=2026-12-03T09:00:00Z", "admin-secret", `{"token":"t","egress_allow":["older.test"]}`)
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	resp, body = do(http.MethodPut, "/v1/policies/sb1?restore=yesterday", "admin-secret", `{"token":"t"}`)
@@ -394,7 +394,7 @@ func TestAdminAPIInstanceAndRestore(t *testing.T) {
 	resp, body = do(http.MethodPut, "/v1/policies/sb1?restore=2030-01-01T00:00:00Z", "admin-secret", `{"token":"t"}`)
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	assert.Contains(t, body, "newer policy")
-	assert.True(t, f.srv.policy("sb1").allows("set.test"))
+	assert.True(t, f.srv.policy("sb1").allows("set.test", "443"))
 }
 
 func TestClientReport(t *testing.T) {

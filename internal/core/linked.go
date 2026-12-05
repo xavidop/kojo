@@ -239,6 +239,8 @@ func (r *run) linkedAccess(ctx context.Context, l *linkedRepo, f forge.Forge) er
 	switch {
 	case !req.Actor.Trusted:
 		l.ReadOnly = "the request does not come from someone who may trigger write actions"
+	case !operatorTrusted(req):
+		l.ReadOnly = fmt.Sprintf("a production alert started the session, and it changes only %s, the repository the alert maps to", req.Repo)
 	case publishes && !l.Private && r.st.Private:
 		l.ReadOnly = fmt.Sprintf("it is public and %s is private: work made from a private repository is not published where anyone can read it", req.Repo)
 	}
@@ -337,8 +339,8 @@ func linkedPolicy(l *linkedRepo) sandbox.Policy {
 	}
 	forgeName, _, _ := strings.Cut(l.Repo, "/")
 	return sandbox.Policy{
-		EgressAllow: []string{u.Hostname()},
-		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{u.Hostname()}, Scope: "contents:read"}},
+		EgressAllow: []string{sandbox.EgressHost(u)},
+		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{sandbox.EgressHost(u)}, Scope: "contents:read"}},
 	}
 }
 

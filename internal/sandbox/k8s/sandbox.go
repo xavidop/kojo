@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/url"
 	"path"
 	"slices"
@@ -85,7 +86,7 @@ func (s *k8sSandbox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox
 	env := map[string]string{}
 	maps.Copy(env, meta.Env)
 	maps.Copy(env, req.Env)
-	if err := s.proxyEnv(env, meta.Token); err != nil {
+	if err := s.proxyEnv(ctx, env, meta.Token); err != nil {
 		return sandbox.ExecResult{}, err
 	}
 	for _, name := range meta.Credentials {
@@ -475,11 +476,22 @@ func (s *k8sSandbox) podName(ctx context.Context, claim *unstructured.Unstructur
 
 // proxyEnv adds the proxy settings to env: the proxy URL carries the sandbox
 // ID as user and its token as password, which is how the proxy picks the
-// policy. Both spellings are set because tools disagree on the case.
-func (s *k8sSandbox) proxyEnv(env map[string]string, token string) error {
+// policy. Both spellings are set because tools disagree on the case. The
+// proxy is given by address when kōjō can resolve its name, so the sandbox
+// needs no DNS (see proxyAddress).
+func (s *k8sSandbox) proxyEnv(ctx context.Context, env map[string]string, token string) error {
 	u, err := url.Parse(s.proxyURL)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("k8s: invalid proxy URL %q", s.proxyURL)
+	}
+	if addr := s.d.proxyAddr.resolve(ctx, s.d, u.Hostname()); addr != "" {
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort(addr, port)
+		} else if strings.Contains(addr, ":") {
+			u.Host = "[" + addr + "]"
+		} else {
+			u.Host = addr
+		}
 	}
 	u.User = url.UserPassword(s.id, token)
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
@@ -487,7 +499,66 @@ func (s *k8sSandbox) proxyEnv(env map[string]string, token string) error {
 	}
 	const local = "localhost,127.0.0.1,::1"
 	env["NO_PROXY"], env["no_proxy"] = local, local
+	// git otherwise sends its first request without the credentials to
+	// learn the proxy's method (http.proxyAuthMethod anyauth), which the
+	// proxy refuses and records as an unauthenticated refusal.
+	env["GIT_HTTP_PROXY_AUTHMETHOD"] = "basic"
 	return nil
+}
+
+// proxyAddressTTL is how long a resolved proxy address is used before the
+// name is resolved again: a Service that is replaced gets a new address.
+const proxyAddressTTL = 30 * time.Second
+
+// proxyAddress resolves the host of the proxy URL for every sandbox of a
+// driver. The sandbox egress policy has no reason to allow DNS when the
+// sandbox knows the proxy's address, and DNS is a way out of a sandbox: the
+// cluster's resolver forwards any name, so a lookup of
+// <data>.<a domain someone owns> reaches that domain's name servers.
+type proxyAddress struct {
+	mu    sync.Mutex
+	host  string
+	addr  string
+	until time.Time
+}
+
+// resolve returns an address of host, or "" when host is an address already
+// or kōjō cannot resolve it (it runs outside the cluster): the sandbox then
+// gets the name, and needs DNS.
+func (p *proxyAddress) resolve(ctx context.Context, d *Driver, host string) string {
+	if net.ParseIP(host) != nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := d.now()
+	if p.host == host && now.Before(p.until) {
+		return p.addr
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := d.lookupHost(ctx, host)
+	addr := ""
+	if err == nil && len(addrs) > 0 {
+		addr = addrs[0]
+	}
+	if addr == "" && host == p.host && p.addr != "" {
+		// A Service keeps its address while it exists, so a failed lookup
+		// keeps the last one rather than hand sandboxes a name they cannot
+		// resolve.
+		d.log.Warn("cannot resolve the proxy's name again; sandboxes keep its last address", "host", host, "address", p.addr, "error", err)
+		p.until = now.Add(proxyAddressTTL)
+		return p.addr
+	}
+	if addr != p.addr || host != p.host {
+		if addr == "" {
+			d.log.Warn("cannot resolve the proxy's name; sandboxes get the name and need DNS to reach it", "host", host, "error", err)
+		} else {
+			d.log.Info("sandboxes reach the proxy by address", "host", host, "address", addr)
+		}
+	}
+	p.host, p.addr, p.until = host, addr, now.Add(proxyAddressTTL)
+	return addr
 }
 
 // absolute resolves p against the workspace when it is relative.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +44,22 @@ type fakeSBX struct {
 	// fail maps the first words of a command ("create", "secret set") to
 	// the exit code it should fail with.
 	fail map[string]int
+	// httpRules are the HTTP rules `policy deny network --method` added,
+	// by rule ID, with the sandbox and host each is scoped to; nextRule
+	// numbers them.
+	httpRules map[string]httpRuleOf
+	nextRule  int
+	// failHTTPDenyAt makes the nth HTTP deny rule (counted from 1) fail.
+	failHTTPDenyAt int
+	// failRemoveAt makes the nth removal of a rule by ID since the last
+	// reset (counted from 1) fail.
+	failRemoveAt int
+	removes      int
+	httpDenies   int
 }
+
+// httpRuleOf is one HTTP rule the fake holds.
+type httpRuleOf struct{ Sandbox, Host, Method, Path string }
 
 func newFake() *fakeSBX {
 	return &fakeSBX{version: "Client: 0.55.0\nDaemon: 0.55.0\n", policyCheckCode: 1, policyCheckOut: "Denied\nReason: no matching allow rule (default deny)\n"}
@@ -84,6 +100,8 @@ func (f *fakeSBX) Run(ctx context.Context, cmd Command) (int, error) {
 	case "rm":
 		f.mu.Lock()
 		f.sandboxes = slices.DeleteFunc(f.sandboxes, func(s string) bool { return s == args[len(args)-1] })
+		// sbx removes a sandbox's rules with it.
+		maps.DeleteFunc(f.httpRules, func(_ string, r httpRuleOf) bool { return r.Sandbox == args[len(args)-1] })
 		f.mu.Unlock()
 	case "template":
 		f.mu.Lock()
@@ -99,6 +117,7 @@ func (f *fakeSBX) Run(ctx context.Context, cmd Command) (int, error) {
 			_, _ = io.WriteString(cmd.Stdout, f.policyCheckOut)
 			return f.policyCheckCode, nil
 		}
+		return f.policyRule(cmd, args)
 	case "exec":
 		i := slices.Index(args, "--")
 		if f.exec != nil {
@@ -106,6 +125,69 @@ func (f *fakeSBX) Run(ctx context.Context, cmd Command) (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+// policyRule handles `policy deny|allow|rm network`. HTTP deny rules (with
+// --method) are kept and print their ID as sbx 0.55.0 does; removing a rule
+// by --id that does not exist fails.
+func (f *fakeSBX) policyRule(cmd Command, args []string) (int, error) {
+	flags := map[string]string{}
+	var resource string
+	for i := 3; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--sandbox", "--method", "--path", "--id", "--resource":
+			if i+1 < len(args) {
+				flags[a] = args[i+1]
+				i++
+			}
+		case "--force", "-f":
+		default:
+			resource = a
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case args[1] == "deny" && flags["--method"] != "":
+		f.httpDenies++
+		if f.httpDenies == f.failHTTPDenyAt {
+			_, _ = fmt.Fprintln(cmd.Stderr, "ERROR: simulated failure")
+			return 1, nil
+		}
+		if f.httpRules == nil {
+			f.httpRules = map[string]httpRuleOf{}
+		}
+		f.nextRule++
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", f.nextRule)
+		f.httpRules[id] = httpRuleOf{Sandbox: flags["--sandbox"], Host: resource, Method: flags["--method"], Path: flags["--path"]}
+		_, _ = fmt.Fprintf(cmd.Stdout, "Added rule %s to policy local (sandbox %s)\n", id, flags["--sandbox"])
+	case args[1] == "rm" && flags["--id"] != "":
+		f.removes++
+		if f.removes == f.failRemoveAt {
+			_, _ = fmt.Fprintln(cmd.Stderr, "ERROR: simulated failure")
+			return 1, nil
+		}
+		r, ok := f.httpRules[flags["--id"]]
+		if !ok || r.Sandbox != flags["--sandbox"] {
+			_, _ = fmt.Fprintf(cmd.Stderr, "error: no rule with ID %s\n", flags["--id"])
+			return 1, nil
+		}
+		delete(f.httpRules, flags["--id"])
+	}
+	return 0, nil
+}
+
+// rulesOf returns the HTTP rules the fake holds for one sandbox and host.
+func (f *fakeSBX) rulesOf(sandboxID, host string) []httpRuleOf {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []httpRuleOf
+	for _, r := range f.httpRules {
+		if r.Sandbox == sandboxID && r.Host == host {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // commands returns the recorded command lines whose first words match prefix,
@@ -126,6 +208,7 @@ func (f *fakeSBX) commands(prefix string) []call {
 func (f *fakeSBX) reset() {
 	f.mu.Lock()
 	f.calls = nil
+	f.removes, f.failRemoveAt = 0, 0
 	f.mu.Unlock()
 }
 

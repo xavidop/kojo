@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"html/template"
@@ -21,11 +22,12 @@ import (
 )
 
 func setupCmd(g *globals) *cobra.Command {
-	cmd := &cobra.Command{Use: "setup", GroupID: "setup", Short: "Create the GitHub App, the Slack app, the Teams app package, the Discord invite or the tracker webhooks kōjō acts through"}
+	cmd := &cobra.Command{Use: "setup", GroupID: "setup", Short: "Create the GitHub App, the Slack app, the Teams app package, the Discord invite, the tracker webhooks, the Sentry integration or the Datadog webhook kōjō acts through"}
 	cmd.AddCommand(setupGitHubCmd(g), setupSlackCmd(g))
 	cmd.AddCommand(setupDiscordCmd(g))
 	cmd.AddCommand(setupTeamsCmd(g))
 	cmd.AddCommand(setupLinearCmd(g), setupJiraCmd(g), setupAsanaCmd(g))
+	cmd.AddCommand(setupSentryCmd(g), setupDatadogCmd(g))
 	return cmd
 }
 
@@ -39,6 +41,55 @@ var manifestPage = template.Must(template.New("manifest").Parse(`<!doctype html>
 <input type="hidden" name="manifest" value="{{.Manifest}}">
 <button type="submit" style="font: inherit; padding: .6rem 1rem">Continue to GitHub</button>
 </form>`))
+
+// ManifestResult is what the manifest flow's callback got from GitHub.
+type ManifestResult struct {
+	Creds *github.AppCredentials
+	Err   error
+}
+
+// manifestHandler serves the manifest flow on local, the loopback address
+// it listens on: the page that hands the manifest to GitHub, and the
+// callback GitHub sends the browser back to, which exchanges the code for
+// the app's credentials and sends them to done. Only a callback that
+// carries the flow's state is exchanged.
+//
+// Both answer requests made to local only. A web page whose name its owner
+// points at 127.0.0.1 (DNS rebinding) reaches this server from the user's
+// browser as same-origin: without the Host check it could read the state
+// from the first page and send the callback the code of an app its owner
+// created, which kōjō would then be configured as.
+func manifestHandler(local, state, action string, manifest []byte,
+	exchange func(ctx context.Context, code string) (*github.AppCredentials, error), done chan<- ManifestResult) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = manifestPage.Execute(w, map[string]string{"Action": action, "Manifest": string(manifest)})
+	})
+	mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("state")), []byte(state)) != 1 {
+			http.Error(w, "state does not match: start again", http.StatusBadRequest)
+			return
+		}
+		creds, err := exchange(r.Context(), r.URL.Query().Get("code"))
+		if err != nil {
+			http.Error(w, "GitHub refused the code. See the terminal.", http.StatusBadGateway)
+		} else {
+			rowln(w, "The GitHub App was created. You can close this tab and return to the terminal.")
+		}
+		select {
+		case done <- ManifestResult{creds, err}:
+		default:
+		}
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != local {
+			http.Error(w, "this page is served at http://"+local+" only", http.StatusMisdirectedRequest)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
 
 func setupGitHubCmd(g *globals) *cobra.Command {
 	var publicURL, org, baseURL, name, outDir string
@@ -78,32 +129,11 @@ secret is printed.`,
 				return usage("%v", err)
 			}
 
-			type result struct {
-				creds *github.AppCredentials
-				err   error
+			done := make(chan ManifestResult, 1)
+			exchange := func(ctx context.Context, code string) (*github.AppCredentials, error) {
+				return github.ExchangeManifestCode(ctx, baseURL, code)
 			}
-			done := make(chan result, 1)
-			mux := http.NewServeMux()
-			mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				_ = manifestPage.Execute(w, map[string]string{"Action": action, "Manifest": string(manifest)})
-			})
-			mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("state") != state {
-					http.Error(w, "state does not match: start again", http.StatusBadRequest)
-					return
-				}
-				creds, err := github.ExchangeManifestCode(r.Context(), baseURL, r.URL.Query().Get("code"))
-				if err != nil {
-					http.Error(w, "GitHub refused the code. See the terminal.", http.StatusBadGateway)
-				} else {
-					rowln(w, "The GitHub App was created. You can close this tab and return to the terminal.")
-				}
-				select {
-				case done <- result{creds, err}:
-				default:
-				}
-			})
+			mux := manifestHandler(ln.Addr().String(), state, action, manifest, exchange, done)
 			srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 			go func() { _ = srv.Serve(ln) }()
 			defer func() {
@@ -113,7 +143,7 @@ secret is printed.`,
 			}()
 
 			g.printf("Open this page in your browser to create the GitHub App:\n\n  %s/\n\nWaiting for GitHub (10 minutes)…\n", local)
-			var res result
+			var res ManifestResult
 			select {
 			case res = <-done:
 			case <-cmd.Context().Done():
@@ -121,10 +151,10 @@ secret is printed.`,
 			case <-time.After(10 * time.Minute):
 				return failed("timed out waiting for GitHub")
 			}
-			if res.err != nil {
-				return failed("exchange the manifest code: %v", res.err)
+			if res.Err != nil {
+				return failed("exchange the manifest code: %v", res.Err)
 			}
-			c := res.creds
+			c := res.Creds
 			if err := os.MkdirAll(outDir, 0o700); err != nil {
 				return failed("%v", err)
 			}
@@ -133,11 +163,11 @@ secret is printed.`,
 			}
 			keyFile := filepath.Join(outDir, "github-app.pem")
 			envFile := filepath.Join(outDir, "github-app.env")
-			if err := os.WriteFile(keyFile, []byte(c.PrivateKey), 0o600); err != nil {
+			if err := writePrivate(keyFile, []byte(c.PrivateKey)); err != nil {
 				return failed("%v", err)
 			}
 			envBody := fmt.Sprintf("GITHUB_APP_ID=%s\nGITHUB_WEBHOOK_SECRET=%s\n", c.AppID, c.WebhookSecret)
-			if err := os.WriteFile(envFile, []byte(envBody), 0o600); err != nil {
+			if err := writePrivate(envFile, []byte(envBody)); err != nil {
 				return failed("%v", err)
 			}
 			g.printf(`
@@ -285,4 +315,32 @@ and no privileged gateway intent.`,
 	cmd.Flags().StringVar(&applicationID, "application-id", "", "the Discord application's ID")
 	cmd.Flags().StringVar(&guildID, "guild-id", "", "preselect this server on Discord's page")
 	return cmd
+}
+
+// writePrivate writes a file only its owner can read: a private key, a
+// webhook secret, a report. os.WriteFile keeps the mode of a file it
+// replaces, so a file someone left readable by everyone would stay that way
+// with the secret in it. The data goes into a new file of mode 0600 in the
+// same directory, which is then renamed over the old one.
+func writePrivate(path string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if err = f.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }

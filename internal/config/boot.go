@@ -28,8 +28,11 @@ type Boot struct {
 	// Trackers are the issue trackers kōjō takes work from: Linear, Jira
 	// Cloud and Asana.
 	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
-	Models   Models   `yaml:"models" json:"models"`
-	Sandbox  Sandbox  `yaml:"sandbox" json:"sandbox"`
+	// Alerts are the sources of production alerts kōjō takes work from:
+	// Sentry and Datadog Error Tracking.
+	Alerts  Alerts  `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	Models  Models  `yaml:"models" json:"models"`
+	Sandbox Sandbox `yaml:"sandbox" json:"sandbox"`
 	// Defaults are initial values only: after install they are managed in
 	// the dashboard and stored as config revisions.
 	Defaults Defaults `yaml:"defaults,omitempty" json:"defaults,omitempty"`
@@ -52,6 +55,11 @@ type Server struct {
 	Auth          Auth   `yaml:"auth,omitempty" json:"auth,omitempty"`
 	// Workers is how many sessions this replica runs at once. Default 4.
 	Workers int `yaml:"workers,omitempty" json:"workers,omitempty"`
+	// NetworkPolicy says whether NetworkPolicies limit who reaches Postgres,
+	// kojo-proxy's admin port and the metrics port. The Helm chart sets it
+	// from networkPolicy.enabled, and `kojo doctor` warns when it is false.
+	// Unset, kōjō does not know and doctor does not check.
+	NetworkPolicy *bool `yaml:"network_policy,omitempty" json:"network_policy,omitempty"`
 }
 
 // Auth configures who may use the dashboard and the API.
@@ -77,6 +85,14 @@ type OIDC struct {
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 	// AllowedDomains restricts sign-in to these email domains.
 	AllowedDomains []string `yaml:"allowed_domains,omitempty" json:"allowed_domains,omitempty"`
+	// TrustUnverifiedEmail accepts an ID token that has no email_verified
+	// claim, for identity providers that never send it (Microsoft Entra ID
+	// and AD FS among them). Without it, such a token is refused: a
+	// provider that does not vouch for an address may let a person pick
+	// anyone's, an admin's included. Turn it on only for a provider whose
+	// addresses your organization assigns. A token whose email_verified is
+	// false is refused either way.
+	TrustUnverifiedEmail bool `yaml:"trust_unverified_email,omitempty" json:"trust_unverified_email,omitempty"`
 }
 
 // APIToken is a static bearer token.
@@ -89,8 +105,11 @@ type APIToken struct {
 
 // Database is the Postgres connection. Postgres is the only hard dependency.
 type Database struct {
-	URL      string `yaml:"url" json:"url"`
-	MaxConns int    `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
+	URL string `yaml:"url" json:"url"`
+	// MaxConns is the size of the connection pool: 0 for pgx's default
+	// (the larger of 4 and the number of CPUs), otherwise at least 2,
+	// because a campaign update holds one connection while it uses another.
+	MaxConns int `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
 }
 
 // Forges are the code forges kōjō is connected to.
@@ -521,15 +540,32 @@ type ProxySettings struct {
 	// hosts the proxy injects credentials on. Generated when empty.
 	CACertFile string `yaml:"ca_cert_file,omitempty" json:"ca_cert_file,omitempty"`
 	CAKeyFile  string `yaml:"ca_key_file,omitempty" json:"ca_key_file,omitempty"`
-	// AllowPrivate lets sandboxes reach allowlisted hosts on loopback,
+	// AllowPrivate lets sandboxes reach every allowlisted host on loopback,
 	// link-local and private addresses. It is off by default, which stops a
 	// sandbox from using the proxy to reach the cluster's or the cloud's
-	// internal services; turn it on for a forge on a private network.
+	// internal services. For a forge on a private network, name it in
+	// PrivateHosts instead.
 	AllowPrivate bool `yaml:"allow_private,omitempty" json:"allow_private,omitempty"`
+	// PrivateHosts are the hostnames, or "*.domain" patterns, that may
+	// resolve to loopback, link-local and private addresses: a forge or a
+	// registry on a private network. Every other allowlisted host must still
+	// resolve to public addresses only. A host here is reachable only when a
+	// sandbox's allowlist names it too.
+	PrivateHosts []string `yaml:"private_hosts,omitempty" json:"private_hosts,omitempty"`
 	// UpstreamCAFile holds extra root certificates (PEM) the proxy trusts
 	// when it connects to a host it injects credentials on: a forge with a
 	// private CA.
 	UpstreamCAFile string `yaml:"upstream_ca_file,omitempty" json:"upstream_ca_file,omitempty"`
+	// MaxConnsPerSandbox bounds what one sandbox has open through the proxy
+	// at once: tunnels, intercepted connections and plain HTTP requests in
+	// flight. One more gets HTTP 429, so one sandbox cannot take the
+	// connections of the process the proxy runs in from the others.
+	// Default 64.
+	MaxConnsPerSandbox int `yaml:"max_conns_per_sandbox,omitempty" json:"max_conns_per_sandbox,omitempty"`
+	// IdleTimeout closes a tunnel through which nothing has gone either way
+	// for that long, and a sandbox's keep-alive connection to the proxy
+	// that sends no request for that long. Default 5m.
+	IdleTimeout Duration `yaml:"idle_timeout,omitempty" json:"idle_timeout,omitempty"`
 }
 
 // Defaults seed the runtime settings.

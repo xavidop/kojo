@@ -21,7 +21,7 @@ const SETTINGS_PAGES = [
 ];
 
 const NAV = [
-  ['Work', [['/', 'Overview'], ['/sessions', 'Sessions'], ['/schedules', 'Schedules']]],
+  ['Work', [['/', 'Overview'], ['/sessions', 'Sessions'], ['/campaigns', 'Campaigns'], ['/schedules', 'Schedules']]],
   ['Skills', [['/skills', 'Skills'], ['/evals', 'Evals'], ['/memory', 'Memory']]],
   ['Settings', SETTINGS_PAGES.map(([slug, label]) => [`/settings/${slug}`, label])],
   ['Records', [['/audit', 'Audit log'], ['/doctor', 'Doctor']]],

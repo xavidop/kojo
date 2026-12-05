@@ -600,7 +600,7 @@ func TestCloneCredentials(t *testing.T) {
 			Name: "forgejo", Host: "git.forgejo.test", Header: "Authorization",
 			Value:       "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:forgetest-token-1")),
 			Placeholder: sandbox.Placeholder("forgejo"), Expires: now.Add(time.Hour),
-			ReadOnly: true,
+			ReadOnly: true, GitFetch: true,
 		},
 		{
 			Name: "forgejo", Host: "api.forgejo.test", Header: "Authorization", Value: "Bearer forgetest-token-1",

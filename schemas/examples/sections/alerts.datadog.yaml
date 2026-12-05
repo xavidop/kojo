@@ -1,0 +1,8 @@
+# Datadog Error Tracking: a monitor grouped by `issue.id` and `service` notifies a webhook that sends `<public_url>/webhooks/datadog` the monitor's IDs and scope, with the secret in a header; kōjō reads the issue and its stack trace with the keys. `kojo setup datadog` prints what to configure.
+
+alerts:
+  datadog:
+    site: datadoghq.com                                  # the default; us3.datadoghq.com, datadoghq.eu, ...
+    api_key: "${DD_API_KEY}"
+    app_key: "${DD_APP_KEY}"                             # an application key with error_tracking_read
+    webhook_secret: "${KOJO_DATADOG_WEBHOOK_SECRET}"     # at least 32 bytes: openssl rand -hex 32

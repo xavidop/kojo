@@ -621,8 +621,15 @@ func (x *stepIndex) modelText(s *store.Step) string {
 }
 
 // plainLine makes text one line of at most n runes: control characters
-// and runs of white space become one space.
+// and runs of white space become one space, and format characters (bidi
+// overrides, zero-width spaces) are dropped.
 func plainLine(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if utf8.RuneCountInString(s) <= n {
 		return s

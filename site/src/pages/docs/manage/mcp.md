@@ -48,7 +48,7 @@ The server also serves MCP over streamable HTTP at `<public_url>/mcp`. Send the 
 Authorization: Bearer <an API token>
 ```
 
-A request without a bearer token gets `401`. The endpoint is stateless: each request is authenticated on its own. A client that takes a URL and headers needs the URL above and the `Authorization` header.
+A request without a bearer token, or with one that is not an API token of `server.auth.tokens`, gets `401` before any tool is listed or called. The endpoint is stateless: each request is authenticated on its own. A client that takes a URL and headers needs the URL above and the `Authorization` header.
 
 ### Choose the token's role
 
@@ -81,6 +81,20 @@ A tool the role does not cover answers with the API's `403` and changes nothing.
 | `kojo_session_report_link` | `id`, `ttl` | Makes a link to the session's [shareable report](/docs/observability/reports/): a read-only, redacted page anyone with the link can open without signing in. Returns `url` and `expires_at`. `ttl` (for example `72h`) shortens the link's life below what `settings/reports` sets. A session the settings do not allow, or a confidential one, is refused with the reason. | `operator` |
 | `kojo_session_report_revoke` | `id` | Revokes every link to the session's report made so far, the ones in pull request descriptions included. | `admin` |
 
+### Campaigns
+
+A [campaign](/docs/campaigns/) runs one task as one session per repository.
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_campaigns` | `status`, `limit` (default 50) | Lists campaigns, newest first, each with its status, how many of its repositories are over and what it spent. | `viewer` |
+| `kojo_campaign` | `id` | Returns a campaign and, per repository, the newest session, its status and cost, the pull request it opened and whether that is open, merged or closed. | `viewer` |
+| `kojo_campaign_create` | `task` (required unless `skill` is given), `title` (one line, at most 200 characters), `skill`, `inputs`, `repos`, `team`, `match`, `max_parallel` (default 5), `pilot` (default 3) | Creates a pending campaign. Nothing runs: the answer lists the repositories, the ones skipped and why, and the most the campaign can cost (`estimate.max_cost_usd`). | `operator` |
+| `kojo_campaign_confirm` | `id`, `max_cost_usd` | Starts a pending campaign. `max_cost_usd` must cover the estimate as it is now. | `operator` |
+| `kojo_campaign_continue` | `id`, `max_cost_usd` | Starts a paused campaign again: after its pilot, the rest of its repositories; after it spent what was confirmed, with a bound that covers what it spent and one more session. Refused while `settings/models` does not bound what a session costs. | `operator` |
+| `kojo_campaign_cancel` | `id` | Cancels a campaign: nothing more starts and its open sessions are asked to stop. On a cancelled campaign, asks its open sessions again. | `operator` |
+| `kojo_campaign_retry` | `id` | Runs the repositories that failed again, each as its next attempt. | `operator` |
+
 ### Skills
 
 | Tool | Input | Does | Role |
@@ -88,7 +102,7 @@ A tool the role does not cover answers with the API's `403` and changes nothing.
 | `kojo_skills` | `repo` | Lists the skills a repository (or the org) resolves to. | `viewer` |
 | `kojo_skill` | `name` (required), `repo` | Returns one skill: its files, the layer it comes from and the layers it overrides. | `viewer` |
 | `kojo_skill_validate` | `files` (required), `scope` | Checks skill files against the schemas and the scope's egress limits. Saves nothing. | `viewer` |
-| `kojo_skill_delete` | `name` (required), `scope` | Deletes a dashboard-managed skill. Resolution falls back to the next layer. | `operator` |
+| `kojo_skill_delete` | `name` (required), `scope` | Deletes a dashboard-managed skill. Resolution falls back to the scope's git-backed skill of that name, or the next layer; a git skill is not hidden by the delete. | `operator` |
 | `kojo_skill_tools` | `repo` | Lists the tools a skill may give its subagent. | `viewer` |
 | `kojo_schema` | `name` (required) | Returns a JSON Schema: `kojo`, `skill`, `goals`, `kit`, `factory`, `schedules` or `config-export`. | `viewer` |
 

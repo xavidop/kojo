@@ -324,7 +324,7 @@ func (c *Client) Set(ctx context.Context, p Policy) error {
 	setAt := time.Now()
 	path := "/v1/policies/" + url.PathEscape(p.SandboxID) + "?set_at=" + url.QueryEscape(setAt.UTC().Format(time.RFC3339Nano))
 	answers := each(reps, func(_ int, rep *replica) (string, error) {
-		return c.do(ctx, rep, http.MethodPut, path, body, nil)
+		return c.putPolicy(ctx, rep, path, p, body)
 	})
 	held := map[string]bool{}
 	var took []*replica
@@ -966,7 +966,7 @@ func (c *Client) restore(ctx context.Context, rep *replica, p Policy, setAt time
 		return false, "", fmt.Errorf("proxy: encode policy: %w", err)
 	}
 	path := "/v1/policies/" + url.PathEscape(p.SandboxID) + "?restore=" + url.QueryEscape(setAt.UTC().Format(time.RFC3339Nano))
-	instance, err := c.do(ctx, rep, http.MethodPut, path, body, nil)
+	instance, err := c.putPolicy(ctx, rep, path, p, body)
 	var se *statusError
 	if errors.As(err, &se) && se.code == http.StatusConflict {
 		return false, instance, nil
@@ -975,6 +975,30 @@ func (c *Client) restore(ctx context.Context, rep *replica, p Policy, setAt time
 		return false, "", err
 	}
 	return true, instance, nil
+}
+
+// putPolicy sends a policy's body to rep. A proxy from before
+// HostCredential.GitFetch refuses that field (its admin API refuses unknown
+// fields), so the policy goes to it once more without the field, and that
+// proxy applies its own read-only rule until it is upgraded.
+func (c *Client) putPolicy(ctx context.Context, rep *replica, path string, p Policy, body []byte) (string, error) {
+	instance, err := c.do(ctx, rep, http.MethodPut, path, body, nil)
+	var se *statusError
+	if !errors.As(err, &se) || se.code != http.StatusBadRequest || !strings.Contains(se.msg, `unknown field "git_fetch"`) {
+		return instance, err
+	}
+	c.log.Warn("a kojo-proxy replica refuses git_fetch: it gets the policy without it and enforces its older read-only rule until it is upgraded",
+		"replica", rep.addr, "sandbox", p.SandboxID)
+	creds := slices.Clone(p.Credentials)
+	for i := range creds {
+		creds[i].GitFetch = false
+	}
+	p.Credentials = creds
+	older, merr := json.Marshal(p)
+	if merr != nil {
+		return instance, err
+	}
+	return c.do(ctx, rep, http.MethodPut, path, older, nil)
 }
 
 // forget drops the remembered policy of id if it is still r.

@@ -50,7 +50,7 @@ func (r *run) orchestratorTools() []models.ToolDef {
 		tools = append(tools, models.ToolDef{Name: "reply", Description: "Post a short interim message to the person who asked (a comment or a thread reply), for example to say what you are about to do when the work will take long. The final answer is posted for you when you finish: do not use this for it.",
 			Schema: obj(map[string]any{"text": str("The message, in Markdown.")}, "text")})
 	}
-	if r.ses.Request.Thread != nil && r.ses.Request.Actor.Trusted {
+	if r.mayProposeSchedule() {
 		tools = append(tools, models.ToolDef{Name: "propose_schedule", Description: "Propose a recurring job when the user asks for something to happen on a schedule. It is shown to the user for confirmation and only stored once they approve.",
 			Schema: obj(map[string]any{
 				"name":   str("Short lowercase name with dashes."),
@@ -61,6 +61,12 @@ func (r *run) orchestratorTools() []models.ToolDef {
 			}, "name", "cron", "skill")})
 	}
 	return tools
+}
+
+// mayProposeSchedule: a schedule is proposed in a chat thread, to a person
+// who may store what it runs.
+func (r *run) mayProposeSchedule() bool {
+	return r.ses.Request.Thread != nil && operatorTrusted(r.ses.Request)
 }
 
 func (r *run) canReply() bool {
@@ -88,7 +94,14 @@ How to work:
 		b.WriteString("\nThis is a follow-up, so changes are committed to the existing pull request instead of opening one:\n" + notes +
 			"Tell each subagent which pull request it continues and what the comment or the check asks for.\n")
 	}
-	if !req.Actor.Trusted {
+	switch {
+	case req.Kind == store.KindAlert:
+		// What an alert is, said outside the fence (alerts.go).
+		b.WriteString(alertFraming + "\n")
+		if !req.Actor.Trusted {
+			b.WriteString("The repository takes this alert for a report only: only read-only skills are available and no code will be changed.\n")
+		}
+	case !req.Actor.Trusted:
 		b.WriteString("The request comes from someone who is not a maintainer. Only read-only skills are available and no code will be changed.\n")
 	}
 	b.WriteString("\nSkills you can delegate to:\n")
@@ -225,6 +238,9 @@ func (r *run) orchestratorTool(ctx context.Context, call models.ToolCall) (any, 
 // proposeSchedule turns a natural-language scheduling request into a stored
 // schedule, but only after the user confirmed it with a button.
 func (r *run) proposeSchedule(ctx context.Context, sc config.Schedule, repo string) (any, error) {
+	if !r.mayProposeSchedule() {
+		return nil, errors.New("this session cannot propose a schedule")
+	}
 	if repo != "" {
 		sc.Repos = []string{repo}
 	}

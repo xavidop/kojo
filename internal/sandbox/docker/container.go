@@ -227,6 +227,10 @@ func (c *container) proxyEnv(t *topology) map[string]string {
 		}
 		// Nothing bypasses the proxy.
 		env["NO_PROXY"], env["no_proxy"] = "", ""
+		// git otherwise sends its first request without the credentials to
+		// learn the proxy's method (http.proxyAuthMethod anyauth), which the
+		// proxy refuses and records as an unauthenticated refusal.
+		env["GIT_HTTP_PROXY_AUTHMETHOD"] = "basic"
 	}
 	for _, k := range caVars {
 		env[k] = CABundlePath

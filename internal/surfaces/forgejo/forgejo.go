@@ -102,7 +102,7 @@ func New(cfg config.Forgejo, opts ...Option) (*Forge, error) {
 		secret: []byte(cfg.WebhookSecret),
 		base:   u.String(),
 		api:    u.String() + "/api/v1",
-		host:   u.Hostname(),
+		host:   sandbox.EgressHost(u),
 		http:   &http.Client{Timeout: defaultTimeout},
 		log:    slog.Default(),
 		now:    time.Now,
@@ -154,6 +154,7 @@ func (f *Forge) CloneCredentials(_ context.Context, repo forge.Repo) ([]sandbox.
 		Value:       "Basic " + basicAuth(basicUser, f.token),
 		Placeholder: sandbox.Placeholder(Name),
 		ReadOnly:    true,
+		GitFetch:    true,
 	}}, nil
 }
 

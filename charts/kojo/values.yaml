@@ -156,15 +156,52 @@ sandbox:
   # (`proxy.external`) and `proxy.advertiseURL`. `fake` runs nothing and
   # needs config.dev: true; it is for tests of the chart itself.
   driver: k8s
-  # -- Namespace sandboxes run in. Empty means the release namespace. Another
-  # namespace must exist already; the chart creates its Role, RoleBinding and
-  # egress policies there.
+  # -- Namespace sandboxes run in. Empty: the chart creates
+  # `<release namespace>-sandboxes`, labelled with `sandbox.podSecurity`, and
+  # `helm uninstall` deletes it. A namespace named here must exist already;
+  # the chart puts its Role, RoleBinding, LimitRange, egress policies and
+  # admission policy binding there and leaves its labels to you. It cannot
+  # be the release namespace: kōjō may run commands in the pods of the
+  # sandbox namespace.
   namespace: ""
   # -- RuntimeClass of the sandbox pods. `kata` gives each sandbox its own
   # kernel (and lets a session run its own Docker daemon); `gvisor` is for
   # nodes that cannot run VMs. The RuntimeClass must exist in the cluster:
   # the chart does not install a runtime.
   runtimeClassName: kata
+  # -- Pod Security level (`pod-security.kubernetes.io/enforce`) of the
+  # namespace the chart creates. Empty: `privileged` when runtimeClassName
+  # starts with `kata`, because a kit that needs Docker runs a privileged
+  # container inside the pod's VM there, and `baseline` otherwise. Set
+  # `privileged` for a Kata RuntimeClass of another name. `restricted` is not
+  # offered: it needs runAsNonRoot, and the workspace's init container runs
+  # as root, as most kit images do.
+  podSecurity: ""
+  limitRange:
+    # -- Create a LimitRange in the sandbox namespace, for a container that
+    # names no requests or limits: the workspace's init container, and a kit
+    # without `resources` (the built-in kits all name cpu and memory, capped
+    # by `config.sandbox.max_resources`). It sets no maximum, which would
+    # refuse a kit's pod.
+    enabled: true
+    # -- Requests of such a container.
+    defaultRequest:
+      cpu: 250m
+      memory: 512Mi
+    # -- Limits of such a container.
+    default:
+      cpu: "2"
+      memory: 4Gi
+  admissionPolicy:
+    # -- Create a ValidatingAdmissionPolicy (Kubernetes 1.30 and later) and
+    # its binding for the sandbox namespace. It refuses pods,
+    # SandboxTemplates and Sandboxes there that use the node's network,
+    # process or IPC namespace, mount a hostPath, run a privileged container
+    # (allowed when podSecurity is privileged, for Kata), use another
+    # RuntimeClass or ServiceAccount, or mount a ServiceAccount token.
+    # Rendered only when the cluster serves the API; with helm template, pass
+    # `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`.
+    enabled: true
 
 proxy:
   # -- Deploy kojo-proxy (`kojo proxy`): the egress proxy every sandbox must
@@ -228,13 +265,27 @@ proxy:
     existingSecret: ""
     # -- The key of that Secret.
     existingSecretKey: KOJO_PROXY_ADMIN_TOKEN
-  # -- Let sandboxes reach allowlisted hosts on private, loopback and
-  # link-local addresses. Off by default, which stops a sandbox from using
-  # the proxy to reach the cluster's or the cloud's internal services. Turn it
-  # on when your forge is on a private network (a Forgejo or GitLab in the
-  # cluster, a GitHub Enterprise Server on your LAN): without it the proxy
-  # refuses to connect there, allowlisted or not.
+  # -- Hosts that may resolve to private, loopback and link-local addresses:
+  # hostnames or `*.domain` patterns, such as a forge on a private network (a
+  # Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your
+  # LAN). The proxy refuses such addresses for every other host, allowlisted
+  # or not, which stops a sandbox from using it to reach the cluster's or the
+  # cloud's internal services. A host here is reachable only when a sandbox's
+  # allowlist names it too.
+  privateHosts: []
+  # -- Let sandboxes reach every allowlisted host on private, loopback and
+  # link-local addresses. Prefer `proxy.privateHosts`, which opens them to
+  # the hosts named only.
   allowPrivate: false
+  # -- The most one sandbox may have open through the proxy at once: tunnels,
+  # intercepted connections and plain HTTP requests in flight. One more gets
+  # HTTP 429, so one sandbox cannot take every connection the proxy has. The
+  # count is per replica.
+  maxConnsPerSandbox: 64
+  # -- How long a tunnel may carry nothing in either direction before the
+  # proxy closes it at both ends; also how long a sandbox's idle keep-alive
+  # connection to the proxy stays open.
+  idleTimeout: 5m
   upstreamCA:
     # -- An existing Secret with extra root certificates (PEM) the proxy
     # trusts when it connects to a host it injects credentials on: a forge
@@ -280,10 +331,10 @@ agentSandbox:
   keepCRDs: true
 
 rbac:
-  # -- Create the Role and RoleBinding kōjō drives sandboxes with: the Agent
-  # Sandbox objects (Sandbox, SandboxTemplate, SandboxClaim, SandboxWarmPool),
-  # pods, pods/exec, pods/log, ConfigMaps, PersistentVolumeClaims and events,
-  # and read access to the egress policies, in the sandbox namespace.
+  # -- Create the Role and RoleBinding kōjō drives sandboxes with, in the
+  # sandbox namespace only: SandboxTemplates, SandboxWarmPools and
+  # SandboxClaims, reading Sandboxes and pods, pods/exec, the ConfigMap of
+  # the proxy's CA, and listing the egress policies.
   create: true
   # -- Also create a ClusterRole and ClusterRoleBinding to read RuntimeClasses,
   # which are cluster-scoped. `kojo doctor` uses it to check that
@@ -297,20 +348,26 @@ networkPolicy:
   # -- Peers allowed to reach kōjō's HTTP port (NetworkPolicyPeer list). Empty allows any peer.
   ingressFrom: []
   # -- Peers allowed to scrape kōjō's metrics port, 9090 (NetworkPolicyPeer
-  # list), such as your Prometheus's namespace. Empty allows any peer.
+  # list), such as your Prometheus's namespace. The port takes no
+  # credentials, so empty allows no peer: name Prometheus here for the
+  # ServiceMonitor to work.
   metricsFrom: []
   # -- Egress rules of the kōjō pods (NetworkPolicyEgressRule list). Empty
   # allows all egress: forges, Slack and model providers can be anywhere.
   egress: []
   sandboxEgress:
     # -- Create the NetworkPolicy that locks sandbox pods down: no ingress,
-    # and egress only to kojo-proxy on port 3128 and to DNS. It selects the
-    # pods labelled kojo.dev/sandbox: "true" and needs a CNI that enforces
+    # and egress only to kojo-proxy on port 3128. It selects the pods
+    # labelled kojo.dev/sandbox: "true" and needs a CNI that enforces
     # NetworkPolicy. `kojo doctor` reports egress as not enforced without it.
     enabled: true
     dns:
-      # -- Let sandboxes resolve names (they need it to find kojo-proxy).
-      enabled: true
+      # -- Let sandboxes resolve names. They do not need it: kōjō gives them
+      # kojo-proxy's address. Turn it on only when kōjō cannot resolve the
+      # proxy's name (it runs outside the cluster). It is a way out of a
+      # sandbox: the cluster's resolver forwards any name it is asked for, so
+      # a sandbox can send data to any domain's name servers.
+      enabled: false
       # -- Where DNS runs (NetworkPolicyPeer list). With NodeLocal DNSCache,
       # add {ipBlock: {cidr: 169.254.20.10/32}}.
       peers:
@@ -329,11 +386,14 @@ networkPolicy:
     extraEgress: []
   cilium:
     # -- Also create the equivalent CiliumNetworkPolicy (cilium.io/v2), for
-    # clusters where Cilium is the CNI. Its DNS rule goes through Cilium's
-    # DNS proxy, so dnsPatterns can narrow what a sandbox may look up.
+    # clusters where Cilium is the CNI. With sandboxEgress.dns.enabled, its
+    # DNS rule goes through Cilium's DNS proxy, so dnsPatterns can narrow
+    # what a sandbox may look up, and the NetworkPolicy has none.
     enabled: false
-    # -- Names a sandbox may resolve (Cilium matchPattern list). ["*"] allows
-    # every name, as the NetworkPolicy does.
+    # -- Names a sandbox may resolve when sandboxEgress.dns.enabled is on
+    # (Cilium matchPattern list). ["*"] allows every name. In a pattern, `*`
+    # stands for one label, and Cilium refuses the names of the resolver's
+    # search list that no pattern matches.
     dnsPatterns:
       - "*"
     # -- Labels of the DNS pods, in Cilium's endpoint selector form.
@@ -481,7 +541,8 @@ imagePullSecrets: []
 extraArgs: []
 # -- Extra environment variables of the kōjō container (EnvVar list).
 extraEnv: []
-# -- Extra envFrom sources of the kōjō and kojo-proxy containers (EnvFromSource list).
+# -- Extra envFrom sources of the kōjō container (EnvFromSource list). kojo-proxy
+# gets none: see proxy.extraEnv.
 extraEnvFrom: []
 # -- Extra volumes of the kōjō pods, such as a Secret with the GitHub App key
 # for forges.github.private_key_file.

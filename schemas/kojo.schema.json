@@ -33,6 +33,19 @@
       "type": "object",
       "description": "Activation gates a skill going live."
     },
+    "Alerts": {
+      "properties": {
+        "sentry": {
+          "$ref": "#/$defs/Sentry"
+        },
+        "datadog": {
+          "$ref": "#/$defs/Datadog"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Alerts are the sources of production alerts kōjō takes work from: an alert rule (a Sentry issue alert, a Datadog Error Tracking monitor) that fires for an error starts a session on the repository the repos object maps the error's project or service to (alerts), which reproduces the error and fixes it in a draft pull request."
+    },
     "Asana": {
       "properties": {
         "token": {
@@ -169,6 +182,10 @@
           "$ref": "#/$defs/Trackers",
           "description": "Trackers are the issue trackers kōjō takes work from: Linear, Jira\nCloud and Asana."
         },
+        "alerts": {
+          "$ref": "#/$defs/Alerts",
+          "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry and Datadog Error Tracking."
+        },
         "models": {
           "$ref": "#/$defs/Models"
         },
@@ -229,12 +246,40 @@
           "type": "string"
         },
         "max_conns": {
-          "type": "integer"
+          "type": "integer",
+          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 2,\nbecause a campaign update holds one connection while it uses another."
         }
       },
       "additionalProperties": false,
       "type": "object",
       "description": "Database is the Postgres connection."
+    },
+    "Datadog": {
+      "properties": {
+        "site": {
+          "type": "string",
+          "description": "Site is the organization's Datadog site: datadoghq.com (the\ndefault), us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu,\nap1.datadoghq.com, ap2.datadoghq.com, uk1.datadoghq.com,\nddog-gov.com or us2.ddog-gov.com. The API is at api.\u003csite\u003e."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "APIKey is an API key of the organization, sent as DD-API-KEY."
+        },
+        "app_key": {
+          "type": "string",
+          "description": "AppKey is an application key with the error_tracking_read\npermission, sent as DD-APPLICATION-KEY. kōjō reads issues with it\nand writes nothing."
+        },
+        "webhook_secret": {
+          "type": "string",
+          "description": "WebhookSecret is what the webhook sends in its\nX-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not\nsign webhooks: a delivery without this value is refused."
+        },
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL replaces https://api.\u003csite\u003e, for a proxy or a test."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Datadog is a Datadog organization's Error Tracking, on one of Datadog's sites."
     },
     "Defaults": {
       "properties": {
@@ -614,6 +659,10 @@
           },
           "type": "array",
           "description": "AllowedDomains restricts sign-in to these email domains."
+        },
+        "trust_unverified_email": {
+          "type": "boolean",
+          "description": "TrustUnverifiedEmail accepts an ID token that has no email_verified\nclaim, for identity providers that never send it (Microsoft Entra ID\nand AD FS among them). Without it, such a token is refused: a\nprovider that does not vouch for an address may let a person pick\nanyone's, an admin's included. Turn it on only for a provider whose\naddresses your organization assigns. A token whose email_verified is\nfalse is refused either way."
         }
       },
       "additionalProperties": false,
@@ -753,11 +802,27 @@
         },
         "allow_private": {
           "type": "boolean",
-          "description": "AllowPrivate lets sandboxes reach allowlisted hosts on loopback,\nlink-local and private addresses. It is off by default, which stops a\nsandbox from using the proxy to reach the cluster's or the cloud's\ninternal services; turn it on for a forge on a private network."
+          "description": "AllowPrivate lets sandboxes reach every allowlisted host on loopback,\nlink-local and private addresses. It is off by default, which stops a\nsandbox from using the proxy to reach the cluster's or the cloud's\ninternal services. For a forge on a private network, name it in\nPrivateHosts instead."
+        },
+        "private_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "PrivateHosts are the hostnames, or \"*.domain\" patterns, that may\nresolve to loopback, link-local and private addresses: a forge or a\nregistry on a private network. Every other allowlisted host must still\nresolve to public addresses only. A host here is reachable only when a\nsandbox's allowlist names it too."
         },
         "upstream_ca_file": {
           "type": "string",
           "description": "UpstreamCAFile holds extra root certificates (PEM) the proxy trusts\nwhen it connects to a host it injects credentials on: a forge with a\nprivate CA."
+        },
+        "max_conns_per_sandbox": {
+          "type": "integer",
+          "description": "MaxConnsPerSandbox bounds what one sandbox has open through the proxy\nat once: tunnels, intercepted connections and plain HTTP requests in\nflight. One more gets HTTP 429, so one sandbox cannot take the\nconnections of the process the proxy runs in from the others.\nDefault 64."
+        },
+        "idle_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "IdleTimeout closes a tunnel through which nothing has gone either way\nfor that long, and a sandbox's keep-alive connection to the proxy\nthat sends no request for that long. Default 5m."
         }
       },
       "additionalProperties": false,
@@ -850,6 +915,29 @@
       "type": "object",
       "description": "Seed is the initial runtime config."
     },
+    "Sentry": {
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "BaseURL is Sentry's address: https://sentry.io (the default), a\nregion's (https://de.sentry.io), or a self-hosted install's."
+        },
+        "org": {
+          "type": "string",
+          "description": "Org is the organization's slug, as in its URLs. Alerts of another\norganization are ignored."
+        },
+        "client_secret": {
+          "type": "string",
+          "description": "ClientSecret is the internal integration's Client Secret: Sentry\nsigns every webhook with it. Deliveries whose Sentry-Hook-Signature\ndoes not verify are refused."
+        },
+        "token": {
+          "type": "string",
+          "description": "Token is a token of the internal integration, with Issue \u0026 Event:\nRead. kōjō reads an alert's issue with it (its status and counts)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Sentry is a Sentry organization (sentry.io or self-hosted), reached through an internal integration of its own."
+    },
     "Server": {
       "properties": {
         "public_url": {
@@ -870,6 +958,10 @@
         "workers": {
           "type": "integer",
           "description": "Workers is how many sessions this replica runs at once. Default 4."
+        },
+        "network_policy": {
+          "type": "boolean",
+          "description": "NetworkPolicy says whether NetworkPolicies limit who reaches Postgres,\nkojo-proxy's admin port and the metrics port. The Helm chart sets it\nfrom networkPolicy.enabled, and `kojo doctor` warns when it is false.\nUnset, kōjō does not know and doctor does not check."
         }
       },
       "additionalProperties": false,

@@ -80,8 +80,42 @@ func TestDoctor(t *testing.T) {
 	assert.Equal(t, doctor.Fail, status(r, "trigger permissions "+guarded.String()),
 		"a bot that cannot read user permissions cannot authorize any mention")
 
+	// An identity provider trusted without email_verified is called out.
+	assert.Equal(t, "(missing)", status(r, "sign-in email verification"))
+	oidcBoot := *boot
+	oidcBoot.Server.Auth.OIDC = &config.OIDC{Issuer: "https://login.example.test", ClientID: "kojo"}
+	r = doctor.Run(ctx, doctor.Deps{Boot: &oidcBoot, Store: st, Config: cfg, Driver: fake.New(), SkipProbe: true})
+	assert.Equal(t, doctor.OK, status(r, "sign-in email verification"))
+	oidcBoot.Server.Auth.OIDC.TrustUnverifiedEmail = true
+	r = doctor.Run(ctx, doctor.Deps{Boot: &oidcBoot, Store: st, Config: cfg, Driver: fake.New(), SkipProbe: true})
+	assert.Equal(t, doctor.Warn, status(r, "sign-in email verification"))
+
 	// Nothing configured: the report still comes back, with what is missing.
 	r = doctor.Run(ctx, doctor.Deps{})
 	assert.Equal(t, doctor.Skip, status(r, "database"))
 	assert.Equal(t, doctor.Skip, status(r, "sandbox driver"))
+}
+
+// The Helm chart says in kojo.yaml whether its NetworkPolicies are on. Off,
+// any pod in the cluster can reach Postgres, kojo-proxy's admin port and the
+// metrics port, and doctor says so; an install that does not say is not
+// checked.
+func TestDoctorNetworkPolicy(t *testing.T) {
+	ctx := context.Background()
+	run := func(np *bool) *doctor.Report {
+		return doctor.Run(ctx, doctor.Deps{Boot: &config.Boot{Server: config.Server{PublicURL: "https://kojo.example.com", NetworkPolicy: np}}})
+	}
+	off, on := false, true
+	r := run(&off)
+	assert.Equal(t, doctor.Warn, status(r, "network policies"))
+	for _, c := range r.Checks {
+		if c.Name == "network policies" {
+			assert.Contains(t, c.Detail, "Postgres")
+			assert.Contains(t, c.Detail, "admin port")
+			assert.Contains(t, c.Detail, "metrics")
+			assert.Contains(t, c.Detail, "networkPolicy.enabled")
+		}
+	}
+	assert.Equal(t, doctor.OK, status(run(&on), "network policies"))
+	assert.Equal(t, "(missing)", status(run(nil), "network policies"), "an install that does not say is not checked")
 }

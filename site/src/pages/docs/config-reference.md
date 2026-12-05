@@ -208,6 +208,7 @@ telemetry:
 | `forges` | object |  |
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
+| `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -223,6 +224,7 @@ telemetry:
 | `metrics_listen` | string | MetricsListen is the address /metrics is served on, apart from the dashboard, the API and the webhooks, so that putting Listen on a public network does not publish the metrics. "off" serves none. Default "127.0.0.1:9090"; the Helm chart sets ":9090". |
 | `auth` | object |  |
 | `workers` | integer | Workers is how many sessions this replica runs at once. Default 4. |
+| `network_policy` | boolean | NetworkPolicy says whether NetworkPolicies limit who reaches Postgres, kojo-proxy's admin port and the metrics port. The Helm chart sets it from networkPolicy.enabled, and `kojo doctor` warns when it is false. Unset, kōjō does not know and doctor does not check. |
 
 OIDC sign-in for people, one admin seeded on the first start, and a static API token for CI.
 
@@ -264,6 +266,7 @@ server:
 | `client_secret` | string |  |
 | `scopes` | list of strings |  |
 | `allowed_domains` | list of strings | AllowedDomains restricts sign-in to these email domains. |
+| `trust_unverified_email` | boolean | TrustUnverifiedEmail accepts an ID token that has no email_verified claim, for identity providers that never send it (Microsoft Entra ID and AD FS among them). Without it, such a token is refused: a provider that does not vouch for an address may let a person pick anyone's, an admin's included. Turn it on only for a provider whose addresses your organization assigns. A token whose email_verified is false is refused either way. |
 
 #### `server.auth.tokens`
 
@@ -278,7 +281,7 @@ server:
 | Key | Type | Description |
 |---|---|---|
 | `url` | string |  |
-| `max_conns` | integer |  |
+| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 2, because a campaign update holds one connection while it uses another. |
 
 The password comes from a variable, and the pool is capped at 20 connections.
 
@@ -557,6 +560,54 @@ trackers:
 |---|---|---|
 | `started` | string | Started is the status a ticket moves to when a session that may change code is queued for it ("In Progress"). |
 | `review` | string | Review is the status a ticket moves to when its session opens a pull request ("In Review"). |
+
+### `alerts`
+
+| Key | Type | Description |
+|---|---|---|
+| `sentry` | object |  |
+| `datadog` | object |  |
+
+Production alerts: a Sentry alert rule whose action is kōjō's internal integration starts a session on the repository the repos object maps the error's project to (`alerts`). Sentry sends the webhooks to `<public_url>/webhooks/sentry`; `kojo setup sentry` prints what to configure.
+
+```yaml
+alerts:
+  sentry:
+    base_url: https://sentry.io                  # the default; a region's or a self-hosted install's
+    org: acme                                    # the organization's slug
+    client_secret: "${SENTRY_CLIENT_SECRET}"     # the internal integration's Client Secret
+    token: "${SENTRY_TOKEN}"                     # a token of the integration, Issue & Event: Read
+```
+
+Datadog Error Tracking: a monitor grouped by `issue.id` and `service` notifies a webhook that sends `<public_url>/webhooks/datadog` the monitor's IDs and scope, with the secret in a header; kōjō reads the issue and its stack trace with the keys. `kojo setup datadog` prints what to configure.
+
+```yaml
+alerts:
+  datadog:
+    site: datadoghq.com                                  # the default; us3.datadoghq.com, datadoghq.eu, ...
+    api_key: "${DD_API_KEY}"
+    app_key: "${DD_APP_KEY}"                             # an application key with error_tracking_read
+    webhook_secret: "${KOJO_DATADOG_WEBHOOK_SECRET}"     # at least 32 bytes: openssl rand -hex 32
+```
+
+#### `alerts.sentry`
+
+| Key | Type | Description |
+|---|---|---|
+| `base_url` | string | BaseURL is Sentry's address: https://sentry.io (the default), a region's (https://de.sentry.io), or a self-hosted install's. |
+| `org` | string | Org is the organization's slug, as in its URLs. Alerts of another organization are ignored. |
+| `client_secret` | string | ClientSecret is the internal integration's Client Secret: Sentry signs every webhook with it. Deliveries whose Sentry-Hook-Signature does not verify are refused. |
+| `token` | string | Token is a token of the internal integration, with Issue & Event: Read. kōjō reads an alert's issue with it (its status and counts). |
+
+#### `alerts.datadog`
+
+| Key | Type | Description |
+|---|---|---|
+| `site` | string | Site is the organization's Datadog site: datadoghq.com (the default), us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com, uk1.datadoghq.com, ddog-gov.com or us2.ddog-gov.com. The API is at api.<site>. |
+| `api_key` | string | APIKey is an API key of the organization, sent as DD-API-KEY. |
+| `app_key` | string | AppKey is an application key with the error_tracking_read permission, sent as DD-APPLICATION-KEY. kōjō reads issues with it and writes nothing. |
+| `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
+| `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
 
 ### `models`
 
@@ -941,8 +992,11 @@ sandbox:
 | `admin_token` | string | AdminToken authenticates the core to the admin API. |
 | `ca_cert_file` | string | CACertFile and CAKeyFile hold the CA that signs the certificates of hosts the proxy injects credentials on. Generated when empty. |
 | `ca_key_file` | string |  |
-| `allow_private` | boolean | AllowPrivate lets sandboxes reach allowlisted hosts on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services; turn it on for a forge on a private network. |
+| `allow_private` | boolean | AllowPrivate lets sandboxes reach every allowlisted host on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services. For a forge on a private network, name it in PrivateHosts instead. |
+| `private_hosts` | list of strings | PrivateHosts are the hostnames, or "*.domain" patterns, that may resolve to loopback, link-local and private addresses: a forge or a registry on a private network. Every other allowlisted host must still resolve to public addresses only. A host here is reachable only when a sandbox's allowlist names it too. |
 | `upstream_ca_file` | string | UpstreamCAFile holds extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
+| `max_conns_per_sandbox` | integer | MaxConnsPerSandbox bounds what one sandbox has open through the proxy at once: tunnels, intercepted connections and plain HTTP requests in flight. One more gets HTTP 429, so one sandbox cannot take the connections of the process the proxy runs in from the others. Default 64. |
+| `idle_timeout` | string | IdleTimeout closes a tunnel through which nothing has gone either way for that long, and a sandbox's keep-alive connection to the proxy that sends no request for that long. Default 5m. |
 
 #### `sandbox.max_resources`
 

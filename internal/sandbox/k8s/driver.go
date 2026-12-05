@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"regexp"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -91,6 +94,10 @@ type Options struct {
 	// SystemRootsPEM is the CA bundle sandboxes trust besides the proxy CA.
 	// Default: SystemRootsPEM(), the bundle of the machine kōjō runs on.
 	SystemRootsPEM []byte
+	// LookupHost resolves the host of the proxy's URL, so that sandboxes get
+	// its address and need no DNS. Default: net.DefaultResolver.LookupHost.
+	// When it fails (kōjō outside the cluster), sandboxes get the name.
+	LookupHost func(ctx context.Context, host string) ([]string, error)
 
 	// Kube, Dynamic and Exec replace the clients built from Kubeconfig.
 	// When all three are set no cluster configuration is loaded; tests set
@@ -122,6 +129,8 @@ type Driver struct {
 	maxResources        sandbox.Resources
 	pollInterval        time.Duration
 	systemRoots         []byte
+	lookupHost          func(ctx context.Context, host string) ([]string, error)
+	proxyAddr           proxyAddress
 	now                 func() time.Time
 	// killGrace is how long a killed command's stream gets to end before it
 	// is closed.
@@ -159,6 +168,7 @@ func New(opts Options) (*Driver, error) {
 		maxResources:        opts.MaxResources,
 		pollInterval:        opts.PollInterval,
 		systemRoots:         opts.SystemRootsPEM,
+		lookupHost:          opts.LookupHost,
 		now:                 opts.Now,
 		kube:                opts.Kube,
 		dyn:                 opts.Dynamic,
@@ -190,6 +200,9 @@ func New(opts Options) (*Driver, error) {
 	}
 	if d.now == nil {
 		d.now = time.Now
+	}
+	if d.lookupHost == nil {
+		d.lookupHost = net.DefaultResolver.LookupHost
 	}
 
 	if d.kube == nil || d.dyn == nil || d.exec == nil {
@@ -309,9 +322,7 @@ func (d *Driver) ensureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (
 		return t, err
 	}
 
-	name := templateName(spec.Skill)
 	template, err := newTemplate(d.namespace, templateInput{
-		Name:         name,
 		Skill:        spec.Skill,
 		Image:        spec.Image,
 		RuntimeClass: d.runtimeClass,
@@ -324,6 +335,10 @@ func (d *Driver) ensureTemplate(ctx context.Context, spec sandbox.SandboxSpec) (
 	if err != nil {
 		return t, err
 	}
+	name := template.GetName()
+	annotations := template.GetAnnotations()
+	annotations[annEnsuredAt] = d.now().UTC().Format(time.RFC3339)
+	template.SetAnnotations(annotations)
 	if len(lowered) > 0 {
 		d.log.Info("sandbox resources lowered to sandbox.max_resources", "skill", spec.Skill, "template", name, "lowered", lowered)
 	}
@@ -387,7 +402,7 @@ func (d *Driver) apply(ctx context.Context, gvr schema.GroupVersionResource, obj
 			}
 		case err != nil:
 		case got.GetAnnotations()[annSpecHash] == obj.GetAnnotations()[annSpecHash]:
-			return nil
+			err = d.touch(ctx, res, got, obj)
 		default:
 			update := obj.DeepCopy()
 			update.SetResourceVersion(got.GetResourceVersion())
@@ -402,6 +417,71 @@ func (d *Driver) apply(ctx context.Context, gvr schema.GroupVersionResource, obj
 		return fmt.Errorf("k8s: write %s %s/%s: %w", obj.GetKind(), d.namespace, obj.GetName(), d.unavailable(err))
 	}
 	return nil
+}
+
+// touch records on got, an object that needs no other change, the time obj
+// was ensured (annEnsuredAt), when what got carries is older than
+// ensuredRefresh. Reap keeps a template that was ensured within templateIdle.
+func (d *Driver) touch(ctx context.Context, res dynamic.ResourceInterface, got, obj *unstructured.Unstructured) error {
+	now, ok := obj.GetAnnotations()[annEnsuredAt]
+	if !ok {
+		return nil
+	}
+	if last, err := time.Parse(time.RFC3339, got.GetAnnotations()[annEnsuredAt]); err == nil && d.now().Sub(last) < ensuredRefresh {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{annEnsuredAt: now}}})
+	if err != nil {
+		return err
+	}
+	_, err = res.Patch(ctx, got.GetName(), types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
+// reapTemplates deletes the templates, and their warm pools, that no claim
+// uses and that were last ensured more than templateIdle ago: those of kits
+// that changed or that no session uses any more, and the per-skill templates
+// of earlier versions. claims are the claims Reap listed.
+func (d *Driver) reapTemplates(ctx context.Context, claims []unstructured.Unstructured) error {
+	used := map[string]bool{}
+	for i := range claims {
+		pool, _, _ := unstructured.NestedString(claims[i].Object, "spec", "warmPoolRef", "name")
+		used[pool] = true
+	}
+	templates, err := d.dyn.Resource(templateGVR).Namespace(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: labelManagedBy + "=" + managedBy})
+	if err != nil {
+		return fmt.Errorf("k8s: list SandboxTemplates in %s: %w", d.namespace, d.unavailable(err))
+	}
+	var errs []error
+	for i := range templates.Items {
+		tpl := &templates.Items[i]
+		if used[tpl.GetName()] {
+			continue
+		}
+		// A template without the annotation was written by an earlier
+		// version, one per skill, and is idle unless a claim uses it.
+		if last, err := time.Parse(time.RFC3339, tpl.GetAnnotations()[annEnsuredAt]); err == nil && d.now().Sub(last) < templateIdle {
+			continue
+		}
+		// The precondition loses to an EnsureTemplate that touched the
+		// template since it was listed.
+		version := tpl.GetResourceVersion()
+		err := d.dyn.Resource(templateGVR).Namespace(d.namespace).Delete(ctx, tpl.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("delete SandboxTemplate %s: %w", tpl.GetName(), err))
+			continue
+		}
+		err = d.dyn.Resource(warmPoolGVR).Namespace(d.namespace).Delete(ctx, tpl.GetName(), metav1.DeleteOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete SandboxWarmPool %s: %w", tpl.GetName(), err))
+			continue
+		}
+		d.log.Info("deleted an unused sandbox template", "template", tpl.GetName())
+	}
+	return errors.Join(errs...)
 }
 
 // Create makes sure the skill's template exists, registers the sandbox's
@@ -526,7 +606,8 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 // Reap deletes every claim whose kojo.dev/expires-at has passed and returns
 // their IDs. Call it periodically. The Agent Sandbox controller deletes a
 // claim ten minutes after its TTL by itself, but only Reap removes the proxy
-// policy.
+// policy. It also deletes the templates and warm pools no claim uses that
+// were last ensured more than an hour ago.
 func (d *Driver) Reap(ctx context.Context) ([]string, error) {
 	list, err := d.dyn.Resource(claimGVR).Namespace(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: labelManagedBy + "=" + managedBy})
 	if err != nil {
@@ -547,6 +628,9 @@ func (d *Driver) Reap(ctx context.Context) ([]string, error) {
 			continue
 		}
 		reaped = append(reaped, claim.GetName())
+	}
+	if err := d.reapTemplates(ctx, list.Items); err != nil {
+		errs = append(errs, err)
 	}
 	return reaped, errors.Join(errs...)
 }

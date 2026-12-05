@@ -102,11 +102,12 @@ func TestCreateBoundsTheKitByMaxResources(t *testing.T) {
 }
 
 func TestCreateCleansUpWhenAStepFails(t *testing.T) {
-	for _, step := range []string{"create", "secret set"} {
+	for _, step := range []string{"create", "policy deny", "secret set"} {
 		t.Run(step, func(t *testing.T) {
 			f := newFake()
 			f.fail = map[string]int{step: 1}
 			d := newTestDriver(t, f)
+			d.creds = readOnlyTestCreds(func(string) bool { return true })
 
 			_, err := d.Create(context.Background(), testSpec())
 			require.Error(t, err)
@@ -462,6 +463,233 @@ func TestApplyPolicy(t *testing.T) {
 	assert.ErrorContains(t, err, "invalid host")
 }
 
+// readOnlyTestCreds resolves like testCreds and marks a credential read-only
+// when readOnly says so, as every forge adapter does for its clone
+// credential, and a read-only credential's host as serving git unless its
+// name starts with "api." (api.github.com serves only the API).
+func readOnlyTestCreds(readOnly func(name string) bool) sandbox.CredentialSource {
+	return sandbox.CredentialSourceFunc(func(ctx context.Context, sessionID string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
+		out, err := testCreds.Resolve(ctx, sessionID, ref)
+		for i := range out {
+			out[i].ReadOnly = readOnly(ref.Name)
+			out[i].GitFetch = out[i].ReadOnly && !strings.HasPrefix(out[i].Host, "api.")
+		}
+		return out, err
+	})
+}
+
+// callIndex is the position of the first (or last) recorded command whose
+// first words match prefix, or -1.
+func callIndex(f *fakeSBX, prefix string, last bool) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	found := -1
+	for i, c := range f.calls {
+		if strings.HasPrefix(strings.TrimPrefix(c.String(), noInput+" "), prefix) {
+			if !last {
+				return i
+			}
+			found = i
+		}
+	}
+	return found
+}
+
+func TestCreateAddsReadOnlyRules(t *testing.T) {
+	f := newFake()
+	d := newTestDriver(t, f)
+	d.creds = readOnlyTestCreds(func(name string) bool { return name == "github" })
+	spec := testSpec()
+	spec.Policy.Credentials = append(spec.Policy.Credentials, sandbox.CredentialRef{Name: "npm", Hosts: []string{"registry.npmjs.org"}})
+	sb, err := d.Create(context.Background(), spec)
+	require.NoError(t, err)
+	id := sb.ID()
+	api, git := readOnlyRules(false), readOnlyRules(true)
+
+	// Every rule, for each host of the read-only credential, in order: the
+	// API host's one rule, then the git host's.
+	denies := f.commands("policy deny")
+	require.Len(t, denies, len(api)+len(git))
+	st, found, err := d.states.load(id)
+	require.NoError(t, err)
+	require.True(t, found)
+	next := 0
+	for _, h := range []struct {
+		host  string
+		rules []httpRule
+	}{{"api.github.com", api}, {"github.com", git}} {
+		for _, r := range h.rules {
+			assert.Equal(t, policyDenyHTTPArgs(id, h.host, r), denies[next].Args)
+			next++
+		}
+		assert.Len(t, f.rulesOf(id, h.host), len(h.rules))
+		assert.Len(t, st.ReadOnly[h.host], len(h.rules), "the state names every rule of %s", h.host)
+		assert.Equal(t, rulesFingerprint(h.rules), st.ReadOnlyRules[h.host], "and the rule set they come from")
+	}
+	assert.Equal(t, []string{"POST,PUT,PATCH,DELETE"}, []string{f.rulesOf(id, "api.github.com")[0].Method}, "every write is refused on the API host")
+	assert.Empty(t, f.rulesOf(id, "registry.npmjs.org"), "a credential that may write gets no rules")
+	assert.NotContains(t, st.ReadOnly, "registry.npmjs.org")
+
+	// The rules are in place before the credential is stored, so it is never
+	// set on a write, and before the first command runs.
+	assert.Less(t, callIndex(f, "policy deny", true), callIndex(f, "secret set", false))
+	assert.Less(t, callIndex(f, "policy deny", true), callIndex(f, "exec", false))
+}
+
+func TestApplyPolicyReadOnlyRules(t *testing.T) {
+	f := newFake()
+	d := newTestDriver(t, f)
+	readOnly := true
+	d.creds = readOnlyTestCreds(func(name string) bool { return name == "github" && readOnly })
+	ctx := context.Background()
+	sb, err := d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	id := sb.ID()
+	n := len(readOnlyRules(true)) + len(readOnlyRules(false))
+	hosts := []string{"api.github.com", "github.com"}
+	count := func(host string) int { return len(readOnlyRules(host == "github.com")) }
+	stateNow := func() state {
+		t.Helper()
+		st, _, err := d.states.load(id)
+		require.NoError(t, err)
+		return st
+	}
+	removedIDs := func() []string {
+		var out []string
+		for _, c := range f.commands("policy rm network --sandbox " + id + " --id") {
+			out = append(out, c.Args[slices.Index(c.Args, "--id")+1])
+		}
+		return out
+	}
+
+	// The same policy again adds nothing.
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Empty(t, f.commands("policy"))
+
+	// Withdrawing the credential removes each of its rules by ID, once its
+	// secret is gone.
+	before := stateNow().ReadOnly
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, sandbox.Policy{EgressAllow: testSpec().Policy.EgressAllow}))
+	assert.ElementsMatch(t, append(slices.Clone(before["api.github.com"]), before["github.com"]...), removedIDs())
+	for _, h := range hosts {
+		assert.Empty(t, f.rulesOf(id, h))
+	}
+	assert.Empty(t, stateNow().ReadOnly)
+	assert.Less(t, callIndex(f, "secret rm", true), callIndex(f, "policy rm network --sandbox "+id+" --id", false))
+
+	// Back, as a later skill of the session would ask: the rules return
+	// before the secret does.
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Len(t, f.commands("policy deny network --sandbox "+id+" --method"), n)
+	assert.Less(t, callIndex(f, "policy deny", true), callIndex(f, "secret set", false))
+	for _, h := range hosts {
+		assert.Len(t, f.rulesOf(id, h), count(h))
+	}
+
+	// A credential that is no longer read-only loses its rules.
+	readOnly = false
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Len(t, removedIDs(), n)
+	assert.Empty(t, f.commands("policy deny"))
+	assert.Empty(t, stateNow().ReadOnly)
+	assert.Empty(t, stateNow().ReadOnlyRules)
+
+	// A failure halfway through leaves the rules it added named in the
+	// state; the next call adds only the missing ones.
+	readOnly = true
+	f.failHTTPDenyAt = f.httpDenies + 3
+	require.ErrorContains(t, sb.ApplyPolicy(ctx, testSpec().Policy), "simulated failure")
+	assert.Len(t, stateNow().ReadOnly["api.github.com"], 1)
+	assert.Len(t, stateNow().ReadOnly["github.com"], 1)
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Len(t, f.commands("policy deny"), n-2)
+	assert.Empty(t, removedIDs())
+	for _, h := range hosts {
+		assert.Len(t, f.rulesOf(id, h), count(h))
+		assert.Len(t, stateNow().ReadOnly[h], count(h))
+	}
+
+	// The sandbox's rules go with it.
+	require.NoError(t, d.Destroy(ctx, id))
+	for _, h := range hosts {
+		assert.Empty(t, f.rulesOf(id, h))
+	}
+}
+
+// A sandbox whose rules were made from another rule set (an earlier
+// release, or a host that changed kind) gets the current rules first, then
+// loses the old ones, so its host is never without rules.
+func TestReadOnlyRulesAreRebuiltWhenTheyChange(t *testing.T) {
+	f := newFake()
+	d := newTestDriver(t, f)
+	gitHost := true
+	d.creds = sandbox.CredentialSourceFunc(func(ctx context.Context, sessionID string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
+		out, err := testCreds.Resolve(ctx, sessionID, ref)
+		for i := range out {
+			out[i].ReadOnly = true
+			out[i].GitFetch = out[i].Host == "github.com" && gitHost
+		}
+		return out, err
+	})
+	ctx := context.Background()
+	sb, err := d.Create(ctx, testSpec())
+	require.NoError(t, err)
+	id := sb.ID()
+	stateNow := func() state {
+		t.Helper()
+		st, _, err := d.states.load(id)
+		require.NoError(t, err)
+		return st
+	}
+	removed := func() []string {
+		var out []string
+		for _, c := range f.commands("policy rm network --sandbox " + id + " --id") {
+			out = append(out, c.Args[slices.Index(c.Args, "--id")+1])
+		}
+		return out
+	}
+	git := readOnlyRules(true)
+
+	// A state from a release with other rules for github.com.
+	old := stateNow()
+	oldIDs := slices.Clone(old.ReadOnly["github.com"])
+	old.ReadOnlyRules["github.com"] = "an-older-set"
+	require.NoError(t, d.states.save(old))
+
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Len(t, f.commands("policy deny network --sandbox "+id+" --method"), len(git), "the current rules of github.com")
+	assert.ElementsMatch(t, oldIDs, removed(), "then the old ones go")
+	assert.Less(t, callIndex(f, "policy deny", true), callIndex(f, "policy rm network --sandbox "+id+" --id", false))
+	st := stateNow()
+	assert.Len(t, st.ReadOnly["github.com"], len(git))
+	assert.Empty(t, st.ReadOnlyRetired)
+	assert.Equal(t, rulesFingerprint(git), st.ReadOnlyRules["github.com"])
+	assert.Len(t, f.rulesOf(id, "github.com"), len(git))
+	assert.Len(t, f.rulesOf(id, "api.github.com"), 1, "the API host's rules were current")
+
+	// A failure while the old rules come out leaves them named, and the
+	// next call removes them.
+	gitHost = false
+	f.reset()
+	f.failRemoveAt = 2
+	require.ErrorContains(t, sb.ApplyPolicy(ctx, testSpec().Policy), "simulated failure")
+	assert.Len(t, stateNow().ReadOnlyRetired["github.com"], len(git)-1)
+	f.reset()
+	require.NoError(t, sb.ApplyPolicy(ctx, testSpec().Policy))
+	assert.Empty(t, f.commands("policy deny"), "the new rule went in before")
+	assert.Len(t, removed(), len(git)-1)
+	st = stateNow()
+	assert.Empty(t, st.ReadOnlyRetired)
+	assert.Len(t, st.ReadOnly["github.com"], 1, "github.com serves only an API now")
+	assert.Len(t, f.rulesOf(id, "github.com"), 1)
+}
+
 func TestHealth(t *testing.T) {
 	ctx := context.Background()
 
@@ -667,6 +895,9 @@ func TestCommandLines(t *testing.T) {
 		{"policy allow", policyAllowArgs("kojo-1", hosts), "--no-input policy allow network --sandbox kojo-1 a.example.com,*.b.example.com"},
 		{"policy deny", policyDenyArgs("kojo-1", hosts), "--no-input policy deny network --sandbox kojo-1 a.example.com,*.b.example.com"},
 		{"policy rm", policyRemoveArgs("kojo-1", hosts), "--no-input policy rm network --sandbox kojo-1 --resource a.example.com,*.b.example.com --force"},
+		{"policy deny http", policyDenyHTTPArgs("kojo-1", "git.example.com", httpRule{Methods: []string{"POST"}, Path: "/**/api/**"}), "--no-input policy deny network --sandbox kojo-1 --method POST --path /**/api/** git.example.com"},
+		{"policy deny http, any path", policyDenyHTTPArgs("kojo-1", "git.example.com", httpRule{Methods: []string{"PUT", "PATCH", "DELETE"}}), "--no-input policy deny network --sandbox kojo-1 --method PUT,PATCH,DELETE git.example.com"},
+		{"policy rm rule", policyRemoveRuleArgs("kojo-1", "2d3c1f0e-4a73-4e05-bc9d-f2f9a4b50d67"), "--no-input policy rm network --sandbox kojo-1 --id 2d3c1f0e-4a73-4e05-bc9d-f2f9a4b50d67 --force"},
 		{"policy check", policyCheckArgs("probe.invalid"), "--no-input policy check network probe.invalid"},
 		{"template ls", templateListArgs(), "--no-input template ls --json"},
 		{"template rm", templateRemoveArgs("docker.io/library/sbx-kit-src:kojo-x-0123456789ab"), "--no-input template rm --force docker.io/library/sbx-kit-src:kojo-x-0123456789ab"},
@@ -698,6 +929,14 @@ func TestAssumptions(t *testing.T) {
 
 	assert.Equal(t, "KOJO_CRED_GITHUB", placeholderEnv("github"))
 	assert.Equal(t, "KOJO_CRED_NPM_REGISTRY_2", placeholderEnv("npm-registry.2"))
+
+	id, err := addedRuleID("Added rule 2D3C1F0E-4a73-4e05-bc9d-f2f9a4b50d67 to policy local (sandbox kojo-1)\n")
+	require.NoError(t, err)
+	assert.Equal(t, "2D3C1F0E-4a73-4e05-bc9d-f2f9a4b50d67", id)
+	_, err = addedRuleID("Rule added\n")
+	assert.ErrorContains(t, err, "rule ID")
+	_, err = addedRuleID("Added rule 2d3c1f0e-4a73-4e05-bc9d-f2f9a4b50d67\nAdded rule 3d3c1f0e-4a73-4e05-bc9d-f2f9a4b50d67\n")
+	assert.ErrorContains(t, err, "rule ID")
 
 	assert.True(t, validID("kojo-0123456789abcdef"))
 	for _, id := range []string{"", "claude-project", "kojo-", "kojo-../../x", "kojo-ABC12345"} {

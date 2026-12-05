@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -53,7 +52,7 @@ func sessionReportCmd(g *globals) *cobra.Command {
 					_, err = g.out.Write(page)
 					return err
 				}
-				if err := os.WriteFile(htmlFile, page, 0o600); err != nil {
+				if err := writePrivate(htmlFile, page); err != nil {
 					return failed("write %s: %v", htmlFile, err)
 				}
 				g.printf("wrote the report of %s to %s\n", id, htmlFile)

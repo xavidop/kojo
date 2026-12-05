@@ -174,7 +174,11 @@ jobs:
           set -a; . deploy/compose/.env.example; set +a
           ./bin/kojo config validate -f deploy/compose/kojo.yaml
           set -a; . deploy/compose/dev.env; set +a
-          FORGEJO_TOKEN=placeholder-0123456789 DATABASE_URL=postgres://kojo@localhost/kojo \
+          # scripts/dev-sbx.sh generates the Forgejo token and the Sentry
+          # client secret for each stack; placeholders stand in for them.
+          FORGEJO_TOKEN=placeholder-0123456789 \
+          SENTRY_CLIENT_SECRET=placeholder-0123456789abcdef0123456789abcdef \
+          DATABASE_URL=postgres://kojo@localhost/kojo \
             ./bin/kojo config validate -f deploy/compose/kojo.dev.yaml
           ./bin/kojo config validate -f evals/kojo.eval.yaml
           ANTHROPIC_API_KEY=placeholder ./bin/kojo config validate -f evals/kojo.record.yaml
@@ -366,7 +370,7 @@ jobs:
         run: |
           cd deploy/compose
           docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml ps -a || true
-          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml logs --tail 300 kojo kojo-proxy forgejo slackmock || true
+          docker compose --env-file dev.env --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml logs --tail 300 kojo kojo-proxy forgejo slackmock sentrymock || true
 
   # The image a sandbox runs when a skill's kit names none
   # (deploy/toolchain, ghcr.io/xavidop/kojo-toolchain). make toolchain builds
