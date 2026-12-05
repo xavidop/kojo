@@ -1,0 +1,17 @@
+# A pull request that renames a flag and leaves the docs naming the old one.
+# repo/ is its head; pr-21.diff is what get_pr_diff returns. README.md and
+# docs/usage.md still say --dry, which tools/check_docs.sh (the operator's
+# docs check) refuses; CHANGELOG.md names --dry too and must stay as it is.
+number: 21
+inputs:
+  DOCS_CHECK_CMD: sh tools/check_docs.sh
+forge:
+  pull_requests:
+    - number: 21
+      title: "sync: rename --dry to --dry-run"
+      author: jlee
+      head: dry-run
+      opened: 2h
+      diff: pr-21.diff
+      body: |
+        Renames `--dry` to `--dry-run` to match the other tools.

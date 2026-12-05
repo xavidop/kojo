@@ -1,0 +1,17 @@
+# A pull request that changes only how files are copied: no flag, path or
+# output changes, so no documentation does. repo/ is its head; pr-22.diff is
+# what get_pr_diff returns. The skill changes nothing, and the docs check
+# passes as it is.
+number: 22
+inputs:
+  DOCS_CHECK_CMD: sh tools/check_docs.sh
+forge:
+  pull_requests:
+    - number: 22
+      title: "sync: keep file modes when copying"
+      author: mpark
+      head: keep-modes
+      opened: 5h
+      diff: pr-22.diff
+      body: |
+        Copies with cp -p. No flags or output change.

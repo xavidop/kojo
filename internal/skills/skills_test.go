@@ -20,7 +20,7 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	assert.Equal(t, []string{"build-feature", "daily-digest", "dependency-review", "fix-bug", "flaky-test-hunt", "port-sdk", "release-watch",
+	assert.Equal(t, []string{"build-feature", "daily-digest", "dependency-review", "docs-sync", "fix-bug", "flaky-test-hunt", "port-sdk", "release-watch",
 		"reproduce-bug", "review-pr", "security-audit", "stale-issue-triage", "triage", "write-tests"}, names)
 
 	// The built-in kits must fit the allowlist a new install starts with.
@@ -48,6 +48,13 @@ func TestBuiltinSkillsLoad(t *testing.T) {
 	assert.True(t, wt.Kit.NeedsDocker)
 	assert.Equal(t, []string{"TEST_CMD"}, wt.Outputs, "NEW_TESTS_CMD is optional: a refactor has none")
 	assert.True(t, wt.HasOnBase())
+
+	ds := got["docs-sync"]
+	require.NotNil(t, ds)
+	assert.True(t, ds.Writes())
+	assert.Equal(t, "fast", ds.Tier())
+	assert.False(t, ds.Kit.NeedsDocker)
+	assert.NotContains(t, ds.Tools, "set_output", "DOCS_CHECK_CMD comes from the request, never from the model")
 }
 
 const skillMD = `---

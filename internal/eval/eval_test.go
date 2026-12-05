@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -189,6 +190,23 @@ func TestBuiltinSkillEvals(t *testing.T) {
 				assert.NotZero(t, unique.ExitCode, "the new tests fail without the change")
 				assert.True(t, seen["refactor"].Skipped, "a refactor records no NEW_TESTS_CMD")
 			}
+			if skill == "docs-sync" {
+				// Only the docs the rename made untrue change; a change
+				// that keeps them true changes nothing, and the operator's
+				// docs check runs on both.
+				diffs := map[string]string{}
+				for _, c := range run.Cases {
+					ses, err := st.GetSession(ctx, c.SessionID)
+					require.NoError(t, err)
+					require.NotNil(t, ses.Result, c.Name)
+					diffs[c.Name] = ses.Result.Diff
+					check := criticCheck(t, st, c.SessionID, "docs check")
+					assert.False(t, check.Skipped, c.Name)
+					assert.True(t, check.Passed, "%s: %s", c.Name, check.Output)
+				}
+				assert.Empty(t, diffs["nothing-to-update"])
+				assert.Equal(t, []string{"README.md", "docs/usage.md"}, changedFiles(diffs["renamed-flag"]))
+			}
 			if skill == "daily-digest" {
 				// The digest finds its pull requests by listing them.
 				steps, err := st.ListSteps(ctx, run.Cases[0].SessionID)
@@ -235,4 +253,15 @@ func criticCheck(t *testing.T, st store.Store, sessionID, name string) core.Chec
 	}
 	require.NotNil(t, found, "session %s has no check %q", sessionID, name)
 	return *found
+}
+
+// changedFiles lists the files of a unified diff, in its order.
+func changedFiles(diff string) []string {
+	var out []string
+	for _, line := range strings.Split(diff, "\n") {
+		if rest, ok := strings.CutPrefix(line, "+++ b/"); ok {
+			out = append(out, rest)
+		}
+	}
+	return out
 }

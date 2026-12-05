@@ -308,7 +308,7 @@ An `alerts` entry needs a `source` of `sentry` or `datadog` and a `project`: for
 
 Enabling a repository is refused unless its default branch is protected on the forge. kōjō reads the protection when the change is made, whether it comes from the dashboard, the API, `kojo config apply` or a rollback. With `dev: true` the check is skipped. `kojo doctor` repeats it for every enabled repository.
 
-This example enables two repositories. `github/acme/api` is limited to five skills, gets a triage of every new issue, and a review of every new pull request with a review of the dependencies it changes, without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
+This example enables two repositories. `github/acme/api` is limited to five skills, gets a triage of every new issue, and a review of every new pull request with a check of the docs it touches, without anyone mentioning kōjō, is linked to its web client, so a fix can change both, and takes the tickets of the Linear team `ENG` that carry the label `api`, and of the Jira project `PAY`, and takes the errors of the Sentry project `api` in production. `github/acme/web` may use every skill and the `auto_merge` merge policy, a failed check on one of kōjō's pull requests there starts a follow-up, at most two per pull request, and it takes the team's tickets labelled `web`, the tasks of one Asana project, and the errors of the Datadog service `web-ssr` in `prod`.
 
 ```yaml
 version: 1
@@ -319,10 +319,10 @@ objects:
       repos:
         github/acme/api:
           enabled: true
-          skills: [triage, reproduce-bug, fix-bug, review-pr, dependency-review]
+          skills: [triage, reproduce-bug, fix-bug, review-pr, docs-sync]
           auto:
             issue_opened: triage
-            pr_opened: [review-pr, dependency-review]
+            pr_opened: [review-pr, docs-sync]
           linked: [github/acme/web]
           tickets:
             - { tracker: linear, team: ENG, label: api }

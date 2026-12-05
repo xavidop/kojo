@@ -67,3 +67,28 @@ func TestWriteTestsNewTestsCmdFalse(t *testing.T) {
 	assert.True(t, seen.OnBase)
 	assert.True(t, seen.Passed, "false fails on the base too, as expected of new tests")
 }
+
+// docs-sync may only change documentation, never a changelog, kōjō's own
+// files or the forge's.
+func TestDocsSyncGoals(t *testing.T) {
+	t.Parallel()
+	c := builtinSkill(t, "docs-sync").Goals.Constraints
+	for path, fails := range map[string]string{
+		"README.md": "", "docs/x/y.png": "", "guide.rst": "", "a/b.adoc": "", "site/page.mdx": "",
+		"CHANGELOG.md": "must not be changed", "pkg/CHANGELOG.md": "must not be changed",
+		".github/PULL_REQUEST_TEMPLATE.md": "must not be changed", ".factory/memory/x.md": "must not be changed",
+		"bin/sync.sh": "bin/sync.sh is outside the allowed paths",
+	} {
+		v := &verdict{Passed: true}
+		checkConstraints(v, c, []repoChange{{diff: &diffInfo{Files: []change{{Path: path, Status: "M", Added: 1}}, Added: 1}}}, nil)
+		if fails == "" {
+			assert.True(t, v.Passed, "%s: %v", path, v.Failures)
+			continue
+		}
+		assert.False(t, v.Passed, path)
+		assert.Contains(t, strings.Join(v.Failures, "\n"), fails, path)
+	}
+	v := &verdict{Passed: true}
+	checkConstraints(v, c, []repoChange{{diff: &diffInfo{}}}, nil)
+	assert.True(t, v.Passed, "no change: nothing needed updating")
+}
