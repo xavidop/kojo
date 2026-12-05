@@ -537,7 +537,7 @@ A skill's spend is the cost of its subagent's model calls, its judge's (the goal
 A skill over its limit stops only its own subagent:
 
 - Before a subagent starts, and before each of its model calls, its skill's limits are checked. A spent limit refuses the call with `budget reached: skill fix-bug spent $20.10 in the last 24h, its daily limit is $20.00`.
-- That skill's result fails, with the limit as its reason, and the orchestrator is told the skill stopped. The session goes on with other skills. A later delegation to the stopped skill in that session stops at once, and a stopped skill is not planned.
+- That skill's result fails, with the limit as its reason, and the orchestrator is told the skill stopped. The session goes on with other skills. A later delegation to the skill in that session is checked again and stops at once while the limit is still spent. A skill found over its limit when its plan would be written is not planned, and stays stopped for the rest of the session.
 - The session's result then does not pass, so it publishes at most a draft pull request of the changes that exist, and ends `failed` with the stop as its reason.
 
 A session whose request names a skill (`kojo run --skill`, a schedule's skill, a repository's `auto` skill) waits in the queue while that skill is spent, as it would for a team. A session that names no skill does not wait: its skill is not known until the orchestrator delegates.

@@ -231,7 +231,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		r.recordProvenance(ctx, a.sb, "")
 		final, err := a.loop(ctx, system, tools, &msgs, &turns)
 		if h := skillLimitFor(err, sk.Name); h != nil {
-			return stopped(res, sk, task, h, lastText(msgs)), nil
+			return r.stopRun(ctx, a, stopped(res, sk, task, h, lastText(msgs)), baseline)
 		}
 		if err != nil && !errors.Is(err, errStepLimit) {
 			return nil, err
@@ -247,7 +247,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		verdict, verr := r.critique(ctx, stepID, a, task, final, baseline, all)
 		if h := skillLimitFor(verr, sk.Name); h != nil {
 			// The judge's call counts toward the skill too.
-			return stopped(res, sk, task, h, final), nil
+			return r.stopRun(ctx, a, stopped(res, sk, task, h, final), baseline)
 		}
 		if verr != nil {
 			return nil, verr
@@ -276,6 +276,23 @@ func stopped(res *SkillResult, sk *skills.Skill, task string, h *BudgetHold, sum
 	out.Attempts, out.Outputs = res.Attempts, res.Outputs
 	out.Summary = firstNonEmpty(summary, res.Summary)
 	return out
+}
+
+// stopRun adds to a stopped run's result the change it made: no critic
+// measured it, but the session still publishes it, and a later plan must
+// keep the sandbox that holds it (workspaceChanged).
+func (r *run) stopRun(ctx context.Context, a *agent, out *SkillResult, baseline string) (*SkillResult, error) {
+	if a.sb == nil {
+		return out, nil
+	}
+	parts, _, err := r.workspaceChange(ctx, a.sb, baseline, func(l *linkedRepo) string { return a.linkedBase[l.Name] }, true, false)
+	if err != nil {
+		return nil, err
+	}
+	if d := combine(parts); len(d.Files) > 0 {
+		out.ChangedFiles, out.Added, out.Removed = d.paths(), d.Added, d.Removed
+	}
+	return out, nil
 }
 
 // loop runs model turns until the subagent answers without asking for a

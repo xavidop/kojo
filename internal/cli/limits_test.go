@@ -224,3 +224,29 @@ func TestLimitsConflict(t *testing.T) {
 	assert.Equal(t, cli.ExitFailed, code)
 	assert.Contains(t, errOut, "settings/limits changed since it was read: run the command again")
 }
+
+// A zero is no limit: the field is left out rather than written, and a
+// person left with no limit is told that people.default no longer applies
+// to them, however the entry came to be empty.
+func TestLimitsZeroIsNoLimit(t *testing.T) {
+	stub, srv := newLimitsStub(t, map[string]map[string]any{"settings/limits": {"id": "rev_1", "content": map[string]any{
+		"people": map[string]any{"ana@acme.test": map[string]any{"per_day_usd": 5, "max_running": 2}}}}})
+
+	code, out, errOut := limitsRun(t, srv, "set", "person", "bo@acme.test", "--max-running", "0")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	people := stub.lastPut(t)["content"].(map[string]any)["people"].(map[string]any)
+	assert.Equal(t, map[string]any{}, people["bo@acme.test"], "max_running 0 is not written")
+	assert.Contains(t, out, "people.default no longer applies")
+
+	code, out, errOut = limitsRun(t, srv, "set", "person", "ana@acme.test", "--per-day", "0", "--max-running", "0")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	people = stub.lastPut(t)["content"].(map[string]any)["people"].(map[string]any)
+	assert.Equal(t, map[string]any{}, people["ana@acme.test"])
+	assert.Contains(t, out, "people.default no longer applies")
+
+	code, out, errOut = limitsRun(t, srv, "set", "person", "ana@acme.test", "--per-day", "0")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	people = stub.lastPut(t)["content"].(map[string]any)["people"].(map[string]any)
+	assert.Equal(t, map[string]any{"max_running": float64(2)}, people["ana@acme.test"])
+	assert.NotContains(t, out, "people.default no longer applies")
+}

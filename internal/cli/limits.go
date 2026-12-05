@@ -256,23 +256,19 @@ written and the command says to run it again.`,
 				entries := childMap(content, kind.field)
 				entry := childMap(entries, name)
 				if kindName == "trigger" {
-					entry = map[string]any{}
-				}
-				if day {
-					entry["per_day_usd"] = perDay
-				}
-				if month {
-					entry["per_month_usd"] = perMonth
-				}
-				if run {
-					entry["max_running"] = maxRunning
+					entry = map[string]any{"max_running": maxRunning}
+				} else {
+					// 0 is no limit: the field is left out, not written.
+					setOrDrop(entry, "per_day_usd", day, perDay)
+					setOrDrop(entry, "per_month_usd", month, perMonth)
+					setOrDrop(entry, "max_running", run, float64(maxRunning))
 				}
 				if err := checkEntry(kindName, name, entry); err != nil {
 					return err
 				}
 				entries[name] = entry
 				content[kind.field] = entries
-				emptied = kindName == "person" && name != config.PeopleDefault && len(entry) == 0
+				emptied = kindName == "person" && name != config.PeopleDefault && noLimit(entry)
 				return nil
 			})
 			if err != nil {
@@ -357,10 +353,10 @@ install removes the daily and monthly budgets, never per_session_usd.`,
 					delete(entry, f)
 				}
 				switch {
-				case len(entry) == 0 && kindName == "person" && name != config.PeopleDefault && len(fields) > 0:
+				case noLimit(entry) && kindName == "person" && name != config.PeopleDefault && len(fields) > 0:
 					entries[name] = map[string]any{}
 					emptied = true
-				case len(entry) == 0:
+				case noLimit(entry):
 					delete(entries, name)
 				default:
 					entries[name] = entry
@@ -390,6 +386,26 @@ install removes the daily and monthly budgets, never per_session_usd.`,
 	cmd.Flags().BoolVar(&month, "per-month", false, "remove the monthly limit")
 	cmd.Flags().BoolVar(&run, "max-running", false, "remove the cap on running sessions")
 	return cmd
+}
+
+// setOrDrop sets a limit given on the command line, or removes it when it
+// is 0 (no limit).
+func setOrDrop(entry map[string]any, key string, given bool, v float64) {
+	switch {
+	case !given:
+	case v == 0:
+		delete(entry, key)
+	default:
+		entry[key] = v
+	}
+}
+
+// noLimit reports whether an entry limits nothing: no field, or only
+// zeros. A person's such entry exempts them from people.default.
+func noLimit(entry map[string]any) bool {
+	b, _ := json.Marshal(entry)
+	var l config.Limit
+	return json.Unmarshal(b, &l) == nil && l.Empty()
 }
 
 // checkEntry validates one edited entry with the server's own rules, so a

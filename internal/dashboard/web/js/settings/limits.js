@@ -121,7 +121,7 @@ export function form(content, { readOnly, changed, extra }) {
         field('Running at once', defNum('max_running', { label: 'Everyone else: running at once' }), { hint: 'Sessions, per person.' })));
     const keys = Object.keys(content.people).filter((k) => k !== DEFAULT).sort();
     set(peopleBox, everyone, ...keys.map((key) => limitBlock('Person', key, content.people, drawPeople,
-      Object.keys(content.people[key]).length ? '' : 'no limit: exempt from Everyone else')));
+      Object.values(content.people[key]).some((v) => v > 0) ? '' : 'no limit: exempt from Everyone else')));
   }
   function drawTriggers() {
     const kinds = Object.keys(content.triggers).sort();

@@ -462,6 +462,9 @@ func TestASkillReachingItsLimitMidRunStopsAndItsChangeGoesOutAsADraft(t *testing
 	assert.NotEmpty(t, got.Result.PRURL)
 	assert.Contains(t, got.Result.Diff, "$1 + $2", "the change the subagent made is delivered")
 	assert.Contains(t, got.Result.Report, "stopped: budget reached: skill fix-add spent $0.12 in the last 24h, its daily limit is $0.10")
+	// The stopped run's change is part of its result, so the report counts
+	// it and a later plan keeps the sandbox that holds it (workspaceChanged).
+	assert.Contains(t, got.Result.Report, "1 file(s) changed", "the stopped skill's result carries its change")
 }
 
 // Dry runs neither count toward a skill's limit nor are stopped by it.
