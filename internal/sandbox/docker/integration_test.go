@@ -130,6 +130,9 @@ func TestRelayTopology(t *testing.T) {
 	relay := "kojo-relay-" + e.network
 	nets := e.mustDocker(t, "container", "inspect", "--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", relay)
 	assert.ElementsMatch(t, []string{"bridge", e.network}, strings.Fields(nets), "the relay bridges the sandbox network and the default one")
+	bounds := e.mustDocker(t, "container", "inspect", "--format", "{{.HostConfig.PidsLimit}} {{.HostConfig.Memory}} {{json .Args}}", relay)
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(bounds), "1040 268435456 "), "the relay's processes and memory are bounded: %s", bounds)
+	assert.Contains(t, bounds, "max-children=1024", "socat stops accepting at the bound instead of failing a fork")
 
 	sb := e.create(sandbox.SandboxSpec{
 		SessionID: "sess-42", Skill: "fix-bug",
