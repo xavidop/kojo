@@ -42,7 +42,7 @@ func TestMonthlySpendReadsTheCacheAndTheLastHours(t *testing.T) {
 		spentAt(t, st, api, start, 1)
 	}
 	spentAt(t, st, api, start.Add(-time.Second), 50) // last month
-	w, err := e.spend(ctx, false, false, true)
+	w, err := e.spend(ctx, need{month: true})
 	require.NoError(t, err)
 	assert.InDelta(t, 1, w.Month[api], 1e-9)
 
@@ -51,7 +51,7 @@ func TestMonthlySpendReadsTheCacheAndTheLastHours(t *testing.T) {
 	late := spentAt(t, st, api, now.Add(-5*time.Minute), 0)
 	late.CostUSD = 2
 	require.NoError(t, st.UpdateStep(ctx, late))
-	w, err = e.spend(ctx, true, true, true)
+	w, err = e.spend(ctx, need{day: true, byRepo: true, month: true})
 	require.NoError(t, err)
 	assert.InDelta(t, 3, w.Month[api], 1e-9)
 	assert.InDelta(t, 3, w.Day[api], 1e-9, "the last 24 hours, read in full")
@@ -67,29 +67,29 @@ func TestMonthBaseIsKeptAndRenewed(t *testing.T) {
 
 	var c spendCache
 	// Half an hour into the month: nothing is old enough to cache.
-	base, until, err := c.monthBase(ctx, st, start, start.Add(30*time.Minute))
+	base, until, err := c.monthBase(ctx, st.SpendByRepo, start, start.Add(30*time.Minute))
 	require.NoError(t, err)
 	assert.Empty(t, base)
 	assert.Equal(t, start, until)
 
 	// Three hours in, the base is read again up to an hour ago.
-	base, until, err = c.monthBase(ctx, st, start, start.Add(3*time.Hour))
+	base, until, err = c.monthBase(ctx, st.SpendByRepo, start, start.Add(3*time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, start.Add(2*time.Hour), until)
 	assert.Equal(t, map[string]float64{api: 1}, base)
 
 	// Kept for an hour more; the steps after until come from the fresh
 	// reading.
-	_, kept, err := c.monthBase(ctx, st, start, start.Add(4*time.Hour))
+	_, kept, err := c.monthBase(ctx, st.SpendByRepo, start, start.Add(4*time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, until, kept)
-	_, renewed, err := c.monthBase(ctx, st, start, start.Add(4*time.Hour+time.Minute))
+	_, renewed, err := c.monthBase(ctx, st.SpendByRepo, start, start.Add(4*time.Hour+time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, start.Add(3*time.Hour+time.Minute), renewed)
 
 	// A new month starts from nothing.
 	next := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	base, until, err = c.monthBase(ctx, st, next, next.Add(10*time.Minute))
+	base, until, err = c.monthBase(ctx, st.SpendByRepo, next, next.Add(10*time.Minute))
 	require.NoError(t, err)
 	assert.Empty(t, base)
 	assert.Equal(t, next, until)

@@ -60,14 +60,166 @@ func submitTo(t *testing.T, h *harness, repo string) *store.Session {
 // spent records a model call of cost USD by an earlier session of repo.
 func spent(t *testing.T, h *harness, repo string, cost float64) {
 	t.Helper()
+	spentBy(t, h, store.Request{Surface: "cli", Kind: store.KindManual, Repo: repo, Text: "earlier"}, "x", cost)
+}
+
+// spentBy records a model call of cost USD, named stepName, by an earlier
+// session of req (which may name a person, or be a dry run).
+func spentBy(t *testing.T, h *harness, req store.Request, stepName string, cost float64) {
+	t.Helper()
 	ctx := context.Background()
-	earlier, err := h.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: repo, Text: "earlier"})
+	earlier, err := h.store.Enqueue(ctx, req)
 	require.NoError(t, err)
 	claimed, err := h.store.Claim(ctx, "w0", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, earlier.ID, claimed.ID)
-	require.NoError(t, h.store.AppendStep(ctx, &store.Step{SessionID: earlier.ID, Kind: store.StepModel, Name: "x", CostUSD: cost}))
+	require.NoError(t, h.store.AppendStep(ctx, &store.Step{SessionID: earlier.ID, Kind: store.StepModel, Name: stepName, CostUSD: cost}))
 	require.NoError(t, h.store.Release(ctx, earlier.ID, "w0", store.SessionSucceeded, time.Time{}))
+}
+
+// submitAs submits a manual request on repo as actor id from the CLI (its
+// person is "cli:<id>"); dry says whether it is a dry run, skill names the
+// skill it asks for ("" lets the orchestrator choose).
+func submitAs(t *testing.T, h *harness, repo, id string, dry bool, skill string) *store.Session {
+	t.Helper()
+	ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: repo,
+		Text: "fix the adder", DryRun: dry, Skill: skill, Actor: store.Actor{ID: id, Trusted: true}})
+	require.NoError(t, err)
+	return ses
+}
+
+// earlierBy is an earlier request of person on repo, as spentBy records it.
+func earlierBy(repo, person string) store.Request {
+	return store.Request{Surface: "cli", Kind: store.KindManual, Repo: repo, Text: "earlier", Person: person}
+}
+
+// The install's monthly cap stops a running session at its next model call.
+func TestTheInstallsMonthlyCapStopsASession(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{})
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjModels,
+		config.ModelSettings{Tiers: tiers(), Budgets: config.Budgets{PerMonthUSD: 0.2}}, "test", "")
+	require.NoError(t, err)
+	ses := submitTo(t, h, repoID)
+	h.drain()
+
+	got := h.session(ses.ID)
+	assert.Equal(t, store.SessionFailed, got.Status)
+	assert.InDelta(t, 0.24, got.CostUSD, 1e-9, "two calls, then it stops")
+	assert.Contains(t, got.Error, "budget reached: $0.24 spent this month, the monthly cap is $0.20")
+}
+
+// A person's spent daily limit stops their session, in words that name
+// neither the person nor the amounts: the error reaches viewers and pull
+// request descriptions.
+func TestAPersonsDailyLimitStopsTheirSessionWithoutNamingThem(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{People: map[string]config.Limit{"cli:ana": {PerDayUSD: 0.2}}})
+	ses := submitTo(t, h, repoID)
+	h.drain()
+
+	got := h.session(ses.ID)
+	assert.Equal(t, store.SessionFailed, got.Status)
+	assert.Equal(t, "budget reached: its requester's daily limit was reached", got.Error)
+	assert.NotContains(t, got.Error, "$")
+	assert.NotContains(t, got.Error, "cli:ana")
+}
+
+// people.default applies to everyone without an entry of their own; an
+// empty entry of one's own exempts that person.
+func TestPeopleDefaultAppliesToEveryoneWithoutAnEntry(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{People: map[string]config.Limit{"default": {PerDayUSD: 0.5}}})
+	ctx := context.Background()
+	spentBy(t, h, earlierBy(repoID, "cli:ana"), "orchestrator", 1)
+
+	held := submitTo(t, h, repoID)
+	ben := submitAs(t, h, repoID, "ben", true, "")
+	h.drain()
+	got := h.session(held.ID)
+	assert.Equal(t, store.SessionQueued, got.Status, "ana spent the default's daily limit: her session waits")
+	assert.True(t, got.RunAfter.After(time.Now().Add(5*time.Minute)))
+	assert.Empty(t, h.steps(held.ID))
+	assert.Equal(t, store.SessionSucceeded, h.session(ben.ID).Status, "ben has spent nothing")
+
+	holds, err := h.engine.Holds(ctx, []store.Session{*got})
+	require.NoError(t, err)
+	require.Contains(t, holds, held.ID)
+	hd := holds[held.ID]
+	assert.Equal(t, "its requester's daily limit was reached", hd.Reason)
+	require.NotNil(t, hd.Budget)
+	assert.Equal(t, "person", hd.Budget.Scope)
+	assert.Empty(t, hd.Budget.Name, "the person is not named")
+	assert.Zero(t, hd.Budget.SpentUSD)
+	assert.Zero(t, hd.Budget.LimitUSD)
+
+	_, err = h.cfg.Put(ctx, store.ScopeOrg, config.ObjLimits, config.Limits{People: map[string]config.Limit{
+		"default": {PerDayUSD: 0.5}, "cli:ana": {}}}, "test", "")
+	require.NoError(t, err)
+	again := submitAs(t, h, repoID, "ana", true, "")
+	h.drain()
+	assert.Equal(t, store.SessionSucceeded, h.session(again.ID).Status, "her empty entry exempts her")
+	assert.Equal(t, store.SessionQueued, h.session(held.ID).Status, "the first waits for its time to come")
+}
+
+// A person capped at one running session runs one at a time; other people's
+// sessions are claimed meanwhile, and the hold does not name the person.
+func TestAPersonCappedAtOneRunsOneSessionAtATime(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{People: map[string]config.Limit{"cli:ana": {MaxRunning: 1}}})
+	ctx := context.Background()
+	first := submitAs(t, h, repoID, "ana", true, "")
+	second := submitAs(t, h, webID, "ana", true, "")
+	ben := submitAs(t, h, repoID, "ben", true, "")
+
+	elsewhere, err := h.store.Claim(ctx, "elsewhere", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, elsewhere.ID)
+
+	ran, err := h.engine.RunOne(ctx)
+	require.NoError(t, err)
+	require.True(t, ran)
+	assert.Equal(t, store.SessionSucceeded, h.session(ben.ID).Status, "another person's session is not held")
+	held := h.session(second.ID)
+	assert.Equal(t, store.SessionQueued, held.Status)
+	assert.Zero(t, held.Attempts, "it was never claimed")
+
+	holds, err := h.engine.Holds(ctx, []store.Session{*held})
+	require.NoError(t, err)
+	require.Contains(t, holds, second.ID)
+	hd := holds[second.ID]
+	assert.Equal(t, "its requester's running-session limit", hd.Reason)
+	require.NotNil(t, hd.Cap)
+	assert.Equal(t, "person", hd.Cap.Scope)
+	assert.Empty(t, hd.Cap.Name)
+	assert.Zero(t, hd.Cap.Max)
+	assert.Zero(t, hd.Cap.Running)
+
+	ran, err = h.engine.RunOne(ctx)
+	require.NoError(t, err)
+	assert.False(t, ran, "ana is at her cap")
+
+	require.NoError(t, h.store.Release(ctx, first.ID, "elsewhere", store.SessionSucceeded, time.Time{}))
+	h.drain()
+	got := h.session(second.ID)
+	assert.Equal(t, store.SessionSucceeded, got.Status, "it runs once the first is over: %s", got.Error)
+}
+
+// A session started for a skill waits while the skill's limit is spent; a
+// dry run of the skill is not held by it.
+func TestASessionStartedForASkillWaitsWhileTheSkillIsSpent(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 0.5}}})
+	ctx := context.Background()
+	spentBy(t, h, earlierBy(repoID, ""), "subagent:fix-add", 1)
+
+	held := submitAs(t, h, repoID, "ana", false, "fix-add")
+	dry := submitAs(t, h, repoID, "ana", true, "fix-add")
+	h.drain()
+	got := h.session(held.ID)
+	assert.Equal(t, store.SessionQueued, got.Status)
+	assert.Empty(t, h.steps(held.ID))
+	holds, err := h.engine.Holds(ctx, []store.Session{*got})
+	require.NoError(t, err)
+	require.Contains(t, holds, held.ID)
+	assert.Equal(t, "skill fix-add spent $1.00 in the last 24h, its daily limit is $0.50", holds[held.ID].Reason)
+	assert.Equal(t, "skill", holds[held.ID].Budget.Scope)
+	assert.Equal(t, store.SessionSucceeded, h.session(dry.ID).Status, "a dry run is not held by a skill's limit: %s", h.session(dry.ID).Error)
 }
 
 // Submit works out who a session counts against itself: a person a caller

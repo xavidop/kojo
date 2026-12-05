@@ -90,8 +90,9 @@ type Engine struct {
 	// of self-improvement.
 	improveNext time.Time
 
-	// spent keeps the month's older spend for the monthly limits (limits.go).
-	spent spendCache
+	// spent, spentSkills and spentPeople keep the month's older spend, by
+	// repository, skill and person, for the monthly limits (limits.go).
+	spent, spentSkills, spentPeople spendCache
 
 	// alertMu makes the last look at an alert's bounds and its queueing
 	// one step (alerts.go).
@@ -345,8 +346,9 @@ func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, 
 		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
 		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
 	}
-	// The install's daily cap, then the team's and the repository's limits.
-	if h, err := r.e.overBudget(ctx, b, r.ses.Repo); err != nil {
+	// The install's day and month, then the team's, the repository's and
+	// the person's limits.
+	if h, err := r.e.overBudget(ctx, b, subject{repo: r.ses.Repo, person: r.ses.Person}); err != nil {
 		return nil, err
 	} else if h != nil {
 		r.e.Metrics.budgetStop(h)
