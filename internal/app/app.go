@@ -254,7 +254,7 @@ func (a *App) buildSurfaces() ([]string, error) {
 			raw = def
 		}
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-			hosts = append(hosts, u.Hostname())
+			hosts = append(hosts, sandbox.EgressHost(u))
 		}
 	}
 	if c := b.Forges.GitHub; c != nil {

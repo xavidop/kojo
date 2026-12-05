@@ -110,7 +110,7 @@ A sandbox reaches the network only through a proxy that sits outside it.
 With the `k8s`, `e2b` and `docker` drivers this is **kojo-proxy**, part of the kōjō binary. It runs inside `kojo serve` (embedded mode) or as its own deployment (`kojo proxy`, remote mode, the default for `k8s`).
 
 - A sandbox authenticates to the proxy with its sandbox ID and a token of its own. The token selects that sandbox's policy and is not a credential for anything else. A request without valid proxy credentials gets 407.
-- A request to a host that is not on the sandbox's allowlist gets 403. An empty allowlist denies everything.
+- A request to a host that is not on the sandbox's allowlist gets 403, and so does one to a port its entry does not name: an entry without a port allows 443 and 80, `host:port` allows that port. An empty allowlist denies everything.
 - An allowlisted host that resolves to a loopback, link-local, private or otherwise non-public address gets 403, unless `sandbox.proxy.private_hosts` names it (a forge on a private network) or `sandbox.proxy.allow_private` is set (every host). The proxy resolves the name itself and connects to the address it checked, so DNS rebinding does not get past the check. This stops a sandbox from reaching the cloud metadata service or the network kōjō runs in.
 - For a host that has a credential, the proxy terminates TLS with a certificate signed by its own CA and sets the credential header. The sandbox trusts that CA; the CA's private key stays with the proxy.
 - Every other allowlisted host gets a blind tunnel that the proxy cannot read.
@@ -131,7 +131,7 @@ The proxy's deployment and settings are covered in [kojo-proxy](/docs/sandboxes/
 
 Egress is deny by default. What a sandbox may reach is the result of three layers:
 
-1. **The admin's limits.** `settings/egress` lists the hosts and credential names any kit may ask for. Hosts are hostnames or `*.domain` patterns; a bare `*` is refused. A skill whose kit asks for more is dropped when skills are resolved, and a draft that asks for more cannot be activated or tested. Built-in skills are exempt, because their kits are part of the release.
+1. **The admin's limits.** `settings/egress` lists the hosts and credential names any kit may ask for. Hosts are hostnames or `*.domain` patterns, for ports 443 and 80, or with `:port` for that port; a bare `*` is refused. A skill whose kit asks for more is dropped when skills are resolved, and a draft that asks for more cannot be activated or tested. Built-in skills are exempt, because their kits are part of the release.
 2. **The skill's kit.** `egress.allow` and `credentials` in `kit.yaml` say what that skill needs.
 3. **The session's repository.** The core adds the forge host and its clone credential.
 
@@ -159,6 +159,7 @@ A skill's `needs_docker` is honoured where the driver can provide a Docker daemo
 - The host needs hardware virtualization, a signed-in sbx (`sbx login`) and the deny-all network preset (`sbx policy init deny-all`). Under another preset every sandbox can also reach that preset's hosts; under `allow-all` the driver reports that egress is not enforced.
 - sbx fixes a sandbox's credential routes when the sandbox is created. kōjō therefore creates a sandbox with every credential the session's usable skills on that image declare.
 - `*.example.com` matches one label in sbx, not any depth.
+- An allowlist entry without a port allows every port of its host in sbx, where kojo-proxy allows 443 and 80. An entry with a port allows that port in both.
 - Everything the driver assumes beyond Docker's documentation is listed in [assumptions.go](https://github.com/xavidop/kojo/blob/main/internal/sandbox/sbx/assumptions.go).
 
 ### k8s

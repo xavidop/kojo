@@ -57,9 +57,10 @@ sandbox:
 ## Egress and credentials
 
 - sbx has its own proxy on the host, outside the microVM. It enforces the allowlist and sets the credential headers. kojo-proxy is not used with this driver, so `sandbox.proxy` has no effect.
+- An allowlist entry without a port allows every port of its host in sbx. kojo-proxy allows only 443 and 80 for such an entry. An entry with a port, `registry.example.com:5000`, goes to sbx as written and allows that port.
 - Credential values are handed to `sbx secret set --sandbox` on stdin. They appear in no kit, no environment and no command line.
 - kōjō writes sbx's credential approvals file (`~/.config/sbx/credentials.yaml`) itself, because there is no terminal to approve a kit's credentials on.
-- Inside a sandbox, `localhost` is the microVM itself. A forge that runs on the same machine as kōjō under a loopback name (the dev stack's Forgejo on `localhost:3000`) is reached as `host.docker.internal`: when a policy allows `localhost` or `127.0.0.1`, the driver passes git configuration that rewrites such URLs, on every command. Only git is covered. A forge with a name of its own needs none of this.
+- Inside a sandbox, `localhost` is the microVM itself. A forge that runs on the same machine as kōjō under a loopback name (the dev stack's Forgejo on `localhost:3000`) is reached as `host.docker.internal`: when a policy allows `localhost` or `127.0.0.1`, with or without a port, the driver passes git configuration that rewrites such URLs, on every command. Only git is covered. A forge with a name of its own needs none of this.
 
 ## Read-only credentials
 

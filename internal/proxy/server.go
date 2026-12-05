@@ -60,7 +60,10 @@ type Decision struct {
 	// Method is the HTTP method, CONNECT for a tunnel.
 	Method string
 	// Host is the destination hostname, lower-cased, without a port.
-	Host    string
+	Host string
+	// Port is the destination port: the one named in the request, else 443
+	// for CONNECT and 80 for a plain HTTP request.
+	Port    string
 	Allowed bool
 	// Reason is one of the Reason constants.
 	Reason string
@@ -445,10 +448,10 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, authority := target(r)
+	host, port, authority := target(r)
 	pol, claimed := s.authenticate(r)
 	if pol == nil {
-		s.decide(Decision{SandboxID: claimed, Method: r.Method, Host: host, Reason: ReasonUnauthenticated})
+		s.decide(Decision{SandboxID: claimed, Method: r.Method, Host: host, Port: port, Reason: ReasonUnauthenticated})
 		w.Header().Set("Proxy-Authenticate", `Basic realm="kojo-proxy"`)
 		http.Error(w, "kojo-proxy: proxy authentication required", http.StatusProxyAuthRequired)
 		return
@@ -457,44 +460,48 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "kojo-proxy: request has no host", http.StatusBadRequest)
 		return
 	}
-	if !pol.allows(host) {
-		s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Reason: ReasonDeniedHost})
-		http.Error(w, denyMessage(host, pol.sandboxID), http.StatusForbidden)
+	if !pol.allows(host, port) {
+		s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Port: port, Reason: ReasonDeniedHost})
+		http.Error(w, denyMessage(host, port, pol.sandboxID), http.StatusForbidden)
 		return
 	}
 
 	switch {
-	case r.Method == http.MethodConnect && pol.intercepts(host):
-		s.intercept(w, pol, host, authority)
+	case r.Method == http.MethodConnect && pol.intercepts(host, port):
+		s.intercept(w, pol, host, port, authority)
 	case r.Method == http.MethodConnect:
-		s.tunnel(w, r, pol, host, authority)
+		s.tunnel(w, r, pol, host, port, authority)
 	case r.URL.Scheme == "http":
-		info := &flow{sandboxID: pol.sandboxID, host: host, scheme: "http", authority: r.URL.Host, pol: pol}
+		info := &flow{sandboxID: pol.sandboxID, host: host, port: port, scheme: "http", authority: r.URL.Host, pol: pol}
 		s.forward.ServeHTTP(w, r.WithContext(withFlow(r.Context(), info)))
 	default:
 		http.Error(w, "kojo-proxy: use CONNECT for "+r.URL.Scheme+" URLs", http.StatusBadRequest)
 	}
 }
 
-func denyMessage(host, sandboxID string) string {
-	return fmt.Sprintf("kojo-proxy: egress to %q is not allowed for sandbox %s: the host is not on its allowlist", host, sandboxID)
+func denyMessage(host, port, sandboxID string) string {
+	return fmt.Sprintf("kojo-proxy: egress to %q is not allowed for sandbox %s: the host is not on its allowlist for that port (an entry without a port allows 443 and 80)", net.JoinHostPort(host, port), sandboxID)
 }
 
-// target returns the destination of a proxy request: the hostname for
-// matching and host:port for dialing.
-func target(r *http.Request) (host, authority string) {
+// target returns the destination of a proxy request: the hostname and port
+// for matching, and host:port for dialing. A request without a port is for
+// 443 (CONNECT) or 80 (a plain HTTP request).
+func target(r *http.Request) (host, port, authority string) {
 	authority = r.Host
+	port = "443"
 	if r.Method != http.MethodConnect {
-		authority = r.URL.Host
+		authority, port = r.URL.Host, "80"
 	}
-	h, _, err := net.SplitHostPort(authority)
+	h, p, err := net.SplitHostPort(authority)
 	if err != nil {
 		h = authority
 		if r.Method == http.MethodConnect {
 			authority = net.JoinHostPort(strings.Trim(authority, "[]"), "443")
 		}
+	} else {
+		port = p
 	}
-	return normalizeHost(h), authority
+	return normalizeHost(h), port, authority
 }
 
 // authenticate returns the policy the request's Proxy-Authorization selects,
@@ -547,6 +554,7 @@ func (s *Server) decide(d Decision) {
 type flow struct {
 	sandboxID   string
 	host        string // for matching
+	port        string // for matching
 	scheme      string // upstream scheme
 	authority   string // upstream host[:port]
 	pol         *rules
@@ -575,7 +583,7 @@ func (s *Server) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Host = f.authority
 	pr.Out.Header.Del("Proxy-Authorization")
 	pr.Out.Header.Del("Proxy-Connection")
-	for _, c := range f.pol.credentialsFor(f.host, time.Now()) {
+	for _, c := range f.pol.credentialsFor(f.host, f.port, time.Now()) {
 		// A read-only credential is not set on a request that could write.
 		// The request still goes out, without it.
 		if c.ReadOnly && !readOnlyRequest(pr.Out.Method, pr.Out.URL, c.GitFetch) {
@@ -594,7 +602,7 @@ type decidingTransport struct{ s *Server }
 func (t decidingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	f := flowOf(req.Context())
 	resp, err := t.s.transport.RoundTrip(req)
-	d := Decision{SandboxID: f.sandboxID, Method: req.Method, Host: f.host, Reason: ReasonAllowed, Injected: f.injected, Intercepted: f.intercepted}
+	d := Decision{SandboxID: f.sandboxID, Method: req.Method, Host: f.host, Port: f.port, Reason: ReasonAllowed, Injected: f.injected, Intercepted: f.intercepted}
 	if errors.Is(err, ErrBlockedAddress) {
 		d.Reason, d.Injected = ReasonBlockedAddress, nil
 	}
@@ -620,19 +628,19 @@ func blockedMessage(host string) string {
 
 // tunnel connects a CONNECT request to its destination and copies bytes both
 // ways. The proxy cannot read the stream and injects nothing.
-func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, pol *rules, host, authority string) {
+func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, pol *rules, host, port, authority string) {
 	upstream, err := s.guard.DialContext(r.Context(), "tcp", authority)
 	if err != nil {
 		if errors.Is(err, ErrBlockedAddress) {
-			s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Reason: ReasonBlockedAddress})
+			s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Port: port, Reason: ReasonBlockedAddress})
 			http.Error(w, blockedMessage(host), http.StatusForbidden)
 			return
 		}
-		s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Reason: ReasonAllowed})
+		s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Port: port, Reason: ReasonAllowed})
 		http.Error(w, fmt.Sprintf("kojo-proxy: cannot connect to %q: %v", host, err), http.StatusBadGateway)
 		return
 	}
-	s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Reason: ReasonAllowed})
+	s.decide(Decision{SandboxID: pol.sandboxID, Method: r.Method, Host: host, Port: port, Reason: ReasonAllowed})
 	client, err := s.hijack(w)
 	if err != nil {
 		_ = upstream.Close()
@@ -730,7 +738,7 @@ func (s *Server) untrack(conns ...net.Conn) {
 
 // intercept terminates TLS for a CONNECT to a host that has a credential,
 // and serves the requests inside through the same policy checks.
-func (s *Server) intercept(w http.ResponseWriter, pol *rules, host, authority string) {
+func (s *Server) intercept(w http.ResponseWriter, pol *rules, host, port, authority string) {
 	leaf, err := s.ca.Leaf(host)
 	if err != nil {
 		s.log.Warn("proxy cannot sign a leaf certificate", "host", host, "error", err.Error())
@@ -756,7 +764,7 @@ func (s *Server) intercept(w http.ResponseWriter, pol *rules, host, authority st
 		return
 	}
 	authority = strings.TrimSuffix(authority, ":443")
-	conn := &interceptedConn{Conn: tlsConn, sandboxID: pol.sandboxID, token: pol.token, host: host, authority: authority}
+	conn := &interceptedConn{Conn: tlsConn, sandboxID: pol.sandboxID, token: pol.token, host: host, port: port, authority: authority}
 	if !s.mitmListener().deliver(conn) {
 		_ = tlsConn.Close()
 	}
@@ -769,6 +777,7 @@ type interceptedConn struct {
 	sandboxID string
 	token     string
 	host      string
+	port      string
 	authority string
 }
 
@@ -804,18 +813,18 @@ func (s *Server) serveIntercepted(w http.ResponseWriter, r *http.Request) {
 	}
 	pol := s.policy(c.sandboxID)
 	if pol == nil || !sameSecret(pol.token, c.token) {
-		s.decide(Decision{SandboxID: c.sandboxID, Method: r.Method, Host: c.host, Reason: ReasonUnauthenticated, Intercepted: true})
+		s.decide(Decision{SandboxID: c.sandboxID, Method: r.Method, Host: c.host, Port: c.port, Reason: ReasonUnauthenticated, Intercepted: true})
 		w.Header().Set("Connection", "close")
 		http.Error(w, "kojo-proxy: the policy of this sandbox is gone; reconnect", http.StatusForbidden)
 		return
 	}
-	if !pol.allows(c.host) {
-		s.decide(Decision{SandboxID: c.sandboxID, Method: r.Method, Host: c.host, Reason: ReasonDeniedHost, Intercepted: true})
+	if !pol.allows(c.host, c.port) {
+		s.decide(Decision{SandboxID: c.sandboxID, Method: r.Method, Host: c.host, Port: c.port, Reason: ReasonDeniedHost, Intercepted: true})
 		w.Header().Set("Connection", "close")
-		http.Error(w, denyMessage(c.host, c.sandboxID), http.StatusForbidden)
+		http.Error(w, denyMessage(c.host, c.port, c.sandboxID), http.StatusForbidden)
 		return
 	}
-	info := &flow{sandboxID: c.sandboxID, host: c.host, scheme: "https", authority: c.authority, pol: pol, intercepted: true}
+	info := &flow{sandboxID: c.sandboxID, host: c.host, port: c.port, scheme: "https", authority: c.authority, pol: pol, intercepted: true}
 	// Only the path and query of the inner request are used.
 	r.URL.Scheme, r.URL.Host, r.URL.User = "", "", nil
 	s.forward.ServeHTTP(w, r.WithContext(withFlow(r.Context(), info)))

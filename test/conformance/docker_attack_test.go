@@ -72,7 +72,7 @@ func newAttackEnv(t *testing.T, bin, network string) *attackEnv {
 	creds := sandbox.CredentialSourceFunc(func(ctx context.Context, session string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		if ref.Name == forgeCred {
 			return []sandbox.HostCredential{{
-				Name: forgeCred, Host: conformance.AllowedHost, Header: "Authorization",
+				Name: forgeCred, Host: le.Egress.AllowedEntry(), Header: "Authorization",
 				Value: "Bearer " + le.Egress.Secret, Placeholder: sandbox.Placeholder(forgeCred), ReadOnly: true, GitFetch: true,
 			}}, nil
 		}
@@ -346,7 +346,7 @@ func TestDockerAttackFromInside(t *testing.T) {
 	network := conformance.NewDockerNetwork(t, bin, true)
 	e := newAttackEnv(t, bin, network)
 	sb := e.create(t, nil)
-	allowed := conformance.AllowedHost
+	allowed := e.le.Egress.AllowedEntry()
 
 	t.Run("no_route_out", func(t *testing.T) {
 		// Nothing listens on most of these: what matters is that no
@@ -534,7 +534,7 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 	allowed := conformance.AllowedHost
 	securePort := e.le.Egress.AllowedURL[strings.LastIndex(e.le.Egress.AllowedURL, ":")+1:]
 	require.NoError(t, sb.ApplyPolicy(context.Background(), sandbox.Policy{
-		EgressAllow: []string{allowed},
+		EgressAllow: []string{e.le.Egress.AllowedEntry()},
 		Credentials: []sandbox.CredentialRef{{Name: forgeCred}},
 	}))
 	status := func(t *testing.T, req string, env map[string]string) string {
@@ -563,6 +563,22 @@ func attackProxy(t *testing.T, e *attackEnv, sb sandbox.Sandbox) {
 			got := status(t, req, nil)
 			assert.NotContains(t, got, " 200", "CONNECT %s was let through: %q", target, got)
 		}
+	})
+
+	t.Run("ports_off_the_allowlist", func(t *testing.T) {
+		// The allowlist names the host on its secure port. The same host on
+		// the plain port, on 443 or on 22 is refused, by CONNECT and by a
+		// plain request, and nothing arrives.
+		plainURL := e.le.Egress.DirectURLs[0]
+		plainPort := plainURL[strings.LastIndex(plainURL, ":")+1:]
+		for _, target := range []string{allowed + ":" + plainPort, allowed + ":443", allowed + ":22"} {
+			got := status(t, "CONNECT "+target+" HTTP/1.1\\r\\nHost: "+target+"\\r\\nProxy-Authorization: Basic @AUTH@\\r\\n\\r\\n", nil)
+			assert.Contains(t, got, " 403", "CONNECT %s: %q", target, got)
+		}
+		got := status(t, "GET http://"+allowed+":"+plainPort+"/attack/other-port HTTP/1.1\\r\\nHost: "+allowed+":"+plainPort+"\\r\\nProxy-Authorization: Basic @AUTH@\\r\\nConnection: close\\r\\n\\r\\n", nil)
+		assert.Contains(t, got, " 403", "a plain request to the allowed host on another port: %q", got)
+		_, ok := e.le.Received("/attack/other-port")
+		assert.False(t, ok, "it must not arrive")
 	})
 
 	t.Run("absolute_url_decides_not_host_header", func(t *testing.T) {

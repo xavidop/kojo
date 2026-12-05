@@ -105,7 +105,9 @@ func (r *run) policyFor(sk *skills.Skill) sandbox.Policy {
 	if err != nil || u.Hostname() == "" {
 		return p
 	}
-	host := u.Hostname()
+	// With the port when the forge is not on 443 or 80: an entry without
+	// one allows only those.
+	host := sandbox.EgressHost(u)
 	if !contains(p.EgressAllow, host) {
 		p.EgressAllow = append(p.EgressAllow, host)
 	}

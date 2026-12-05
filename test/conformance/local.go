@@ -151,16 +151,19 @@ func NewLocalEgress(t *testing.T, o LocalEgressOptions) *LocalEgress {
 		}
 	})
 
+	// The upstream is on a port of its own, which the allowlist and the
+	// credentials name: an entry without a port is for 443 and 80.
+	entry := net.JoinHostPort(AllowedHost, securePort)
 	le.Credentials = sandbox.CredentialSourceFunc(func(_ context.Context, _ string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		switch ref.Name {
 		case name:
 			return []sandbox.HostCredential{{
-				Name: name, Host: AllowedHost, Header: header,
+				Name: name, Host: entry, Header: header,
 				Value: "Bearer " + secret, Placeholder: sandbox.Placeholder(name),
 			}}, nil
 		case readOnly:
 			return []sandbox.HostCredential{{
-				Name: readOnly, Host: AllowedHost, Header: header,
+				Name: readOnly, Host: entry, Header: header,
 				Value: "Bearer " + secret, Placeholder: sandbox.Placeholder(name),
 				ReadOnly: true, GitFetch: true,
 			}}, nil
@@ -170,8 +173,8 @@ func NewLocalEgress(t *testing.T, o LocalEgressOptions) *LocalEgress {
 	le.Egress = &Egress{
 		AllowedURL:         "https://" + net.JoinHostPort(AllowedHost, securePort),
 		DeniedURL:          "https://" + net.JoinHostPort(DeniedHost, securePort),
-		Credential:         sandbox.CredentialRef{Name: name, Hosts: []string{AllowedHost}},
-		ReadOnlyCredential: sandbox.CredentialRef{Name: readOnly, Hosts: []string{AllowedHost}},
+		Credential:         sandbox.CredentialRef{Name: name, Hosts: []string{entry}},
+		ReadOnlyCredential: sandbox.CredentialRef{Name: readOnly, Hosts: []string{entry}},
 		Header:             header,
 		Placeholder:        sandbox.Placeholder(name),
 		Secret:             secret,

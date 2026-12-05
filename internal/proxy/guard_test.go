@@ -42,8 +42,8 @@ func TestGuardRefusesPrivateDestinations(t *testing.T) {
 	cred := f.newUpstream("api.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"internal.test", "secure.test", "api.forge.test", "169.254.169.254", "127.0.0.1", "metadata.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{plain.Entry, secure.Entry, cred.Entry, "169.254.169.254", "127.0.0.1", "metadata.test"},
+		Credentials: []sandbox.HostCredential{bearerCredential(cred.Entry)},
 	})
 	f.mu.Lock()
 	f.names["metadata.test"] = net.ParseIP("169.254.169.254")
@@ -186,8 +186,8 @@ func TestPrivateHostsThroughTheProxy(t *testing.T) {
 	other := f.newUpstream("internal.test", false)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test", "internal.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{forge.Entry, other.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(forge.Entry)},
 	})
 	c := f.client("sb1", "tok", true)
 

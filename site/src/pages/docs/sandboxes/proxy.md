@@ -26,8 +26,8 @@ For every request the proxy decides:
 
 | Decision | When | Answer to the sandbox |
 |---|---|---|
-| `allowed` | The host is on the sandbox's allowlist | The request is forwarded or tunneled |
-| `denied_host` | The host is not on the allowlist | HTTP 403 |
+| `allowed` | The host and port are on the sandbox's allowlist | The request is forwarded or tunneled |
+| `denied_host` | The host is not on the allowlist, or not for that port | HTTP 403 |
 | `unauthenticated` | No proxy credentials, wrong ones, or a sandbox whose policy is gone | HTTP 407 (403 inside an already open intercepted connection) |
 | `blocked_address` | The host is allowlisted but resolves to a non-public address | HTTP 403 |
 
@@ -118,7 +118,7 @@ A policy comes back only from the kōjō server that set it. If that server rest
 
 A sandbox's allowlist is built from three places.
 
-**1. The skill's kit.** `kit.yaml` lists the hosts the skill needs under `egress.allow`. Everything else is denied. An entry is a hostname or a `*.domain` pattern. The kit format is on the [kit.yaml](/docs/skills/kit/) page.
+**1. The skill's kit.** `kit.yaml` lists the hosts the skill needs under `egress.allow`. Everything else is denied. An entry is a hostname or a `*.domain` pattern, for ports 443 and 80, or either with a port, `registry.example.com:5000`, for that port only. The kit format is on the [kit.yaml](/docs/skills/kit/) page.
 
 ```yaml
 image: ghcr.io/example/toolchain-go:1.25
@@ -157,21 +157,23 @@ objects:
 
 A new install starts with the Go, npm, PyPI, crates.io, Maven Central and RubyGems registry hosts, the vulnerability databases `vuln.go.dev` and `api.osv.dev`, and the hosts of the configured forges, with the configured forges as allowed credentials. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the limits first.
 
-**3. The session's repository.** kōjō adds the host the repository is cloned from, and the forge's clone credential for it, to every sandbox of the session. A kit does not list the forge.
+**3. The session's repository.** kōjō adds the host the repository is cloned from, and the forge's clone credential for it, to every sandbox of the session. A kit does not list the forge. A forge whose `base_url` names a port other than 443 and 80 (the dev stack's Forgejo on 3000) is added with that port, and so is its credential.
 
 How they combine:
 
 - The limits never add a host to a sandbox. A sandbox gets its kit's hosts plus the clone host, and nothing more.
-- Every host in a kit must be covered by `allowed_hosts`: listed exactly, or inside an approved wildcard. A wildcard in a kit is only covered by the same or a broader wildcard. Every credential in a kit must be in `allowed_credentials`.
+- Every host in a kit must be covered by `allowed_hosts`: listed exactly, or inside an approved wildcard, for the same port. A wildcard in a kit is only covered by the same or a broader wildcard. An entry without a port is for 443 and 80, so it does not cover `host:8443`, and `host:443` does not cover `host`. Every credential in a kit must be in `allowed_credentials`.
 - A repository or org skill whose kit asks for more is dropped when the session resolves its skills, and reported as a problem. A skill draft that asks for more is refused. The dashboard shows the same errors when you validate a draft.
 - Built-in skills are exempt from the limits: their kits are part of the release.
 - The allowlist is the current skill's. Before each skill runs, the sandbox is narrowed to that skill's hosts.
 
 In kojo-proxy, `*.example.com` matches any subdomain at any depth and does not match `example.com` itself. A bare `*` is refused everywhere.
 
+Ports are part of an entry. `example.com` allows ports 443 and 80, which is what `https://` and `http://` URLs use; `example.com:8443` allows port 8443 and no other. A port is a number from 1 to 65535. This applies to `CONNECT` and to plain `http://` requests, and a refusal names the host and port it refused. Before this rule an entry allowed every port of its host: a kit that reached another port by name alone now has to name the port. On `sbx` an entry without a port still allows every port, because sbx's own proxy enforces the allowlist (see [sbx](/docs/sandboxes/sbx/)).
+
 ## Credential injection
 
-A kit never carries a secret. It names a credential, and optionally the hosts to use it on. Each host must also be in the kit's `egress.allow`.
+A kit never carries a secret. It names a credential, and optionally the hosts to use it on. Each host must also be in the kit's `egress.allow`. A credential is set only on the ports its own host entry allows: one for `forge.example` is not set on `forge.example:8443`, even when the allowlist names that port.
 
 A name resolves only when it is the forge of the session's own repository (`github`, `gitlab`, `forgejo` or `bitbucket`), and only to that repository's clone credentials. Any other name fails when the sandbox is created.
 
@@ -252,7 +254,7 @@ A credential with an expiry is no longer injected once it has expired. `ApplyPol
 
 By default the proxy refuses to connect to loopback, link-local, private and other non-public addresses, also for an allowlisted name. It resolves the name itself, checks every address, and connects to an address it checked, so a name that resolves differently a moment later cannot get past it. A name that mixes public and private addresses is refused. This stops a sandbox from using the proxy to reach the cloud metadata service or the network kōjō runs in.
 
-When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
+When your forge, or a registry, is on a private network, name it in `sandbox.proxy.private_hosts` (hostnames or `*.domain` patterns, without a port: the allowlist decides the ports). Those names may resolve to private addresses; every other allowlisted host still has to resolve to public ones, so an allowlisted name that someone points at your network gets nothing. A name there is reached only when a sandbox's allowlist names it too, and the address checked is still the address connected to.
 
 ```yaml
 sandbox:

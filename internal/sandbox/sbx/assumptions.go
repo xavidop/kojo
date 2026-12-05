@@ -63,6 +63,13 @@ import (
 //     rule's ID, a UUID (addedRuleID), and `policy rm network --sandbox ID
 //     --id RULE_ID` removes that one rule (removing by --resource left HTTP
 //     rules in place). `sbx rm` removes a sandbox's HTTP rules with it.
+//  11. A kit's network policy names hosts as the allowlist writes them. A
+//     host without a port allows every port in sbx; "host:PORT" allows
+//     that port (localForge in real_test.go). kojo-proxy reads an entry
+//     without a port as 443 and 80 only. The driver does not write such an
+//     entry as "host:443" and "host:80", because how sbx combines ports
+//     with "*." patterns and with a credential's inject domain is not
+//     measured, so on sbx an entry without a port stays wider.
 
 // MinVersion is the oldest sbx release with every kit capability the driver
 // uses (privileged@1 arrived in v0.48.0, which also settled the CLI's

@@ -97,7 +97,9 @@ type Capabilities struct {
 // the credential header it received.
 type Egress struct {
 	// AllowedURL is the base URL of the upstream on the host the suite puts
-	// on the allowlist: https://allowed.example:8443.
+	// on the allowlist: https://allowed.example:8443. The suite allows it
+	// with its port (AllowedEntry), and on another port than 443 and 80
+	// checks that the host alone does not allow it.
 	AllowedURL string
 	// DeniedURL is the base URL of the same upstream under a host that is
 	// never allowlisted. A proxy that let it through would reach the
@@ -109,13 +111,13 @@ type Egress struct {
 	// and expects every one to fail.
 	DirectURLs []string
 	// Credential is the reference the suite puts in a policy. The driver's
-	// CredentialSource must resolve it to a HostCredential for AllowedURL's
-	// host with the header Header, a value that contains Secret, and
-	// Placeholder.
+	// CredentialSource must resolve it to a HostCredential for
+	// AllowedEntry with the header Header, a value that contains Secret,
+	// and Placeholder.
 	Credential sandbox.CredentialRef
 	// ReadOnlyCredential, when set, is a reference the driver's
 	// CredentialSource resolves to a forge's clone credential: ReadOnly and
-	// GitFetch, for AllowedURL's host, with Header, Secret and Placeholder
+	// GitFetch, for AllowedEntry, with Header, Secret and Placeholder
 	// as above. The suite then checks that it reaches git's fetch and
 	// nothing else on that host.
 	ReadOnlyCredential sandbox.CredentialRef
@@ -532,6 +534,21 @@ func (s *suite) egress(t *testing.T) {
 		assert.False(t, got, "a refused request must not arrive")
 	})
 
+	t.Run("port_is_part_of_the_entry", func(t *testing.T) {
+		u, err := url.Parse(e.AllowedURL)
+		require.NoError(t, err)
+		if p := u.Port(); p == "" || p == "443" || p == "80" {
+			t.Skipf("AllowedURL is on port %q, which an entry without a port allows: this case cannot tell", p)
+		}
+		// The host without its port: that entry allows 443 and 80 only.
+		require.NoError(t, sb.ApplyPolicy(s.ctx(t), sandbox.Policy{EgressAllow: []string{u.Hostname()}}))
+		p := path("port")
+		code, res := fetch(t, e.AllowedURL+p, blind)
+		assert.NotEqual(t, "200", code, "an entry without a port let port %s through: %s", u.Port(), res.Stderr)
+		_, got := e.Received(p)
+		assert.False(t, got, "a request to a port off the allowlist must not arrive")
+	})
+
 	t.Run("policy_is_replaced", func(t *testing.T) {
 		require.NoError(t, sb.ApplyPolicy(s.ctx(t), sandbox.Policy{EgressAllow: []string{"unrelated.invalid"}}))
 		p := path("replaced")
@@ -720,12 +737,24 @@ func (s *suite) ttl(t *testing.T) {
 	assert.Equal(t, "alive\n", res.Stdout)
 }
 
+// hostOf is the allowlist entry for rawURL's host: with its port unless
+// that is 443 or 80 (sandbox.EgressHost).
 func hostOf(t *testing.T, rawURL string) string {
 	t.Helper()
 	u, err := url.Parse(rawURL)
 	require.NoError(t, err)
 	require.NotEmpty(t, u.Hostname(), "URL %q has no host", rawURL)
-	return u.Hostname()
+	return sandbox.EgressHost(u)
+}
+
+// AllowedEntry is the allowlist entry for AllowedURL: its host, with its
+// port unless that is 443 or 80.
+func (e *Egress) AllowedEntry() string {
+	u, err := url.Parse(e.AllowedURL)
+	if err != nil {
+		return ""
+	}
+	return sandbox.EgressHost(u)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

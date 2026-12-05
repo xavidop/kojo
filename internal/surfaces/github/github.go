@@ -14,6 +14,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
 
@@ -187,7 +188,9 @@ func resolveEndpoints(baseURL string) (endpoints, error) {
 		return endpoints{}, fmt.Errorf("github: base_url %q is not an http(s) URL", baseURL)
 	}
 	u.RawQuery, u.Fragment, u.User = "", "", nil
-	ep := endpoints{api: u.String(), apiHost: u.Hostname(), gitHost: u.Hostname()}
+	// The hosts are allowlist entries: with the port when it is not 443 or
+	// 80, so the proxy sets the credentials on that port.
+	ep := endpoints{api: u.String(), apiHost: sandbox.EgressHost(u), gitHost: sandbox.EgressHost(u)}
 	webHost := u.Host
 	if u.Path == "" && strings.HasPrefix(webHost, "api.") {
 		webHost = strings.TrimPrefix(webHost, "api.")

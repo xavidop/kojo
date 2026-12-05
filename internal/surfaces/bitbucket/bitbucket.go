@@ -141,7 +141,7 @@ func New(cfg config.Bitbucket, opts ...Option) (*Forge, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return nil, fmt.Errorf("bitbucket: API URL %q is not an http(s) URL", f.api)
 	}
-	f.apiURL, f.apiHost = u, u.Hostname()
+	f.apiURL, f.apiHost = u, sandbox.EgressHost(u)
 	return f, nil
 }
 

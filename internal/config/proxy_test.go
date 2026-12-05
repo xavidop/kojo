@@ -66,7 +66,7 @@ sandbox: { driver: sbx, proxy: { mode: remote, admin_token: 0123456789abcdef0123
 	assert.Equal(t, []string{"gitlab.corp.internal", "*.git.internal", "forgejo"}, b.Sandbox.Proxy.PrivateHosts)
 	assert.False(t, b.Sandbox.Proxy.AllowPrivate)
 
-	for _, bad := range []string{`["*"]`, `["https://gitlab.corp.internal"]`, `["a.*.internal"]`, `[""]`} {
+	for _, bad := range []string{`["*"]`, `["https://gitlab.corp.internal"]`, `["a.*.internal"]`, `[""]`, `["forgejo:3000"]`} {
 		_, err := config.Parse([]byte(doc(bad)), lookup(nil))
 		assert.ErrorContains(t, err, "sandbox.proxy.private_hosts", bad)
 	}

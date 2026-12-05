@@ -212,6 +212,8 @@ type Kit struct {
 
 // Egress is the kit's allowlist. Everything else is denied.
 type Egress struct {
+	// Allow lists the hosts the sandbox may reach: "host" or "*.domain",
+	// for ports 443 and 80, or "host:port" for another port.
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 
@@ -476,15 +478,19 @@ func (s *Skill) CheckLimits(l config.EgressLimits) error {
 }
 
 // hostWithin reports whether a kit's host pattern is covered by the limits:
-// exactly listed, or inside an approved wildcard.
+// exactly listed, or inside an approved wildcard, for the same port. An
+// entry without a port is for 443 and 80, so it neither covers nor is
+// covered by one that names a port.
 func hostWithin(allowed []string, h string) bool {
 	if slices.Contains(allowed, h) {
 		return true
 	}
-	if strings.HasPrefix(h, "*.") {
+	host, port, _ := config.SplitHostPattern(h)
+	if strings.HasPrefix(host, "*.") {
 		// A wildcard is only covered by the same or a broader wildcard.
 		for _, a := range allowed {
-			if strings.HasPrefix(a, "*.") && strings.HasSuffix(h[1:], a[1:]) {
+			ah, ap, _ := config.SplitHostPattern(a)
+			if ap == port && strings.HasPrefix(ah, "*.") && strings.HasSuffix(host[1:], ah[1:]) {
 				return true
 			}
 		}

@@ -28,7 +28,8 @@ func TestNew(t *testing.T) {
 		wantErr  string
 	}{
 		{"instance root", config.Forgejo{BaseURL: "https://code.example.com/", Token: "t"}, "https://code.example.com/api/v1", "code.example.com", ""},
-		{"sub-path and port", config.Forgejo{BaseURL: "http://example.com:3000/git", Token: "t"}, "http://example.com:3000/git/api/v1", "example.com", ""},
+		{"sub-path and port", config.Forgejo{BaseURL: "http://example.com:3000/git", Token: "t"}, "http://example.com:3000/git/api/v1", "example.com:3000", ""},
+		{"port 443", config.Forgejo{BaseURL: "https://code.example.com:443/", Token: "t"}, "https://code.example.com:443/api/v1", "code.example.com", ""},
 		{"API root given", config.Forgejo{BaseURL: "https://code.example.com/api/v1", Token: "t"}, "https://code.example.com/api/v1", "code.example.com", ""},
 		{"no base URL", config.Forgejo{Token: "t"}, "", "", "base_url is required"},
 		{"no token", config.Forgejo{BaseURL: "https://code.example.com"}, "", "", "token is required"},
@@ -612,7 +613,7 @@ func TestCloneCredentials(t *testing.T) {
 	creds, err := f.CloneCredentials(t.Context(), testRepo)
 	require.NoError(t, err)
 	assert.Equal(t, []sandbox.HostCredential{{
-		Name: "forgejo", Host: "127.0.0.1", Header: "Authorization",
+		Name: "forgejo", Host: api.srv.Listener.Addr().String(), Header: "Authorization",
 		Value:       "Basic " + base64.StdEncoding.EncodeToString([]byte("kojo:"+testToken)),
 		Placeholder: sandbox.Placeholder("forgejo"),
 		ReadOnly:    true,

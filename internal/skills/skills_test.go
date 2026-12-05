@@ -137,3 +137,28 @@ func TestCheckLimits(t *testing.T) {
 	require.Error(t, err, "a wildcard is not covered by single hosts")
 	assert.Contains(t, err.Error(), "*.internal.example.com")
 }
+
+// TestCheckLimitsPorts: a kit's host:port is inside the limits only when
+// they name that port; an entry without a port is for 443 and 80.
+func TestCheckLimitsPorts(t *testing.T) {
+	s, err := skills.Parse(map[string]string{
+		"SKILL.md": "---\nname: a\ndescription: d\n---\nbody",
+		"kit.yaml": "egress:\n  allow: ['registry.example.com:5000', '*.cache.example.com:8443', plain.example.com]\n",
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.CheckLimits(config.EgressLimits{AllowedHosts: []string{
+		"registry.example.com:5000", "*.example.com:8443", "plain.example.com",
+	}}))
+
+	err = s.CheckLimits(config.EgressLimits{AllowedHosts: []string{"registry.example.com", "*.cache.example.com", "plain.example.com:443"}})
+	require.Error(t, err, "limits without the port do not cover it")
+	assert.Contains(t, err.Error(), "registry.example.com:5000")
+	assert.Contains(t, err.Error(), "*.cache.example.com:8443")
+	assert.Contains(t, err.Error(), "plain.example.com", "a limit on 443 alone does not cover 443 and 80")
+
+	_, err = skills.Parse(map[string]string{
+		"SKILL.md": "---\nname: a\ndescription: d\n---\nbody",
+		"kit.yaml": "egress:\n  allow: ['registry.example.com:http']\n",
+	})
+	require.Error(t, err, "a port is a number")
+}

@@ -36,7 +36,7 @@ func TestPlainHTTPAllowAndDeny(t *testing.T) {
 	f := newFixture(t, nil)
 	allowed := f.newUpstream("allowed.test", false)
 	denied := f.newUpstream("denied.test", false)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{allowed.Entry}})
 	c := f.client("sb1", "tok", false)
 
 	status, body := get(t, c, allowed.URL+"/hello")
@@ -53,7 +53,7 @@ func TestPlainHTTPAllowAndDeny(t *testing.T) {
 
 	status, body = get(t, c, denied.URL+"/hello")
 	assert.Equal(t, http.StatusForbidden, status)
-	assert.Contains(t, body, `"denied.test"`)
+	assert.Contains(t, body, `"`+denied.Entry+`"`)
 	assert.Contains(t, body, "not allowed")
 	assert.Empty(t, denied.requests(), "a denied request must not reach the upstream")
 	d = f.lastDecision()
@@ -70,7 +70,7 @@ func TestDenyAllIsTheDefault(t *testing.T) {
 
 	code, body := f.rawConnect("anything.test:443", "sb1", "tok")
 	assert.Equal(t, http.StatusForbidden, code)
-	assert.Contains(t, body, `"anything.test"`)
+	assert.Contains(t, body, `"anything.test:443"`)
 	assert.Empty(t, up.requests())
 }
 
@@ -80,7 +80,12 @@ func TestWildcardAndCaseAndPort(t *testing.T) {
 	deep := f.newUpstream("a.b.wild.test", false)
 	apex := f.newUpstream("wild.test", false)
 	lookalike := f.newUpstream("notwild.test", false)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"*.WILD.test"}})
+	// Each upstream listens on a port of its own, which the wildcard names.
+	var allow []string
+	for _, u := range []*upstream{sub, deep, apex, lookalike} {
+		allow = append(allow, "*.WILD.test:"+u.Port)
+	}
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: allow})
 	c := f.client("sb1", "tok", false)
 
 	for _, u := range []*upstream{sub, deep} {
@@ -91,6 +96,69 @@ func TestWildcardAndCaseAndPort(t *testing.T) {
 		status, _ := get(t, c, u.URL)
 		assert.Equal(t, http.StatusForbidden, status, u.URL)
 	}
+}
+
+// TestPortsInTheAllowlist: an entry without a port allows 443 and 80 only,
+// "host:port" allows that port only, and a credential is set only on the
+// ports its own host entry names.
+func TestPortsInTheAllowlist(t *testing.T) {
+	f := newFixture(t, nil)
+	plain := f.newUpstream("ports.test", false)
+	other := "1"
+	if plain.Port == other {
+		other = "2"
+	}
+	c := f.client("sb1", "tok", false)
+
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"ports.test", "ports.test:" + other}})
+	status, body := get(t, c, plain.URL)
+	assert.Equal(t, http.StatusForbidden, status, "an entry without a port does not allow %s", plain.Port)
+	assert.Contains(t, body, `"`+plain.Entry+`"`)
+	assert.Empty(t, plain.requests())
+	code, _ := f.rawConnect("ports.test:22", "sb1", "tok")
+	assert.Equal(t, http.StatusForbidden, code, "nor a CONNECT to another port")
+	code, _ = f.rawConnect("ports.test:443", "sb1", "tok")
+	assert.NotEqual(t, http.StatusForbidden, code, "it allows 443 (nothing listens there: not a refusal)")
+	code, _ = f.rawConnect("ports.test:80", "sb1", "tok")
+	assert.NotEqual(t, http.StatusForbidden, code, "and 80")
+
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{plain.Entry}})
+	status, _ = get(t, c, plain.URL)
+	assert.Equal(t, http.StatusOK, status, "host:port allows that port")
+	code, _ = f.rawConnect("ports.test:443", "sb1", "tok")
+	assert.Equal(t, http.StatusForbidden, code, "and only that port")
+
+	// A credential for the host without a port is not set on another port,
+	// even when the allowlist names that port.
+	api := f.newUpstream("api.ports.test", true)
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{api.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential("api.ports.test")},
+	})
+	status, _ = get(t, f.client("sb1", "tok", true), api.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Empty(t, api.last(t).Header.Get("Authorization"), "the credential is for 443 and 80")
+	assert.Empty(t, f.lastDecision().Injected)
+
+	f.set(Policy{
+		SandboxID: "sb1", Token: "tok",
+		EgressAllow: []string{api.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(api.Entry)},
+	})
+	status, _ = get(t, f.client("sb1", "tok", false), api.URL)
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "Bearer "+testSecret, api.last(t).Header.Get("Authorization"), "a credential for host:port is set there")
+
+	// And one for host:port is set nowhere else.
+	r, err := compile(Policy{SandboxID: "sb1", Token: "tok", Credentials: []sandbox.HostCredential{bearerCredential("forge.test:3000")}})
+	require.NoError(t, err)
+	now := time.Now()
+	assert.Len(t, r.credentialsFor("forge.test", "3000", now), 1)
+	assert.Empty(t, r.credentialsFor("forge.test", "443", now))
+	assert.Empty(t, r.credentialsFor("forge.test", "80", now))
+	assert.False(t, r.intercepts("forge.test", "443"))
+	assert.True(t, r.intercepts("forge.test", "3000"))
 }
 
 func TestMatchHost(t *testing.T) {
@@ -113,10 +181,10 @@ func TestMatchHost(t *testing.T) {
 }
 
 func TestCompileRefusesBadPolicies(t *testing.T) {
-	good := Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"Example.com:443", "*.example.org."}}
+	good := Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"Example.com:443", "*.example.org.", "forge.test:3000"}}
 	r, err := compile(good)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"example.com", "*.example.org"}, r.allow)
+	assert.Equal(t, []entry{{host: "example.com", port: "443"}, {host: "*.example.org"}, {host: "forge.test", port: "3000"}}, r.allow)
 
 	bad := map[string]Policy{
 		"no sandbox ID":       {Token: "t"},
@@ -126,6 +194,13 @@ func TestCompileRefusesBadPolicies(t *testing.T) {
 		"inner wildcard":      {SandboxID: "sb", Token: "t", EgressAllow: []string{"api.*.example.com"}},
 		"bare wildcard":       {SandboxID: "sb", Token: "t", EgressAllow: []string{"*"}},
 		"empty host":          {SandboxID: "sb", Token: "t", EgressAllow: []string{" "}},
+		"port zero":           {SandboxID: "sb", Token: "t", EgressAllow: []string{"example.com:0"}},
+		"port too high":       {SandboxID: "sb", Token: "t", EgressAllow: []string{"example.com:65536"}},
+		"port by name":        {SandboxID: "sb", Token: "t", EgressAllow: []string{"example.com:https"}},
+		"empty port":          {SandboxID: "sb", Token: "t", EgressAllow: []string{"example.com:"}},
+		"port with a zero":    {SandboxID: "sb", Token: "t", EgressAllow: []string{"example.com:0443"}},
+		"no host before port": {SandboxID: "sb", Token: "t", EgressAllow: []string{":443"}},
+		"credential port":     {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{{Name: "x", Host: "example.com:99999", Value: "v"}}},
 		"header injection": {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{
 			{Name: "x", Host: "example.com", Value: "Bearer a\r\nX-Evil: 1"}}},
 		"bad header name": {SandboxID: "sb", Token: "t", Credentials: []sandbox.HostCredential{
@@ -142,7 +217,7 @@ func TestCompileRefusesBadPolicies(t *testing.T) {
 func TestProxyAuthenticationRequired(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("allowed.test", false)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}})
 
 	cases := map[string]*http.Client{
 		"no credentials":  f.client("", "", false),
@@ -170,7 +245,7 @@ func TestProxyAuthenticationRequired(t *testing.T) {
 func TestBlindTunnelWhenNoCredential(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("plain.test", true)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}})
 	c := f.client("sb1", "tok", true)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL+"/x", nil)
@@ -197,7 +272,7 @@ func TestBlindTunnelWhenNoCredential(t *testing.T) {
 func TestBlindTunnelIsNotTrustedByProxyCAOnly(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("plain.test", true)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}})
 	// A client that trusts only the proxy CA must fail: the certificate it
 	// sees is the upstream's own.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
@@ -215,8 +290,8 @@ func TestInterceptInjectsCredential(t *testing.T) {
 	up := f.newUpstream("api.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	})
 	// Only the proxy CA is trusted: the request works only when intercepted.
 	c := f.client("sb1", "tok", false)
@@ -266,8 +341,8 @@ func TestInterceptServesProxyCALeaf(t *testing.T) {
 	up := f.newUpstream("api.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	})
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
 	require.NoError(t, err)
@@ -286,8 +361,8 @@ func TestInterceptIgnoresInnerHostHeader(t *testing.T) {
 	other := f.newUpstream("other.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	})
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL+"/x", nil)
 	require.NoError(t, err)
@@ -309,9 +384,9 @@ func TestPlainHTTPInjection(t *testing.T) {
 	up := f.newUpstream("registry.test", false)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"registry.test"},
+		EgressAllow: []string{up.Entry},
 		Credentials: []sandbox.HostCredential{{
-			Name: "npm", Host: "registry.test", Header: "X-Api-Key", Value: "real-key", Placeholder: "kojo-placeholder-npm",
+			Name: "npm", Host: up.Entry, Header: "X-Api-Key", Value: "real-key", Placeholder: "kojo-placeholder-npm",
 		}},
 	})
 	c := f.client("sb1", "tok", false)
@@ -337,8 +412,8 @@ func TestWildcardCredentialHost(t *testing.T) {
 	up := f.newUpstream("pkg.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"*.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("*.forge.test")},
+		EgressAllow: []string{"*.forge.test:" + up.Port},
+		Credentials: []sandbox.HostCredential{bearerCredential("*.forge.test:" + up.Port)},
 	})
 	status, _ := get(t, f.client("sb1", "tok", false), up.URL)
 	require.Equal(t, http.StatusOK, status)
@@ -348,7 +423,7 @@ func TestWildcardCredentialHost(t *testing.T) {
 func TestCredentialDoesNotAllowItsHost(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("api.forge.test", true)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)}})
 	code, body := f.rawConnect("api.forge.test:"+up.Port, "sb1", "tok")
 	assert.Equal(t, http.StatusForbidden, code)
 	assert.Contains(t, body, "api.forge.test")
@@ -358,9 +433,9 @@ func TestCredentialDoesNotAllowItsHost(t *testing.T) {
 func TestExpiredCredentialIsNotInjected(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("api.forge.test", true)
-	cred := bearerCredential("api.forge.test")
+	cred := bearerCredential(up.Entry)
 	cred.Expires = time.Now().Add(-time.Minute)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}, Credentials: []sandbox.HostCredential{cred}})
 	status, _ := get(t, f.client("sb1", "tok", false), up.URL)
 	require.Equal(t, http.StatusOK, status)
 	assert.Empty(t, up.last(t).Header.Get("Authorization"))
@@ -374,8 +449,8 @@ func TestPolicyReplaceAndDelete(t *testing.T) {
 	ctx := context.Background()
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test", "plain.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{api.Entry, plain.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(api.Entry)},
 	})
 	c := f.client("sb1", "tok", false)
 
@@ -384,9 +459,9 @@ func TestPolicyReplaceAndDelete(t *testing.T) {
 	assert.Equal(t, "Bearer "+testSecret, api.last(t).Header.Get("Authorization"))
 
 	// A refreshed token applies to the connection that is already open.
-	rotated := bearerCredential("api.forge.test")
+	rotated := bearerCredential(api.Entry)
 	rotated.Value = "Bearer rotated"
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{rotated}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{api.Entry}, Credentials: []sandbox.HostCredential{rotated}})
 	status, _ = get(t, c, api.URL)
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "Bearer rotated", api.last(t).Header.Get("Authorization"))
@@ -396,7 +471,7 @@ func TestPolicyReplaceAndDelete(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, status)
 
 	// A narrower policy also cuts off the open intercepted connection.
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"plain.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{plain.Entry}})
 	before := len(api.requests())
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL, nil)
 	require.NoError(t, err)
@@ -420,8 +495,8 @@ func TestDeleteCutsOffInterceptedConnection(t *testing.T) {
 	api := f.newUpstream("api.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{api.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(api.Entry)},
 	})
 	c := f.client("sb1", "tok", false)
 	status, _ := get(t, c, api.URL)
@@ -441,8 +516,8 @@ func TestPoliciesAreIsolated(t *testing.T) {
 	f := newFixture(t, nil)
 	a := f.newUpstream("a.test", false)
 	b := f.newUpstream("b.test", false)
-	f.set(Policy{SandboxID: "sb-a", Token: "ta", EgressAllow: []string{"a.test"}})
-	f.set(Policy{SandboxID: "sb-b", Token: "tb", EgressAllow: []string{"b.test"}})
+	f.set(Policy{SandboxID: "sb-a", Token: "ta", EgressAllow: []string{a.Entry}})
+	f.set(Policy{SandboxID: "sb-b", Token: "tb", EgressAllow: []string{b.Entry}})
 
 	status, _ := get(t, f.client("sb-a", "ta", false), a.URL)
 	assert.Equal(t, http.StatusOK, status)
@@ -489,7 +564,7 @@ func TestMetrics(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	f := newFixture(t, func(o *Options) { o.Registerer = reg })
 	up := f.newUpstream("allowed.test", false)
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.test"}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}})
 	c := f.client("sb1", "tok", false)
 	get(t, c, up.URL)
 	get(t, c, up.URL)
@@ -534,11 +609,11 @@ func TestConcurrentUse(t *testing.T) {
 	const sandboxes, rounds = 8, 15
 
 	policy := func(i int, value string) Policy {
-		cred := bearerCredential("api.forge.test")
+		cred := bearerCredential(api.Entry)
 		cred.Value = value
 		return Policy{
 			SandboxID: fmt.Sprintf("sb%d", i), Token: fmt.Sprintf("tok%d", i),
-			EgressAllow: []string{"api.forge.test", "plain.test"},
+			EgressAllow: []string{api.Entry, plain.Entry},
 			Credentials: []sandbox.HostCredential{cred},
 		}
 	}
@@ -622,7 +697,7 @@ func TestServeAndShutdown(t *testing.T) {
 			t.Cleanup(func() { _ = c.Close() })
 		}
 	}()
-	require.NoError(t, client.Set(context.Background(), Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"127.0.0.1"}}))
+	require.NoError(t, client.Set(context.Background(), Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{target.Addr().String()}}))
 	pu, err := url.Parse(ep.URL)
 	require.NoError(t, err)
 	conn, err := net.Dial("tcp", pu.Host)
@@ -683,8 +758,8 @@ func TestInterceptHandshakeFailureIsHarmless(t *testing.T) {
 	up := f.newUpstream("api.forge.test", true)
 	f.set(Policy{
 		SandboxID: "sb1", Token: "tok",
-		EgressAllow: []string{"api.forge.test"},
-		Credentials: []sandbox.HostCredential{bearerCredential("api.forge.test")},
+		EgressAllow: []string{up.Entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(up.Entry)},
 	})
 	// A client that does not trust the proxy CA cannot complete the
 	// handshake, and nothing reaches the upstream.
@@ -708,10 +783,10 @@ func TestInterceptHandshakeFailureIsHarmless(t *testing.T) {
 func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("forge.test", true)
-	cred := bearerCredential("forge.test")
+	cred := bearerCredential(up.Entry)
 	cred.ReadOnly = true
 	cred.GitFetch = true
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}, Credentials: []sandbox.HostCredential{cred}})
 	c := f.client("sb1", "tok", false)
 
 	status, _ := get(t, c, up.URL+"/acme/api.git/info/refs?service=git-upload-pack")
@@ -765,9 +840,9 @@ func TestReadOnlyCredentialIsNotSetOnWrites(t *testing.T) {
 func TestReadOnlyCredentialOnAnAPIHost(t *testing.T) {
 	f := newFixture(t, nil)
 	up := f.newUpstream("api.forge.test", true)
-	cred := bearerCredential("api.forge.test")
+	cred := bearerCredential(up.Entry)
 	cred.ReadOnly = true
-	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"api.forge.test"}, Credentials: []sandbox.HostCredential{cred}})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{up.Entry}, Credentials: []sandbox.HostCredential{cred}})
 	c := f.client("sb1", "tok", false)
 
 	status, _ := get(t, c, up.URL+"/2.0/repositories/ws/repo")

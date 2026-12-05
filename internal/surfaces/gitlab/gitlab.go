@@ -99,7 +99,7 @@ func New(cfg config.GitLab, opts ...Option) (*Forge, error) {
 		secret: []byte(cfg.WebhookSecret),
 		base:   u.String(),
 		api:    u.String() + "/api/v4",
-		host:   u.Hostname(),
+		host:   sandbox.EgressHost(u),
 		http:   &http.Client{Timeout: defaultTimeout},
 		log:    slog.Default(),
 		now:    time.Now,

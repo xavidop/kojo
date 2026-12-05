@@ -135,7 +135,9 @@ const WorkspacePath = "/workspace"
 
 // Policy is the egress allowlist and the credentials a sandbox may use.
 type Policy struct {
-	// EgressAllow lists hostnames. "*.example.com" matches subdomains.
+	// EgressAllow lists hostnames. "*.example.com" matches subdomains. An
+	// entry without a port allows ports 443 and 80; "host:8443" allows
+	// that port only (see EgressHost).
 	// Everything else is denied.
 	EgressAllow []string `json:"egress_allow,omitempty" yaml:"egress_allow,omitempty"`
 	// Credentials are injected by the proxy, never mounted.

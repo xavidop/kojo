@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,7 +113,9 @@ type RiskPolicy struct {
 // EgressLimits bound what a skill's kit may ask for. Drafts cannot widen
 // egress or add credentials beyond them; only an admin edits them.
 type EgressLimits struct {
-	// AllowedHosts are hostnames ("*.example.com" matches subdomains).
+	// AllowedHosts are hostnames ("*.example.com" matches subdomains). An
+	// entry without a port allows 443 and 80; "host:8443" allows that port
+	// only, and a kit has to name the same port to be inside it.
 	AllowedHosts []string `json:"allowed_hosts" yaml:"allowed_hosts"`
 	// AllowedCredentials are credential names: github, gitlab, forgejo,
 	// bitbucket.
@@ -918,30 +922,55 @@ func (e EgressLimits) Validate() error {
 	return nil
 }
 
-// ValidHostPattern accepts a hostname or "*.domain". Single-label names are
-// hostnames too (a service name on a compose or cluster network). A bare "*"
-// would turn deny-all into allow-all and is refused.
+// ValidHostPattern accepts a hostname or "*.domain", with an optional
+// ":port" (1 to 65535). Without a port an entry allows ports 443 and 80;
+// any other port has to be named. Single-label names are hostnames too (a
+// service name on a compose or cluster network). A bare "*" would turn
+// deny-all into allow-all and is refused.
 func ValidHostPattern(h string) error {
-	rest := strings.TrimPrefix(h, "*.")
-	if rest == "" || strings.ContainsAny(rest, "*/:@ \t") || strings.HasPrefix(rest, ".") || strings.HasSuffix(rest, ".") {
-		return fmt.Errorf("egress host %q is not a hostname or *.domain pattern", h)
+	host, port, hasPort := SplitHostPattern(h)
+	if hasPort {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return fmt.Errorf("egress host %q: the port must be a number from 1 to 65535", h)
+		}
+	}
+	rest := strings.TrimPrefix(host, "*.")
+	if rest == "" || strings.ContainsAny(rest, "*/:@[] \t") || strings.HasPrefix(rest, ".") || strings.HasSuffix(rest, ".") {
+		return fmt.Errorf("egress host %q is not a hostname or *.domain pattern, with an optional :port", h)
 	}
 	return nil
 }
 
-// HostAllowed reports whether host matches one of the patterns.
+// HostAllowed reports whether host, an egress entry with or without a
+// port, matches one of the patterns: the same port, or neither has one,
+// and the same host or one under a "*.domain" pattern.
 func HostAllowed(patterns []string, host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	host, port, _ := SplitHostPattern(strings.ToLower(host))
+	host = strings.TrimSuffix(host, ".")
 	for _, p := range patterns {
-		p = strings.ToLower(p)
-		if p == host {
+		ph, pp, _ := SplitHostPattern(strings.ToLower(p))
+		if pp != port {
+			continue
+		}
+		if ph == host {
 			return true
 		}
-		if strings.HasPrefix(p, "*.") && strings.HasSuffix(host, p[1:]) {
+		if strings.HasPrefix(ph, "*.") && strings.HasSuffix(host, ph[1:]) {
 			return true
 		}
 	}
 	return false
+}
+
+// SplitHostPattern splits an egress entry into its host pattern and its
+// port. hasPort is true when the entry has a ":", even with nothing after
+// it, which ValidHostPattern refuses.
+func SplitHostPattern(entry string) (host, port string, hasPort bool) {
+	if h, p, err := net.SplitHostPort(entry); err == nil {
+		return h, p, true
+	}
+	return entry, "", false
 }
 
 // Validate checks emails and role names.

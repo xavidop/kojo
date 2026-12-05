@@ -109,7 +109,7 @@ func sh(t *testing.T, sb sandbox.Sandbox, script string) sandbox.ExecResult {
 }
 
 func credentialPolicy(e *env) sandbox.Policy {
-	return sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}, Credentials: []sandbox.CredentialRef{e.le.Egress.Credential}}
+	return sandbox.Policy{EgressAllow: []string{e.le.Egress.AllowedEntry()}, Credentials: []sandbox.CredentialRef{e.le.Egress.Credential}}
 }
 
 // kojo serve on the developer's host: an internal network and a relay.
@@ -346,7 +346,7 @@ func TestRelayTopology(t *testing.T) {
 
 	t.Run("relay_is_repaired", func(t *testing.T) {
 		e.mustDocker(t, "rm", "--force", relay)
-		fresh := e.create(sandbox.SandboxSpec{Policy: sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}}})
+		fresh := e.create(sandbox.SandboxSpec{Policy: sandbox.Policy{EgressAllow: []string{e.le.Egress.AllowedEntry()}}})
 		res := sh(t, fresh, "curl -sS -k -m 20 -o /dev/null -w '%{http_code}' "+e.le.Egress.AllowedURL+"/relay/repaired")
 		assert.Equal(t, "200", res.Stdout, res.Stderr)
 	})
@@ -500,7 +500,7 @@ func TestDefaultNetworkIsCreatedInternal(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotRegexp(t, `"Gateway":"[^"]`, string(out), "the host has no address on the sandbox network")
 
-	sb, err := d.Create(ctx, sandbox.SandboxSpec{Image: conformance.DockerImage(), TTL: time.Hour, Policy: sandbox.Policy{EgressAllow: []string{conformance.AllowedHost}}})
+	sb, err := d.Create(ctx, sandbox.SandboxSpec{Image: conformance.DockerImage(), TTL: time.Hour, Policy: sandbox.Policy{EgressAllow: []string{le.Egress.AllowedEntry()}}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), sb.ID()) })
 	res := sh(t, sb, "curl -sS -k -m 20 -o /dev/null -w '%{http_code}' "+le.Egress.AllowedURL+"/default/allowed")

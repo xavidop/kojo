@@ -29,7 +29,8 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "description": "Allow lists the hosts the sandbox may reach: \"host\" or \"*.domain\",\nfor ports 443 and 80, or \"host:port\" for another port."
         }
       },
       "additionalProperties": false,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -145,6 +146,9 @@ func forgeDomains(cloneURL string) []string {
 // "*.domain") lets a request through to domain or one of its subdomains.
 func reaches(entry, domain string) bool {
 	entry = strings.ToLower(strings.TrimSpace(entry))
+	if host, _, err := net.SplitHostPort(entry); err == nil {
+		entry = host // on any port
+	}
 	base, wildcard := strings.CutPrefix(entry, "*.")
 	under := func(sub, parent string) bool { return sub == parent || strings.HasSuffix(sub, "."+parent) }
 	return under(base, domain) || (wildcard && under(domain, base))
@@ -185,8 +189,8 @@ func (r *run) historyFetchPolicy() sandbox.Policy {
 	}
 	forgeName, _, _ := strings.Cut(r.ses.Repo, "/")
 	return sandbox.Policy{
-		EgressAllow: []string{u.Hostname()},
-		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{u.Hostname()}, Scope: "contents:read"}},
+		EgressAllow: []string{sandbox.EgressHost(u)},
+		Credentials: []sandbox.CredentialRef{{Name: forgeName, Hosts: []string{sandbox.EgressHost(u)}, Scope: "contents:read"}},
 	}
 }
 

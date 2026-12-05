@@ -533,6 +533,9 @@ func (b *Boot) Validate() error {
 	for _, h := range p.PrivateHosts {
 		if err := ValidHostPattern(h); err != nil {
 			bad("sandbox.proxy.private_hosts: %v", err)
+		} else if _, _, hasPort := SplitHostPattern(h); hasPort {
+			// The allowlist decides the ports; this names hosts.
+			bad("sandbox.proxy.private_hosts: %q: name the host without a port", h)
 		}
 	}
 

@@ -462,6 +462,15 @@ func TestSandboxPolicyAddsOnlyTheCloneCredential(t *testing.T) {
 	none := core.PolicyFor("", "", sk)
 	assert.Equal(t, []string{"proxy.golang.org"}, none.EgressAllow)
 	assert.Empty(t, none.Credentials, "a session without a repository gets no credential")
+
+	// A forge on another port is named with it, in the allowlist and on the
+	// credential: an entry without a port allows only 443 and 80.
+	dev := core.PolicyFor("forgejo/acme/api", "http://forgejo:3000/acme/api.git", sk)
+	assert.Equal(t, []string{"proxy.golang.org", "forgejo:3000"}, dev.EgressAllow)
+	require.Len(t, dev.Credentials, 1)
+	assert.Equal(t, []string{"forgejo:3000"}, dev.Credentials[0].Hosts)
+	std := core.PolicyFor("gitlab/acme/api", "https://GitLab.example.com:443/acme/api.git", sk)
+	assert.Equal(t, []string{"proxy.golang.org", "gitlab.example.com"}, std.EgressAllow, "443 is the default")
 }
 
 func TestAutoMergeOnlyOnGreenRequiredChecks(t *testing.T) {
