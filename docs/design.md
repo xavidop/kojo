@@ -1575,7 +1575,11 @@ Decided:
 - `.factory/factory.yaml` gives `settings/merge_policy`.
 - `.factory/schedules.yaml` gives `schedules`.
 
-Before this design, an edit to either from the dashboard, the API, MCP or `kojo config apply` was saved only in kōjō. `SyncRepo` (`internal/skills/resolver.go`) copies the files into the scope on every push and before every session, so the next push or session silently undid the edit. Skills already work the right way: activating a skill kept in git opens a pull request (`openSkillPR`, `internal/dashboard/skills.go`).
+Before this design, an edit to either from the dashboard, the API, MCP or `kojo config apply` was saved only in kōjō.
+- **Undone silently.** `SyncRepo` (`internal/skills/resolver.go`) copies the files into the scope on every push and before a session's first attempt (not dry runs). So the next one silently undid an edit to an object the file holds.
+- **What `SyncRepo` writes.** It applies the merge policy's defaults, and replaces `trigger_permission` with the org's.
+- **When the file has no `merge_policy` key,** `SyncRepo` leaves a dashboard-set merge policy alone, so that case was never undone.
+- **`factory.yaml` holds only `merge_policy`:** it is decoded strictly into `skills.FactoryFile`. Skills already work the right way: activating a skill kept in git opens a pull request (`openSkillPR`, `internal/dashboard/skills.go`).
 
 **Goals, non-goals, anti-goals**
 
@@ -1598,7 +1602,7 @@ Before this design, an edit to either from the dashboard, the API, MCP or `kojo 
   - `trigger_permission` reaching `factory.yaml`, which cannot set it.
 
 **When an object is git-managed.** Read at the default branch's head when the edit is made, through the same `ReadRepo` `SyncRepo` uses:
-- `settings/merge_policy` at a repository's scope is git-managed when `.factory/factory.yaml` exists, whether or not it has a `merge_policy` key yet.
+- `settings/merge_policy` at a repository's scope is git-managed when `.factory/factory.yaml` exists and has a `merge_policy` key. Without the key, `SyncRepo` already leaves a dashboard setting alone, so that case keeps today's behaviour.
 - `schedules` is git-managed when `.factory/schedules.yaml` exists.
 
 A file that exists but does not parse refuses the edit (422) with the parse error: fix the file in git first.
@@ -1619,15 +1623,24 @@ type FactoryResult struct {
 func (e *Engine) ProposeFactoryChange(ctx context.Context, p FactoryProposal) (*FactoryResult, error)
 ```
 
-- **Validation first.** The content is validated as the config manager validates a put. `trigger_permission` is dropped from a merge policy, as `SyncRepo` drops it, and the response says so.
-- **The branch.** Each object has a fixed branch: `kojo/config-merge-policy` or `kojo/config-schedules`.
-  - **When the branch has an open pull request** from kōjō, the new file is built from that branch's head, and committed there with `CommitFiles(WithExpectedHead(head))`. A moved head is retried once, after reading again.
-  - **When it has none,** the branch is created at the default branch's head, or reset to it if a stale branch is left from a closed pull request. The commit is made, and a pull request is opened against the default branch.
+- **Validation first.** The content is validated as the config manager validates a put.
+- **`trigger_permission`** is never written: `factory.yaml` cannot set it, and `SyncRepo` replaces it with the org's.
+  - A proposal is refused (409) when the repository's live `trigger_permission` differs from the org's. After the merge, `SyncRepo` would quietly loosen or tighten it. The message says to set it at the org, or remove the repository's override first.
+  - A proposal that changes only `trigger_permission` is refused for the same reason.
+- **The branch.** Each proposal names its branch `kojo/config-merge-policy-<id>` or `kojo/config-schedules-<id>`, where `<id>` is short and random.
+  - **The pending pull request** is the open pull request from kōjō whose head has that prefix, found through `ListPullRequests`.
+  - **When there is one,** the new file is built from its branch's head, and committed there with `CommitFiles(WithExpectedHead(head))`. A moved head is retried once, after reading again.
+  - **When there is none,** a new branch is created at the default branch's head, the commit is made, and a pull request is opened against the default branch.
+  - **No branch is ever reset or deleted,** so the forge interface gains no such method. A closed pull request's branch is left as the forge leaves it.
 - **Editing the file.**
   - The file is edited as a `yaml.v3` node tree.
-  - **`factory.yaml`:** only the `merge_policy` mapping is replaced. Other keys, comments and order stay. A field equal to its default is still written when the person set it.
+  - **`factory.yaml`:**
+    - The forms send the whole object, so the server cannot tell which fields the person set. It compares the proposal with the object the file at the branch head makes today, after `SyncRepo`'s normalisation: defaults applied, the org's `trigger_permission`.
+    - It writes only the fields that differ, as keys of the `merge_policy` mapping. Every other key, and every comment, stays as it is.
+    - So a file that said only `mode: ask` gets one more key, not every default. Today's built-in sensitive paths are not frozen into it.
+  - **Taking the repository's merge policy back to the org's** (`{inherit: true}`) removes the `merge_policy` key. `SyncRepo` then takes back the override git made.
   - **`schedules.yaml`:** the list is replaced. A schedule whose content did not change keeps its node, comments included, and changed or new schedules are written plainly.
-  - The result must parse back, through `skills` `FactoryFile` and `ParseSchedules`, into exactly the proposed object. Otherwise nothing is pushed and the error is returned (500, logged).
+  - The result must parse back, through `skills.FactoryFile` and `ParseSchedules` and then `SyncRepo`'s normalisation, into the proposal under the same normalisation. Otherwise nothing is pushed and the error is returned (500, logged).
 - **The pull request:**
   - **Title:** "Update the merge policy" or "Update the schedules".
   - **Description:**
@@ -1646,11 +1659,14 @@ func (e *Engine) ProposeFactoryChange(ctx context.Context, p FactoryProposal) (*
 - **`PUT /api/v1/config/object`.** For a git-managed object it answers `202 Accepted` with `{"pull_request": {"number", "url"}, "updated": bool}`. Otherwise it answers 200 with a revision, as today. The role check and `guard` run before either.
 - **`POST /api/v1/config/apply`.** Each git-managed repository object becomes a proposal. The answer lists the revisions written and the pull requests opened or updated. `--dry-run` lists the pull requests it would open.
 - **MCP's config write tool,** if there is one, through the same handler.
+- **Rollback** (`POST /revisions/{id}/activate`, MCP `kojo_rollback`). For a git-managed object, it becomes a proposal of that revision's content.
 - **The dashboard's forms.**
-  - The merge policy form of a repository and the schedules screen filtered to a repository.
+  - The merge policy form of a repository's scope, and the schedules screen, which lists every scope's schedules; a git-managed repository's rows there are proposals.
   - For a git-managed object the Save button reads "Open pull request", and a banner names the open pull request with a link.
-  - `GET /config/object` gains `git_managed: bool` and `pending: {number, url}`. `pending` is found by listing open pull requests whose head is the object's branch, cached for 60 s per repository.
-  - The form's starting values are the live object, and the banner says the pending pull request may already change them.
+  - `GET /config/object` gains `git_managed: bool` and `pending: {number, url, content}`. `content` is the object as the pending pull request's file makes it, so a second edit builds on the first.
+    - On the schedules screen, adding B after A then keeps A.
+    - The pending pull request is found as above and cached for 60 s per repository.
+  - A form starts from `pending.content` when there is one, and from the live object otherwise.
 
 **Moving a repository to git**
 
@@ -1660,11 +1676,18 @@ func (e *Engine) ProposeFactoryChange(ctx context.Context, p FactoryProposal) (*
   - The file builder is the one `kojo config export --factory` uses. Move it from `internal/cli/factory_export.go` into a package the CLI and the server can both import.
   - Nothing is written when there is nothing to move (409, with the reason).
 - **`kojo config export --factory <dir> --scope repo:<id> --pr`** calls that endpoint instead of writing to `<dir>`. `--pr` is refused with `--scope org`.
-- **The dashboard's repository page** gets a "Move to the repository" button for an admin, shown when neither file exists.
+- **The repositories settings list** (`settings/repos.js`) gets a "Move to the repository" action on a repository's row, for an admin.
+  - It is shown when neither file exists, or `factory.yaml` exists without a `merge_policy` key; in that case the key is added.
+  - It is refused, as proposals are, when the repository's live `trigger_permission` differs from the org's.
 
 **Cases the build must hold**
 
-- A repository whose `factory.yaml` has comments, and keys other than `merge_policy`: only `merge_policy` changes, and the comments stay.
+- A `factory.yaml` with comments, and `merge_policy: {mode: ask}`, and an edit of `approval_timeout`: the file gains that one key, and the comments stay.
+- Adding schedule A, then schedule B while the pull request is open: the pull request has both.
+- `{inherit: true}` on a git-managed merge policy: the key is removed, and after the merge the scope inherits.
+- A rollback of a git-managed object: a pull request, and no revision.
+- A repository whose override sets a `trigger_permission` other than the org's: proposals and Move are refused with the reason.
+- A `factory.yaml` without a `merge_policy` key and a live dashboard override: an edit is a revision, as today.
 - Two edits in a row: one pull request with two commits.
 - An edit after the pull request was closed unmerged: a new pull request, from the default branch's head.
 - A `factory.yaml` that does not parse: 422, and nothing pushed.
