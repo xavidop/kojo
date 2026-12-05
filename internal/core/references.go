@@ -355,10 +355,30 @@ func (e *Engine) followMerge(ctx context.Context, f forge.Forge, ev *forge.Event
 		title += ": " + t
 	}
 	var errs []error
+	// Read once, for a target that is the repository itself: an event of a
+	// closed pull request does not say which branch it was merged into.
+	var intoDefault *bool
 	for _, fu := range follow {
 		for _, target := range fu.Repos {
 			if cameFrom[target] {
 				continue
+			}
+			if target == source {
+				if intoDefault == nil {
+					into, base, err := mergedIntoDefault(ctx, f, ev.Repo, ev.Number)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("follow-up on %s: %w", target, err))
+						continue
+					}
+					intoDefault = &into
+					if !into {
+						_ = e.reject(ctx, ev.Actor, target, "a merge into a branch other than the default starts no follow-up on the repository itself",
+							map[string]any{"number": ev.Number, "base": base})
+					}
+				}
+				if !*intoDefault {
+					continue
+				}
 			}
 			req := store.Request{
 				Surface: f.Name(), Kind: KindPRMerged, Repo: target, Skill: fu.Skill, Title: title,
@@ -390,6 +410,22 @@ func (e *Engine) followMerge(ctx context.Context, f forge.Forge, ev *forge.Event
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// mergedIntoDefault says whether a merged pull request went into its
+// repository's default branch, and names the branch it went into. A merge
+// into a feature or release branch, or of a stacked pull request into the
+// branch it stacks on, leaves the default branch without the change.
+func mergedIntoDefault(ctx context.Context, f forge.Forge, repo forge.Repo, number int) (bool, string, error) {
+	pr, err := f.GetPR(ctx, repo, number)
+	if err != nil {
+		return false, "", err
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return false, "", err
+	}
+	return pr.Base == info.DefaultBranch, pr.Base, nil
 }
 
 type referenceKey struct{}

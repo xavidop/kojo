@@ -89,3 +89,26 @@ func TestOnMergeOfItselfOpensAPullRequestAgainstTheDefaultBranch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, list, 1)
 }
+
+// A pull request merged into another branch (a feature or release branch,
+// or kōjō's own stacked pull request merged into the person's) is not on
+// the default branch, so on_merge on the repository itself starts nothing.
+func TestOnMergeOfItselfIgnoresMergesIntoOtherBranches(t *testing.T) {
+	t.Parallel()
+	f, repo := newForge(t)
+	h := newHarness(t, touchDocsRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	ctx := context.Background()
+	h.putSkill("touch-docs", map[string]string{"SKILL.md": touchDocsSkill, "goals.yaml": "max_attempts: 1\n"})
+	enableRepo(t, h, config.RepoEntry{OnMerge: []config.FollowUp{{Skill: "touch-docs", Repos: []string{repoID}}}})
+	f.SeedCommit(repo, "feature", "fix add", []forge.FileChange{{Path: "add.sh", Content: []byte("#!/bin/sh\necho $(( $1 + $2 ))\n")}})
+	f.SeedCommit(repo, "docs-for-feature", "docs", []forge.FileChange{{Path: "AGENTS.md", Content: []byte("add.sh adds\n")}})
+	n := f.AddPR(repo, forge.PullRequest{Title: "docs for the fix", Author: "ana", Head: "docs-for-feature", Base: "feature"})
+
+	_ = h.engine.HandleForgeEvent(ctx, f, &forge.Event{Kind: forge.EventPRClosed, Repo: repo, Actor: "ana", Number: n, IsPR: true,
+		Merged: true, Title: "docs for the fix", DeliveryID: "m-1"})
+	h.drain()
+
+	list, err := h.store.ListSessions(ctx, store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Empty(t, list, "the default branch does not hold the change")
+}

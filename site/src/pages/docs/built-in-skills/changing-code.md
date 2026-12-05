@@ -393,7 +393,7 @@ Updates the documentation a pull request made untrue, and only that; reports wha
 
 **What it does.** It reads the pull request's diff and lists every command, flag, config key, environment variable, path and behaviour the diff adds, renames or removes. It searches the documentation for each (the README, `docs/`, and every Markdown, MDX, reStructuredText and AsciiDoc file), and edits only what the change made untrue or left out, spelling each name as the diff does. It never writes a changelog entry and leaves unrelated documentation alone. When nothing needs updating, it changes nothing and says in the report what it searched for: that is a success, not a failure.
 
-**Starting it.** A mention on the pull request; `auto.pr_opened` or `auto.pr_updated` of the repository (new commits kōjō pushed itself start nothing, so it does not run again on its own edits); `kojo run --repo github/acme/api --pr 412 --skill docs-sync "bring the docs up to date"`; or after a merge, through `on_merge` naming the repository itself:
+**Starting it.** A mention on the pull request; `auto.pr_opened` of the repository; `kojo run --repo github/acme/api --pr 412 --skill docs-sync "bring the docs up to date"`; or after a merge, through `on_merge` naming the repository itself:
 
 ```yaml
 repos:
@@ -404,7 +404,7 @@ repos:
         repos: [github/acme/api]
 ```
 
-After a merge the session clones the default branch, which holds the merged change, reads the pull request with `get_pr_diff`, and opens a pull request of its own against the default branch, whose description says `Follows #<n>`. A pull request it opened starts no `on_merge` session when it merges. On an open pull request, its edits come as a pull request stacked on the person's.
+Only a merge into the default branch starts it; a merge into another branch, such as a stacked pull request merged into the branch it stacks on, does not. The session clones the default branch, which holds the merged change, reads the pull request with `get_pr_diff`, and opens a pull request of its own against the default branch, whose description says `Follows #<n>`. A pull request it opened starts no `on_merge` session when it merges. On an open pull request, its edits come as a pull request stacked on the person's. Each run opens one, so a skill under `auto.pr_updated`, which runs on every push, would open one per push.
 
 **Goals.**
 
