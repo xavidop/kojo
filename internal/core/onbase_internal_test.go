@@ -268,6 +268,19 @@ func TestOnBaseSession(t *testing.T) {
 	assert.False(t, r.onBaseSession(), "a history eval's check session")
 }
 
+func TestCapForUnverified(t *testing.T) {
+	t.Parallel()
+	reasons := []string{`check "new tests see the change": unverified: no merge base`}
+	for _, action := range []string{actAutoMerge, actAskOpen, actReadyPR, actAskMerge} {
+		got := capForUnverified(decision{action, "low risk"}, reasons)
+		assert.Equal(t, actDraftPR, got.Action, action)
+		assert.Contains(t, got.Reason, "could not be verified")
+		assert.Contains(t, got.Reason, reasons[0])
+	}
+	draft := decision{actDraftPR, "the critic rejected it"}
+	assert.Equal(t, draft, capForUnverified(draft, reasons), "a draft stays as it is")
+}
+
 func TestReportNamesUnverifiedChecks(t *testing.T) {
 	t.Parallel()
 	r := &run{st: &state{Results: []SkillResult{{Skill: "write-tests", Passed: true, Attempts: 1, Checks: []CheckResult{

@@ -167,6 +167,69 @@ func TestOnBaseFallsBackToTheBaseSHA(t *testing.T) {
 	assert.True(t, cp.Results[0].Checks[0].Passed, cp.Results[0].Checks[0].Output)
 }
 
+// A result with an unverified check is published as a draft, whatever the
+// merge policy would have done with it.
+func TestUnverifiedIsPublishedAsADraft(t *testing.T) {
+	t.Parallel()
+	const recordings = `
+- purpose: subagent:probe
+  turns:
+    - tool_calls:
+        - { name: write_file, input: { path: tests/probe_test.sh, content: "true\n" } }
+    - text: "Added tests/probe_test.sh."
+`
+	x := newPRFixture(t, recordings, baseGoals, 0, true, false)
+	ctx := context.Background()
+	putRepos(t, x.h, map[string]config.RepoEntry{fuRepoID: {Enabled: true, AllowAutoMerge: true}})
+	_, err := x.h.cfg.Put(ctx, store.ScopeOrg, config.ObjMergePolicy,
+		config.MergePolicy{Mode: config.MergeAuto, Risk: config.RiskPolicy{LowBelow: 0.5, HighAbove: 0.8}}, "test", "")
+	require.NoError(t, err)
+	x.f.SetProtection(x.repo, "feature", forge.Protection{Protected: true, RequiredChecks: []string{"ci"}})
+
+	ses := x.run(t, false)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	require.NotNil(t, ses.Result)
+	assert.True(t, ses.Result.Passed, "an unverified check does not reject the work")
+	prs := x.f.callsOf("OpenPR")
+	require.Len(t, prs, 1)
+	assert.True(t, prs[0].PR.Draft)
+	assert.Contains(t, prs[0].PR.Body, "could not be verified")
+	assert.Contains(t, prs[0].PR.Body, "no merge base of the pull request and main within 200 commits")
+	assert.Empty(t, x.f.callsOf("MergePR"))
+}
+
+// A follow-up round with an unverified check is pushed only to a draft:
+// on a pull request ready for review it is not pushed.
+func TestUnverifiedFollowUpRoundPushesOnlyToADraft(t *testing.T) {
+	t.Parallel()
+	x := newFollowUpFixture(t, followUpRecordings, config.RepoEntry{}, nil, store.Request{})
+	x.f.SetDraft(x.repo, x.pr, false)
+	// main is replaced by a history the pull request shares nothing with,
+	// so its merge base cannot be found.
+	dir := x.f.dirs[x.repo.Path]
+	tree, err := x.f.run(dir, nil, nil, "rev-parse", "main^{tree}")
+	require.NoError(t, err)
+	orphan, err := x.f.run(dir, nil, nil, "commit-tree", tree, "-m", "rewritten")
+	require.NoError(t, err)
+	_, err = x.f.run(dir, nil, nil, "update-ref", "refs/heads/main", orphan)
+	require.NoError(t, err)
+	x.h.putSkill("change", map[string]string{"SKILL.md": changeSkill,
+		"goals.yaml": "max_attempts: 1\nchecks:\n  - name: base\n    run: \"true\"\n    on_base: true\n"})
+	pushes := len(x.f.callsOf("CommitFiles"))
+
+	require.NoError(t, x.mention("bob", "@kojo-bot add notes", "d-1"))
+	x.h.drain()
+	rounds := x.followUps(t)
+	require.Len(t, rounds, 1)
+	ses := rounds[0]
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	cp := checkpointOf(t, &ses)
+	assert.Contains(t, cp.PRBaseMissing, "no merge base")
+	assert.Len(t, x.f.callsOf("CommitFiles"), pushes, "nothing is pushed to a pull request ready for review")
+	comments := x.comments(t)
+	assert.Contains(t, comments[len(comments)-1], "Nothing was pushed: a check of the goal critic could not be verified")
+}
+
 func TestOnBaseWithNoMergeBaseIsUnverified(t *testing.T) {
 	t.Parallel()
 	x := newPRFixture(t, probeRecordings, baseGoals, 0, true, false)
