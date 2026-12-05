@@ -504,7 +504,9 @@ func (r *run) mergeWhenGreen(ctx context.Context) error {
 
 // targetBranch is the branch the session's pull request goes against: the
 // default branch, or, for work on a pull request, that pull request's own
-// branch. It is empty when that branch cannot be read.
+// branch. A fork's branch name means nothing in the base repository, so
+// work on a fork's pull request goes against that pull request's base. It
+// is empty when the pull request cannot be read.
 func (r *run) targetBranch(ctx context.Context) string {
 	req := r.ses.Request
 	if !req.IsPR || req.Number == 0 {
@@ -517,6 +519,9 @@ func (r *run) targetBranch(ctx context.Context) string {
 	pr, err := f.GetPR(ctx, r.repo(), req.Number)
 	if err != nil {
 		return ""
+	}
+	if pr.Fork {
+		return pr.Base
 	}
 	return pr.Head
 }

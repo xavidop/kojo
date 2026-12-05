@@ -91,7 +91,7 @@ A message never stops a session, whatever it says: kōjō does not take "stop" o
 
 A pull request kōjō opened is continued, not stacked on. kōjō knows its own pull requests from its store, which records each one it opens, never from the branch name. While one of them is open:
 
-- **A mention** from someone with `trigger_permission` starts a follow-up: a session that works on the pull request's branch at its current head, commits people pushed included, and adds a commit to the same branch. No pull request is opened. On anyone else's pull request a mention works as before: kōjō opens a pull request against that pull request's branch.
+- **A mention** from someone with `trigger_permission` starts a follow-up: a session that works on the pull request's branch at its current head, commits people pushed included, and adds a commit to the same branch. No pull request is opened. On a person's pull request, a mention by its author, or by anyone once someone with `trigger_permission` added the `kojo:commit` label, commits to that pull request's branch when kōjō may write there; any other mention opens a pull request of kōjō's own on top of it, as before, and when the author or the label asked, kōjō says on the pull request why it did not commit to the branch.
 - **A failed check** starts a follow-up only where the repository opts in with `follow_up.checks` (below). Without it, the event goes the way of `auto.check_failed`, as on any pull request.
 - **Review comments and reviews without a mention** stay what they were: material for [lessons](/docs/memory/). Nothing is pushed that nobody asked for.
 

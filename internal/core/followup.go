@@ -147,29 +147,49 @@ func (e *Engine) roundsLeft(ctx context.Context, repoID string, number int, snap
 }
 
 // mentionFollowUp turns a trusted maintainer's mention on one of kōjō's
-// open pull requests into a follow-up request. It leaves req alone for any
-// other pull request: the mention then opens a pull request of its own
-// against that one's branch, as before. Past the cap it answers on the pull
+// open pull requests into a follow-up request. A pull request kōjō did not
+// open goes to mentionForeign (foreign.go): its author's mention, or its
+// label, commits to its branch; any other mention opens a pull request of
+// its own on top of it, as before. Past the cap it answers on the pull
 // request and refuses.
 func (e *Engine) mentionFollowUp(ctx context.Context, f forge.Forge, ev *forge.Event, snap *config.Snapshot, req *store.Request) error {
 	if !ev.IsPR || ev.Number <= 0 {
 		return nil
 	}
-	repoID := ev.Repo.String()
-	pr, err := e.ownOpenPR(ctx, repoID, ev.Number)
-	if err != nil || pr == nil {
+	pr, err := e.ownOpenPR(ctx, ev.Repo.String(), ev.Number)
+	if err != nil {
 		return err
 	}
+	if pr == nil {
+		return e.mentionForeign(ctx, f, ev, snap, req)
+	}
+	if stop, err := e.followUpGate(ctx, f, ev, snap, pr.SessionID); stop || err != nil {
+		return err
+	}
+	req.FollowUp = &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpMention, Thread: e.openerThread(ctx, pr.SessionID)}
+	return nil
+}
+
+// followUpGate refuses a follow-up round while a session on the pull
+// request is still open, and past the repository's cap on rounds, with an
+// answer on the pull request. footerSession is the session the answer is
+// signed with: the one that opened the pull request, or none.
+func (e *Engine) followUpGate(ctx context.Context, f forge.Forge, ev *forge.Event, snap *config.Snapshot, footerSession string) (stop bool, err error) {
+	repoID := ev.Repo.String()
 	answer := func(text string) {
-		if _, cerr := f.Comment(forge.WithPullRequest(ctx, true), ev.Repo, ev.Number, text+"\n\n"+footer(pr.SessionID)); cerr != nil {
-			e.Log.Warn("answer a mention on a pull request kōjō opened", "repo", repoID, "number", ev.Number, "err", cerr)
+		foot := "<sub>Posted by kōjō</sub>"
+		if footerSession != "" {
+			foot = footer(footerSession)
+		}
+		if _, cerr := f.Comment(forge.WithPullRequest(ctx, true), ev.Repo, ev.Number, text+"\n\n"+foot); cerr != nil {
+			e.Log.Warn("answer a mention on a pull request", "repo", repoID, "number", ev.Number, "err", cerr)
 		}
 	}
 	// A session that took the mention as a message was found before this
 	// (mentionToSession); one that is still open does not listen any more.
 	open, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repoID, Number: ev.Number, IsPR: true, Open: true, Limit: 1})
 	if err != nil {
-		return err
+		return true, err
 	}
 	if len(open) > 0 {
 		why := "it is finishing its work"
@@ -177,20 +197,19 @@ func (e *Engine) mentionFollowUp(ctx context.Context, f forge.Forge, ev *forge.E
 			why = firstNonEmpty(MessagesClosed(full), why)
 		}
 		answer(fmt.Sprintf("kōjō is still busy with this pull request in session %s (%s). Mention it again once that session is over.", open[0].ID, why))
-		return e.reject(ctx, ev.Actor, repoID, "a session is still busy with the pull request", map[string]any{"number": ev.Number, "session": open[0].ID})
+		return true, e.reject(ctx, ev.Actor, repoID, "a session is still busy with the pull request", map[string]any{"number": ev.Number, "session": open[0].ID})
 	}
 	had, max, err := e.roundsLeft(ctx, repoID, ev.Number, snap)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if had >= max {
 		answer(fmt.Sprintf("kōjō has made %d follow-up rounds on this pull request, as many as this repository allows (repos.%s.follow_up.max_rounds is %d), so it makes no more changes here. Push the change yourself, or ask an operator to raise the cap.",
 			had, repoID, max))
-		return e.reject(ctx, ev.Actor, repoID, "the pull request had all its follow-up rounds",
+		return true, e.reject(ctx, ev.Actor, repoID, "the pull request had all its follow-up rounds",
 			map[string]any{"number": ev.Number, "rounds": had, "max": max})
 	}
-	req.FollowUp = &store.FollowUp{Session: pr.SessionID, Branch: pr.Branch, Trigger: store.FollowUpMention, Thread: e.openerThread(ctx, pr.SessionID)}
-	return nil
+	return false, nil
 }
 
 // openerThread is the chat thread of the session that opened a pull

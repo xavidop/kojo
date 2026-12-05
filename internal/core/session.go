@@ -88,6 +88,9 @@ type state struct {
 	// Plan is the plan written before a skill that changes code, and
 	// whether the request's issue carries the plan label (plan.go).
 	Plan *planState `json:"plan,omitempty"`
+	// StackAnnounced is set once a session that stacks on a person's pull
+	// request said why it does not commit to its branch (foreign.go).
+	StackAnnounced bool `json:"stack_announced,omitempty"`
 }
 
 type prRef struct {
@@ -392,6 +395,9 @@ func (r *run) load(ctx context.Context) error {
 	if err := r.loadFollowUp(ctx); err != nil {
 		return err
 	}
+	// Asked to commit to a person's branch that kōjō does not write to, it
+	// stacks and says why (foreign.go).
+	r.announceStack(ctx)
 	// A request made with only a number (kojo run --issue 7) gets the title
 	// of what it points at, for the session list and the pull request.
 	if first && req.Repo != "" && req.Number > 0 && req.Title == "" {
