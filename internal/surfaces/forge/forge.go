@@ -233,7 +233,7 @@ type PullRequest struct {
 	HeadRepo string `json:"head_repo,omitempty"`
 	Fork     bool   `json:"fork,omitempty"`
 	Base     string `json:"base"`
-	BaseSHA string `json:"base_sha,omitempty"`
+	BaseSHA  string `json:"base_sha,omitempty"`
 	// MergeCommitSHA is empty unless Merged.
 	MergeCommitSHA string    `json:"merge_commit_sha,omitempty"`
 	HTMLURL        string    `json:"html_url"`
