@@ -4,6 +4,38 @@ entries:
   - annotations:
       artifacthub.io/license: Apache-2.0
     apiVersion: v2
+    appVersion: 0.4.0
+    created: "2026-12-05T11:07:54.077619542Z"
+    description: 'kōjō 工場, a self-hosted software factory: autonomous agents that
+      build features, fix bugs, review pull requests and audit security, with every
+      session in an isolated sandbox behind an allowlisting egress proxy.'
+    digest: 59294d1726f841a1f344d760f8ceff7ce57f80cf84568aa56c180a072f45a1d2
+    home: https://xavidop.github.io/kojo/
+    icon: https://raw.githubusercontent.com/xavidop/kojo/main/assets/png/logo-mark-512.png
+    keywords:
+    - kojo
+    - software-factory
+    - coding-agents
+    - ai-agents
+    - agent-sandbox
+    - code-review
+    - genkit
+    - pgvector
+    kubeVersion: '>=1.25.0-0'
+    maintainers:
+    - email: xavi_tb@hotmail.com
+      name: Xavier Portilla Edo
+      url: https://github.com/xavidop
+    name: kojo
+    sources:
+    - https://github.com/xavidop/kojo
+    type: application
+    urls:
+    - https://github.com/xavidop/kojo/releases/download/v0.4.0/kojo-0.4.0.tgz
+    version: 0.4.0
+  - annotations:
+      artifacthub.io/license: Apache-2.0
+    apiVersion: v2
     appVersion: 0.3.0
     created: "2026-12-03T18:23:23.346278082Z"
     description: 'kōjō 工場, a self-hosted software factory: autonomous agents that
@@ -129,4 +161,4 @@ entries:
     urls:
     - https://github.com/xavidop/kojo/releases/download/v0.1.0/kojo-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-03T18:23:23.346300836Z"
+generated: "2026-12-05T11:07:54.077643256Z"
