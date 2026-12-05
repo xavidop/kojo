@@ -69,3 +69,12 @@ func TestDecodeReposAuto(t *testing.T) {
 		assert.Contains(t, err.Error(), msg, auto)
 	}
 }
+
+// on_merge may name the repository itself: the session then runs there,
+// after the merge.
+func TestDecodeReposOnMergeAcceptsItself(t *testing.T) {
+	t.Parallel()
+	_, err := config.DecodeObject(config.ObjRepos, []byte(`{"repos": {"github/acme/api": {"enabled": true,
+		"on_merge": [{"skill": "docs-sync", "repos": ["github/acme/api"]}]}}}`))
+	require.NoError(t, err)
+}

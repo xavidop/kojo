@@ -324,6 +324,10 @@ func (e *Engine) mentionMayRead(ctx context.Context, f forge.Forge, ev *forge.Ev
 // "source". Nobody asked for these sessions; an operator did, by writing the
 // follow-up, and whoever merged had the source repository's permission to.
 //
+// A target that is the repository itself gets a session on its default
+// branch after the merge, with the merged pull request as the request's
+// Number (Request.AfterMerge) rather than as a reference.
+//
 // A merge is followed once, however often the forge reports it. Two
 // repositories that follow each other do not port back and forth: a pull
 // request a follow-up opened starts none, and a pull request made from a
@@ -363,6 +367,15 @@ func (e *Engine) followMerge(ctx context.Context, f forge.Forge, ev *forge.Event
 				Inputs: map[string]string{referenceInput + mentionReferenceName: fmt.Sprintf("%s#%d", source, ev.Number)},
 				// Not the delivery's ID: a forge may report one merge twice.
 				DedupeKey: fmt.Sprintf("on_merge:%s#%d:%s:%s", source, ev.Number, fu.Skill, target),
+			}
+			if target == source {
+				// The repository itself: the session works on its default
+				// branch, which now holds the merge, reads the pull request
+				// through get_pr_diff, and opens a pull request of its own.
+				// That one, merged, starts nothing (the return above), so
+				// the repository does not follow itself forever.
+				req.Number, req.IsPR, req.AfterMerge, req.Inputs = ev.Number, true, true, nil
+				req.Text = fmt.Sprintf("Pull request #%d was merged into the default branch. get_pr_diff reads what it changed.", ev.Number)
 			}
 			_, err := e.Submit(ctx, req)
 			switch {

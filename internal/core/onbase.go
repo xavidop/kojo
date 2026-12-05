@@ -173,10 +173,11 @@ func (r *run) seedFixturePR(ctx context.Context, sb sandbox.Sandbox) error {
 }
 
 // onBaseSession reports whether the session works on a pull request whose
-// code from before it an on_base check can run on.
+// code from before it an on_base check can run on. A session after a merge
+// works on the default branch, which holds the pull request already.
 func (r *run) onBaseSession() bool {
 	req := r.ses.Request
-	return req.IsPR && req.Number > 0 && req.History == nil
+	return req.IsPR && req.Number > 0 && req.History == nil && !req.AfterMerge
 }
 
 // execEnv is the environment of the subagent's exec tool and of the

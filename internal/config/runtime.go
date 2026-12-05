@@ -162,12 +162,14 @@ type RepoEntry struct {
 	// AllowAutoMerge lets this repository use the auto_merge policy. Only
 	// an admin sets it: a repository's own factory.yaml cannot opt itself in.
 	AllowAutoMerge bool `json:"allow_auto_merge,omitempty" yaml:"allow_auto_merge,omitempty"`
-	// OnMerge starts work on other repositories when a pull request is
-	// merged in this one. Each entry runs its skill on each of its
-	// repositories, with the merged pull request attached as the reference
-	// repository "source": the way a change to one SDK is ported to the
-	// others (skill port-sdk). The sessions may change code, as if an
-	// operator had started them; a target that is not enabled is skipped.
+	// OnMerge starts work when a pull request is merged in this
+	// repository. Each entry runs its skill on each of its repositories,
+	// with the merged pull request attached as the reference repository
+	// "source": the way a change to one SDK is ported to the others (skill
+	// port-sdk). A target that is this repository itself runs on its
+	// default branch after the merge, with no reference, and opens a pull
+	// request of its own. The sessions may change code, as if an operator
+	// had started them; a target that is not enabled is skipped.
 	OnMerge []FollowUp `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
 	// Linked are the other repositories of the same product, as
 	// forge/owner/name: an API and its web client, a service and its SDKs.
@@ -795,9 +797,6 @@ func DecodeObject(object string, content []byte) (any, error) {
 				for _, target := range fu.Repos {
 					if strings.Count(target, "/") < 2 {
 						return nil, fmt.Errorf("repository %s: on_merge target %q is not forge/owner/name", id, target)
-					}
-					if target == id {
-						return nil, fmt.Errorf("repository %s: on_merge cannot target the repository itself", id)
 					}
 				}
 			}

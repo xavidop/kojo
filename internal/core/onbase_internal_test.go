@@ -268,6 +268,14 @@ func TestOnBaseSession(t *testing.T) {
 	assert.False(t, r.onBaseSession(), "a history eval's check session")
 }
 
+// A session after a merge works on the default branch, which holds the
+// merged pull request: there is no code from before it to check.
+func TestOnBaseIsSkippedAfterAMerge(t *testing.T) {
+	t.Parallel()
+	r := &run{ses: &store.Session{Request: store.Request{IsPR: true, Number: 7, AfterMerge: true}}}
+	assert.False(t, r.onBaseSession())
+}
+
 func TestCapForUnverified(t *testing.T) {
 	t.Parallel()
 	reasons := []string{`check "new tests see the change": unverified: no merge base`}

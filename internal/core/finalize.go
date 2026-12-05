@@ -531,7 +531,7 @@ func (r *run) mergeWhenGreen(ctx context.Context) error {
 // branch. It is empty when that branch cannot be read.
 func (r *run) targetBranch(ctx context.Context) string {
 	req := r.ses.Request
-	if !req.IsPR || req.Number == 0 {
+	if !req.IsPR || req.Number == 0 || req.AfterMerge {
 		return r.st.BaseBranch
 	}
 	f, ok := r.forge()
@@ -822,6 +822,14 @@ func (r *run) prBody(dec decision, parts []repoChange, i int) string {
 	// to fit maxPRBody: the issue, the other pull requests, the footer.
 	head := b.String()
 	b.Reset()
+	// The merged pull request a session after a merge follows (on_merge).
+	if req.AfterMerge && req.Number > 0 {
+		if parts[i].linked == nil {
+			fmt.Fprintf(&b, "Follows #%d.\n\n", req.Number)
+		} else {
+			fmt.Fprintf(&b, "Follows %s#%d.\n\n", r.repo().Path, req.Number)
+		}
+	}
 	if req.Number > 0 && !req.IsPR {
 		switch c := parts[i]; {
 		case c.linked == nil:
