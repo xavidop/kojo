@@ -230,6 +230,30 @@ func TestUnverifiedFollowUpRoundPushesOnlyToADraft(t *testing.T) {
 	assert.Contains(t, comments[len(comments)-1], "Nothing was pushed: a check of the goal critic could not be verified")
 }
 
+// The judge of a session on a pull request reads the pull request's diff:
+// the recording answers only a prompt that holds a marker found nowhere
+// but in that diff.
+func TestTheJudgeReadsThePullRequestDiff(t *testing.T) {
+	t.Parallel()
+	const recordings = `
+- purpose: subagent:probe
+  turns:
+    - text: "Probed."
+- purpose: judge:probe
+  match: "PR_DIFF_MARKER_7"
+  turns:
+    - json: { pass: true, unmet: [], feedback: "" }
+`
+	goals := func(string) string {
+		return "max_attempts: 1\njudge:\n  rubric: |\n    - The report follows from the pull request.\n"
+	}
+	x := newPRFixture(t, recordings, goals, 1, false, false)
+	x.f.SetPRDiff(x.repo, 1, "--- a/add.sh\n+++ b/add.sh\n@@ -1 +1 @@\n-# PR_DIFF_MARKER_7 old\n+# new\n")
+	ses := x.run(t, true)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	assert.True(t, ses.Result.Passed, ses.Result.Report)
+}
+
 func TestOnBaseWithNoMergeBaseIsUnverified(t *testing.T) {
 	t.Parallel()
 	x := newPRFixture(t, probeRecordings, baseGoals, 0, true, false)

@@ -103,7 +103,7 @@ Constraints and checks need a sandbox. A skill that lists no sandbox tool and ha
 
 ## The judge
 
-`judge` adds a rubric that a model grades the result against. It runs only when every deterministic criterion has passed, so no model call is spent on work that already failed. The judge sees the rubric, the task, the subagent's final report, the recorded values, how many comments were posted, the names and states of the checks, and the diff. It is told to fail anything it cannot verify from that evidence and to trust the diff over the report.
+`judge` adds a rubric that a model grades the result against. It runs only when every deterministic criterion has passed, so no model call is spent on work that already failed. The judge sees the rubric, the task, the subagent's final report, the recorded values, how many comments were posted, the names and states of the checks, the diff, and, for a session on a pull request, the pull request's own diff (at most 60 KiB; a longer one loses its middle), so it can tell whether the work follows the pull request's change. It is told to fail anything it cannot verify from that evidence and to trust the diff over the report.
 
 Write rubric items as statements that can be checked against the report and the diff. One item per line.
 

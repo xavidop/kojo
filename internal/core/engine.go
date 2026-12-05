@@ -287,6 +287,14 @@ type run struct {
 	// shared is the link to the session's shareable report this run's
 	// pull request descriptions use (report.go).
 	shared *reportLink
+	// prDiff is the diff of the pull request the session works on, once
+	// the judge read it (critic.go). It is not checkpointed.
+	prDiff *prDiffRead
+}
+
+type prDiffRead struct {
+	text string
+	ok   bool
 }
 
 type openedForge struct {
