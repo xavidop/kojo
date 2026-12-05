@@ -891,6 +891,18 @@ func PersonKey(namespace, id string) string {
 	return namespace + ":" + id
 }
 
+// SkillOfPurpose is the skill a model call's purpose names: the <skill> of
+// subagent:<skill>, judge:<skill> or plan:<skill>, else "". A model step's
+// Name is its call's purpose.
+func SkillOfPurpose(purpose string) string {
+	for _, prefix := range []string{"subagent:", "judge:", "plan:"} {
+		if rest, ok := strings.CutPrefix(purpose, prefix); ok {
+			return rest
+		}
+	}
+	return ""
+}
+
 // MemoryQuery searches memory. With an Embedding the search is by cosine
 // similarity; otherwise by full-text match on Text.
 type MemoryQuery struct {
@@ -1164,6 +1176,17 @@ type Store interface {
 	// the repository of their session, "" for sessions without one. A zero
 	// to means up to now.
 	SpendByRepo(ctx context.Context, from, to time.Time) (map[string]float64, error)
+	// SpendBySkill sums the model cost of the steps started in [from, to)
+	// whose name is a skill's purpose (subagent:, judge: or plan:<skill>),
+	// by skill. Steps of sessions whose request is a dry run (evals, skill
+	// tests, history evals) are left out: they never count toward a
+	// skill's limit. Self-improvement sessions name no skill in their own
+	// calls, and their evals are dry runs. A zero to means up to now.
+	SpendBySkill(ctx context.Context, from, to time.Time) (map[string]float64, error)
+	// SpendByPerson sums the model cost of the steps started in [from, to)
+	// by the person of their session (Session.Person). Sessions without a
+	// person are left out. A zero to means up to now.
+	SpendByPerson(ctx context.Context, from, to time.Time) (map[string]float64, error)
 
 	// AppendStep stores a step and assigns its Seq.
 	AppendStep(ctx context.Context, st *Step) error

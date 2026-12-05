@@ -42,6 +42,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"caps race": testCapsRace,
 		"spend":     testSpendByRepo,
 
+		"spend by skill and person": testSpendBySkillAndPerson,
+
 		"campaigns":                  testCampaigns,
 		"campaign update":            testCampaignUpdate,
 		"campaign update serializes": testCampaignUpdateSerializes,

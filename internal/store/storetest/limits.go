@@ -347,3 +347,54 @@ func testSpendByRepo(t *testing.T, s store.Store) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 }
+
+// testSpendBySkillAndPerson: a skill's spend is the cost of the calls named
+// for it, outside dry runs; a person's is every call of their sessions.
+func testSpendBySkillAndPerson(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	bo := enqueue(t, s, reqBy("forgejo/acme/api", "bo@acme.test", "bo"))
+	ci := enqueue(t, s, reqBy("forgejo/acme/web", "token:ci", "ci"))
+	dry := reqBy("forgejo/acme/api", "bo@acme.test", "dry run")
+	dry.DryRun = true
+	dryRun := enqueue(t, s, dry)
+	event := enqueue(t, s, reqBy("forgejo/acme/api", "", "issue opened"))
+	step := func(ses *store.Session, name string, at time.Time, cost float64) {
+		t.Helper()
+		st := &store.Step{SessionID: ses.ID, Kind: store.StepModel, Name: name, Status: "running", StartedAt: at}
+		require.NoError(t, s.AppendStep(ctx, st))
+		st.Status, st.CostUSD, st.EndedAt = "ok", cost, at.Add(time.Second)
+		require.NoError(t, s.UpdateStep(ctx, st))
+	}
+	step(bo, "subagent:fix-bug", now.Add(-time.Hour), 1)
+	step(bo, "judge:fix-bug", now.Add(-time.Hour), 0.25)
+	step(bo, "orchestrator", now.Add(-time.Hour), 2)
+	step(ci, "plan:build-feature", now.Add(-2*time.Hour), 0.5)
+	step(ci, "subagent:fix-bug", now.Add(-30*time.Hour), 4)
+	step(dryRun, "subagent:fix-bug", now.Add(-time.Hour), 8)
+	step(event, "subagent:triage", now.Add(-time.Hour), 3)
+
+	skills, err := s.SpendBySkill(ctx, now.Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDeltaMapValues(t, map[string]float64{"fix-bug": 1.25, "build-feature": 0.5, "triage": 3}, skills, 1e-9,
+		"subagent, judge and plan calls count; the orchestrator's do not; a dry run does not")
+	people, err := s.SpendByPerson(ctx, now.Add(-24*time.Hour), time.Time{})
+	require.NoError(t, err)
+	assert.InDeltaMapValues(t, map[string]float64{"bo@acme.test": 3.25 + 8, "token:ci": 0.5}, people, 1e-9,
+		"every call counts for a person, a dry run's too; a session without a person counts for no one")
+
+	older, err := s.SpendBySkill(ctx, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"fix-bug": 4}, older, "to is exclusive, from inclusive")
+	olderPeople, err := s.SpendByPerson(ctx, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{"token:ci": 4}, olderPeople)
+
+	assert.Equal(t, "fix-bug", store.SkillOfPurpose("judge:fix-bug"))
+	assert.Equal(t, "fix-bug", store.SkillOfPurpose("subagent:fix-bug"))
+	assert.Equal(t, "build-feature", store.SkillOfPurpose("plan:build-feature"))
+	assert.Empty(t, store.SkillOfPurpose("orchestrator"))
+	assert.Empty(t, store.SkillOfPurpose("risk"))
+	assert.Empty(t, store.SkillOfPurpose("lessons"))
+	assert.Empty(t, store.SkillOfPurpose("subagent:"))
+}

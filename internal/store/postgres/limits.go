@@ -83,25 +83,51 @@ func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Durat
 
 // SpendByRepo implements store.Store.
 func (s *Store) SpendByRepo(ctx context.Context, from, to time.Time) (map[string]float64, error) {
+	return s.spendBy(ctx, `SELECT s.repo, sum(st.cost_usd) FROM steps st JOIN sessions s ON s.id = st.session_id
+		WHERE st.started_at >= $1 AND ($2::timestamptz IS NULL OR st.started_at < $2) AND st.cost_usd > 0
+		GROUP BY s.repo`, from, to)
+}
+
+// SpendBySkill implements store.Store. A step's name is its call's purpose;
+// split_part takes the skill out of subagent:, judge: and plan:<skill>.
+func (s *Store) SpendBySkill(ctx context.Context, from, to time.Time) (map[string]float64, error) {
+	return s.spendBy(ctx, `SELECT split_part(st.name, ':', 2), sum(st.cost_usd)
+		FROM steps st JOIN sessions s ON s.id = st.session_id JOIN requests rq ON rq.id = s.request_id
+		WHERE st.started_at >= $1 AND ($2::timestamptz IS NULL OR st.started_at < $2) AND st.cost_usd > 0
+		  AND (st.name LIKE 'subagent:%' OR st.name LIKE 'judge:%' OR st.name LIKE 'plan:%')
+		  AND split_part(st.name, ':', 2) <> ''
+		  AND NOT coalesce((rq.body->>'dry_run')::boolean, false)
+		GROUP BY 1`, from, to)
+}
+
+// SpendByPerson implements store.Store.
+func (s *Store) SpendByPerson(ctx context.Context, from, to time.Time) (map[string]float64, error) {
+	return s.spendBy(ctx, `SELECT s.person, sum(st.cost_usd) FROM steps st JOIN sessions s ON s.id = st.session_id
+		WHERE st.started_at >= $1 AND ($2::timestamptz IS NULL OR st.started_at < $2) AND st.cost_usd > 0
+		  AND s.person <> ''
+		GROUP BY s.person`, from, to)
+}
+
+// spendBy runs a query of (key, sum) rows over [from, to); a zero to is no
+// upper bound.
+func (s *Store) spendBy(ctx context.Context, query string, from, to time.Time) (map[string]float64, error) {
 	var upper any
 	if !to.IsZero() {
 		upper = to
 	}
-	rows, err := s.pool.Query(ctx, `SELECT s.repo, sum(st.cost_usd) FROM steps st JOIN sessions s ON s.id = st.session_id
-		WHERE st.started_at >= $1 AND ($2::timestamptz IS NULL OR st.started_at < $2) AND st.cost_usd > 0
-		GROUP BY s.repo`, from, upper)
+	rows, err := s.pool.Query(ctx, query, from, upper)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]float64{}
 	for rows.Next() {
-		var repo string
+		var key string
 		var sum float64
-		if err := rows.Scan(&repo, &sum); err != nil {
+		if err := rows.Scan(&key, &sum); err != nil {
 			return nil, err
 		}
-		out[repo] = sum
+		out[key] = sum
 	}
 	return out, rows.Err()
 }

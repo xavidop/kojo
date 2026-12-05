@@ -64,3 +64,42 @@ func (s *Store) SpendByRepo(_ context.Context, from, to time.Time) (map[string]f
 	}
 	return out, nil
 }
+
+// SpendBySkill implements store.Store.
+func (s *Store) SpendBySkill(_ context.Context, from, to time.Time) (map[string]float64, error) {
+	return s.spendBy(from, to, func(ses *store.Session, st *store.Step) string {
+		if ses.Request.DryRun {
+			return ""
+		}
+		return store.SkillOfPurpose(st.Name)
+	}), nil
+}
+
+// SpendByPerson implements store.Store.
+func (s *Store) SpendByPerson(_ context.Context, from, to time.Time) (map[string]float64, error) {
+	return s.spendBy(from, to, func(ses *store.Session, _ *store.Step) string { return ses.Person }), nil
+}
+
+// spendBy sums the cost of the steps started in [from, to) by the key of
+// each step; steps whose key is "" are left out.
+func (s *Store) spendBy(from, to time.Time, key func(*store.Session, *store.Step) string) map[string]float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]float64{}
+	for id, steps := range s.steps {
+		ses, ok := s.sessions[id]
+		if !ok {
+			continue
+		}
+		for i := range steps {
+			st := &steps[i]
+			if st.CostUSD <= 0 || st.StartedAt.Before(from) || (!to.IsZero() && !st.StartedAt.Before(to)) {
+				continue
+			}
+			if k := key(ses, st); k != "" {
+				out[k] += st.CostUSD
+			}
+		}
+	}
+	return out
+}
