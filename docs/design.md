@@ -1175,7 +1175,7 @@ What gets through on sbx is GET, HEAD, OPTIONS, and a POST to a path whose last 
 
 Decided:
 - A failed check on the default branch starts a fix only where an operator turned it on, and the fix is always a draft.
-- On a person's pull request, kōjō commits to their branch when the pull request's author asks, or when the pull request carries the label `kojo:commit`. Any other mention stacks a pull request on theirs, as before.
+- On a person's pull request, kōjō commits to their branch when the pull request's author asks, or when the pull request carries the label `kojo:commit` added by someone with `trigger_permission`. Any other mention stacks a pull request on theirs, as before.
 
 **Intent.** Follow-ups fix failed checks on kōjō's own pull requests only. Two cases still need a person:
 - The default branch goes red and stays red until someone notices.
@@ -1208,20 +1208,26 @@ Decided:
   - **Bitbucket:** a failed commit status.
 
   The event carries the branch (`Ref`), the commit and, when the forge says so, the pull request number. Nothing marks the default branch: the core compares `Ref` with the repository's default branch, as the push path does.
-- **Today's handling.** A failure that is not a follow-up runs `auto.check_failed`, with the trust of the event's actor. A CI bot has none, so the session is read-only.
+- **Today's handling.** A failure that is not a follow-up runs `auto.check_failed`, with the trust of the event's actor.
+  - **GitHub** uses the webhook's `sender`.
+  - **GitLab** uses the pipeline's `user`, and **Forgejo** the run's trigger user. That is normally the person who pushed, so the session can be trusted and publish under the merge policy, with no draft cap.
 - **Follow-ups.**
   - The code is `checkFollowUp`, `mentionFollowUp` and `loadFollowUp`, in `internal/core/followup.go`.
   - A follow-up clones `refs/heads/<branch>` and pushes with `CommitFiles(forge.WithExpectedHead(…))`.
   - `loadFollowUp` refuses any branch that is not `kojo/*`, and so does every adapter's `checkBranch`. `test/security` holds that branch rule.
 - **Pull requests.** `forge.PullRequest` has no head repository and no fork flag. A mention on someone else's pull request clones `refs/pull/N/head` and opens a pull request based on their branch.
+- **The default branch's head** is already returned by `GetRepo`, so no new forge method is needed for it.
+- **`forge.WithPullRequest(ctx, isPR bool)`** already exists. It says whether a number names an issue or a pull request, so the push below needs a context key of its own.
 
 **A. The default branch goes red**
 
 - **Config.** `repos.<id>.follow_up.default_branch: true` (operator; default off).
 - **Intake.** When an `EventCheckFailed` arrives:
-  - **Matching.** It is not a follow-up on kōjō's pull request. Its `Ref` is the repository's default branch, and its commit is that branch's current head, read from the forge: add a read-only `BranchHead(ctx, repo, branch)` method if no existing one gives it.
+  - **Matching.** It is not a follow-up on kōjō's pull request. Its `Ref` is the repository's default branch, and its commit is that branch's current head, from `GetRepo`.
+  - **With the setting off,** today's `auto.check_failed` path is unchanged, so an upgrade changes nothing. With it on, this path replaces that one for the default branch.
   - **One fix at a time.** If an earlier fix session for this repository is open, or its pull request is still open, the event is audited `request.reject` with `red_open` and nothing else happens.
   - **Stale events.** A commit that is not the head any more is `red_stale`.
+  - **After a declined fix.** When a fix pull request was closed without merging in the last 24 hours, and no commit since has made the branch green, the event is `red_declined`. A flaky or long-red branch then gets at most one draft a day.
   - **The request:**
     - Kind `store.KindBranchRed = "branch_red"`, a new trigger kind of `settings/limits`.
     - Skill `auto.check_failed`, else the orchestrator.
@@ -1230,15 +1236,20 @@ Decided:
   - **The text** holds the check's name, link and failure output from `CheckRuns(sha)`. It travels as `Request.Text`, inside the `untrusted(...)` fence.
 - **Session start.** It reads the default branch's head and its checks again. If no check of the head fails, the session ends `succeeded` with outcome `already_green` and changes nothing; that covers a flaky test and a hand fix. Otherwise it clones the head.
 - **Result.** A draft pull request against the default branch. It is never merged, never marked ready and never asked about, whatever the merge policy says, using the same cap as alerts. The description names the failed check (linked) and the red commit. A round the critic rejected is still a draft; it is never pushed anywhere else.
+- **Rounds on the draft.** Failed checks on the fix's own draft start no rounds, as with alerts: its actor `ci:<branch>` has no permission to borrow. A trusted person's mention on it is a follow-up, as on any kōjō pull request.
 
 **B. Commits on a person's pull request**
 
 - **When a mention commits to the branch.** A trusted mention (the author has `trigger_permission`) on an open pull request that is not kōjō's commits to that pull request's own branch when both of these hold:
-  1. The mention's author is the pull request's author, or the pull request has the label `repos.<id>.follow_up.label` (default `kojo:commit`). The labels are read through `GetIssue(WithPullRequest)`.
+  1. The mention's author is the pull request's author, or the pull request has the label `repos.<id>.follow_up.label` (default `kojo:commit`) and the label was added by someone with `trigger_permission`.
+     - **Reading the label.** The labels are read through `GetIssue(WithPullRequest)`. Who added the label comes from a new read-only forge method, `LabelAddedBy(ctx, repo, number, label)`: GitHub's issue timeline `labeled` events, GitLab's resource label events, Forgejo's issue timeline.
+     - **Why the adder matters.** On GitHub anyone with triage access can add labels, and on GitLab a Reporter can. A label added by someone without `trigger_permission` does not count.
+     - **Bitbucket.** Its pull requests have no labels, so there only the author's own mention commits to their branch.
   2. The branch is eligible:
      - the pull request is open;
      - its head repository is the base repository, not a fork;
      - its branch is not the default branch;
+     - its branch is not the base of another open pull request (a `develop` or release branch);
      - `BranchProtection` does not report the branch protected.
 
   Otherwise it stacks, as today. When a reason other than the label kept it from committing, the acknowledgement says which one.
@@ -1247,7 +1258,7 @@ Decided:
   - `loadFollowUp` accepts a branch outside `kojo/*` only when `Foreign` is set.
   - At session start it checks eligibility again: open, same head branch, not a fork, not protected.
   - The session clones `refs/heads/<branch>` at its current head.
-- **The push** is `CommitFiles(forge.WithExpectedHead(ctx, head), forge.WithPullRequest(ctx, number), repo, branch, …)`.
+- **The push** is `CommitFiles(forge.WithExpectedHead(ctx, head), forge.WithTargetPullRequest(ctx, number), repo, branch, …)`. `WithTargetPullRequest` is a new context key.
   - Every adapter's `checkBranch` accepts a branch outside `kojo/*` only when the context names a pull request and an expected head.
   - The adapter then reads that pull request itself and refuses (`forge.ErrBranchRefused`) unless:
     - it is open;
@@ -1258,6 +1269,7 @@ Decided:
     So a mistake in the core cannot push to any other branch.
   - The fake forge does the same. `test/security`'s branch rule gains these cases.
   - A moved branch behaves as in follow-ups: nothing is pushed, both commits go in a comment, and the session ends `branch_moved` with no retry.
+- **The merge policy** governs merging and marking ready, which kōjō never does on a person's pull request. So the push does not wait for an `ask` approval, and a high risk score does not stop it. The author asked, or someone allowed to trigger work added the label, and the pull request's own review still applies. The round's comment states the risk.
 - **What kōjō never does on a person's pull request:**
   - merge it;
   - change its draft state, title or description;
@@ -1266,7 +1278,7 @@ Decided:
   Each round ends with a comment on the pull request: what changed (the commit), the critic's verdict and the risk. A rejected round's comment says what was tried, and nothing is pushed.
 - **Rounds.** `follow_up.max_rounds` per pull request applies, counted as for kōjō's pull requests.
 - **Failed checks on a labeled pull request.** With `follow_up.checks` on and the label present, a failed check on the pull request's current head starts a round, as for kōjō's pull requests: once per commit, not while a session on it is open, and bounded by `max_rounds`.
-  - **Trust** is borrowed from the pull request's author. Their permission is read again and must meet `trigger_permission`; otherwise nothing runs (`request.reject`).
+  - **Trust** is borrowed from whoever added the label. Their permission is read again at each round and must meet `trigger_permission`; otherwise nothing runs (`request.reject`). This also covers Dependabot's and Renovate's pull requests, once a maintainer labels them.
   - **An author's own mention** without the label does not turn check rounds on.
 - **Memory.** A mention's session has the mention author as its person. A check round has none.
 
@@ -1286,7 +1298,11 @@ Decided:
 - A red commit that is no longer the head: `red_stale`.
 - A second red commit while a fix is open: `red_open`.
 - The head is green again at session start: `already_green`, and no pull request.
-- A labeled pull request whose author lost write access: a failed check starts nothing.
+- A labeled pull request whose labeler lost write access: a failed check starts nothing.
+- A label added by someone with triage access only: a mention by someone other than the author stacks, and failed checks start nothing.
+- A `develop` → `main` pull request whose `develop` is protected, or is the base of another open pull request: it stacks.
+- A fix pull request closed unmerged, then another red commit within 24 hours: `red_declined`.
+- `kojo:commit` on a Bitbucket pull request: there are no labels, and only the author's mention commits.
 - CI output reaches models only inside the fence.
 
 ### 17.7 Two skills: `write-tests` and `docs-sync`
@@ -1307,7 +1323,9 @@ Decided:
 - Tests for the lines it touched.
 - Docs that still describe the code.
 
-Both run on a pull request. Their commits follow §17.6 B: they go on the person's branch when the author asked or the label is on, and are stacked otherwise. `docs-sync` also runs after a merge.
+Both run on a pull request. Their commits follow §17.6 B: they go on the person's branch when the author asked or the label is on, and are stacked otherwise. A run started by `auto.pr_opened` has no asker, so only the label puts its commits on the branch. `docs-sync` also runs after a merge.
+
+The skills do not depend on §17.6 B being built: routing is decided at intake, so until it is built they stack.
 
 **Goals, non-goals, anti-goals**
 
@@ -1325,19 +1343,29 @@ Both run on a pull request. Their commits follow §17.6 B: they go on the person
   - A `write-tests` run that "fixes" the code under test.
   - Docs that name commands, flags or keys that do not exist.
 
+**What the core gains besides the critic**
+
+- **`auto.<event>` takes a skill or a list of skills.** Each skill starts its own session, so a repository running `review-pr` on `pr_opened` can add `docs-sync`. The JSON Schema and the docs change accordingly.
+- **No loops on kōjō's own pushes.** A `pr_updated` event whose actor is kōjō's own bot account starts nothing, so `auto.pr_updated: [docs-sync]` cannot loop on kōjō's own push.
+- **The judge reads the pull request.** For a pull-request session, the judge also gets the pull request's diff, clipped to 60 KiB, inside the `untrusted(...)` fence. Today it sees only the session's own diff, which cannot show whether tests or docs follow the pull request's change.
+
 **What the critic gains**
 
 1. **`allowed_paths: [<glob>…]`,** a constraint next to `forbidden_paths`, with the same doublestar globs and the same `${VAR}` expansion. Every changed path must match at least one entry: added, modified, deleted, and both sides of a rename.
    - The entry `@tests` matches what `eval.IsTestPath` matches. Move that function to a package the core and `internal/eval` can both import (for example `internal/testpaths`).
    - Leave `merge.go`'s own `isTestPath` as it is: changing it would change risk scores.
-2. **`on_base: true`,** a check option. The critic runs the check against the code from before the pull request, with the session's changes on top:
-   - In the sandbox, it adds a temporary `git worktree` at the pull request's merge base.
-   - It copies in the files the session changed: the new and edited tests.
-   - It runs the check there with `KOJO_ON_BASE=1`, then removes the worktree.
+2. **`on_base: true`,** a check option. The critic runs the check against the code from before the pull request, with the session's changes on top, in the workspace itself. That way installed dependencies, virtualenvs and generated files are still there; a separate worktree would lack them, and the new tests would fail for setup reasons:
+   - It takes the files the pull request changed that the session did not change.
+   - It checks them out at the merge base, and deletes the ones the pull request added.
+   - It runs the check with `KOJO_ON_BASE=1`.
+   - It restores those files from `HEAD`, the pull request's head; the workspace started there, and the session changed none of them.
+   - It checks that the tree is the one from before the check, and fails the goal as an error if not.
 
    With `expect_failure: true`, this means "fails without the change".
    - **The merge base.** For a pull-request session whose skill has an `on_base` check, the core fetches the base branch (up to 200 commits, as follow-ups do) and finds the merge base. It records it in the checkpoint, and sets `KOJO_PR_BASE` for `exec` and for checks.
-   - **When there is no base.** On a session without a pull request, or with no merge base found, an `on_base` check is reported skipped, never passed.
+   - **When there is no base.** On a session without a pull request, an `on_base` check is reported skipped. Today the critic counts a skipped check as passed.
+     - When the check has a value (its `skip_if_unset` variable is set) but no merge base was found, it is reported `unverified`. The result then publishes only as a draft, as when the critic rejects, with the reason in the description. This happens with a pull request deeper than the clone, or a base branch that moved more than 200 commits.
+     - The core first fetches the pull request's `BaseSHA` and enough of the head's history to find the merge base, before giving up.
 
 **`write-tests`**
 
@@ -1355,6 +1383,7 @@ Both run on a pull request. Their commits follow §17.6 B: they go on the person
 - **`goals.yaml`:**
   - `max_attempts: 3`.
   - Check "tests pass": `run: ${TEST_CMD}`.
+  - Check "new tests pass": `run: ${NEW_TESTS_CMD}`, `skip_if_unset: true`. Without it, `NEW_TESTS_CMD=false` would pass the next check.
   - Check "new tests see the change": `run: ${NEW_TESTS_CMD}`, `on_base: true`, `expect_failure: true`, `skip_if_unset: true`.
   - Constraints:
     - `allowed_paths: ["@tests"]`;
@@ -1376,15 +1405,15 @@ Both run on a pull request. Their commits follow §17.6 B: they go on the person
   - a kit without Docker.
 - **`goals.yaml`:**
   - `max_attempts: 2`.
-  - Check "docs check": `run: ${DOCS_CHECK_CMD}`, `skip_if_unset: true`.
+  - Check "docs check": `run: ${DOCS_CHECK_CMD}`, `skip_if_unset: true`. The value comes only from a request input or a repository's override of the skill, on purpose: a value the model chose could be `true`.
   - Constraints:
     - `allowed_paths: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.adoc", "docs/**"]`;
-    - `forbidden_paths: ["CHANGELOG*", "**/CHANGELOG*"]`, which release tools write.
+    - `forbidden_paths: ["CHANGELOG*", "**/CHANGELOG*", ".factory/**", ".github/**", ".gitlab/**", ".forgejo/**"]`. Release tools write changelogs, and kōjō's own instructions and the forge templates are not documentation of the code.
 
     A repository that keeps docs elsewhere overrides the skill in `.factory/skills/docs-sync/`.
   - Judge rubric:
     - each edit follows from a change in the pull request's code;
-    - every command, flag, config key and path the edits name exists in the code;
+    - every command, flag, config key and path the edits add or rename is spelled as the pull request's diff spells it;
     - docs unrelated to the change are untouched;
     - when nothing needed updating, the report says what was checked.
 - **Triggers:**
@@ -1392,7 +1421,9 @@ Both run on a pull request. Their commits follow §17.6 B: they go on the person
   - `kojo run --pr N --skill docs-sync`;
   - after a merge, through `repos.<id>.on_merge: [{skill: docs-sync, repos: [<itself>]}]`.
 
-  Make `on_merge` accept the repository itself, and give that session the merged pull request's number, so `get_pr_diff` reads what merged. That session opens its own pull request against the default branch.
+  Make `on_merge` accept the repository itself, which it refuses today, and give that session the merged pull request's number, so `get_pr_diff` reads what merged.
+  - That session clones the default branch and opens its own pull request against it. This needs its own path: a session with a pull request number clones `refs/pull/N/head` and targets that pull request's branch today.
+  - A pull request that an `on_merge` session opened starts no `on_merge` session when it merges, as pull requests from follow-ups already do not. So merging a docs pull request cannot loop.
 
 **Evals** (at least two cases each, with hand-written mock recordings):
 - **`write-tests`:**
@@ -1420,6 +1451,11 @@ Both run on a pull request. Their commits follow §17.6 B: they go on the person
 - An `on_base` check with no merge base is reported skipped, not passed.
 - New tests that pass on the base, while `NEW_TESTS_CMD` is set, fail the goal.
 - A `docs-sync` edit to `CHANGELOG.md` fails the goal.
+- `NEW_TESTS_CMD=false`: the "new tests pass" check fails.
+- New tests that fail on the base only because a dependency is missing: they cannot, because the check runs in the same workspace.
+- An `on_base` check whose tree is not restored afterwards: the goal fails as an error.
+- `auto.pr_updated: [docs-sync]`, and kōjō pushes to the branch: no new session.
+- After a merge, `docs-sync` opens a pull request against the default branch, and its merge starts no further `docs-sync`.
 - A pull request needing no docs change ends with no change and a report.
 
 ### 17.8 Limits for the install's month, skills and people
@@ -1468,16 +1504,21 @@ Decided:
   - **Spend.** `Store.SpendBySkill(ctx, from, to)` sums the cost of steps named `subagent:<skill>`, `judge:<skill>` or `plan:<skill>`. Orchestrator, risk and lesson calls count against no skill.
   - **Checks.** `generate` checks the skill named by the call's purpose after the install, team and repository checks.
   - **Over the limit.** That subagent stops with `budget reached: skill <name> …`. The orchestrator gets the delegate's failure, which says the skill is over its limit, and may go on with other skills.
+  - **A stopped skill counts as failed.** It gets a `SkillResult` that did not pass, whether the subagent or its `judge:<skill>` call crossed the limit. So the session publishes at most a draft and never merges, as when the critic rejects. Its changes stay in the workspace and are delivered with the report, as when a session reaches its own per-session cap.
+  - **Dry runs and self-improvement.** Evals, skill tests, history evals and self-improvement sessions do not count toward skill limits and are never stopped by them, so a skill over its limit can still be measured and improved. They are still bounded by the install, team and repository limits.
   - **Sessions started for the skill** (`Request.Skill`) wait at start through `budgetWait`, like other limits.
 - **People:** `settings/limits` `people.<key>: {per_day_usd, per_month_usd, max_running}`.
-  - **Keys.** A key is an email (`alice@example.com`) or `<surface>:<id>` (`github:alice`), in the form `PersonKey` gives without its `email:` prefix. `people.default` applies to every person without an entry of their own.
+  - **Keys.** A key is an email (`alice@example.com`) or `<surface>:<id>` (`github:alice`), in the form `PersonKey` gives without its `email:` prefix.
+    - An API token is a person, `token:<name>`. A CI pipeline's token can get an entry of its own.
+    - `people.default` applies, as a whole entry, to every person without an entry of their own. A person with an entry uses only that entry: a field it leaves out is unlimited, so `alice@example.com: {}` exempts Alice.
   - **Whose session.** A session has a person when a person asked for it: kinds mention, chat, manual, campaign (its creator) and ticket.
     - The person is computed at intake with `PersonKey` and `settings/memory.identities`, whether or not personal memory is on.
-    - It is stored in the new `Request.Person`, and in a new `sessions.person` column (migration 7, nullable, indexed) written by `Enqueue`.
+    - It is stored in the new `Request.Person`, and in a new `sessions.person` column (migration 7, `text NOT NULL DEFAULT ''` like `repo` and `trigger`, indexed) written by `Enqueue`. It is not nullable, because `NOT (person = ANY(…))` on NULL would hold every session without a person.
     - Sessions from events, schedules, alerts and red branches have no person and count against no one.
     - Changing `identities` later does not re-key past sessions.
   - **Spend.** `Store.SpendByPerson(ctx, from, to)`, with the same month cache as repositories.
   - **Caps.** `store.Caps` gains `People map[string]int` and `PersonDefault int`. Under the advisory lock, the Postgres claim counts running sessions by person and excludes every person at their cap, or at the default when they have no entry of their own (`NOT (person = ANY($capped))`). Sessions without a person are never held by it. The memory store does the same.
+- **Privacy of holds and stops.** A person's hold or stop is worded without the person's key or amounts: "held: its requester's running-session limit", "stopped: its requester's daily limit was reached". Viewers see the held reason in session lists, and a stop reason is written into the pull request description, which may be public.
 - **Order of checks:** install day, install month, team, repository, skill, person. `BudgetHold.Scope` gains `skill` and `person`. `kojo_budget_waits_total` and `kojo_budget_stops_total` get `limit="skill"` and `limit="person"`.
 - **Validation:**
   - skill names follow the skill name rules;
@@ -1498,7 +1539,9 @@ Decided:
   - `kojo limits set <team|repo|skill|person|trigger> <name> [--per-day USD] [--per-month USD] [--max-running N]` edits `settings/limits` (admin).
   - `kojo limits set install [--per-day USD] [--per-month USD]` edits `settings/models` budgets (operator).
   - `kojo limits unset <kind> <name> [--per-day] [--per-month] [--max-running]` removes the fields named, or the whole entry when none are named.
-  - Both edit commands read the object, change it, and write it back through the config API's existing concurrency check.
+  - Both edit commands read the object, change it, and write it back with the revision they read.
+    - The config API has no concurrency check today: the last writer wins. `PUT /config/object` gains an optional `base_revision`, and when the active revision is another one it answers 409 through `store.ErrConflict`.
+    - The CLI sends `base_revision`, and on a 409 says to try again. The dashboard keeps writing without it, as today.
   - Client methods: `Limits`, `ConfigObject` and `PutConfigObject`.
 - **Doctor `limits`** also warns about:
   - a skill limit naming a skill that does not resolve;
