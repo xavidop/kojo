@@ -63,20 +63,24 @@ func (i apiIssue) issue() forge.Issue {
 }
 
 type apiMR struct {
-	IID            int       `json:"iid"`
-	Title          string    `json:"title"`
-	Description    string    `json:"description"`
-	State          string    `json:"state"`
-	Draft          bool      `json:"draft"`
-	WorkInProgress bool      `json:"work_in_progress"`
-	Author         apiUser   `json:"author"`
-	Labels         []string  `json:"labels"`
-	SourceBranch   string    `json:"source_branch"`
-	TargetBranch   string    `json:"target_branch"`
-	SHA            string    `json:"sha"`
-	WebURL         string    `json:"web_url"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	IID            int      `json:"iid"`
+	Title          string   `json:"title"`
+	Description    string   `json:"description"`
+	State          string   `json:"state"`
+	Draft          bool     `json:"draft"`
+	WorkInProgress bool     `json:"work_in_progress"`
+	Author         apiUser  `json:"author"`
+	Labels         []string `json:"labels"`
+	SourceBranch   string   `json:"source_branch"`
+	TargetBranch   string   `json:"target_branch"`
+	// SourceProjectID is the project the source branch is in: another one
+	// for a fork, 0 (null) when that project was deleted.
+	SourceProjectID int64     `json:"source_project_id"`
+	TargetProjectID int64     `json:"target_project_id"`
+	SHA             string    `json:"sha"`
+	WebURL          string    `json:"web_url"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// MergeCommitSHA and SquashCommitSHA are null until the merge request
 	// is merged; a fast-forward without squashing sets neither.
 	MergeCommitSHA  string     `json:"merge_commit_sha"`
@@ -90,11 +94,19 @@ type apiMR struct {
 
 func (m apiMR) draft() bool { return m.Draft || m.WorkInProgress }
 
-func (m apiMR) pr() *forge.PullRequest {
+// prIn is the merge request of repo as kōjō sees it. GitLab names the
+// source and target projects by ID, not path, so HeadRepo is repo's path
+// when they are the same project, and empty for a fork (or a deleted source
+// project), which counts as a fork.
+func (m apiMR) prIn(repo forge.Repo) *forge.PullRequest {
 	out := &forge.PullRequest{
 		Number: m.IID, Title: m.Title, Body: m.Description, State: stateOf(m.State), Draft: m.draft(),
 		Author: m.Author.Username, Head: m.SourceBranch, HeadSHA: m.SHA, Base: m.TargetBranch,
 		HTMLURL: m.WebURL, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+	}
+	out.Fork = m.SourceProjectID == 0 || m.SourceProjectID != m.TargetProjectID
+	if !out.Fork {
+		out.HeadRepo = repo.Path
 	}
 	if m.DiffRefs != nil {
 		out.BaseSHA = m.DiffRefs.BaseSHA
@@ -346,13 +358,61 @@ func (f *Forge) ListComments(ctx context.Context, repo forge.Repo, number int) (
 	return out, nil
 }
 
+// maxLabelPages bounds the label events LabelAddedBy reads.
+const maxLabelPages = 10
+
+// LabelAddedBy is the username of whoever added label (compared without
+// case) to a merge request, or to an issue when the context marks the
+// number as one (forge.WithPullRequest), as its resource label events say:
+// the latest add not followed by a remove, "" when there is none. More
+// events than maxLabelPages pages answer "" with a warning: the latest may
+// be past what was read, so no label adder counts.
+func (f *Forge) LabelAddedBy(ctx context.Context, repo forge.Repo, number int, label string) (string, error) {
+	kind := "merge_requests"
+	if isPR, known := forge.IsPullRequest(ctx); known && !isPR {
+		kind = "issues"
+	}
+	type event struct {
+		Action string  `json:"action"`
+		User   apiUser `json:"user"`
+		// Label is null when the label was deleted from the project.
+		Label *struct {
+			Name string `json:"name"`
+		} `json:"label"`
+	}
+	limit := maxLabelPages*pageSize + 1
+	rq := request{method: http.MethodGet, path: "/" + kind + "/" + strconv.Itoa(number) + "/resource_label_events"}
+	events, err := projectList[event](ctx, f, repo, rq, limit)
+	if err != nil {
+		return "", err
+	}
+	if len(events) >= limit {
+		f.log.WarnContext(ctx, "gitlab: too many label events to tell who added a label; no label adder counts",
+			"repo", repo.String(), "number", number, "pages", maxLabelPages)
+		return "", nil
+	}
+	by := ""
+	for _, ev := range events {
+		if ev.Label == nil || !strings.EqualFold(ev.Label.Name, label) {
+			continue
+		}
+		switch ev.Action {
+		case "add":
+			by = ev.User.Username
+		case "remove":
+			by = ""
+		}
+	}
+	return by, nil
+}
+
 // GetPR reads a merge request.
 func (f *Forge) GetPR(ctx context.Context, repo forge.Repo, number int) (*forge.PullRequest, error) {
 	m, err := f.getMR(ctx, repo, number)
 	if err != nil {
 		return nil, err
 	}
-	return m.pr(), nil
+	return m.prIn(repo), nil
 }
 
 // ListPullRequests lists merge requests, the most recently updated first.
@@ -395,7 +455,7 @@ func (f *Forge) ListPullRequests(ctx context.Context, repo forge.Repo, opts forg
 			}
 			m.DiffRefs = one.DiffRefs
 		}
-		out = append(out, *m.pr())
+		out = append(out, *m.prIn(repo))
 	}
 	return out, nil
 }

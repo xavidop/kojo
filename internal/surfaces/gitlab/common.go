@@ -14,7 +14,9 @@ import (
 // branchPrefix is the only namespace the core may push to.
 const branchPrefix = "kojo/"
 
-// checkBranch refuses every branch outside kojo/*.
+// checkBranch refuses every branch outside kojo/*: what CreateBranch
+// writes, and what CommitFiles writes unless writableBranch allows a
+// person's merge request branch.
 func checkBranch(name string) error {
 	rest, ok := strings.CutPrefix(name, branchPrefix)
 	if !ok || rest == "" {
