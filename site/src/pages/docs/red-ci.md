@@ -59,7 +59,7 @@ A failed check starts a fix when its branch is the repository's default branch (
 - **One session per red commit.** A forge sends an event for each check that fails, and GitHub sends two for one failure (`check_run` and `check_suite`). The first event of a commit queues the session; the others are duplicates.
 - **Stale commits.** A commit that is no longer the head is turned down as `red_stale`: the later commit's checks decide.
 - **One fix at a time.** While an earlier fix session of the repository is queued or running, or the pull request of the latest one is still open, the event is turned down as `red_open`. A branch that stays red does not pile up sessions.
-- **After a declined fix.** When a person closed the latest fix's pull request without merging less than 24 hours ago, the event is turned down as `red_declined`, unless the branch was seen green since: a later fix session that found no failing check (`already_green`, below) clears it. A flaky or long-red branch so gets at most one draft a day.
+- **After a declined fix.** When a person closed the latest fix's pull request without merging less than 24 hours ago, the event is turned down as `red_declined`. kōjō hears failed checks, not passing ones, so it cannot tell whether someone made the branch green in between: the 24 hours hold whatever happened on the branch. A flaky or long-red branch so gets at most one draft a day.
 
 The session's request is the check's name, its link and what the forge reported with it (the output of each failing check, up to 48 KiB in all), read from the forge's check runs for that commit. The build and the tests wrote that text, so it is data: it reaches the models only inside the fence that holds every text from outside, never as instructions. The session's requester is `ci:<branch>`. Nobody asked for the work, so it lends nobody's trust: it changes code in its own repository and nothing more (no team memory, no schedule, no change to a linked repository), and failed checks on its own pull request start no rounds (below).
 
@@ -91,7 +91,7 @@ A mention on an open pull request that kōjō did not open, from someone with th
 - **The pull request's author.** Their own mention is enough.
 - **The label.** The pull request carries the label `follow_up.label` (default `kojo:commit`), and the person who added it has `trigger_permission` now. Then anyone's trusted mention commits to the branch.
 
-Any other mention opens a pull request of kōjō's own on top of theirs, as before.
+Any other mention opens a pull request of kōjō's own on top of theirs, as before. On a pull request from a fork, that pull request goes against the fork's base branch instead (the fork's branch does not exist in the repository), so it carries the fork's commits too; it is then always a draft that kōjō never merges, whatever the merge policy, because the risk score measured only kōjō's change.
 
 Who added the label matters because adding labels needs less than writing code: on GitHub, triage access is enough, and on GitLab a Reporter can. kōjō reads who added it from the forge's history of the pull request (GitHub's issue timeline, GitLab's resource label events, Forgejo's timeline), and a label added by someone without `trigger_permission` does not count. The label is read when a mention or a failed check arrives; adding it starts nothing by itself. Bitbucket Cloud's pull requests have no labels, so there only the author's own mention commits to their branch.
 
@@ -110,7 +110,7 @@ Even when the author or the label asks, kōjō commits only to a branch that is 
 | Reason, as kōjō words it | Why |
 |---|---|
 | the pull request is not open | A closed or merged pull request is done |
-| it comes from a fork, and kōjō does not push to a fork's branch | The branch is in someone else's repository. A pull request whose head repository the forge does not report counts as a fork. |
+| it comes from a fork, and kōjō does not push to a fork's branch | The branch is in someone else's repository. A pull request whose head repository the forge does not report counts as a fork. kōjō's own pull request goes against the fork's base and is always a draft (above). |
 | its branch is the repository's default branch | The default branch is not a pull request's working branch |
 | its branch is the base of pull request #N | A `develop` or release branch that other pull requests target. A pull request kōjō opened on top of the branch (an earlier mention that stacked) does not count. |
 | its branch is protected | The forge reports branch protection on it |
@@ -187,7 +187,7 @@ A failed check or a mention that starts nothing is written to the audit log as `
 |---|---|
 | `red_open` | A fix of the default branch is queued, running, or its pull request is open |
 | `red_stale` | The red commit is not the default branch's head any more |
-| `red_declined` | The latest fix's pull request was closed without merging less than 24 hours ago, and the branch was not seen green since |
+| `red_declined` | The latest fix's pull request was closed without merging less than 24 hours ago |
 | the label was not added by someone with the trigger permission | A failed check on a person's pull request with the label, added by someone without `trigger_permission` |
 | one of the branch reasons above | A failed check on a labeled pull request whose branch kōjō does not write to |
 | the check ran on an earlier commit of the pull request | A failed check that is not about the pull request's head |

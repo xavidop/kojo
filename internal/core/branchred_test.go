@@ -175,11 +175,13 @@ func TestARedCommitAfterADeclinedFix(t *testing.T) {
 		name     string
 		state    string
 		closedAt time.Time
-		green    bool
+		pushed   bool
 		starts   bool
 	}{
 		{"closed unmerged two hours ago", store.PRClosed, now.Add(-2 * time.Hour), false, false},
-		{"closed, then the branch went green by itself", store.PRClosed, now.Add(-2 * time.Hour), true, true},
+		// kōjō hears failures, not successes: a person's fix of the branch
+		// in between cannot be told from no fix, so the day holds.
+		{"closed, then a person pushed and the new head is red", store.PRClosed, now.Add(-2 * time.Hour), true, false},
 		{"closed 25 hours ago", store.PRClosed, now.Add(-25 * time.Hour), false, true},
 		{"merged", store.PRMerged, now.Add(-2 * time.Hour), false, true},
 	} {
@@ -188,10 +190,12 @@ func TestARedCommitAfterADeclinedFix(t *testing.T) {
 			x.h.engine.SetClock(func() time.Time { return now })
 			x.seed(t, &store.SessionResult{Outcome: "draft_pr_opened", PRNumber: 5})
 			x.fixPR(t, 5, c.state, c.closedAt)
-			if c.green {
-				x.seed(t, &store.SessionResult{Outcome: "already_green", Passed: true})
+			head := x.head
+			if c.pushed {
+				x.f.push(x.repo, "main", "a person's fix", map[string]string{"NOTES.md": "fixed by hand\n"})
+				head = x.f.head(x.repo, "main")
 			}
-			err := x.red("main", x.head, "c-1")
+			err := x.red("main", head, "c-1")
 			if c.starts {
 				require.NoError(t, err)
 				assert.Empty(t, x.rejected(t, "red_declined"))

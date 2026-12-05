@@ -116,8 +116,11 @@ func (e *Engine) branchRed(ctx context.Context, f forge.Forge, ev *forge.Event, 
 
 // declinedFix returns the pull request of the latest red fix that opened
 // one, when a person closed it without merging less than redDeclineWindow
-// ago and the branch has not been seen green since: kōjō does not offer
-// the fix they turned down again at once.
+// ago: kōjō does not offer the fix they turned down again at once. The
+// design lifts this when a commit since made the branch green, but kōjō
+// hears failures, not successes, and every red event in the window is
+// turned down before a session could find the branch green, so the
+// window holds whatever happened on the branch.
 func (e *Engine) declinedFix(ctx context.Context, repoID string, earlier []store.Session) (*store.PullRequest, error) {
 	for _, s := range earlier {
 		if s.Result == nil || s.Result.PRNumber == 0 {
@@ -132,11 +135,6 @@ func (e *Engine) declinedFix(ctx context.Context, repoID string, earlier []store
 		}
 		if pr.State != store.PRClosed || pr.ClosedAt.IsZero() || e.now().Sub(pr.ClosedAt) >= redDeclineWindow {
 			return nil, nil
-		}
-		for _, g := range earlier {
-			if g.CreatedAt.After(pr.ClosedAt) && g.Result != nil && g.Result.Outcome == outcomeAlreadyGreen {
-				return nil, nil
-			}
 		}
 		return pr, nil
 	}
