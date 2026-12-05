@@ -283,6 +283,10 @@ if [ "${KOJO_LIVE_MODELS:-}" = 1 ]; then
 		if [ -n "${!key:-}" ]; then args+=(--set-string "secrets.create.$key=${!key}"); fi
 	done
 fi
+# kōjō is forwarded to this port (and e2e reaches it there), so the links it
+# writes into pull requests name it.
+port="${KOJO_DEV_PORT:-8080}"
+args+=(--set-string "config.server.public_url=http://localhost:$port")
 helm upgrade --install kojo charts/kojo \
 	--kubeconfig "$kubeconfig" --kube-context "$context" \
 	--namespace "$ns" \
@@ -298,7 +302,6 @@ repo="forgejo/$FORGEJO_ADMIN_USER/demo"
 echo "==> enable $repo in kōjō"
 # A runtime setting, set through the API as the dashboard does. The API is
 # reached through a port-forward that lives for this one call.
-port="${KOJO_DEV_PORT:-8080}"
 k -n "$ns" port-forward svc/kojo "$port:8080" >/dev/null 2>&1 &
 forward=$!
 trap 'kill "$forward" 2>/dev/null || true; rm -rf "$ctx"' EXIT
@@ -336,7 +339,7 @@ cat <<EOF
 kōjō runs in namespace $ns of kind cluster $KIND_CLUSTER_NAME.
 
   export KUBECONFIG=$kubeconfig
-  kubectl -n $ns port-forward svc/kojo 8080:8080          # dashboard and API (token: $KOJO_ADMIN_TOKEN)
+  kubectl -n $ns port-forward svc/kojo $port:8080          # dashboard and API (token: $KOJO_ADMIN_TOKEN)
   kubectl -n $ns port-forward svc/forgejo 3000:3000       # Forgejo ($FORGEJO_ADMIN_USER / $FORGEJO_ADMIN_PASSWORD), repository $FORGEJO_ADMIN_USER/demo
   kubectl -n $ns port-forward svc/slackmock 8090:8090     # Slack mock (POST /mock/mention, GET /mock/messages)
   kubectl -n $ns port-forward svc/sentrymock 8092:8092   # Sentry mock (the issue API kōjō reads)
