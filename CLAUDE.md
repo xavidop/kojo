@@ -293,7 +293,6 @@ Guidance for agents working in this repository.
 
 - Limits: a held reason is worked out when read, and a cap hold is neither audited nor counted in metrics; doctor compares caps with its own replica's workers, not knowing how many replicas run; a model step that started more than an hour before the month base was read, and records its cost after, is missed by the monthly sum until the next re-read (up to an hour). There is no install-wide monthly limit, no per-skill or per-person limit, and no CLI for limits.
 - `make eval` fails with "proxy: no advertise URL" while another `kojo eval --local` holds port 3128.
-- The dashboard's egress form (`web/js/settings/egress.js`, `badHost`) still warns that a `host:port` entry is "not a hostname"; the warning does not stop the save, and the server accepts the entry.
 
 - Campaigns: the task and repositories cannot be edited after creation; nothing is posted when a campaign pauses (its page and `kojo campaigns list` show it); `GET /api/v1/sessions` has no campaign filter; a session's end that finds its campaign held by another pass is picked up at the next 30-second tick; a campaign paused `bound` waits for someone to continue it after `settings/models` is fixed.
 
