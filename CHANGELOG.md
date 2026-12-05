@@ -2,6 +2,12 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.5.0](https://github.com/xavidop/kojo/compare/v0.4.0...v0.5.0) (2026-12-05)
+
+### Features
+
+* red CI fixes beyond kōjō's pull requests, write-tests and docs-sync, more limits, and settings kept in git ([72e7e0d](https://github.com/xavidop/kojo/commit/72e7e0d6a25a7fe98099a0ace52e6d1c1adad9a3))
+
 # [0.4.0](https://github.com/xavidop/kojo/compare/v0.3.0...v0.4.0) (2026-12-05)
 
 ### Features
