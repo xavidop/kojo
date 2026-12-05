@@ -101,6 +101,8 @@ With this, Ana's mentions on GitHub and Forgejo and the runs she starts with her
 
 Keys are lower case, and logins in `identities` are matched without case. A key is the account's name: when a forge account is renamed, what it saved stays under the old name.
 
+The same links decide whose [limits](/docs/models/#people) a session counts against: a linked login's sessions count under the email, whether or not per-person memory is on.
+
 ### Privacy
 
 A person's memories are theirs.

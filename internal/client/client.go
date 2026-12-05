@@ -66,6 +66,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+// IsConflict reports whether err is the API's 409: what was written changed
+// since it was read.
+func IsConflict(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusConflict
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
 	contentType := ""
@@ -382,4 +389,44 @@ func (c *Client) MinEvalPassRate(ctx context.Context) (float64, error) {
 	}
 	err := c.do(ctx, http.MethodGet, "/config/object?scope=org&object=settings/activation", nil, &out)
 	return out.Revision.Content.MinEvalPassRate, err
+}
+
+// Limits returns GET /limits as it came: every limit with what counts
+// against it now (core.LimitsReport; the client stays free of core).
+func (c *Client) Limits(ctx context.Context) (json.RawMessage, error) {
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, "/limits", nil, &b)
+}
+
+// ConfigObject returns the active revision of a day-2 object of a scope
+// ("org" or "repo:<id>").
+func (c *Client) ConfigObject(ctx context.Context, scope, object string) (*store.Revision, error) {
+	q := url.Values{"scope": {scope}, "object": {object}}
+	var out struct {
+		Revision store.Revision `json:"revision"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/config/object?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out.Revision, nil
+}
+
+// PutConfigObject writes a new revision of a day-2 object. With base (the
+// revision the change was made from), the server refuses the write with 409
+// when another revision was activated since (IsConflict). changed is false
+// when the content is what is active already.
+func (c *Client) PutConfigObject(ctx context.Context, scope, object string, content json.RawMessage, base, message string) (rev *store.Revision, changed bool, err error) {
+	q := url.Values{"scope": {scope}, "object": {object}}
+	body := map[string]any{"content": content, "message": message}
+	if base != "" {
+		body["base_revision"] = base
+	}
+	var out struct {
+		Revision store.Revision `json:"revision"`
+		Changed  bool           `json:"changed"`
+	}
+	if err := c.do(ctx, http.MethodPut, "/config/object?"+q.Encode(), body, &out); err != nil {
+		return nil, false, err
+	}
+	return &out.Revision, out.Changed, nil
 }

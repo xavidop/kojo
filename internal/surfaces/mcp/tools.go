@@ -326,7 +326,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(NoInput) call { return call{method: "GET", path: "/me"} })
 	add(s, c, "kojo_stats", "Factory stats", "Show the last seven days: sessions by status, spend, and the goal critic's pass rate per skill.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/stats"} })
-	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. The install is shown against the budgets of settings/models.", reads,
+	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository, skill and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. People (everyone with an entry or spend this month, most spent first) are listed for the operator role and up only. The install is shown against the daily and monthly budgets of settings/models.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/limits"} })
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })

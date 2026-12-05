@@ -53,6 +53,10 @@ func (e *Engine) Submit(ctx context.Context, req store.Request) (*store.Session,
 	if _, err := e.checkLinked(&req, e.Config.Snapshot(req.Repo)); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
+	// Who the session counts against in settings/limits people. Worked out
+	// here, from the actor and the identities, so a person is never taken
+	// from a surface or a client.
+	req.Person = requester(e.Config.Snapshot("").Memory, req)
 	ses, err := e.Store.Enqueue(ctx, req)
 	if err != nil {
 		return nil, err

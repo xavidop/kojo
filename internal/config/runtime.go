@@ -883,7 +883,7 @@ func (m ModelSettings) Validate() error {
 			errs = append(errs, fmt.Errorf("tier %s: model is required", name))
 		}
 	}
-	if m.Budgets.PerSessionUSD < 0 || m.Budgets.PerDayUSD < 0 {
+	if m.Budgets.PerSessionUSD < 0 || m.Budgets.PerDayUSD < 0 || m.Budgets.PerMonthUSD < 0 {
 		errs = append(errs, errors.New("budgets cannot be negative"))
 	}
 	return errors.Join(errs...)

@@ -4,13 +4,15 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/store"
 )
 
-// limits is GET /api/v1/limits: every team, repository and trigger with
-// its limits (settings/limits) and what counts against them now, and the
-// install against the budgets of settings/models.
+// limits is GET /api/v1/limits: every team, repository, skill, person and
+// trigger with its limits (settings/limits) and what counts against them
+// now, and the install against the budgets of settings/models. People are
+// listed for operators and admins only: the rows name people's spend.
 func (s *Server) limits(w http.ResponseWriter, r *http.Request) {
 	if s.d.Engine == nil {
 		writeError(w, http.StatusServiceUnavailable, "no engine: limits are not available")
@@ -20,6 +22,9 @@ func (s *Server) limits(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if !identity(r).Can(config.RoleOperator) {
+		rep.HidePeople()
 	}
 	writeJSON(w, http.StatusOK, rep)
 }

@@ -94,6 +94,10 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Content json.RawMessage `json:"content"`
 		Message string          `json:"message"`
+		// BaseRevision is the revision the change was made from. When it
+		// is given and another revision is active, the write is refused
+		// with 409 (kojo limits set reads, changes and writes back).
+		BaseRevision string `json:"base_revision"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -103,7 +107,12 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	rev, err := s.d.Config.PutRaw(r.Context(), scope, object, in.Content, id.Actor(), in.Message)
+	var rev *store.Revision
+	if in.BaseRevision != "" {
+		rev, err = s.d.Config.PutRawIf(r.Context(), in.BaseRevision, scope, object, in.Content, id.Actor(), in.Message)
+	} else {
+		rev, err = s.d.Config.PutRaw(r.Context(), scope, object, in.Content, id.Actor(), in.Message)
+	}
 	switch {
 	case errors.Is(err, config.ErrUnchanged):
 		writeJSON(w, http.StatusOK, map[string]any{"revision": rev, "changed": false})

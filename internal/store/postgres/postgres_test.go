@@ -304,6 +304,8 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP INDEX " + schema + ".sessions_person",
+		"ALTER TABLE " + schema + ".sessions DROP COLUMN person",
 		"DROP TABLE " + schema + ".campaigns",
 		"DROP INDEX " + schema + ".requests_campaign",
 		"DROP TABLE " + schema + ".session_messages",
@@ -356,5 +358,9 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 	assert.Equal(t, "ana", old.Author)
 	// Migration 6: it has no editors; its author is who wrote it.
 	assert.Empty(t, old.Editors)
+	// Migration 7: a session from before it counts against no one.
+	before, err := s.GetSession(ctx, opened.ID)
+	require.NoError(t, err)
+	assert.Empty(t, before.Person, "a session from before migration 7 counts against no one")
 	require.NoError(t, s.PutProposal(ctx, &store.Proposal{Scope: store.ScopeOrg, Skill: "triage", Status: store.ProposalProposing}))
 }

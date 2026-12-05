@@ -93,17 +93,19 @@ The page itself is `GET /r/<token>`, outside `/api/v1` and with no authenticatio
 
 | Method | Path | Role | Does |
 |---|---|---|---|
-| `GET` | `/api/v1/limits` | `viewer` | Every team, repository and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now |
+| `GET` | `/api/v1/limits` | `viewer` | Every team, repository, skill, person and trigger with its [limits](/docs/models/#limits-per-team-and-repository) and what counts against them now; people for `operator` and up |
 
 The answer has:
 
-- `install`: the budgets of `settings/models` (`per_session_usd`, `per_day_usd`), the install's spend over the last 24 hours (`spent_day_usd`) and this calendar month (`spent_month_usd`), and its `running`, `queued` and `held` sessions.
+- `install`: the budgets of `settings/models` (`per_session_usd`, `per_day_usd`, `per_month_usd`), the install's spend over the last 24 hours (`spent_day_usd`) and this calendar month (`spent_month_usd`), and its `running`, `queued` and `held` sessions.
 - `teams`: each team that owns repositories in `rbac` or has limits, with its `repos`, its limits (`per_day_usd`, `per_month_usd`, `max_running`; absent means none), `spent_day_usd`, `spent_month_usd`, `running`, `queued`, and `held`, the queued sessions this limit holds back now.
 - `repos`: the same for each repository that is enabled, belongs to a team, has limits, spent something this month, or has sessions running or queued, with its `team`.
+- `skills`: each skill with [limits](/docs/models/#limits-per-skill-and-person) or spend this month: `per_day_usd`, `per_month_usd`, `spent_day_usd`, `spent_month_usd` and `held`.
+- `people`: for the `operator` role and up, each person with an entry in `settings/limits` or spend this month, most spent first, at most 200: `name` (the key), `default` when `people.default` is what applies to them, their limits, `spent_day_usd`, `spent_month_usd`, `running`, `queued` and `held`. `people_default` is `people.default`. For a viewer, `people` is empty and `people_hidden` is `true`.
 - `triggers`: each trigger with a cap: `max_running`, `running`, `queued` and `held`.
 - `workers`: how many sessions the replica that answered runs at once.
 
-`held` on a session says why it does not start: `reason` in words, and either `cap` (`scope` `repo`, `team` or `trigger`; `name`; `running`; `max_running`) or `budget` (`scope` `install`, `team` or `repo`; `name`; `window` `day` or `month`; `spent_usd`; `limit_usd`). It is worked out when the session is read, from the limits and the running sessions at that moment.
+`held` on a session says why it does not start: `reason` in words, and either `cap` (`scope` `repo`, `team`, `trigger` or `person`; `name`; `running`; `max_running`) or `budget` (`scope` `install`, `team`, `repo`, `skill` or `person`; `name`; `window` `day` or `month`; `spent_usd`; `limit_usd`). For scope `person` the reason does not name the person, `name` is empty, and the counts and amounts are 0, because every viewer reads it. It is worked out when the session is read, from the limits and the running sessions at that moment.
 
 ```sh
 curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/limits"
@@ -186,7 +188,7 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 |---|---|---|---|
 | `GET` | `/api/v1/config` | `viewer` | Every active object (`scope` query), with the role each needs |
 | `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object` |
-| `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message` |
+| `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message`, and optionally `base_revision`, the revision the change was made from: when another one is active, the write is refused with 409 |
 | `GET` | `/api/v1/config/export` | `admin` | The whole config as YAML, or JSON with `format=json` |
 | `POST` | `/api/v1/config/apply` | `admin` | Applies an export (YAML or JSON body, at most 16 MiB). `dry_run=1` writes nothing |
 | `GET` | `/api/v1/revisions` | `viewer` | An object's history. Query: `scope`, `object`, `limit` (default 50, at most 200) |
@@ -224,6 +226,15 @@ curl -X PUT "$KOJO_SERVER/api/v1/config/object?scope=org&object=settings/activat
   -H "Authorization: Bearer $KOJO_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"content": {"require_eval": true, "min_eval_pass_rate": 0.7, "require_second_reviewer": true}, "message": "gate activation on evals"}'
+```
+
+A client that reads an object, changes it and writes it back can send the ID of the revision it read as `base_revision`. When someone activated another revision in between, nothing is written and the answer is `409` with `{"error": "it changed since you loaded it: reload and try again"}`; read the object again and redo the change. `kojo limits set` and `unset` work this way. Without `base_revision` the last write wins, as the dashboard's forms do.
+
+```sh
+curl -X PUT "$KOJO_SERVER/api/v1/config/object?scope=org&object=settings/limits" \
+  -H "Authorization: Bearer $KOJO_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"content": {"skills": {"fix-bug": {"per_day_usd": 20}}}, "base_revision": "rev_01m9...", "message": "cap fix-bug"}'
 ```
 
 ## Revisions and rollback
