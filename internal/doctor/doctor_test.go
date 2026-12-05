@@ -95,3 +95,27 @@ func TestDoctor(t *testing.T) {
 	assert.Equal(t, doctor.Skip, status(r, "database"))
 	assert.Equal(t, doctor.Skip, status(r, "sandbox driver"))
 }
+
+// The Helm chart says in kojo.yaml whether its NetworkPolicies are on. Off,
+// any pod in the cluster can reach Postgres, kojo-proxy's admin port and the
+// metrics port, and doctor says so; an install that does not say is not
+// checked.
+func TestDoctorNetworkPolicy(t *testing.T) {
+	ctx := context.Background()
+	run := func(np *bool) *doctor.Report {
+		return doctor.Run(ctx, doctor.Deps{Boot: &config.Boot{Server: config.Server{PublicURL: "https://kojo.example.com", NetworkPolicy: np}}})
+	}
+	off, on := false, true
+	r := run(&off)
+	assert.Equal(t, doctor.Warn, status(r, "network policies"))
+	for _, c := range r.Checks {
+		if c.Name == "network policies" {
+			assert.Contains(t, c.Detail, "Postgres")
+			assert.Contains(t, c.Detail, "admin port")
+			assert.Contains(t, c.Detail, "metrics")
+			assert.Contains(t, c.Detail, "networkPolicy.enabled")
+		}
+	}
+	assert.Equal(t, doctor.OK, status(run(&on), "network policies"))
+	assert.Equal(t, "(missing)", status(run(nil), "network policies"), "an install that does not say is not checked")
+}

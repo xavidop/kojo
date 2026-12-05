@@ -949,6 +949,10 @@
         "workers": {
           "type": "integer",
           "description": "Workers is how many sessions this replica runs at once. Default 4."
+        },
+        "network_policy": {
+          "type": "boolean",
+          "description": "NetworkPolicy says whether NetworkPolicies limit who reaches Postgres,\nkojo-proxy's admin port and the metrics port. The Helm chart sets it\nfrom networkPolicy.enabled, and `kojo doctor` warns when it is false.\nUnset, kōjō does not know and doctor does not check."
         }
       },
       "additionalProperties": false,

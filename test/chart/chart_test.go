@@ -20,7 +20,8 @@ const chartDir = "../../charts/kojo"
 type object = map[string]any
 
 // render runs helm template with the --set values given and returns the
-// objects, or the error helm printed.
+// objects, or the error helm printed. An argument that starts with -- is
+// passed to helm as it is (--api-versions=..., for example).
 func render(t *testing.T, set ...string) ([]object, error) {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
@@ -28,6 +29,10 @@ func render(t *testing.T, set ...string) ([]object, error) {
 	}
 	args := []string{"template", "kojo", chartDir, "--namespace", "kojo"}
 	for _, s := range set {
+		if strings.HasPrefix(s, "--") {
+			args = append(args, s)
+			continue
+		}
 		args = append(args, "--set", s)
 	}
 	var stdout, stderr bytes.Buffer
@@ -223,20 +228,28 @@ func TestProxyNetworkPolicy(t *testing.T) {
 	assert.Equal(t, "test", get(rules[1], "from", "1", "podSelector", "matchLabels", "app.kubernetes.io/component"), "and the helm test pod")
 }
 
-func TestProxyWarnings(t *testing.T) {
+// installNotes returns the NOTES of a client-side dry-run install, with the
+// arguments of render.
+func installNotes(t *testing.T, set ...string) string {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed: the chart rendering tests did not run")
 	}
-	notes := func(set ...string) string {
-		args := []string{"install", "kojo", chartDir, "--namespace", "kojo", "--dry-run=client"}
-		for _, s := range set {
-			args = append(args, "--set", s)
+	args := []string{"install", "kojo", chartDir, "--namespace", "kojo", "--dry-run=client"}
+	for _, s := range set {
+		if strings.HasPrefix(s, "--") {
+			args = append(args, s)
+			continue
 		}
-		out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		_, after, _ := strings.Cut(string(out), "NOTES:")
-		return after
+		args = append(args, "--set", s)
 	}
-	assert.Contains(t, notes("proxy.replicaCount=1"), "proxy.replicaCount is 1: while that kojo-proxy pod restarts")
-	assert.NotContains(t, notes(), "proxy.replicaCount", "two replicas, the default, need no warning")
+	out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
+	require.NoError(t, err, string(out))
+	_, after, _ := strings.Cut(string(out), "NOTES:")
+	return after
+}
+
+func TestProxyWarnings(t *testing.T) {
+	assert.Contains(t, installNotes(t, "proxy.replicaCount=1"), "proxy.replicaCount is 1: while that kojo-proxy pod restarts")
+	assert.NotContains(t, installNotes(t), "proxy.replicaCount", "two replicas, the default, need no warning")
 }

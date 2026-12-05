@@ -62,6 +62,63 @@ func Load(path string) (*Boot, error) {
 
 // Parse is Load on bytes, with the environment passed in.
 func Parse(raw []byte, env func(string) (string, bool)) (*Boot, error) {
+	b, err := decode(raw, env)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.Validate(); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// LoadProxy reads the kojo.yaml of a standalone kojo-proxy (`kojo proxy`).
+// The proxy reads sandbox.proxy and nothing else, so that is all the file
+// needs and all that is checked: the Helm chart gives the proxy pods a file
+// of their own, and with it none of kōjō's credentials (the database URL,
+// the session secret, forge and model keys). A whole kojo.yaml is read as
+// well. As with Load, unknown keys are errors and every ${VAR} the file
+// names must be set.
+func LoadProxy(path string) (*Boot, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	b, err := ParseProxy(raw, os.LookupEnv)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	return b, nil
+}
+
+// ParseProxy is LoadProxy on bytes, with the environment passed in.
+func ParseProxy(raw []byte, env func(string) (string, bool)) (*Boot, error) {
+	b, err := decode(raw, env)
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	p := b.Sandbox.Proxy
+	if p.AdminToken == "" {
+		errs = append(errs, errors.New("sandbox.proxy.admin_token is required: kōjō drives the proxy through its admin API with it"))
+	}
+	if (p.CACertFile == "") != (p.CAKeyFile == "") {
+		errs = append(errs, errors.New("sandbox.proxy needs both ca_cert_file and ca_key_file, or neither"))
+	}
+	for _, h := range p.PrivateHosts {
+		if err := ValidHostPattern(h); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox.proxy.private_hosts: %w", err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// decode expands the file's ${VAR} references, decodes it, refusing unknown
+// keys, and applies the defaults.
+func decode(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 	expanded, err := Interpolate(raw, env)
 	if err != nil {
 		return nil, err
@@ -73,9 +130,6 @@ func Parse(raw []byte, env func(string) (string, bool)) (*Boot, error) {
 		return nil, err
 	}
 	b.ApplyDefaults()
-	if err := b.Validate(); err != nil {
-		return nil, err
-	}
 	return &b, nil
 }
 

@@ -436,7 +436,7 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `dashboard sign-in` | `OIDC with <issuer>`. API tokens without OIDC are a warning. |
 | `session reports` | `links are signed with a key derived from server.auth.session_secret`. Without a session secret it is a warning: no link to a [shareable report](/docs/observability/reports/) is made. |
 
-Other lines appear only when something is off: `sandbox docker` (sandboxes cannot run their own Docker daemon), `repositories` (none is enabled yet), `forges` (none is configured), `dashboard admins` (nobody has the admin role) and `public URL` (not https).
+Other lines appear only when something is off: `sandbox docker` (sandboxes cannot run their own Docker daemon), `repositories` (none is enabled yet), `forges` (none is configured), `dashboard admins` (nobody has the admin role), `public URL` (not https) and `network policies` (the Helm chart's NetworkPolicies are off).
 
 The egress probe creates a real sandbox with an empty allowlist and tries to reach `example.com` through the proxy and around it. `--skip-probe` leaves it out.
 

@@ -88,8 +88,10 @@ sandbox:
   runtimeClassName: gvisor
 
 proxy:
-  # Forgejo runs in the cluster, on a private address.
-  allowPrivate: true
+  # Forgejo runs in the cluster, on a private address: the one host sandboxes
+  # may reach there.
+  privateHosts:
+    - forgejo.kojo.svc
 
 networkPolicy:
   enabled: true

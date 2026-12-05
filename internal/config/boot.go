@@ -55,6 +55,11 @@ type Server struct {
 	Auth          Auth   `yaml:"auth,omitempty" json:"auth,omitempty"`
 	// Workers is how many sessions this replica runs at once. Default 4.
 	Workers int `yaml:"workers,omitempty" json:"workers,omitempty"`
+	// NetworkPolicy says whether NetworkPolicies limit who reaches Postgres,
+	// kojo-proxy's admin port and the metrics port. The Helm chart sets it
+	// from networkPolicy.enabled, and `kojo doctor` warns when it is false.
+	// Unset, kōjō does not know and doctor does not check.
+	NetworkPolicy *bool `yaml:"network_policy,omitempty" json:"network_policy,omitempty"`
 }
 
 // Auth configures who may use the dashboard and the API.

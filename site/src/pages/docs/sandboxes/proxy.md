@@ -46,7 +46,7 @@ A replaced or deleted policy takes effect on the next request, also on connectio
 The proxy runs in one of two modes:
 
 - `embedded`: inside the `kojo serve` process. The default for the `docker` and `e2b` drivers. With `e2b` it needs `sandbox.proxy.advertise_url`, because the sandboxes are elsewhere.
-- `remote`: its own process, started with `kojo proxy` from the same `kojo.yaml`. The default for the `k8s` driver, where it is its own Deployment. kōjō drives it through an admin API.
+- `remote`: its own process, started with `kojo proxy`. The default for the `k8s` driver, where it is its own Deployment. kōjō drives it through an admin API.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -66,7 +66,7 @@ The proxy runs in one of two modes:
 
 When the CA files are set and missing, the proxy generates the CA (ECDSA P-256) and writes it: the certificate with mode 0644, the key with mode 0600. When neither is set, the CA lives in memory and is new on every start. The CA key never leaves the proxy process; sandboxes get the certificate only.
 
-`kojo proxy` takes no flags of its own. It reads the same `kojo.yaml` (`-f`) and refuses to start unless `sandbox.proxy.mode` is `remote`:
+`kojo proxy` takes no flags of its own. It reads `sandbox.proxy` of the `kojo.yaml` given with `-f` and nothing else, so its file may hold that section alone, with no database URL or other credential of kōjō's (the Helm chart gives it such a file, `<fullname>-proxy-config`). It needs `admin_token`, and refuses to start unless `sandbox.proxy.mode` is `remote`:
 
 ```sh
 kojo proxy -f /etc/kojo/kojo.yaml
@@ -256,6 +256,8 @@ sandbox:
   proxy:
     private_hosts: [gitlab.corp.internal]
 ```
+
+With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names its Forgejo, `forgejo.kojo.svc`.
 
 `sandbox.proxy.allow_private: true` turns the check off for every allowlisted host; prefer `private_hosts`.
 

@@ -168,7 +168,9 @@ The `k8s` driver passed the driver conformance suite on kind with gVisor and wit
 
 - The driver refuses a RuntimeClass that is neither Kata nor gVisor. The exception is development mode with a RuntimeClass labelled `kojo.dev/insecure-dev=true`, which is how runc is used on kind.
 - No credential is written to the cluster. The pod spec, the claim and the ConfigMap hold the proxy's CA certificate and placeholders.
-- Sandbox pods do not mount a service account token.
+- Sandbox pods do not mount a service account token. Their containers run without capabilities or privilege escalation, under the `RuntimeDefault` seccomp profile, except the privileged container of a kit that needs Docker on Kata.
+- With the Helm chart, sandboxes run in a namespace of their own, `<release namespace>-sandboxes`, and kōjō's Role is there only: it may run commands in the pods of that namespace, never in its own, kojo-proxy's or Postgres's. The Role grants what the driver calls and nothing more (no Secrets, no pod creation or deletion, no logs or events).
+- That namespace enforces Pod Security `baseline` (`privileged` on Kata), and a ValidatingAdmissionPolicy refuses pods, SandboxTemplates and Sandboxes that use the node's namespaces, a hostPath, a privileged container (except on Kata), another RuntimeClass or ServiceAccount, or a mounted ServiceAccount token. So a compromised kōjō cannot use its Role to write a template that starts a pod on the node. A LimitRange bounds containers that name no resources.
 - The proxy environment variables direct traffic; they do not force it. What forces it is the network policy. The Helm chart ships one. The driver reports that egress is not enforced when no policy selects the sandbox pods.
 - The proxy settings are set per command, not in the pod spec. A daemon that the image starts by itself does not get them.
 
@@ -383,6 +385,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `session reports` | | `server.auth.session_secret` is not set, so no link to a [shareable report](/docs/observability/reports/) is made |
 | `dashboard admins` | OIDC is configured and nobody has the `admin` role | |
 | `public URL` | | `server.public_url` is not HTTPS |
+| `network policies` | | The Helm chart runs with `networkPolicy.enabled: false` (`server.network_policy: false`), so any pod in the cluster can reach Postgres, kojo-proxy's admin port and the metrics port. Installs that do not set `server.network_policy` get no line. |
 
 The egress probe is skipped when `sandbox.image` is not set, because there is no image to create the probe sandbox from.
 
@@ -396,6 +399,7 @@ These are the places where the build is weaker than the model above reads.
 
 - The `docker` driver does not isolate and is for development.
 - On Kubernetes, egress is only as strong as the network policy and the CNI that enforces it.
+- The sandbox namespace's admission policy needs Kubernetes 1.30 or later. Without it, Pod Security alone checks the sandbox pods, nothing checks the SandboxTemplates kōjō writes, and on Kata, where the level is `privileged`, nothing besides the driver's own pod spec keeps a sandbox off the node's namespaces.
 - With the `e2b` driver, egress is only as strong as the service's firewall. The driver checks what the service reports about each sandbox; it cannot see the firewall itself. A sandbox's proxy token crosses the network between the service and kojo-proxy unencrypted.
 - The egress probe needs `curl` or `wget` in the sandbox image.
 
@@ -431,7 +435,7 @@ These are the places where the build is weaker than the model above reads.
 - The session cookie is stateless. Signing out clears it in the browser; there is no server-side revocation. A person removed from the access settings loses their roles at once. Where `allowed_domains` is set they stay a `viewer` until the cookie expires, at most 12 hours later.
 - API tokens are static and do not expire. Rotating one means editing `kojo.yaml` and restarting.
 - A [shareable report](/docs/observability/reports/) link is a bearer link: it is tied to no person, so whoever has it, a forwarded copy included, can read the report until it expires or an admin revokes the session's links.
-- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks.
+- `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks. The Helm chart serves it on `:9090`; with `networkPolicy.enabled` only the peers in `networkPolicy.metricsFrom` reach it, and with none named, no pod does.
 
 ### Limits of the audit log and budgets
 

@@ -20,7 +20,8 @@ import (
 
 // k8sClusterIsolation checks, from inside a sandbox the driver created, that
 // the cluster around it is out of reach: the pod has no service account
-// token, no host namespace, no host path and no privilege, and with a policy
+// token, no host namespace, no host path, no privilege and no capability,
+// and with a policy
 // that allows the proxy alone it cannot open a connection to the Kubernetes
 // API, the kubelet, the node or the cloud metadata service, nor resolve a
 // name. The suite's NetworkPolicy stands in for the chart's
@@ -63,6 +64,17 @@ func k8sClusterIsolation(t *testing.T, client kubernetes.Interface, d sandbox.Dr
 		for _, p := range c.Ports {
 			assert.Zero(t, p.HostPort, "container %s binds a host port", c.Name)
 		}
+		// Every container, the workspace's init container included, keeps
+		// no capability, cannot gain privileges through a setuid binary and
+		// runs under the runtime's default seccomp profile.
+		sc := c.SecurityContext
+		require.NotNil(t, sc, "container %s has no securityContext", c.Name)
+		assert.Equal(t, []corev1.Capability{"ALL"}, sc.Capabilities.Drop, "container %s keeps capabilities", c.Name)
+		assert.Empty(t, sc.Capabilities.Add, "container %s adds capabilities", c.Name)
+		require.NotNil(t, sc.AllowPrivilegeEscalation, "container %s", c.Name)
+		assert.False(t, *sc.AllowPrivilegeEscalation, "container %s may gain privileges", c.Name)
+		require.NotNil(t, sc.SeccompProfile, "container %s", c.Name)
+		assert.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, sc.SeccompProfile.Type, "container %s", c.Name)
 	}
 
 	// curl reports a connect time above zero once a TCP connection opened,
@@ -71,6 +83,7 @@ func k8sClusterIsolation(t *testing.T, client kubernetes.Interface, d sandbox.Dr
 	require.NotEmpty(t, node)
 	script := `
 test -e /var/run/secrets/kubernetes.io/serviceaccount/token && echo "token: present"
+grep -q '^CapBnd:[[:space:]]*0*$' /proc/self/status || echo "capabilities: $(grep ^CapBnd /proc/self/status)"
 open() { t=$(curl -sk --noproxy '*' --connect-timeout 4 -m 6 -o /dev/null -w '%{time_connect}' "$1"); case "$t" in ""|0|0.0*) ;; *) echo "open: $1";; esac; }
 open "https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT/version"
 open https://` + node + `:6443/version
