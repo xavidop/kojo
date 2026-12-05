@@ -407,7 +407,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in ObjectInput) call {
 			return call{method: "GET", path: "/config/object", query: query("scope", scopeOr(in.Scope), "object", in.Object)}
 		})
-	add(s, c, "kojo_config_put", "Change a config object", "Replace one runtime config object. It becomes a new revision and applies at once to sessions that start from now on. Operators may change settings/models, repos and schedules; the rest needs the admin role.", changes,
+	add(s, c, "kojo_config_put", "Change a config object", "Replace one runtime config object. It becomes a new revision and applies at once to sessions that start from now on. For a repository's settings/merge_policy or schedules kept in .factory/, it opens a pull request (or adds a commit to the open one) instead of writing a revision; the answer names the pull request. Operators may change settings/models, repos and schedules; the rest needs the admin role.", changes,
 		func(in ObjectPutInput) call {
 			return call{method: "PUT", path: "/config/object", query: query("scope", scopeOr(in.Scope), "object", in.Object),
 				body: map[string]any{"content": in.Content, "message": in.Message}}
@@ -428,7 +428,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		})
 	add(s, c, "kojo_revision", "Get a revision", "Get one revision: its content, author, message and parent.", reads,
 		func(in IDInput) call { return call{method: "GET", path: "/revisions/" + seg(in.ID)} })
-	add(s, c, "kojo_rollback", "Roll back to a revision", "Make an earlier revision the active one. Nothing is deleted, so a rollback can itself be rolled back. Needs the role of the object; operator for a skill.", changes,
+	add(s, c, "kojo_rollback", "Roll back to a revision", "Make an earlier revision the active one. Nothing is deleted, so a rollback can itself be rolled back. A repository's object kept in .factory/ is not rolled back here: the old content is proposed as a pull request. Needs the role of the object; operator for a skill.", changes,
 		func(in IDInput) call { return call{method: "POST", path: "/revisions/" + seg(in.ID) + "/activate"} })
 
 	// Schedules.

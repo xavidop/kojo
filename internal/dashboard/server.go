@@ -304,6 +304,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, core.ErrRejected), errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, core.ErrFactoryUnparsable):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, core.ErrFactoryConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, core.ErrFactoryUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		s.d.Log.Error("api", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

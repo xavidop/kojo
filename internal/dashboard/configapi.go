@@ -71,7 +71,9 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"revision": rev, "role": objectRole(object)})
+	out := map[string]any{"revision": rev, "role": objectRole(object)}
+	s.factoryFields(r, scope, object, out)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // putConfig stores a new revision of an object and activates it. The change
@@ -101,6 +103,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.guard(r.Context(), id, scope, object, in.Content); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if s.proposeToGit(w, r, scope, object, in.Content, in.Message) {
 		return
 	}
 	rev, err := s.d.Config.PutRaw(r.Context(), scope, object, in.Content, id.Actor(), in.Message)
@@ -253,9 +258,14 @@ func (s *Server) activateRevision(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	} else if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content); err != nil {
-		s.fail(w, r, err)
-		return
+	} else {
+		if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if s.proposeToGit(w, r, rev.Scope, rev.Object, rev.Content, "roll back to revision "+rev.ID) {
+			return
+		}
 	}
 	out, err := s.d.Config.Rollback(ctx, rev.ID, id.Actor())
 	if err != nil {
