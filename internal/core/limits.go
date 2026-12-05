@@ -514,13 +514,31 @@ type LimitsReport struct {
 	Install  InstallUsage   `json:"install"`
 	Teams    []LimitUsage   `json:"teams"`
 	Repos    []LimitUsage   `json:"repos"`
+	Skills   []SkillUsage   `json:"skills"`
+	People   []PersonUsage  `json:"people"`
 	Triggers []TriggerUsage `json:"triggers"`
+	// PeopleDefault is people.default, the limits of everyone without an
+	// entry of their own; nil when there is none.
+	PeopleDefault *config.Limit `json:"people_default,omitempty"`
+	// PeopleHidden says People was left out: it names people's spend,
+	// which only operators and admins see.
+	PeopleHidden bool `json:"people_hidden,omitempty"`
+}
+
+// maxPeopleRows bounds the people a report lists.
+const maxPeopleRows = 200
+
+// HidePeople leaves people's rows out of the report, for a reader without
+// the operator role.
+func (r *LimitsReport) HidePeople() {
+	r.People, r.PeopleHidden = []PersonUsage{}, true
 }
 
 // InstallUsage is the whole install against the budgets of settings/models.
 type InstallUsage struct {
 	PerSessionUSD float64 `json:"per_session_usd,omitempty"`
 	PerDayUSD     float64 `json:"per_day_usd,omitempty"`
+	PerMonthUSD   float64 `json:"per_month_usd,omitempty"`
 	SpentDayUSD   float64 `json:"spent_day_usd"`
 	SpentMonthUSD float64 `json:"spent_month_usd"`
 	Running       int     `json:"running"`
@@ -546,6 +564,34 @@ type LimitUsage struct {
 	Held int `json:"held"`
 }
 
+// SkillUsage is one skill against its spend limits: the cost of the model
+// calls made for it, outside dry runs and self-improvement.
+type SkillUsage struct {
+	Name          string  `json:"name"`
+	PerDayUSD     float64 `json:"per_day_usd,omitempty"`
+	PerMonthUSD   float64 `json:"per_month_usd,omitempty"`
+	SpentDayUSD   float64 `json:"spent_day_usd"`
+	SpentMonthUSD float64 `json:"spent_month_usd"`
+	// Held is how many queued sessions started for the skill its limits
+	// hold back now.
+	Held int `json:"held"`
+}
+
+// PersonUsage is one person against their limits: their own entry, or
+// people.default (Default).
+type PersonUsage struct {
+	Name          string  `json:"name"`
+	Default       bool    `json:"default,omitempty"`
+	PerDayUSD     float64 `json:"per_day_usd,omitempty"`
+	PerMonthUSD   float64 `json:"per_month_usd,omitempty"`
+	MaxRunning    int     `json:"max_running,omitempty"`
+	SpentDayUSD   float64 `json:"spent_day_usd"`
+	SpentMonthUSD float64 `json:"spent_month_usd"`
+	Running       int     `json:"running"`
+	Queued        int     `json:"queued"`
+	Held          int     `json:"held"`
+}
+
 // TriggerUsage is one trigger against its cap.
 type TriggerUsage struct {
 	Name       string `json:"name"`
@@ -556,8 +602,11 @@ type TriggerUsage struct {
 }
 
 // LimitsReport reads every limit and what counts against it. It lists the
-// teams that own repositories or have limits, and the repositories that are
-// enabled, belong to a team, have limits, or spent or ran something.
+// teams that own repositories or have limits; the repositories that are
+// enabled, belong to a team, have limits, or spent or ran something; the
+// skills with limits or spend; and the people with an entry or spend this
+// month, most spent first, at most maxPeopleRows. People are listed for
+// whoever asks: the API hides them from viewers (HidePeople).
 func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 	e.init()
 	l := e.limitsNow()
@@ -570,7 +619,8 @@ func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := e.spend(ctx, need{day: true, byRepo: true, month: true})
+	w, err := e.spend(ctx, need{day: true, byRepo: true, month: true,
+		skillDay: true, skillMonth: true, personDay: true, personMonth: true})
 	if err != nil {
 		return nil, err
 	}
@@ -583,10 +633,8 @@ func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 
 	rep := &LimitsReport{At: time.Now().UTC(), Workers: e.Workers,
 		Install: InstallUsage{PerSessionUSD: snap.Models.Budgets.PerSessionUSD, PerDayUSD: snap.Models.Budgets.PerDayUSD,
-			SpentDayUSD: w.DayTotal, Running: len(running), Queued: len(queued)}}
-	for _, v := range w.Month {
-		rep.Install.SpentMonthUSD += v
-	}
+			PerMonthUSD: snap.Models.Budgets.PerMonthUSD, SpentDayUSD: w.DayTotal, SpentMonthUSD: w.monthTotal(),
+			Running: len(running), Queued: len(queued)}}
 
 	repoSet := map[string]bool{}
 	for id, entry := range snap.Repos.Repos {
@@ -621,10 +669,12 @@ func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 
 	repoRun, repoQueued, teamRun, teamQueued := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	trigRun, trigQueued := map[string]int{}, map[string]int{}
+	personRun, personQueued := map[string]int{}, map[string]int{}
 	for _, s := range running {
 		repoRun[s.Repo]++
 		teamRun[teamOf(s.Repo)]++
 		trigRun[s.Trigger]++
+		personRun[s.Person]++
 	}
 	held := map[string]int{} // scope + "\x00" + name
 	now := time.Now()
@@ -633,6 +683,7 @@ func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 		repoQueued[s.Repo]++
 		teamQueued[teamOf(s.Repo)]++
 		trigQueued[s.Trigger]++
+		personQueued[s.Person]++
 		if hd := h.hold(s, now); hd != nil {
 			scope, name := hd.limit()
 			held[scope+"\x00"+name]++
@@ -659,6 +710,55 @@ func (e *Engine) LimitsReport(ctx context.Context) (*LimitsReport, error) {
 		rep.Triggers = append(rep.Triggers, TriggerUsage{Name: kind, MaxRunning: l.lim.Triggers[kind].MaxRunning,
 			Running: trigRun[kind], Queued: trigQueued[kind], Held: held["trigger\x00"+kind]})
 	}
+
+	skillSet := map[string]bool{}
+	for name := range l.lim.Skills {
+		skillSet[name] = true
+	}
+	for _, m := range []map[string]float64{w.SkillDay, w.SkillMonth} {
+		for name := range m {
+			skillSet[name] = true
+		}
+	}
+	rep.Skills = []SkillUsage{}
+	for _, name := range sortedSet(skillSet) {
+		lim := l.lim.Skills[name]
+		rep.Skills = append(rep.Skills, SkillUsage{Name: name, PerDayUSD: lim.PerDayUSD, PerMonthUSD: lim.PerMonthUSD,
+			SpentDayUSD: w.SkillDay[name], SpentMonthUSD: w.SkillMonth[name], Held: held["skill\x00"+name]})
+	}
+
+	if def, ok := l.lim.People[config.PeopleDefault]; ok {
+		rep.PeopleDefault = &def
+	}
+	personSet := map[string]bool{}
+	for key := range l.lim.People {
+		if key != config.PeopleDefault {
+			personSet[key] = true
+		}
+	}
+	for key := range w.PersonMonth {
+		personSet[key] = true
+	}
+	delete(personSet, "")
+	rep.People = []PersonUsage{}
+	for key := range personSet {
+		lim, fromDefault, _ := l.lim.PersonLimit(key)
+		rep.People = append(rep.People, PersonUsage{Name: key, Default: fromDefault,
+			PerDayUSD: lim.PerDayUSD, PerMonthUSD: lim.PerMonthUSD, MaxRunning: lim.MaxRunning,
+			SpentDayUSD: w.PersonDay[key], SpentMonthUSD: w.PersonMonth[key],
+			Running: personRun[key], Queued: personQueued[key], Held: held["person\x00"+key]})
+	}
+	sort.Slice(rep.People, func(i, j int) bool {
+		a, b := rep.People[i], rep.People[j]
+		if a.SpentMonthUSD != b.SpentMonthUSD {
+			return a.SpentMonthUSD > b.SpentMonthUSD
+		}
+		return a.Name < b.Name
+	})
+	if len(rep.People) > maxPeopleRows {
+		rep.People = rep.People[:maxPeopleRows]
+	}
+
 	if rep.Teams == nil {
 		rep.Teams = []LimitUsage{}
 	}

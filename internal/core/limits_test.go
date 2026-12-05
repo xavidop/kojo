@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
@@ -495,4 +497,46 @@ func TestASkillOverItsLimitIsNotPlanned(t *testing.T) {
 	require.NotNil(t, got.Result)
 	assert.Nil(t, got.Result.Plan)
 	assert.Contains(t, got.Result.Report, "stopped: budget reached: skill fix-add")
+}
+
+// The report shows the install's month, every skill with a limit or spend,
+// and people: everyone with an entry or spend this month, most spent first,
+// at most 200 of them.
+func TestLimitsReportShowsSkillsAndPeople(t *testing.T) {
+	h := newLimitsHarness(t, config.Limits{
+		Skills: map[string]config.Limit{"fix-add": {PerDayUSD: 4, PerMonthUSD: 60}},
+		People: map[string]config.Limit{"default": {PerDayUSD: 5, MaxRunning: 2}, "cli:bo": {PerMonthUSD: 40}},
+	})
+	ctx := context.Background()
+	_, err := h.cfg.Put(ctx, store.ScopeOrg, config.ObjModels,
+		config.ModelSettings{Tiers: tiers(), Budgets: config.Budgets{PerMonthUSD: 300}}, "test", "")
+	require.NoError(t, err)
+	spentBy(t, h, earlierBy(repoID, "cli:ana"), "subagent:fix-add", 3)
+	spentBy(t, h, earlierBy(repoID, "cli:bo"), "orchestrator", 1)
+
+	rep, err := h.engine.LimitsReport(ctx)
+	require.NoError(t, err)
+	assert.InDelta(t, 300, rep.Install.PerMonthUSD, 1e-9)
+	assert.InDelta(t, 4, rep.Install.SpentMonthUSD, 1e-9)
+	assert.Equal(t, []core.SkillUsage{{Name: "fix-add", PerDayUSD: 4, PerMonthUSD: 60, SpentDayUSD: 3, SpentMonthUSD: 3}}, rep.Skills)
+	require.Len(t, rep.People, 2)
+	assert.Equal(t, core.PersonUsage{Name: "cli:ana", Default: true, PerDayUSD: 5, MaxRunning: 2, SpentDayUSD: 3, SpentMonthUSD: 3}, rep.People[0])
+	assert.Equal(t, core.PersonUsage{Name: "cli:bo", PerMonthUSD: 40, SpentDayUSD: 1, SpentMonthUSD: 1}, rep.People[1])
+	require.NotNil(t, rep.PeopleDefault)
+	assert.Equal(t, 2, rep.PeopleDefault.MaxRunning)
+	assert.False(t, rep.PeopleHidden)
+
+	for i := 0; i < 201; i++ {
+		spentBy(t, h, earlierBy(repoID, fmt.Sprintf("cli:p%03d", i)), "orchestrator", 0.01)
+	}
+	rep, err = h.engine.LimitsReport(ctx)
+	require.NoError(t, err)
+	assert.Len(t, rep.People, 200, "at most 200 people")
+	assert.Equal(t, "cli:ana", rep.People[0].Name, "the most spent first")
+	assert.Equal(t, "cli:p000", rep.People[2].Name, "then by name")
+
+	rep.HidePeople()
+	assert.Empty(t, rep.People)
+	assert.NotNil(t, rep.People)
+	assert.True(t, rep.PeopleHidden)
 }
