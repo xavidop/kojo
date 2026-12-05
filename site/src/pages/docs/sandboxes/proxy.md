@@ -17,6 +17,7 @@ Each sandbox gets its own proxy username (the sandbox ID) and a random token. Th
 | Variable | Value |
 |---|---|
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://<sandbox ID>:<token>@<proxy host>:<port>` |
+| `GIT_HTTP_PROXY_AUTHMETHOD` | `basic`, so git sends the token with its first request; by default it first asks without it, which the proxy refuses and records |
 | `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` | A CA bundle that includes the proxy's CA |
 | `KOJO_CRED_<NAME>` | The placeholder of each credential, for example `KOJO_CRED_GITHUB` |
 

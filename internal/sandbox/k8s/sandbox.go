@@ -499,6 +499,10 @@ func (s *k8sSandbox) proxyEnv(ctx context.Context, env map[string]string, token 
 	}
 	const local = "localhost,127.0.0.1,::1"
 	env["NO_PROXY"], env["no_proxy"] = local, local
+	// git otherwise sends its first request without the credentials to
+	// learn the proxy's method (http.proxyAuthMethod anyauth), which the
+	// proxy refuses and records as an unauthenticated refusal.
+	env["GIT_HTTP_PROXY_AUTHMETHOD"] = "basic"
 	return nil
 }
 

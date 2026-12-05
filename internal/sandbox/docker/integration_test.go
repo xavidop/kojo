@@ -200,10 +200,10 @@ func TestRelayTopology(t *testing.T) {
 	})
 
 	t.Run("exec_environment", func(t *testing.T) {
-		res := sh(t, sb, `printf '%s\n' "$HTTP_PROXY" "$HTTPS_PROXY" "$http_proxy" "$https_proxy" "[$NO_PROXY]" "[$no_proxy]" "$SSL_CERT_FILE" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$REQUESTS_CA_BUNDLE" "$NODE_EXTRA_CA_CERTS" "$KOJO_CRED_CONFORMANCE" "$FROM_SPEC" "$KOJO_SANDBOX_ID"`)
+		res := sh(t, sb, `printf '%s\n' "$HTTP_PROXY" "$HTTPS_PROXY" "$http_proxy" "$https_proxy" "[$NO_PROXY]" "[$no_proxy]" "$SSL_CERT_FILE" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$REQUESTS_CA_BUNDLE" "$NODE_EXTRA_CA_CERTS" "$KOJO_CRED_CONFORMANCE" "$FROM_SPEC" "$KOJO_SANDBOX_ID" "$GIT_HTTP_PROXY_AUTHMETHOD"`)
 		require.Equal(t, 0, res.ExitCode, res.Stderr)
 		lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-		require.Len(t, lines, 14)
+		require.Len(t, lines, 15)
 		for _, proxyURL := range lines[:4] {
 			assert.True(t, strings.HasPrefix(proxyURL, "http://"+sb.ID()+":"), "the proxy URL carries the sandbox ID: %s", proxyURL)
 			assert.True(t, strings.HasSuffix(proxyURL, "@kojo-relay:3128"), "sandboxes address the relay: %s", proxyURL)
@@ -215,6 +215,7 @@ func TestRelayTopology(t *testing.T) {
 		assert.Equal(t, e.le.Egress.Placeholder, lines[11], "the placeholder, never the secret")
 		assert.Equal(t, "yes", lines[12])
 		assert.Equal(t, sb.ID(), lines[13])
+		assert.Equal(t, "basic", lines[14], "git sends the proxy credentials with its first request")
 	})
 
 	t.Run("ca_bundle", func(t *testing.T) {

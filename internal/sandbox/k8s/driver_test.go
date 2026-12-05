@@ -624,6 +624,7 @@ func TestExecGivesTheProxyByAddress(t *testing.T) {
 		call := e.exec.recorded()[0]
 		assert.Equal(t, call.envValue("HTTP_PROXY"), call.envValue("HTTPS_PROXY"))
 		assert.Equal(t, call.envValue("http_proxy"), call.envValue("HTTPS_PROXY"))
+		assert.Equal(t, "basic", call.envValue("GIT_HTTP_PROXY_AUTHMETHOD"), "git sends the proxy credentials with its first request")
 		return call.envValue("HTTPS_PROXY")
 	}
 	assert.Equal(t, "http://"+sb.ID()+":"+token+"@10.96.158.61:3128", proxyOf())
@@ -698,6 +699,7 @@ func TestExec(t *testing.T) {
 	assert.Equal(t, []string{
 		"env",
 		"CI=false", // the request wins over the spec
+		"GIT_HTTP_PROXY_AUTHMETHOD=basic",
 		"GOFLAGS=-mod=mod",
 		"HTTPS_PROXY=" + proxyURL, // the driver wins over the request
 		"HTTP_PROXY=" + proxyURL,
