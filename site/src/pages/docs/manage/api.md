@@ -185,7 +185,7 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 | Method | Path | Role | Does |
 |---|---|---|---|
 | `GET` | `/api/v1/config` | `viewer` | Every active object (`scope` query), with the role each needs |
-| `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object`. A repository's merge policy or schedules also have `git_managed`, and `pending` (`number`, `url`, `content`) while kōjō's pull request on the file is open |
+| `GET` | `/api/v1/config/object` | `viewer` | One active object. Query: `scope` (default `org`), `object`. A repository's merge policy or schedules also have `git_managed`, `file` (what the default branch's file makes), and `pending` (`number`, `url`, `content`) while kōjō's pull request on the file is open; one kept in git with no revision yet answers `200` without `revision` |
 | `PUT` | `/api/v1/config/object` | `operator` or `admin`, by object | Writes a new revision and activates it. Body: `content`, `message`. A repository's merge policy or schedules kept in `.factory/` answer `202` with the pull request instead ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)) |
 | `GET` | `/api/v1/config/export` | `admin` | The whole config as YAML, or JSON with `format=json` |
 | `POST` | `/api/v1/config/apply` | `admin` | Applies an export (YAML or JSON body, at most 16 MiB). `dry_run=1` writes nothing. Objects a repository keeps in `.factory/` become pull requests, listed in `pull_requests` (`scope`, `object`, `action`, `number`, `url`, `notes`) |
@@ -199,7 +199,7 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 |---|---|---|---|
 | `GET` | `/api/v1/schedules` | `viewer` | Every schedule of every scope with its last and next run |
 | `POST` | `/api/v1/schedules/parse` | `operator` | Turns a description in words into a schedule proposal. Stores nothing. |
-| `GET` | `/api/v1/repos` | `viewer` | The configured repositories and the ones the forges can reach. `factory=1` adds to each configured one `factory` (`factory_yaml`, `merge_policy_key`, `schedules_yaml`, `movable`) or `factory_error`, read from its default branch |
+| `GET` | `/api/v1/repos` | `viewer` | The configured repositories and the ones the forges can reach. For an `admin`, `factory=1` adds to each configured one `factory` (`factory_yaml`, `merge_policy_key`, `schedules_yaml`, `movable`) or `factory_error`, read from its default branch |
 | `POST` | `/api/v1/repos/<forge>/<owner>/<name>/factory` | `admin` | Opens one pull request that moves the repository's merge policy and schedules into `.factory/`. Answers `202` with `pull_request`, `created` and `left_alone`. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard) |
 | `GET` | `/api/v1/audit` | `viewer` | The audit log. Query: `actor`, `session`, `action`, `since`, `until`, `before`, `limit` (default 100, at most 500) |
 | `GET` | `/api/v1/audit/export` | `operator` | The audit log as newline-delimited JSON. Query: `since`, `until` |

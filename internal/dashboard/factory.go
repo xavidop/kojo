@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -54,9 +55,10 @@ func factoryAnswer(res *core.FactoryResult) map[string]any {
 	return out
 }
 
-// factoryFields adds git_managed and pending to the answer of GET
-// /config/object for a repository's merge policy or schedules. A forge that
-// does not answer leaves them out.
+// factoryFields adds git_managed, file (the object the default branch's
+// file makes) and pending to the answer of GET /config/object for a
+// repository's merge policy or schedules. A forge that does not answer
+// leaves them out.
 func (s *Server) factoryFields(r *http.Request, scope, object string, out map[string]any) {
 	repo, ok := core.FactoryObject(scope, object)
 	if !ok || s.d.Engine == nil {
@@ -68,6 +70,9 @@ func (s *Server) factoryFields(r *http.Request, scope, object string, out map[st
 		return
 	}
 	out["git_managed"] = st.GitManaged
+	if st.File != nil {
+		out["file"] = st.File
+	}
 	if st.Pending != nil {
 		out["pending"] = st.Pending
 	}
@@ -110,6 +115,13 @@ func (s *Server) takeProposals(r *http.Request, e *config.Export) ([]proposal, e
 		content, err := json.Marshal(o.Content)
 		if err != nil {
 			return nil, bad(err.Error())
+		}
+		// An object as its live revision has it (an export applied again)
+		// is unchanged, as for any other object: proposing it would revert
+		// what kōjō's open pull request changes.
+		if cur, ok := s.d.Config.Active(o.Scope, o.Object); ok && sameJSON(cur.Content, content) {
+			kept = append(kept, o)
+			continue
 		}
 		res, err := s.d.Engine.ProposeFactoryChange(r.Context(), core.FactoryProposal{
 			Repo: repo, Object: o.Object, Content: content, Actor: identity(r).Actor(), Message: "kojo config apply", DryRun: true,
@@ -187,6 +199,18 @@ func (s *Server) moveToFactory(w http.ResponseWriter, r *http.Request) {
 		"created":      nonNil(mv.Created),
 		"left_alone":   nonNil(mv.LeftAlone),
 	})
+}
+
+// sameJSON compares two JSON documents as config.Manager does when it
+// decides that applied content is unchanged.
+func sameJSON(a, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	ca, _ := json.Marshal(x)
+	cb, _ := json.Marshal(y)
+	return bytes.Equal(ca, cb)
 }
 
 func nonNil(s []string) []string {

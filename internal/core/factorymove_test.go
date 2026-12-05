@@ -232,3 +232,48 @@ func TestFactoryFiles(t *testing.T) {
 		require.ErrorIs(t, err, core.ErrFactoryUnparsable)
 	})
 }
+
+func TestEditWhileAMoveIsOpenIsRefused(t *testing.T) {
+	x := newFactoryEnv(t, nil)
+	x.sync()
+	x.put(config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk})
+	x.put(config.ObjSchedules, config.Schedules{Schedules: []config.Schedule{{Name: "A", Cron: "0 3 * * *", Skill: "daily-digest"}}})
+	mv, err := x.e.MoveFactory(x.ctx, x.id, "ana@acme.test")
+	require.NoError(t, err)
+	writes := x.writes()
+	revisions := func(object string) int {
+		list, err := x.store.ListRevisions(x.ctx, x.scope(), object, 100)
+		require.NoError(t, err)
+		return len(list)
+	}
+	before := revisions(config.ObjMergePolicy) + revisions(config.ObjSchedules)
+
+	for object, content := range map[string]any{
+		config.ObjMergePolicy: config.MergePolicy{Mode: config.MergeDraftOnly},
+		config.ObjSchedules:   config.Schedules{},
+	} {
+		_, err := x.propose(object, content, "bo@acme.test", "")
+		require.ErrorIs(t, err, core.ErrFactoryConflict, object)
+		assert.Contains(t, err.Error(), mv.PullRequest.HTMLURL, object)
+	}
+	assert.Equal(t, writes, x.writes(), "nothing is pushed")
+	assert.Equal(t, before, revisions(config.ObjMergePolicy)+revisions(config.ObjSchedules), "no revision either: the move's merge would replace it")
+
+	x.fake.ClosePR(x.repo, mv.PullRequest.Number)
+	res, err := x.propose(config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeDraftOnly}, "bo@acme.test", "")
+	require.NoError(t, err)
+	assert.False(t, res.GitManaged, "once the move is closed, an edit is a revision again")
+}
+
+func TestEditOfAnObjectTheOpenMoveDoesNotWrite(t *testing.T) {
+	x := newFactoryEnv(t, nil)
+	x.sync()
+	x.put(config.ObjSchedules, config.Schedules{Schedules: []config.Schedule{{Name: "A", Cron: "0 3 * * *", Skill: "daily-digest"}}})
+	mv, err := x.e.MoveFactory(x.ctx, x.id, "ana@acme.test")
+	require.NoError(t, err)
+	require.Equal(t, []string{".factory/schedules.yaml"}, mv.Created)
+
+	res, err := x.propose(config.ObjMergePolicy, config.MergePolicy{Mode: config.MergeAsk}, "bo@acme.test", "")
+	require.NoError(t, err)
+	assert.False(t, res.GitManaged, "the move writes no factory.yaml, so the merge policy stays in kōjō")
+}

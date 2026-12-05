@@ -74,7 +74,9 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   // form starts from kōjō's open pull request on it, so edits build up.
   const gitManaged = !inherited && !!current.git_managed;
   const pending = gitManaged ? current.pending || null : null;
-  const original = pending?.content ?? current.revision.content;
+  // A repository that keeps the setting in .factory/ but has no revision
+  // yet starts from what its file holds.
+  const original = pending?.content ?? current.revision?.content ?? current.file;
   let message = '';
 
   const status = h('span', { class: 'faint', role: 'status' });

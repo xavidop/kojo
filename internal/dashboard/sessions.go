@@ -463,7 +463,9 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 			rw.Reachable, rw.URL, rw.Private = true, info.HTMLURL, info.Private
 		}
 	}
-	if r.URL.Query().Get("factory") != "" {
+	// Reading .factory/ of every configured repository is for the admins who
+	// can move settings there; for anyone else factory=1 is ignored.
+	if r.URL.Query().Get("factory") != "" && identity(r).Can(config.RoleAdmin) {
 		ids := slices.Sorted(maps.Keys(snap.Repos.Repos))
 		states, errs := s.readFactoryFiles(r, ids)
 		for _, id := range ids {

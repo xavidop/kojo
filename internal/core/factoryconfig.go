@@ -65,7 +65,11 @@ type FactoryPending struct {
 // which pull request of kōjō's changes it.
 type FactoryState struct {
 	GitManaged bool
-	Pending    *FactoryPending
+	// File is the object the default branch's file makes, normalised as
+	// SyncRepo would store it: what an edit is made against when the scope
+	// has no revision yet.
+	File    json.RawMessage
+	Pending *FactoryPending
 }
 
 var (
@@ -460,6 +464,9 @@ func (e *Engine) proposeFactory(ctx context.Context, p FactoryProposal) (*Factor
 		return nil, err
 	}
 	if !managed {
+		if err := e.moveOpen(ctx, src, p.Object); err != nil {
+			return nil, err
+		}
 		return &FactoryResult{}, nil
 	}
 
@@ -667,6 +674,7 @@ func (e *Engine) FactoryState(ctx context.Context, repoID, object string) (*Fact
 		return &FactoryState{}, nil
 	}
 	st := &FactoryState{GitManaged: true}
+	st.File, _ = json.Marshal(layerObject(src.layer, object, e.orgTrigger()))
 	prs, err := e.cachedPending(ctx, src)
 	if err != nil {
 		return nil, err

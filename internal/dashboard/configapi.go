@@ -66,13 +66,18 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	out := map[string]any{"role": objectRole(object)}
 	rev, ok := s.d.Config.Active(scope, object)
-	if !ok {
+	if ok {
+		out["revision"] = rev
+	}
+	s.factoryFields(r, scope, object, out)
+	// A repository that keeps the object in .factory/ has a value, the
+	// file's, before its first sync writes a revision.
+	if gm, _ := out["git_managed"].(bool); !ok && !gm {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	out := map[string]any{"revision": rev, "role": objectRole(object)}
-	s.factoryFields(r, scope, object, out)
 	writeJSON(w, http.StatusOK, out)
 }
 

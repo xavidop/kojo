@@ -110,7 +110,13 @@ func TestPutConfigWithoutAMergePolicyKeyWritesARevision(t *testing.T) {
 func TestPutConfigProposesWithoutARevision(t *testing.T) {
 	e := newEnv(t, nil)
 	e.forge.AddRepo("acme/api", "", map[string]string{".factory/schedules.yaml": schedulesA})
-	assert.Equal(t, http.StatusNotFound, e.call(operatorTok, "GET", objectPath(factoryScope, config.ObjSchedules), nil, nil))
+	var got struct {
+		Revision   *store.Revision `json:"revision"`
+		GitManaged bool            `json:"git_managed"`
+	}
+	require.Equal(t, http.StatusOK, e.call(operatorTok, "GET", objectPath(factoryScope, config.ObjSchedules), nil, &got))
+	assert.Nil(t, got.Revision)
+	assert.True(t, got.GitManaged)
 
 	body := map[string]any{"content": map[string]any{"schedules": []any{
 		map[string]any{"name": "A", "cron": "0 3 * * *", "skill": "daily-digest"},
@@ -374,7 +380,7 @@ func TestListReposWithFactoryState(t *testing.T) {
 		} `json:"repos"`
 	}
 	var out listing
-	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/repos?factory=1", nil, &out))
+	require.Equal(t, http.StatusOK, e.call(adminTok, "GET", "/api/v1/repos?factory=1", nil, &out))
 	byID := map[string]int{}
 	for i, r := range out.Repos {
 		byID[r.ID] = i
@@ -395,5 +401,99 @@ func TestListReposWithFactoryState(t *testing.T) {
 	for _, r := range plain.Repos {
 		assert.Nil(t, r.Factory, r.ID)
 		assert.Empty(t, r.FactoryError, r.ID)
+	}
+}
+
+func TestGetConfigOfAGitManagedObjectWithoutARevision(t *testing.T) {
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{
+		".factory/factory.yaml":   "merge_policy:\n  mode: ask\n  merge_method: rebase\n",
+		".factory/schedules.yaml": schedulesA,
+	})
+	type state struct {
+		Revision   *store.Revision `json:"revision"`
+		Role       string          `json:"role"`
+		GitManaged *bool           `json:"git_managed"`
+		File       map[string]any  `json:"file"`
+	}
+
+	// The form starts from what the file holds, not from the org's value:
+	// saving it then changes only what the person changed.
+	var mp state
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", objectPath(factoryScope, config.ObjMergePolicy), nil, &mp))
+	assert.Nil(t, mp.Revision)
+	assert.Equal(t, config.RoleAdmin, mp.Role)
+	require.NotNil(t, mp.GitManaged)
+	assert.True(t, *mp.GitManaged)
+	assert.Equal(t, "ask", mp.File["mode"])
+	assert.Equal(t, "rebase", mp.File["merge_method"])
+
+	var sched state
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", objectPath(factoryScope, config.ObjSchedules), nil, &sched))
+	assert.Nil(t, sched.Revision)
+	require.Len(t, sched.File["schedules"], 1)
+
+	e.forge.AddRepo("acme/web", "", map[string]string{"README.md": "web"})
+	assert.Equal(t, http.StatusNotFound, e.call(viewerTok, "GET", objectPath("repo:forgejo/acme/web", config.ObjMergePolicy), nil, nil),
+		"a repository that keeps nothing in .factory/ still has no value of its own")
+}
+
+func TestApplyConfigLeavesAnObjectItsRevisionHolds(t *testing.T) {
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{".factory/schedules.yaml": schedulesA})
+	_, err := e.cfg.Put(context.Background(), factoryScope, config.ObjSchedules, config.Schedules{Schedules: []config.Schedule{
+		{Name: "A", Cron: "0 3 * * *", Skill: "daily-digest"}}}, "git:aaa", "")
+	require.NoError(t, err)
+	live, ok := e.cfg.Active(factoryScope, config.ObjSchedules)
+	require.True(t, ok)
+
+	body := map[string]any{"content": map[string]any{"schedules": []any{
+		map[string]any{"name": "A", "cron": "0 3 * * *", "skill": "daily-digest"},
+		map[string]any{"name": "B", "cron": "0 4 * * *", "skill": "daily-digest"},
+	}}}
+	var opened proposalAnswer
+	require.Equal(t, http.StatusAccepted, e.call(operatorTok, "PUT", objectPath(factoryScope, config.ObjSchedules), body, &opened))
+	writes := e.writeCalls()
+
+	// An export taken before that edit, applied again (from CI, say),
+	// carries the live revision: it leaves the pull request alone.
+	doc := `{"version": 1, "objects": [{"scope": "` + factoryScope + `", "object": "schedules", "content": ` + string(live.Content) + `}]}`
+	var out applyAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "POST", "/api/v1/config/apply", doc, &out), out.Error)
+	for _, pr := range out.PullRequests {
+		assert.Equal(t, "unchanged", pr.Action)
+	}
+	assert.Equal(t, writes, e.writeCalls(), "nothing is pushed to the pull request")
+	assert.Equal(t, 1, e.revisions(factoryScope, config.ObjSchedules))
+
+	var after struct {
+		Pending *struct {
+			Content struct {
+				Schedules []config.Schedule `json:"schedules"`
+			} `json:"content"`
+		} `json:"pending"`
+	}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", objectPath(factoryScope, config.ObjSchedules), nil, &after))
+	require.NotNil(t, after.Pending)
+	assert.Len(t, after.Pending.Content.Schedules, 2, "the pull request still adds B")
+}
+
+func TestListReposFactoryStateIsForAdmins(t *testing.T) {
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{".factory/factory.yaml": factoryYAML})
+	_, err := e.cfg.Put(context.Background(), store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+		"forgejo/acme/api": {Enabled: true},
+	}}, "test", "")
+	require.NoError(t, err)
+
+	var out struct {
+		Repos []struct {
+			ID      string          `json:"id"`
+			Factory *map[string]any `json:"factory"`
+		} `json:"repos"`
+	}
+	require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/repos?factory=1", nil, &out))
+	for _, r := range out.Repos {
+		assert.Nil(t, r.Factory, "%s: a viewer's listing reads no .factory/", r.ID)
 	}
 }

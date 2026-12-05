@@ -113,7 +113,7 @@ A `factory.yaml` without a `merge_policy` key, or no file at all, keeps the sett
 | `503` | The forge did not answer, or refused the write. Nothing changed; try again. |
 | `500` | kōjō's edit of the file did not make the setting it was asked for. Nothing is pushed, and the server logs both. |
 
-`GET /api/v1/config/object` says which it is: `git_managed`, and `pending` (`number`, `url` and the `content` the pull request's file makes) while kōjō's pull request is open. The dashboard shows a banner above the form, starts the form from the pull request, and its button reads **Open pull request**.
+`GET /api/v1/config/object` says which it is: `git_managed`, `file` (the object the default branch's file makes), and `pending` (`number`, `url` and the `content` the pull request's file makes) while kōjō's pull request is open. A repository that keeps the setting in git before its first sync has no revision yet: the answer is then `200` without `revision`. The dashboard shows a banner above the form, starts the form from the pull request, else the revision, else the file, and its button reads **Open pull request**.
 
 <figure>
   <img src="/screenshots/dashboard-settings-merge-policy-pr.webp" alt="The merge policy page for github/acme/api: a banner saying pull request #1 is open and changes this setting, the form showing 45m as the time to answer in chat, the trigger permission select disabled, and an Open pull request button." width="2000" height="1265" loading="lazy" />
@@ -193,7 +193,7 @@ curl -X POST -H "Authorization: Bearer $KOJO_TOKEN" \
 kojo config export --scope repo:github/acme/api --pr
 ```
 
-The answer is `202` with `pull_request` (`number`, `url`), `created` and `left_alone`. It is refused with `409` when there is nothing to move (no merge policy of its own and no schedules, or the files already hold them), when the repository's `trigger_permission` differs from the org's, or while an earlier move's pull request is open; with `422` when one of the files there does not parse; with `400` for a repository kōjō cannot read through its forge. Once the pull request is merged, edits of these settings in kōjō open pull requests. A setting the file repeats exactly gets no new revision, so it keeps its revision's author: removing the file later does not take it back, as for a setting written in kōjō.
+The answer is `202` with `pull_request` (`number`, `url`), `created` and `left_alone`. It is refused with `409` when there is nothing to move (no merge policy of its own and no schedules, or the files already hold them), when the repository's `trigger_permission` differs from the org's, or while an earlier move's pull request is open; with `422` when one of the files there does not parse; with `400` for a repository kōjō cannot read through its forge. While it is open, an edit in kōjō of a setting it writes is refused with `409`, because the merge would replace it; close the pull request to edit in kōjō again. Once it is merged, edits of these settings in kōjō open pull requests. A setting the file repeats exactly gets no new revision, so it keeps its revision's author: removing the file later does not take it back, as for a setting written in kōjō.
 
 <figure>
   <img src="/screenshots/dashboard-repos-move.webp" alt="The Repositories settings page: github/acme/api tagged merge policy in .factory, and github/acme/web with a Move to the repository button." width="2000" height="1265" loading="lazy" />

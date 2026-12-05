@@ -147,7 +147,7 @@ kojo config apply -i kojo-config.yaml
 - Objects that the document does not list are not touched. Apply never deletes.
 - Each listed object replaces the active one as a whole.
 - The guards of the API apply: enabling a repository needs a protected default branch, and the `rbac` object must keep an admin.
-- A repository's merge policy or schedules that its default branch keeps in `.factory/` becomes a pull request on the repository, not a revision. Apply prints one line per pull request (`opened`, `updated` or `unchanged`, the object, the number and its link; with `--dry-run`, what it would do). The revisions are written first: when opening a pull request then fails, they stay, and applying again is idempotent.
+- A repository's merge policy or schedules that its default branch keeps in `.factory/` becomes a pull request on the repository, not a revision, unless it equals the active revision: then it is left alone like any other object, and kōjō's open pull request keeps its changes. Apply prints one line per pull request (`opened`, `updated` or `unchanged`, the object, the number and its link; with `--dry-run`, what it would do). The revisions are written first: when opening a pull request then fails, they stay, and applying again is idempotent.
 
 Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a token with the `admin` role (`--token` or `KOJO_TOKEN`).
 

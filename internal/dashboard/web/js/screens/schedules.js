@@ -121,7 +121,7 @@ function describeBox(refresh) {
 async function loadScope(scope) {
   try {
     const r = await api.get('/config/object', { scope, object: 'schedules' });
-    return (r.pending?.content ?? r.revision.content)?.schedules || [];
+    return (r.pending?.content ?? r.revision?.content ?? r.file)?.schedules || [];
   } catch (err) {
     if (err.notFound) return [];
     throw err;

@@ -507,7 +507,7 @@ kojo config apply [flags]
 | `-i`, `--input` | empty | The export to apply (`-` for standard input). Required. |
 | `--dry-run` | `false` | Show what would change without writing. |
 
-`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count. A repository's merge policy or schedules that the repository keeps in `.factory/` becomes a pull request instead of a revision, printed as `opened`, `updated` or `unchanged` with the object, the pull request's number and its link ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
+`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count. A repository's merge policy or schedules that the repository keeps in `.factory/`, and that differs from its active revision, becomes a pull request instead of a revision, printed as `opened`, `updated` or `unchanged` with the object, the pull request's number and its link ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 ```sh
 kojo config apply -i kojo-state.yaml --dry-run

@@ -61,6 +61,33 @@ func (e *Engine) factoryReadable(repoID string, layer *skills.RepoLayer) error {
 	return nil
 }
 
+// moveOpen refuses an edit of object kept in kōjō while kōjō's pull request
+// that moves the repository's settings to .factory/ is open and writes that
+// object: its merge would replace a revision saved now.
+func (e *Engine) moveOpen(ctx context.Context, src *factorySource, object string) error {
+	prs, err := e.listPending(ctx, src)
+	if err != nil {
+		return err
+	}
+	pr, ok := prs[objMove]
+	if !ok {
+		return nil
+	}
+	name := factoryFileName(object)
+	data, err := src.f.GetFile(ctx, src.repo, pr.HeadSHA, factoryPath(object))
+	if errors.Is(err, forge.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return e.unavailable(src.id, "read the move's "+name, err)
+	}
+	if obj, err := fileObject(object, data, e.orgTrigger()); err == nil && obj == nil {
+		return nil // a factory.yaml the move leaves without a merge_policy key
+	}
+	return fmt.Errorf("%w: kōjō's pull request that moves this repository's settings to .factory/ is open: %s. It writes .factory/%s, so an edit saved here now would be replaced when it merges. Merge or close it first",
+		ErrFactoryConflict, pr.HTMLURL, name)
+}
+
 // FactoryFiles reads .factory/ of a repository's default branch, and no
 // pull request.
 func (e *Engine) FactoryFiles(ctx context.Context, repoID string) (*FactoryFiles, error) {
