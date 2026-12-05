@@ -19,6 +19,7 @@ The goal critic holds every attempt of a [skill](/docs/skills/)'s subagent to th
 | `checks[].timeout` | duration | `10m` | Go duration syntax: `90s`, `15m`, `1h`. |
 | `checks[].expect_failure` | boolean | false | The command must exit non-zero. |
 | `checks[].skip_if_unset` | boolean | false | Skip the check while a `${NAME}` it uses has no value. |
+| `checks[].on_base` | boolean | false | Run the check on the code from before the pull request, with the session's changes on top. See [below](#checks-against-the-code-from-before-the-pull-request). |
 | `constraints.max_changed_lines` | integer | 0 | Cap on added plus removed lines. 0 means no cap. |
 | `constraints.forbidden_paths` | list of globs | none | Files the skill must not change. |
 | `constraints.required_paths` | list of globs | none | At least one changed file must match one of them. |
@@ -32,6 +33,42 @@ The goal critic holds every attempt of a [skill](/docs/skills/)'s subagent to th
 Each check is a command that must exit 0. All checks run after every attempt, in file order; a failed check does not stop the ones after it. The last 4000 characters of a failed check's output go back to the subagent with the verdict.
 
 `expect_failure: true` inverts a check: it passes when the command exits non-zero. The built-in `reproduce-bug` skill uses it to require that the new test fails before any fix exists. A command that hits its `timeout` never passes, whether or not failure was expected.
+
+## Checks against the code from before the pull request
+
+`on_base: true` runs a check on the code the pull request started from, with the session's own changes on top. With `expect_failure: true` it means "fails without the change": the built-in `write-tests` skill uses it to require that its new tests fail on the code from before the pull request and so actually test the change.
+
+The check runs in the workspace itself, not in a separate checkout, so installed dependencies, virtual environments and generated files are still there and a new test cannot fail on the base for want of them. For the run, the goal critic:
+
+1. Takes the files the pull request changed that the session did not change.
+2. Checks them out at the pull request's merge base, and deletes the ones the pull request added.
+3. Runs the check with `KOJO_ON_BASE=1` set.
+4. Restores those files from the pull request's head, where the workspace started.
+5. Checks that the workspace's tree is the one from before the check. If it is not, for example because the check left a build artefact that `.gitignore` does not cover, the goal fails as an error that names the files.
+
+The files are restored after a timeout or a failed run too. A file the session changed keeps the session's version during the run. Linked repositories are not swapped.
+
+`KOJO_PR_BASE` holds the merge base's commit, in every `exec` of the subagent and every check, once it is known. A subagent can read the pull request's change to a file with `git diff "$KOJO_PR_BASE" -- <path>`.
+
+What the check reports when it cannot run:
+
+- **Skipped** on a session without a pull request, such as `kojo run --skill write-tests` with a task. It does not count as passed or failed.
+- **Unverified** on a pull request whose merge base was not found. The attempt is not rejected, since the subagent cannot fix that, but the result is published only as a draft, with the reason in its description.
+- A check with `skip_if_unset: true` whose value is unset is skipped as any other check is, before any of this.
+
+```mermaid
+flowchart TD
+    C["on_base check, value set"] --> PR{"Session on a pull request?"}
+    PR -- no --> S["Reported skipped"]
+    PR -- yes --> MB{"Merge base found?"}
+    MB -- no --> U["Reported unverified: the pull request stays a draft"]
+    MB -- yes --> SW["Files the pull request changed and the session did not: checked out at the merge base, added ones deleted"]
+    SW --> RUN["Run with KOJO_ON_BASE=1"]
+    RUN --> RS["Those files restored from the pull request's head"]
+    RS --> T{"Tree as before?"}
+    T -- no --> E["The goal fails as an error"]
+    T -- yes --> R["Pass or fail as any check; expect_failure inverts"]
+```
 
 ## Values in checks
 

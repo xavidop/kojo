@@ -82,12 +82,12 @@ func (r *run) report() string {
 		}
 		b.WriteString("\n")
 		for _, c := range res.Checks {
-			state := "passed"
-			switch {
-			case c.Skipped:
-				state = "skipped"
-			case !c.Passed:
+			state := c.state()
+			if !c.Passed && !c.Skipped && !c.Unverified {
 				state = fmt.Sprintf("failed (exit %d)", c.ExitCode)
+			}
+			if c.OnBase {
+				state += " (on the code from before the pull request)"
 			}
 			fmt.Fprintf(&b, "  - check `%s`: %s\n", c.Name, state)
 		}

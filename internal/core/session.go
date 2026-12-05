@@ -88,6 +88,11 @@ type state struct {
 	// Plan is the plan written before a skill that changes code, and
 	// whether the request's issue carries the plan label (plan.go).
 	Plan *planState `json:"plan,omitempty"`
+	// PRBase is the merge base of the pull request the session works on,
+	// found for a skill with an on_base check (onbase.go). PRBaseMissing
+	// says why none was found, once it was looked for.
+	PRBase        string `json:"pr_base,omitempty"`
+	PRBaseMissing string `json:"pr_base_missing,omitempty"`
 }
 
 type prRef struct {

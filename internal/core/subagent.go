@@ -31,6 +31,10 @@ type SkillResult struct {
 	// attempt.
 	Failures []string      `json:"failures,omitempty"`
 	Checks   []CheckResult `json:"checks,omitempty"`
+	// Unverified are the checks of the last attempt that could not be run
+	// (an on_base check without a merge base), one line each. A result
+	// with any is published only as a draft.
+	Unverified []string `json:"unverified,omitempty"`
 	// Outputs are the values the subagent recorded with set_output.
 	Outputs map[string]string `json:"outputs,omitempty"`
 	// ChangedFiles are the files this run changed.
@@ -45,6 +49,9 @@ func (s *SkillResult) forOrchestrator() map[string]any {
 		"report": clip(s.Summary, 6000)}
 	if len(s.Failures) > 0 {
 		out["unmet_criteria"] = s.Failures
+	}
+	if len(s.Unverified) > 0 {
+		out["unverified_checks"] = s.Unverified
 	}
 	if len(s.Outputs) > 0 {
 		out["outputs"] = s.Outputs
@@ -179,7 +186,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		if err != nil {
 			verdict.fail("the subagent used all its %d steps without finishing", sk.Steps())
 		}
-		res.Passed, res.Failures, res.Checks = verdict.Passed, verdict.Failures, verdict.Checks
+		res.Passed, res.Failures, res.Checks, res.Unverified = verdict.Passed, verdict.Failures, verdict.Checks, verdict.Unverified
 		res.Outputs = a.outputs
 		if verdict.Diff != nil {
 			res.ChangedFiles, res.Added, res.Removed = verdict.Diff.paths(), verdict.Diff.Added, verdict.Diff.Removed

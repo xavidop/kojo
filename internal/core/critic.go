@@ -27,6 +27,26 @@ type CheckResult struct {
 	// Output is the end of the command's output.
 	Output  string  `json:"output,omitempty"`
 	Seconds float64 `json:"seconds,omitempty"`
+	// OnBase is set for a check that runs on the code from before the pull
+	// request (skills.Check.OnBase).
+	OnBase bool `json:"on_base,omitempty"`
+	// Unverified is set when such a check had a value but no merge base was
+	// found: it neither passed nor failed, and the result is published only
+	// as a draft.
+	Unverified bool `json:"unverified,omitempty"`
+}
+
+// state names a check's outcome: unverified, skipped, passed or failed.
+func (c *CheckResult) state() string {
+	switch {
+	case c.Unverified:
+		return "unverified"
+	case c.Skipped:
+		return "skipped"
+	case c.Passed:
+		return "passed"
+	}
+	return "failed"
 }
 
 // verdict is the goal critic's judgement of one attempt.
@@ -34,6 +54,10 @@ type verdict struct {
 	Passed   bool          `json:"passed"`
 	Failures []string      `json:"failures,omitempty"`
 	Checks   []CheckResult `json:"checks,omitempty"`
+	// Unverified lists the checks that could not be run, one line each
+	// (`check "<name>": <reason>`). They do not reject the attempt: the
+	// subagent cannot fix them.
+	Unverified []string `json:"unverified,omitempty"`
 	// Judge is the rubric judge's feedback, when it ran.
 	Judge string    `json:"judge,omitempty"`
 	Diff  *diffInfo `json:"-"`
@@ -52,7 +76,7 @@ func (v *verdict) feedback(attempt, max int) string {
 		fmt.Fprintf(&b, "- %s\n", f)
 	}
 	for _, c := range v.Checks {
-		if !c.Passed && !c.Skipped && c.Output != "" {
+		if !c.Passed && !c.Skipped && !c.Unverified && c.Output != "" {
 			fmt.Fprintf(&b, "\nOutput of the check %q (exit %d):\n%s\n", c.Name, c.ExitCode, c.Output)
 		}
 	}
@@ -141,6 +165,8 @@ func (r *run) runCritic(ctx context.Context, stepID string, a *agent, v *verdict
 			}
 			v.Checks = append(v.Checks, res)
 			switch {
+			case res.Unverified:
+				v.Unverified = append(v.Unverified, fmt.Sprintf("check %q: %s", c.Name, res.Output))
 			case res.Skipped, res.Passed:
 			case c.ExpectFailure:
 				v.fail("check %q was expected to fail but exited 0", c.Name)
@@ -308,12 +334,34 @@ func (r *run) runCheck(ctx context.Context, parent string, sb sandbox.Sandbox, c
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
+	if c.OnBase {
+		res.OnBase = true
+		switch {
+		case !r.onBaseSession():
+			// Not passed: there is nothing to compare with.
+			res.Skipped = true
+			res.Output = "skipped: this session has no pull request, so there is no code from before it"
+			return res, nil
+		case r.st.PRBase == "":
+			res.Unverified, res.ExitCode = true, -1
+			res.Output = "unverified: " + firstNonEmpty(r.st.PRBaseMissing, "no merge base of the pull request was found")
+			return res, nil
+		}
+		return r.runOnBase(ctx, parent, sb, c, cmd, timeout)
+	}
 	_, done := r.step(ctx, parent, store.StepExec, "check: "+c.Name, map[string]any{"command": cmd, "expect_failure": c.ExpectFailure})
-	out, err := sb.Exec(ctx, sandbox.ExecRequest{Script: cmd, Dir: sandbox.WorkspacePath, Env: r.linkedEnv(), Timeout: timeout, MaxOutput: 32 << 10})
+	out, err := sb.Exec(ctx, sandbox.ExecRequest{Script: cmd, Dir: sandbox.WorkspacePath, Env: r.execEnv(false), Timeout: timeout, MaxOutput: 32 << 10})
 	if err != nil {
 		done(nil, err)
 		return res, fmt.Errorf("check %q: %w", c.Name, err)
 	}
+	res.score(c, out, timeout)
+	done(res, nil)
+	return res, nil
+}
+
+// score sets a check's result from its command's.
+func (res *CheckResult) score(c skills.Check, out sandbox.ExecResult, timeout time.Duration) {
 	res.ExitCode, res.Seconds = out.ExitCode, out.Duration.Seconds()
 	combined := strings.TrimSpace(out.Stdout + "\n" + out.Stderr)
 	if len(combined) > 4000 {
@@ -325,8 +373,6 @@ func (r *run) runCheck(ctx context.Context, parent string, sb sandbox.Sandbox, c
 	if out.TimedOut {
 		res.Output += fmt.Sprintf("\n[timed out after %s]", timeout)
 	}
-	done(res, nil)
-	return res, nil
 }
 
 var judgeSchema = map[string]any{
@@ -358,11 +404,11 @@ func (r *run) judge(ctx context.Context, parent string, a *agent, v *verdict, ta
 		fmt.Fprintf(&b, "The author posted %d comment(s) on the issue or pull request.\n\n", a.comments)
 	}
 	if len(v.Checks) > 0 {
-		b.WriteString("Deterministic checks (all passed or were skipped):\n")
+		b.WriteString("Deterministic checks (none failed):\n")
 		for _, c := range v.Checks {
-			state := "passed"
-			if c.Skipped {
-				state = "skipped"
+			state := c.state()
+			if c.OnBase {
+				state += " (run on the code from before the pull request, with the author's changes on top)"
 			}
 			fmt.Fprintf(&b, "- %s: %s\n", c.Name, state)
 		}

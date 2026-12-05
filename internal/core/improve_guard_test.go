@@ -27,6 +27,7 @@ const guardGoals = `max_attempts: 3
 checks:
   - name: tests
     run: make test
+    on_base: true
   - name: lint
     run: make lint
     timeout: 5m
@@ -225,6 +226,8 @@ func TestCompareSkillsListsEveryLoosening(t *testing.T) {
 			want: []string{`the check "tests" gains expect_failure: it must now fail instead of pass`}},
 		"skip_if_unset added": {goals: strings.Replace(guardGoals, "run: make test\n", "run: make test\n    skip_if_unset: true\n", 1),
 			want: []string{`the check "tests" gains skip_if_unset: it is skipped when its value was not recorded`}},
+		"on_base dropped": {goals: strings.Replace(guardGoals, "    on_base: true\n", "", 1),
+			want: []string{`the check "tests" loses on_base: it runs on the pull request's head instead of the code from before it`}},
 		"a longer timeout":   {goals: strings.Replace(guardGoals, "timeout: 5m", "timeout: 30m", 1), want: []string{`the timeout of the check "lint" is raised from 5m0s to 30m0s`}},
 		"a default timeout":  {goals: strings.Replace(guardGoals, "    timeout: 5m\n", "", 1), want: []string{`the timeout of the check "lint" is raised from 5m0s to 10m0s`}},
 		"more changed lines": {goals: strings.Replace(guardGoals, "max_changed_lines: 200", "max_changed_lines: 900", 1), want: []string{"max_changed_lines raised from 200 to 900"}},

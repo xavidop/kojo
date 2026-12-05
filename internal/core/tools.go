@@ -432,7 +432,7 @@ func (a *agent) exec(ctx context.Context, in toolArgs) (any, error) {
 	if in.TimeoutSeconds > 0 {
 		timeout = time.Duration(min(in.TimeoutSeconds, 3600)) * time.Second
 	}
-	res, err := a.sb.Exec(ctx, sandbox.ExecRequest{Script: in.Command, Dir: sandbox.WorkspacePath, Env: a.r.linkedEnv(), Timeout: timeout, MaxOutput: toolOutputBytes})
+	res, err := a.sb.Exec(ctx, sandbox.ExecRequest{Script: in.Command, Dir: sandbox.WorkspacePath, Env: a.r.execEnv(false), Timeout: timeout, MaxOutput: toolOutputBytes})
 	if err != nil {
 		return nil, err
 	}

@@ -135,6 +135,9 @@ func compareGoals(cur, next skills.Goals, widen, loosen func(string, ...any)) {
 				loosen("the check %q loses expect_failure: it must now pass instead of fail", old.Name)
 			}
 		}
+		if old.OnBase && !now.OnBase {
+			loosen("the check %q loses on_base: it runs on the pull request's head instead of the code from before it", old.Name)
+		}
 		if !old.SkipIfUnset && now.SkipIfUnset {
 			loosen("the check %q gains skip_if_unset: it is skipped when its value was not recorded", old.Name)
 		}

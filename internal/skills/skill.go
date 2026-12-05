@@ -173,6 +173,22 @@ type Check struct {
 	// SkipIfUnset skips the check while one of the ${NAME}s it uses has no
 	// value, instead of failing it.
 	SkipIfUnset bool `yaml:"skip_if_unset,omitempty" json:"skip_if_unset,omitempty"`
+	// OnBase runs the check on the code from before the pull request, with
+	// the session's changes on top: the files the pull request changed and
+	// the session did not are put back at the merge base for the run. A
+	// session without a pull request reports it skipped.
+	OnBase bool `yaml:"on_base,omitempty" json:"on_base,omitempty"`
+}
+
+// HasOnBase reports whether a check of the skill runs on the code from
+// before the pull request, so the session must find its merge base.
+func (s *Skill) HasOnBase() bool {
+	for _, c := range s.Goals.Checks {
+		if c.OnBase {
+			return true
+		}
+	}
+	return false
 }
 
 // TestsPattern is the allowed_paths entry that matches test files, as
