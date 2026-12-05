@@ -32,6 +32,7 @@ type Metrics struct {
 	proposalEnds   *prometheus.CounterVec
 	budgetWaits    *prometheus.CounterVec
 	budgetStops    *prometheus.CounterVec
+	configProps    *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -78,13 +79,22 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		budgetStops: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_budget_stops_total",
 			Help: "Model calls refused because a budget was spent, which stops the session, by whose budget it was (session, install, team, repo) and its window (session, day, month)."},
 			[]string{"limit", "window"}),
+		configProps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_config_proposals_total",
+			Help: "Edits of a repository's settings kept in .factory/ that became pull requests, by object and outcome."},
+			[]string{"object", "outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops)
+			m.budgetWaits, m.budgetStops, m.configProps)
 	}
 	return m
+}
+
+// configProposal counts a proposal of a repository's .factory/ setting:
+// opened, updated or refused (ProposeFactoryChange), by object (and move).
+func (m *Metrics) configProposal(object, outcome string) {
+	m.configProps.WithLabelValues(object, outcome).Inc()
 }
 
 func boolLabel(b bool) string {

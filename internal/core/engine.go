@@ -109,6 +109,12 @@ type Engine struct {
 	budgetMu sync.Mutex
 	budgets  map[string]float64
 
+	// factoryPending is the open pull requests kōjō opened on each
+	// repository's .factory/, kept a minute for FactoryState
+	// (factoryconfig.go).
+	factoryMu      sync.Mutex
+	factoryPending map[string]pendingEntry
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
