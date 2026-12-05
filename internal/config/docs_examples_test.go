@@ -149,8 +149,10 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 				for _, name := range r.Skills {
 					skillExists(where+" "+id, name)
 				}
-				for event, name := range r.Auto {
-					skillExists(where+" "+id+" "+event, name)
+				for event, list := range r.Auto {
+					for _, name := range list {
+						skillExists(where+" "+id+" "+event, name)
+					}
 				}
 			}
 		case config.Schedules:

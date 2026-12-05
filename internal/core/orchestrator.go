@@ -101,6 +101,10 @@ How to work:
 		if !req.Actor.Trusted {
 			b.WriteString("The repository takes this alert for a report only: only read-only skills are available and no code will be changed.\n")
 		}
+	case req.Kind == store.KindBranchRed:
+		// What a red branch's request is, said outside the fence
+		// (branchred.go).
+		b.WriteString(redFraming + "\n")
 	case !req.Actor.Trusted:
 		b.WriteString("The request comes from someone who is not a maintainer. Only read-only skills are available and no code will be changed.\n")
 	}

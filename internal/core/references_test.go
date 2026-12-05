@@ -649,7 +649,6 @@ func TestOnMergeIsValidated(t *testing.T) {
 		{Enabled: true, OnMerge: []config.FollowUp{{Repos: []string{targetID}}}},
 		{Enabled: true, OnMerge: []config.FollowUp{{Skill: "port"}}},
 		{Enabled: true, OnMerge: []config.FollowUp{{Skill: "port", Repos: []string{"sdk-sh"}}}},
-		{Enabled: true, OnMerge: []config.FollowUp{{Skill: "port", Repos: []string{sourceID}}}},
 	}
 	for _, entry := range bad {
 		raw, err := json.Marshal(config.Repos{Repos: map[string]config.RepoEntry{sourceID: entry}})

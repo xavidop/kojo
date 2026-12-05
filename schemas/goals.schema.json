@@ -24,6 +24,10 @@
         "skip_if_unset": {
           "type": "boolean",
           "description": "SkipIfUnset skips the check while one of the ${NAME}s it uses has no\nvalue, instead of failing it."
+        },
+        "on_base": {
+          "type": "boolean",
+          "description": "OnBase runs the check on the code from before the pull request, with\nthe session's changes on top: the files the pull request changed and\nthe session did not are put back at the merge base for the run. A\nsession without a pull request reports it skipped."
         }
       },
       "additionalProperties": false,
@@ -49,6 +53,13 @@
           },
           "type": "array",
           "description": "RequiredPaths are globs of which at least one file must change."
+        },
+        "allowed_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AllowedPaths are globs every changed path must match, or @tests for\ntest files (internal/testpaths). A deletion and both sides of a rename\ncount. An entry whose ${NAME} has no value matches nothing."
         },
         "no_changes": {
           "type": "boolean",

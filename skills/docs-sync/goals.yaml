@@ -1,0 +1,15 @@
+max_attempts: 2
+checks:
+  - name: docs check
+    run: ${DOCS_CHECK_CMD}
+    skip_if_unset: true
+    timeout: 15m
+constraints:
+  allowed_paths: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.adoc", "docs/**"]
+  forbidden_paths: ["CHANGELOG*", "**/CHANGELOG*", ".factory/**", ".github/**", ".gitlab/**", ".forgejo/**"]
+judge:
+  rubric: |
+    - Each edit follows from a change in the pull request's code.
+    - Every command, flag, config key and path the edits add or rename is spelled as the pull request's diff spells it.
+    - Docs unrelated to the change are untouched.
+    - When nothing needed updating, the report says what was checked.

@@ -17,7 +17,7 @@ import { provenanceView } from '../components/provenance.js';
 import { planPanel } from '../components/plan.js';
 import { shareButton } from '../components/share.js';
 import { outcomeKind, sessionTitle } from '../components/sessiontable.js';
-import { dateTime, duration, money, relative, shortDateTime, shortId, span, time, tokens, words } from '../format.js';
+import { dateTime, duration, money, relative, shortDateTime, shortId, span, time, tokens, triggerName, words } from '../format.js';
 
 // The settings page that edits each config object a session records.
 const OBJECT_PAGE = {
@@ -172,18 +172,26 @@ function summary(ses, steps, active, refresh) {
     pullRequests(res.pull_requests),
     followUps(ses),
     panel('Request', null, kv([
-      // An alert's text is an error report with its stack trace: folded.
-      ['Asked', req.text && (req.alert
-        ? h('details', null, h('summary', null, req.title || 'The error report'), h('pre', { class: 'code code--plain' }, req.text))
+      // An alert's text is an error report with its stack trace, a red
+      // branch's the output of its failed checks: folded.
+      ['Asked', req.text && (req.alert || req.check
+        ? h('details', null, h('summary', null, req.alert ? (req.title || 'The error report') : 'The output of the failed checks'),
+          h('pre', { class: 'code code--plain' }, req.text))
         : h('span', null, req.text))],
       ['By', ses.actor || req.actor?.id],
-      ['Trigger', `${words(ses.trigger)}${ses.surface ? ` via ${ses.surface}` : ''}`],
+      ['Trigger', `${triggerName(ses.trigger)}${ses.surface ? ` via ${ses.surface}` : ''}`],
       ['Alert', req.alert && alertRef(req.alert)],
+      ['Failed check', req.check && h('span', null, req.check.url ? externalLink(req.check.url, req.check.name || 'check') : (req.check.name || 'check'),
+        req.ref && [' on ', h('span', { class: 'mono' }, req.ref)],
+        (req.check.sha || req.sha) && [' at ', h('span', { class: 'mono', title: req.check.sha || req.sha }, String(req.check.sha || req.sha).slice(0, 12))])],
       ['Repository', ses.repo && h('span', { class: 'mono' }, ses.repo)],
       ['Target', req.number ? `${req.is_pr ? 'Pull request' : 'Issue'} #${req.number}` : null],
-      ['Follow-up of', req.follow_up && h('span', null, 'the pull request of session ',
-        h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(req.follow_up.session)}` }, req.follow_up.session),
-        res.round ? `, round ${res.round}` : '')],
+      // A person's pull request was opened by no session.
+      ['Follow-up of', req.follow_up && (req.follow_up.foreign
+        ? h('span', null, `a person’s pull request, on its branch`, res.round ? `, round ${res.round}` : '')
+        : h('span', null, 'the pull request of session ',
+          h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(req.follow_up.session)}` }, req.follow_up.session),
+          res.round ? `, round ${res.round}` : ''))],
       ['Campaign', req.campaign && h('a', { class: 'mono', href: `/campaigns/${encodeURIComponent(req.campaign)}` }, req.campaign)],
       ['Skill asked for', req.skill && h('span', { class: 'mono' }, req.skill)],
       ['Mode', req.dry_run ? 'Dry run: nothing is pushed or posted' : null],
@@ -228,11 +236,16 @@ function followUps(ses) {
   if (list.length === 0) return null;
   return list.map((pr) => {
     const rounds = Array.isArray(pr.rounds) ? pr.rounds : [];
-    return panel(`Follow-ups on #${pr.number}`, { meta: `${rounds.length} of ${pr.max_rounds} rounds` },
+    // kōjō did not open a person's pull request: there is no opener to link.
+    const title = pr.foreign ? `Follow-ups on a person’s pull request #${pr.number}` : `Follow-ups on #${pr.number}`;
+    return panel(title, { meta: `${rounds.length} of ${pr.max_rounds} rounds` },
       h('p', { class: 'faint' },
         pr.url ? externalLink(pr.url, `Pull request #${pr.number}`) : `Pull request #${pr.number}`,
-        pr.repo && [' in ', h('span', { class: 'mono' }, pr.repo)], ', opened by ',
-        pr.opened_by === ses.id ? 'this session' : h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(pr.opened_by)}` }, pr.opened_by), '.'),
+        pr.repo && [' in ', h('span', { class: 'mono' }, pr.repo)],
+        pr.foreign
+          ? [pr.branch && [', branch ', h('span', { class: 'mono' }, pr.branch)], '. kōjō commits to it and leaves its title, description and draft state to its author.']
+          : [', opened by ',
+            pr.opened_by === ses.id ? 'this session' : h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(pr.opened_by)}` }, pr.opened_by), '.']),
       rounds.length === 0 ? h('p', { class: 'faint' }, 'No follow-up yet.')
         // A .vlist item is a marker column and a content column.
         : h('ol', { class: 'vlist' }, rounds.map((r) => h('li', null,

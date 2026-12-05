@@ -48,7 +48,7 @@ To look at kōjō without an account or a model key, run the [local development 
 **Skills**
 
 - [Skills](/docs/skills/): the `.factory/` layout and how skills resolve; the files [`SKILL.md`](/docs/skills/skill-md/), [`goals.yaml`](/docs/skills/goals/) and [`kit.yaml`](/docs/skills/kit/); [reference repositories](/docs/skills/reference-repositories/) and a [worked example](/docs/skills/example/).
-- [Built-in skills](/docs/built-in-skills/): the twelve skills in the binary, for [changing code](/docs/built-in-skills/changing-code/), [reviews and audits](/docs/built-in-skills/reviews-and-audits/) and [scheduled upkeep](/docs/built-in-skills/scheduled-upkeep/).
+- [Built-in skills](/docs/built-in-skills/): the fourteen skills in the binary, for [changing code](/docs/built-in-skills/changing-code/), [reviews and audits](/docs/built-in-skills/reviews-and-audits/) and [scheduled upkeep](/docs/built-in-skills/scheduled-upkeep/).
 - [Schedules](/docs/schedules/): `schedules.yaml`, the cron syntax, schedules proposed in words.
 - [Evals](/docs/evals/): `kojo eval`, fixtures, evals from your own history, the activation gate.
 

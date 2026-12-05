@@ -106,3 +106,18 @@ func TestFrozenForge(t *testing.T) {
 	}
 	assert.Empty(t, fake.Calls(), "nothing was written")
 }
+
+// A history eval sees no label history: the forge reports who added a label
+// as it is now, after the cutoff.
+func TestFrozenForgeKnowsNoLabelAdder(t *testing.T) {
+	fake := forgetest.New("forgejo")
+	repo := fake.AddRepo("acme/app", "", nil)
+	fake.SeedCommit(repo, "b", "b", nil)
+	n := fake.AddPR(repo, forge.PullRequest{Title: "fix", Head: "b"})
+	fake.AddLabel(repo, n, "kojo:commit", "bob")
+	f := &frozenForge{Forge: fake, issue: 1, fixPR: 99, cutoff: time.Now().Add(time.Hour), base: "abc"}
+
+	by, err := f.LabelAddedBy(context.Background(), repo, n, "kojo:commit")
+	require.NoError(t, err)
+	assert.Empty(t, by)
+}

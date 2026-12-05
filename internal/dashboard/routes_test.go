@@ -95,6 +95,7 @@ var routeRoles = map[string]string{
 	"GET /api/v1/schedules":                   viewer,
 	"POST /api/v1/schedules/parse":            operator,
 	"GET /api/v1/repos":                       viewer,
+	"POST /api/v1/repos/{path...}":            admin,
 	"GET /api/v1/audit":                       viewer,
 	"GET /api/v1/audit/export":                operator,
 	"GET /api/v1/evals":                       viewer,

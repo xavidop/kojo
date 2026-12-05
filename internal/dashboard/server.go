@@ -187,6 +187,8 @@ func (s *Server) routes() {
 	api("GET", "/schedules", viewer, s.listSchedules)
 	api("POST", "/schedules/parse", operator, s.parseSchedule)
 	api("GET", "/repos", viewer, s.listRepos)
+	// POST /repos/<forge/owner/name>/factory: a repository ID has slashes.
+	api("POST", "/repos/{path...}", admin, s.moveToFactory)
 
 	api("GET", "/audit", viewer, s.listAudit)
 	api("GET", "/audit/export", operator, s.exportAudit)
@@ -304,6 +306,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, core.ErrRejected), errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, core.ErrFactoryUnparsable):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, core.ErrFactoryConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, core.ErrFactoryUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		s.d.Log.Error("api", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

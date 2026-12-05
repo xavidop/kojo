@@ -53,6 +53,12 @@ type Migrations interface {
 	HasVector() bool
 }
 
+// SkillResolver resolves the skills of a scope ("" for the org); the
+// skills package's Resolver is one.
+type SkillResolver interface {
+	Resolve(ctx context.Context, repoID string, snap *config.Snapshot) (*skills.Set, error)
+}
+
 // Deps is what doctor inspects. Nil parts are reported as skipped.
 type Deps struct {
 	Boot   *config.Boot
@@ -73,6 +79,9 @@ type Deps struct {
 	DefaultImage string
 	// SkipProbe leaves out the checks that create a sandbox.
 	SkipProbe bool
+	// Skills resolves skill names for the limits check; nil leaves the
+	// names of settings/limits skills unchecked.
+	Skills SkillResolver
 }
 
 // Run runs every check. It never stops at the first failure: the report is
@@ -263,19 +272,21 @@ func Run(ctx context.Context, d Deps) *Report {
 			}
 			sort.Strings(unpriced)
 			if len(unpriced) > 0 {
-				add("budgets", Warn, "per session $%.2f, per day $%.2f — but tier(s) %s have no price, so their calls cost $0 and are not capped",
-					b.PerSessionUSD, b.PerDayUSD, strings.Join(unpriced, ", "))
+				add("budgets", Warn, "per session $%.2f, per day $%.2f, per month $%.2f — but tier(s) %s have no price, so their calls cost $0 and are not capped",
+					b.PerSessionUSD, b.PerDayUSD, b.PerMonthUSD, strings.Join(unpriced, ", "))
 			} else {
-				add("budgets", OK, "per session $%.2f, per day $%.2f", b.PerSessionUSD, b.PerDayUSD)
+				add("budgets", OK, "per session $%.2f, per day $%.2f, per month $%.2f", b.PerSessionUSD, b.PerDayUSD, b.PerMonthUSD)
 			}
 		}
 
-		// Limits per team, repository and trigger (settings/limits).
+		// Limits per team, repository, skill, person and trigger
+		// (settings/limits).
 		workers := 0
 		if d.Boot != nil {
 			workers = d.Boot.Server.Workers
 		}
-		lstatus, ldetail := checkLimits(d.Config.Limits(), d.Config.RBAC(), snap, workers)
+		lstatus, ldetail := checkLimits(limitsEnv{lim: d.Config.Limits(), rbac: d.Config.RBAC(), snap: snap, workers: workers,
+			skillKnown: skillKnown(ctx, d, snap), surfaces: surfaces(d)})
 		add("limits", lstatus, "%s", ldetail)
 
 		// Model gateway, per tier.

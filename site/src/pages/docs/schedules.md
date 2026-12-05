@@ -70,7 +70,7 @@ Rules the loader applies:
 
 kōjō reads the file from the default branch on a push webhook for that branch and before a session of that repository starts. It copies the content into the repository's config scope as a new revision, authored `git:<commit>`. From then on the file is the owner of that scope's schedules: each sync replaces what the scope holds with what the file says. A file that was pushed before the repository was enabled is picked up at the next push to the default branch or the next session on the repository.
 
-Removing the file stops the repository's schedules. Breaking it does not: a `schedules.yaml` that does not parse or validate changes nothing, and the schedules of the last good version keep running. The error is reported as the problem `repo/schedules.yaml` in `kojo skills list --repo <id>`.
+Removing the file stops the schedules that came from it. Breaking it does not: a `schedules.yaml` that does not parse or validate changes nothing, and the schedules of the last good version keep running. The error is reported as the problem `repo/schedules.yaml` in `kojo skills list --repo <id>`.
 
 ## Cron syntax
 
@@ -175,7 +175,7 @@ objects:
           repos: [github/acme/api]
 ```
 
-Edit org-level schedules in the dashboard, or through `kojo config apply`, which needs the `admin` role. Do not edit a repository's scope there: its `schedules.yaml` replaces the content at the next sync. Revisions, rollback and roles are described in [Managing kōjō](/docs/manage/).
+Edit org-level schedules in the dashboard, or through `kojo config apply`, which needs the `admin` role. A repository with a `schedules.yaml` keeps its schedules there: an edit of its scope in kōjō opens a pull request that changes the file, and applies once it is merged ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)). Revisions, rollback and roles are described in [Managing kōjō](/docs/manage/).
 
 ## Create a schedule in words
 
@@ -202,7 +202,7 @@ The Schedules page has a "Describe it in words" box for people with the `operato
 3. The page opens the schedule form filled with the proposal, and with the validation error if there is one. Check each field, choose repositories and a notify channel if you want them, and confirm.
 4. Confirming saves the org's schedules as a new revision.
 
-The same page adds schedules by hand and edits, disables, enables and deletes them, and shows the history of the org's list with rollback. A schedule created on this page always belongs to the org; a repository's own schedules come from its `schedules.yaml`.
+The same page adds schedules by hand and edits, disables, enables and deletes them, and shows the history of the org's list with rollback. A schedule created on this page always belongs to the org; a repository's own schedules come from its `schedules.yaml`, and editing, disabling or deleting one of them here opens a pull request that changes the file.
 
 <figure>
   <img src="/screenshots/dashboard-schedules.webp" alt="The Schedules page of the dashboard: a Describe it in words box with a Propose a schedule button, two schedules with their cron expression, time zone, skill, repositories, last run and next run, and the history of the org's schedule list." width="2000" height="1265" loading="lazy" />

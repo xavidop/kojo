@@ -53,6 +53,10 @@ func (e *Engine) Submit(ctx context.Context, req store.Request) (*store.Session,
 	if _, err := e.checkLinked(&req, e.Config.Snapshot(req.Repo)); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
+	// Who the session counts against in settings/limits people. Worked out
+	// here, from the actor and the identities, so a person is never taken
+	// from a surface or a client.
+	req.Person = requester(e.Config.Snapshot("").Memory, req)
 	ses, err := e.Store.Enqueue(ctx, req)
 	if err != nil {
 		return nil, err
@@ -104,6 +108,17 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 		_, err = e.Skills.SyncRepo(ctx, e.Store, repoID, snap)
 		return err
 	}
+	if ev.Kind == forge.EventPRUpdated {
+		// kōjō's own commits are neither a person's edit nor a reason to
+		// run auto.pr_updated again, which would loop on its own push.
+		own, err := ownAccount(ctx, f, ev.Actor)
+		if err != nil {
+			return err
+		}
+		if own {
+			return fmt.Errorf("%w: new commits pushed by kōjō's own account start nothing", ErrRejected)
+		}
+	}
 	if ev.Kind == forge.EventPRClosed && ev.Merged {
 		// A merge also starts the follow-ups its repository configures
 		// (on_merge), whoever opened the pull request.
@@ -140,6 +155,11 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 		if queued, err := e.checkFollowUp(ctx, f, ev, snap); queued || err != nil {
 			return err
 		}
+		// A failed check on the default branch's head queues one draft
+		// fix where the repository opts in (branchred.go).
+		if queued, err := e.branchRed(ctx, f, ev, snap); queued || err != nil {
+			return err
+		}
 	}
 
 	perm, err := f.Permission(ctx, ev.Repo, ev.Actor)
@@ -169,16 +189,18 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 			return err
 		}
 	case forge.EventIssueOpened, forge.EventPROpened, forge.EventPRUpdated, forge.EventCheckFailed:
-		skill := snap.Repos.Repos[repoID].Auto[string(ev.Kind)]
-		if skill == "" {
+		list := snap.Repos.Repos[repoID].Auto[string(ev.Kind)]
+		if len(list) == 0 {
 			return fmt.Errorf("%w: no automatic skill is configured for %s on %s", ErrRejected, ev.Kind, repoID)
 		}
-		// Nobody asked: the configured skill runs, and it may only change
-		// code when the event's author could have asked for that.
-		req.Kind, req.Skill, req.Actor.Trusted = string(ev.Kind), skill, trusted
+		// Nobody asked: each configured skill runs in a session of its
+		// own, and may only change code when the event's author could have
+		// asked for that.
+		req.Kind, req.Actor.Trusted = string(ev.Kind), trusted
 		if req.Text == "" {
 			req.Text = ev.Title
 		}
+		return e.submitAuto(ctx, req, list)
 	default:
 		return fmt.Errorf("%w: event %s is not handled", ErrRejected, ev.Kind)
 	}

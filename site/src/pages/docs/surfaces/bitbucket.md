@@ -81,6 +81,7 @@ On a pull request kōjō opened, a mention, or a failed build where the reposito
 - **The checks**, for `get_check_runs`: the commit's build statuses with their descriptions, and, for each failed Bitbucket Pipelines run of the commit, each failed step with the end of its log. A failed run shows twice: as its build status, and as its failed steps.
 - **Which pull request a failed build is about**: the branch the build status names (`refname`), among the open pull requests kōjō recorded.
 - **The commit**: written through the `src` endpoint with the branch's head as its parent. Bitbucket refuses the commit when the branch moved in between, so nothing anyone pushed is overwritten.
+- **A person's pull request** ([commits on a person's pull request](/docs/red-ci/#commits-on-a-persons-pull-request)): Bitbucket Cloud's pull requests have no labels, so only the author's own mention commits to their branch, and a failed build never starts a round on a person's pull request. A pull request from another repository (a fork) is never written to.
 
 ## Merging
 

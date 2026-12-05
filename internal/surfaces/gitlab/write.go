@@ -97,8 +97,39 @@ type fileStat struct {
 	lastCommit         string
 }
 
-// CommitFiles writes one commit on top of branch, which must be kojo/* and
-// exist, and returns the commit's SHA. It looks at the branch to choose
+// writableBranch is the branch rule of CommitFiles. A kojo/* branch is
+// written as before. A branch outside kojo/* is written only when the
+// context names a merge request (forge.WithTargetPullRequest) and an
+// expected head (forge.WithExpectedHead), and that merge request, read here
+// from GitLab, is open, has exactly this source branch, comes from this
+// project and not a fork, and the branch is not the default branch
+// (forge.CheckPullRequestBranch). Without either mark the kojo/* refusal
+// stands and no request is made.
+func (f *Forge) writableBranch(ctx context.Context, repo forge.Repo, branch string) error {
+	if strings.HasPrefix(branch, branchPrefix) {
+		return checkBranch(branch)
+	}
+	number, named := forge.TargetPullRequest(ctx)
+	if _, pinned := forge.ExpectedHead(ctx); !named || !pinned {
+		return checkBranch(branch)
+	}
+	if !validRefName(branch) {
+		return fmt.Errorf("gitlab: %q is not a valid branch name", branch)
+	}
+	pr, err := f.GetPR(ctx, repo, number)
+	if err != nil {
+		return fmt.Errorf("gitlab: reading merge request !%d before writing to its branch: %w", number, err)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("gitlab: reading the project before writing to a merge request's branch: %w", err)
+	}
+	return forge.CheckPullRequestBranch(repo, info.DefaultBranch, pr, branch)
+}
+
+// CommitFiles writes one commit on top of branch, which must exist, and
+// returns the commit's SHA. The branch is kojo/*, or the source branch of a
+// person's merge request that the write names (writableBranch). It looks at the branch to choose
 // between create and update for each file, and adds a chmod action where
 // the executable bit has to change. GitLab applies all actions or none; when
 // the branch changed in between so that an action no longer fits, the commit
@@ -111,7 +142,7 @@ type fileStat struct {
 // those files, and that is forge.ErrHeadMoved too. A push that changed other
 // files stays, under the new commit.
 func (f *Forge) CommitFiles(ctx context.Context, repo forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
-	if err := checkBranch(branch); err != nil {
+	if err := f.writableBranch(ctx, repo, branch); err != nil {
 		return "", err
 	}
 	if err := checkChanges(changes); err != nil {
@@ -206,7 +237,7 @@ func (f *Forge) OpenPR(ctx context.Context, repo forge.Repo, req forge.PRRequest
 	if err := f.projectCall(ctx, repo, rq, &m); err != nil {
 		return nil, fmt.Errorf("gitlab: opening a merge request from %s: %w", req.Head, err)
 	}
-	return m.pr(), nil
+	return m.prIn(repo), nil
 }
 
 // UpdatePR changes a merge request's title and description. An empty title

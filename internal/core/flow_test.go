@@ -355,7 +355,7 @@ func TestAutomaticReviewOfAnOutsidersPullRequestIsReadOnly(t *testing.T) {
 	err := h.engine.HandleForgeEvent(ctx, f, &forge.Event{Kind: forge.EventPROpened, Repo: repo, Actor: "mallory", Number: 1, IsPR: true, DeliveryID: "p-0"})
 	require.ErrorIs(t, err, core.ErrRejected)
 
-	enableRepo(t, h, config.RepoEntry{Auto: map[string]string{"pr_opened": "review-pr"}})
+	enableRepo(t, h, config.RepoEntry{Auto: map[string]config.SkillList{"pr_opened": {"review-pr"}}})
 	// A fix-up skill that writes cannot be the automatic answer to an outsider.
 	f.SeedCommit(repo, "feature", "change", []forge.FileChange{{Path: "add.sh", Content: []byte("#!/bin/sh\necho $(( $1 + $2 ))\n")}})
 	pr := f.AddPR(repo, forge.PullRequest{Title: "fix add", Author: "mallory", Head: "feature", Base: "main"})
@@ -375,7 +375,7 @@ func TestAutomaticReviewOfAnOutsidersPullRequestIsReadOnly(t *testing.T) {
 	assert.Len(t, calls(f, "Comment"), 2, "the skill's review and the closing summary")
 
 	// The same event routed to a skill that writes is refused for an outsider.
-	enableRepo(t, h, config.RepoEntry{Auto: map[string]string{"pr_opened": "fix-add"}})
+	enableRepo(t, h, config.RepoEntry{Auto: map[string]config.SkillList{"pr_opened": {"fix-add"}}})
 	require.NoError(t, h.engine.HandleForgeEvent(ctx, f, &forge.Event{Kind: forge.EventPROpened, Repo: repo, Actor: "mallory", Number: pr, Title: "fix add", DeliveryID: "p-2"}))
 	h.drain()
 	list, err = h.store.ListSessions(ctx, store.SessionFilter{Status: store.SessionFailed})

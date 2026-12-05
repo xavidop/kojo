@@ -381,3 +381,103 @@ func indexOf(list []string, s string) int {
 	}
 	return -1
 }
+
+// personsPR registers pull request #7 of acme/widgets, open, from branch of
+// the same repository into main, with edit applied, and the repository.
+func personsPR(api *fakeAPI, branch string, edit func(obj)) {
+	repo := func(name string) obj { return obj{"type": "repository", "full_name": name} }
+	pr := pull(7, "OPEN", false)
+	pr["author"] = account("557058:ana", "ana")
+	pr["source"] = obj{"branch": obj{"name": branch}, "commit": obj{"hash": headSHA}, "repository": repo("acme/widgets")}
+	pr["destination"] = obj{"branch": obj{"name": "main"}, "commit": obj{"hash": baseSHA}, "repository": repo("acme/widgets")}
+	if edit != nil {
+		edit(pr)
+	}
+	api.json("GET "+repoBase+"/pullrequests/7", 200, pr)
+	api.json("GET "+repoBase, 200, repository())
+	api.json("GET "+repoBase+"/refs/branches/main", 200, branchRef("main", baseSHA))
+}
+
+func TestCommitFilesToAPersonsBranch(t *testing.T) {
+	t.Parallel()
+	change := []forge.FileChange{{Path: "a.go", Content: []byte("package a\n")}}
+	for branch, escaped := range map[string]string{
+		"fix/#12": "fix/%2312", "a+b": "a+b", "ü": "%C3%BC", "feature/x.y": "feature/x.y",
+	} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			api, f := newFake(t)
+			personsPR(api, branch, nil)
+			api.json("GET "+repoBase+"/refs/branches/"+escaped, 200, branchRef(branch, headSHA))
+			api.handle("POST "+repoBase+"/src", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", "https://api.bitbucket.org/2.0/repositories/acme/widgets/commit/"+mergeSHA)
+				w.WriteHeader(http.StatusCreated)
+			})
+
+			ctx := forge.WithExpectedHead(forge.WithTargetPullRequest(t.Context(), 7), headSHA)
+			sha, err := f.CommitFiles(ctx, testRepo, branch, "fix: the build", change)
+			require.NoError(t, err)
+			assert.Equal(t, mergeSHA, sha)
+			assert.Equal(t, 1, api.count("GET "+repoBase+"/refs/branches/"+escaped), "the branch read names it")
+			fields := map[string]string{}
+			for _, p := range parts(t, requestOf(api.last("POST "+repoBase+"/src"))) {
+				if name := p.params["name"]; name == "branch" || name == "parents" {
+					fields[name] = p.value
+				}
+			}
+			assert.Equal(t, map[string]string{"branch": branch, "parents": headSHA}, fields, "the commit names it, on the head read")
+		})
+	}
+}
+
+func TestCommitFilesRefusesAPersonsBranch(t *testing.T) {
+	t.Parallel()
+	change := []forge.FileChange{{Path: "a.go", Content: []byte("package a\n")}}
+	onlyReads := func(t *testing.T, api *fakeAPI) {
+		t.Helper()
+		for _, c := range api.seen() {
+			assert.True(t, strings.HasPrefix(c, "GET "), "no write: %s", c)
+		}
+	}
+
+	t.Run("no pull request in the context", func(t *testing.T) {
+		t.Parallel()
+		api, f := newFake(t)
+		personsPR(api, "feature", nil)
+		_, err := f.CommitFiles(forge.WithExpectedHead(t.Context(), headSHA), testRepo, "feature", "msg", change)
+		require.ErrorContains(t, err, "only pushes to kojo/* branches")
+		assert.Empty(t, api.seen())
+	})
+	t.Run("no expected head", func(t *testing.T) {
+		t.Parallel()
+		api, f := newFake(t)
+		personsPR(api, "feature", nil)
+		_, err := f.CommitFiles(forge.WithTargetPullRequest(t.Context(), 7), testRepo, "feature", "msg", change)
+		require.ErrorContains(t, err, "only pushes to kojo/* branches")
+		assert.Empty(t, api.seen())
+	})
+	for name, c := range map[string]struct {
+		branch string
+		edit   func(obj)
+	}{
+		"a pull request whose head is another branch": {"feature", func(p obj) { p["source"].(obj)["branch"] = obj{"name": "other"} }},
+		"a closed pull request":                       {"feature", func(p obj) { p["state"] = "DECLINED" }},
+		"a fork's pull request": {"feature", func(p obj) {
+			p["source"].(obj)["repository"] = obj{"type": "repository", "full_name": "ana/widgets"}
+		}},
+		"the default branch": {"main", func(p obj) {
+			p["source"].(obj)["branch"] = obj{"name": "main"}
+			p["destination"].(obj)["branch"] = obj{"name": "release"}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api, f := newFake(t)
+			personsPR(api, c.branch, c.edit)
+			ctx := forge.WithExpectedHead(forge.WithTargetPullRequest(t.Context(), 7), headSHA)
+			_, err := f.CommitFiles(ctx, testRepo, c.branch, "msg", change)
+			require.ErrorIs(t, err, forge.ErrBranchRefused)
+			onlyReads(t, api)
+		})
+	}
+}

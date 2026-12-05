@@ -455,7 +455,9 @@ func alertCommitMessage(a *store.AlertRef) string {
 // change code in the repository the alert maps to and nothing more, because
 // whoever can send an event to the project wrote the text it works from.
 func operatorTrusted(req store.Request) bool {
-	return req.Actor.Trusted && req.Kind != store.KindAlert
+	// A red default branch's fix is trusted for the same narrow reason, its
+	// repository's setting, and works from what the build wrote.
+	return req.Actor.Trusted && req.Kind != store.KindAlert && req.Kind != store.KindBranchRed
 }
 
 // idsOnly reports whether src's webhook carries IDs and no error, so that

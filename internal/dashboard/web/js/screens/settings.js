@@ -11,6 +11,7 @@ import { banner, loader } from '../components/states.js';
 import { field, selectInput, textInput } from '../components/form.js';
 import { toast } from '../components/toast.js';
 import { history } from '../components/history.js';
+import { gitBanner, proposalToast } from '../components/factory.js';
 import { stableJson } from '../components/json.js';
 import notFound from './notfound.js';
 
@@ -69,11 +70,18 @@ export default function settings({ params, query }) {
 function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev, refresh }) {
   const role = current.role;
   const editable = can(role);
-  const original = current.revision.content;
+  // A repository's setting kept in .factory/ is saved as a pull request; a
+  // form starts from kōjō's open pull request on it, so edits build up.
+  const gitManaged = !inherited && !!current.git_managed;
+  const pending = gitManaged ? current.pending || null : null;
+  // A repository that keeps the setting in .factory/ but has no revision
+  // yet starts from what its file holds.
+  const original = pending?.content ?? current.revision?.content ?? current.file;
   let message = '';
 
   const status = h('span', { class: 'faint', role: 'status' });
-  const save = h('button', { class: 'btn btn--primary', type: 'submit', disabled: true }, inherited ? 'Save as an override' : 'Save changes');
+  const save = h('button', { class: 'btn btn--primary', type: 'submit', disabled: true },
+    gitManaged ? 'Open pull request' : inherited ? 'Save as an override' : 'Save changes');
   const problem = h('div');
 
   let form = null;
@@ -91,7 +99,7 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
     touched = true;
     update();
   };
-  form = mod.form(structuredClone(original), { readOnly: !editable, changed, extra, scope, inherited });
+  form = mod.form(structuredClone(original), { readOnly: !editable, changed, extra, scope, inherited, gitManaged });
   update();
   setLeaveGuard(() => !editable || !touched || !isDirty() || window.confirm('This page has unsaved changes. Leave and discard them?'));
 
@@ -118,7 +126,10 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
           const r = await api.put('/config/object', { content: form.value(), message: message.trim() }, { query: { scope, object: meta.object } });
           forget('repos');
           forget('skills');
-          toast(r.changed ? 'Saved. New sessions use it from now on.' : 'Nothing changed: the content is the same as the active revision.');
+          if (!proposalToast(r)) {
+            toast(r.changed ? 'Saved. New sessions use it from now on.'
+              : gitManaged ? 'Nothing changed: the file already holds this.' : 'Nothing changed: the content is the same as the active revision.');
+          }
           setLeaveGuard(null);
           refresh();
         } catch (err) {
@@ -137,6 +148,7 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
       h('p', null, 'It does not inherit the organisation’s: what you see is the default. Saving here creates this repository’s value.'))
     : banner('', 'This repository uses the organisation’s value',
       h('p', null, 'What you see is the organisation’s setting. Saving here creates an override for this repository only.'))),
+  gitManaged && gitBanner(meta.object === 'schedules' ? 'schedules.yaml' : 'factory.yaml', pending),
   form.node,
   problem,
   editable && h('div', { class: 'savebar' },

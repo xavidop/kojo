@@ -123,6 +123,10 @@ export function skillForm({ files, catalog, readOnly, setFile }) {
           min: 0, step: 1, placeholder: 'no cap', readOnly, onChange: on(g, writeGoals, ['constraints', 'max_changed_lines']),
         }), { hint: 'Added plus removed.' }),
         h('div', { class: 'fields' },
+          field('Allowed paths', linesInput({
+            value: list(isMap(g.constraints) ? g.constraints.allowed_paths : []).map(text), rows: 5, readOnly, placeholder: '@tests',
+            onChange: on(g, writeGoals, ['constraints', 'allowed_paths']),
+          }), { hint: 'One glob per line, or @tests. Every changed file must match one.' }),
           field('Forbidden paths', linesInput({
             value: list(isMap(g.constraints) ? g.constraints.forbidden_paths : []).map(text), rows: 5, readOnly, placeholder: '.github/**',
             onChange: on(g, writeGoals, ['constraints', 'forbidden_paths']),
@@ -197,7 +201,8 @@ function checksEditor(g, write, readOnly) {
             }, 'Remove')),
           h('div', { class: 'checkrow__opts' },
             checkbox('Must fail', c.expect_failure === true, { disabled: readOnly, hint: 'Passes when the command exits non-zero.', onChange: put('expect_failure') }),
-            checkbox('Skip while a variable is unset', c.skip_if_unset === true, { disabled: readOnly, hint: 'Instead of failing when a ${NAME} it uses has no value.', onChange: put('skip_if_unset') })));
+            checkbox('Skip while a variable is unset', c.skip_if_unset === true, { disabled: readOnly, hint: 'Instead of failing when a ${NAME} it uses has no value.', onChange: put('skip_if_unset') }),
+            checkbox('On the code from before the pull request', c.on_base === true, { disabled: readOnly, hint: 'Runs on the code from before the pull request, with the session’s changes on top. Skipped without a pull request.', onChange: put('on_base') })));
       }),
       cur.length === 0 && h('p', { class: 'faint' }, 'No checks: the result is judged by the constraints and the rubric only.'),
       !readOnly && h('button', {

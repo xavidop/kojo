@@ -213,7 +213,7 @@ func ts(t *time.Time) time.Time {
 	return *t
 }
 
-const sessionCols = `s.id, s.request_id, r.body, s.status, s.repo, s.surface, s.trigger, s.title, s.actor,
+const sessionCols = `s.id, s.request_id, r.body, s.status, s.repo, s.surface, s.trigger, s.title, s.actor, s.person,
 	s.cost_usd, s.tokens_in, s.tokens_out, s.revisions, s.skill_shas, s.sandboxes, s.result, s.error,
 	s.attempts, s.run_after, s.locked_by, s.locked_until, s.cancel_requested,
 	s.created_at, s.started_at, s.ended_at, s.updated_at`
@@ -225,7 +225,7 @@ func scanSession(row pgx.Row, withCheckpoint bool) (*store.Session, error) {
 		lockedUntil, startedAt, endedAt   *time.Time
 		status                            string
 	)
-	dest := []any{&ses.ID, &ses.RequestID, &req, &status, &ses.Repo, &ses.Surface, &ses.Trigger, &ses.Title, &ses.Actor,
+	dest := []any{&ses.ID, &ses.RequestID, &req, &status, &ses.Repo, &ses.Surface, &ses.Trigger, &ses.Title, &ses.Actor, &ses.Person,
 		&ses.CostUSD, &ses.TokensIn, &ses.TokensOut, &revs, &shas, &boxes, &res, &ses.Error,
 		&ses.Attempts, &ses.RunAfter, &ses.LockedBy, &lockedUntil, &ses.CancelRequested,
 		&ses.CreatedAt, &startedAt, &endedAt, &ses.UpdatedAt}
@@ -279,9 +279,9 @@ func (s *Store) Enqueue(ctx context.Context, req store.Request) (*store.Session,
 	// this process's clock may run ahead of the database's, which would
 	// leave a new session unclaimable until the clocks agree.
 	if _, err := tx.Exec(ctx, `INSERT INTO sessions
-		(id, request_id, status, repo, surface, trigger, title, actor, run_after, created_at, updated_at)
-		VALUES ($1, $2, 'queued', $3, $4, $5, $6, $7, now(), $8, $8)`,
-		id, req.ID, req.Repo, req.Surface, req.Kind, store.SessionTitle(req), req.Actor.ID, now); err != nil {
+		(id, request_id, status, repo, surface, trigger, title, actor, person, run_after, created_at, updated_at)
+		VALUES ($1, $2, 'queued', $3, $4, $5, $6, $7, $8, now(), $9, $9)`,
+		id, req.ID, req.Repo, req.Surface, req.Kind, store.SessionTitle(req), req.Actor.ID, req.Person, now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -381,6 +381,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	}
 	if len(f.ExcludeTriggers) > 0 {
 		add("NOT (s.trigger = ANY(?))", f.ExcludeTriggers)
+	}
+	if len(f.Triggers) > 0 {
+		add("s.trigger = ANY(?)", f.Triggers)
 	}
 	if !f.Since.IsZero() {
 		add("s.created_at >= ?", f.Since)

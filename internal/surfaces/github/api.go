@@ -101,14 +101,22 @@ type apiPR struct {
 	Head           struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
+		// Repo is null when the head was a fork that has been deleted.
+		Repo *apiPRRepo `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string     `json:"ref"`
+		SHA  string     `json:"sha"`
+		Repo *apiPRRepo `json:"repo"`
 	} `json:"base"`
 	HTMLURL   string    `json:"html_url"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// apiPRRepo is the repository of a pull request's head or base.
+type apiPRRepo struct {
+	FullName string `json:"full_name"`
 }
 
 func (p apiPR) pr() *forge.PullRequest {
@@ -117,6 +125,13 @@ func (p apiPR) pr() *forge.PullRequest {
 		Author: p.User.Login, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA,
 		HTMLURL: p.HTMLURL, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
+	if p.Head.Repo != nil {
+		out.HeadRepo = p.Head.Repo.FullName
+	}
+	// An unknown head or base repository counts as a fork: kōjō never
+	// writes to it.
+	out.Fork = p.Head.Repo == nil || p.Base.Repo == nil || out.HeadRepo == "" ||
+		!strings.EqualFold(p.Head.Repo.FullName, p.Base.Repo.FullName)
 	if p.Merged || p.MergedAt != nil {
 		out.State, out.Merged, out.MergeCommitSHA = forge.PRMerged, true, p.MergeCommitSHA
 		if p.MergedAt != nil {
@@ -286,6 +301,50 @@ func (f *Forge) ListComments(ctx context.Context, repo forge.Repo, number int) (
 		}
 		return comments, nil
 	})
+}
+
+// maxLabelPages bounds the timeline LabelAddedBy reads.
+const maxLabelPages = 10
+
+// LabelAddedBy is the login of whoever added label (compared without case)
+// to an issue or pull request, as its timeline says: the latest labeled
+// event not followed by an unlabeled one, "" when there is none. A timeline
+// longer than maxLabelPages pages answers "" with a warning: the latest
+// event may be past what was read, so no label adder counts.
+func (f *Forge) LabelAddedBy(ctx context.Context, repo forge.Repo, number int, label string) (string, error) {
+	type event struct {
+		Event string  `json:"event"`
+		Actor apiUser `json:"actor"`
+		Label struct {
+			Name string `json:"name"`
+		} `json:"label"`
+	}
+	rq := request{method: http.MethodGet, path: "/issues/" + strconv.Itoa(number) + "/timeline"}
+	limit := maxLabelPages*pageSize + 1
+	events, err := repoList(ctx, f, repo, rq, limit, func(body []byte) ([]event, error) {
+		return array[event](body)
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(events) >= limit {
+		f.log.WarnContext(ctx, "github: timeline too long to tell who added a label; no label adder counts",
+			"repo", repo.String(), "number", number, "pages", maxLabelPages)
+		return "", nil
+	}
+	by := ""
+	for _, ev := range events {
+		if !strings.EqualFold(ev.Label.Name, label) {
+			continue
+		}
+		switch ev.Event {
+		case "labeled":
+			by = ev.Actor.Login
+		case "unlabeled":
+			by = ""
+		}
+	}
+	return by, nil
 }
 
 func (f *Forge) getPR(ctx context.Context, repo forge.Repo, number int) (*apiPR, error) {

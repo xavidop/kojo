@@ -147,11 +147,29 @@ func (r *run) planFirst(ctx context.Context, sk *skills.Skill, task string) erro
 	if why == "" {
 		return nil
 	}
-	plan, err := r.writePlan(ctx, sk, task, why, nil)
+	// A skill over its spend limit is not planned: it cannot run, and its
+	// delegate stops without running (overSkills).
+	if r.overSkills[sk.Name] != nil {
+		return nil
+	}
+	h, err := r.skillHold(ctx, sk.Name)
 	if err != nil {
 		return err
 	}
-	return r.askPlan(ctx, plan)
+	if h == nil {
+		var plan *store.Plan
+		if plan, err = r.writePlan(ctx, sk, task, why, nil); err == nil {
+			return r.askPlan(ctx, plan)
+		}
+		if h = skillLimitFor(err, sk.Name); h == nil {
+			return err
+		}
+	}
+	if r.overSkills == nil {
+		r.overSkills = map[string]*BudgetHold{}
+	}
+	r.overSkills[sk.Name] = h
+	return nil
 }
 
 // planBefore runs planFirst for every skill an orchestrator turn delegates
@@ -408,6 +426,10 @@ func (r *run) planPrompt(task string, prev *store.Plan, asks []store.SessionMess
 	case req.Kind == store.KindAlert:
 		// What an alert is, said outside the fence (alerts.go).
 		b.WriteString(alertFraming + "\n")
+	case req.Kind == store.KindBranchRed:
+		// What a red branch's request is, said outside the fence
+		// (branchred.go).
+		b.WriteString(redFraming + "\n")
 	}
 	if body := r.requestBody(); body != "" {
 		b.WriteString("\n" + untrusted("request", body) + "\n")

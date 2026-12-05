@@ -1,14 +1,14 @@
-package eval
+// Package testpaths says which files of a change are tests. An eval from a
+// repository's history splits a fix into its tests, which the skill never
+// sees and which judge its result, and the rest; the goal critic's
+// allowed_paths entry @tests matches the same files. The rules are kept
+// here, in one place, so mining, scoring and the critic agree.
+package testpaths
 
 import (
 	"path"
 	"strings"
 )
-
-// The rules that say which files of a change are tests. An eval from a
-// repository's history splits a fix into its tests, which the skill never
-// sees and which judge its result, and the rest. They are kept here, in one
-// place, so mining and scoring agree.
 
 // testDirs are directory names whose files are tests or test data.
 var testDirs = map[string]bool{
@@ -46,14 +46,14 @@ var testPrefixes = map[string][]string{
 	"Test":  {".java", ".kt", ".cs", ".php"},
 }
 
-// IsTestPath reports whether a repository path is a test file: under a
+// Is reports whether a repository path is a test file: under a
 // test directory (test/, tests/, __tests__/, spec/, testdata/, ...), or
 // named as the common languages name their tests (*_test.go, test_*.py,
 // *.test.ts, *.spec.js, *_spec.rb, *Test.java, ...), or a test helper
 // such as conftest.py. Tests that live inside a source file (Rust's
 // #[cfg(test)] modules, Python doctests) cannot be told apart: such a file
 // is code.
-func IsTestPath(p string) bool {
+func Is(p string) bool {
 	p = strings.TrimPrefix(path.Clean("/"+p), "/")
 	dir, name := path.Split(p)
 	for _, seg := range strings.Split(strings.TrimSuffix(dir, "/"), "/") {

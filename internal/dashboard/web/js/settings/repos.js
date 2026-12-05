@@ -1,16 +1,23 @@
 // Repositories: which ones the factory works on, and how far it goes in each.
 
 import { h, set } from '../dom.js';
+import { api } from '../api.js';
 import { app, repos as loadRepos, orgSkills, can, forget } from '../state.js';
 import { tag } from '../components/bits.js';
 import { banner, emptyState } from '../components/states.js';
-import { checkbox, checklist, field, numberInput, selectInput, textInput } from '../components/form.js';
+import { confirmDialog } from '../components/dialog.js';
+import { toastError } from '../components/toast.js';
+import { proposalToast } from '../components/factory.js';
+import { checkbox, checklist, field, numberInput, textInput } from '../components/form.js';
 
 export const meta = {
   object: 'repos',
   title: 'Repositories',
   intro: 'Which repositories the factory works on, which skills each may use, and what it does on its own when something happens there.',
 };
+
+// An event's skills: a name, or a list of names.
+const skillsOf = (v) => (Array.isArray(v) ? v : v ? [v] : []);
 
 const EVENTS = [
   ['issue_opened', 'An issue is opened'],
@@ -21,7 +28,8 @@ const EVENTS = [
 
 export async function load() {
   forget('repos'); // the forge's list may have changed since the last look
-  const [forge, skills] = await Promise.all([loadRepos(), orgSkills().catch(() => [])]);
+  // An admin also sees which repositories keep their settings in .factory/.
+  const [forge, skills] = await Promise.all([can('admin') ? api.get('/repos', { factory: 1 }) : loadRepos(), orgSkills().catch(() => [])]);
   return { forge, skills: skills.map((s) => s.name) };
 }
 
@@ -32,6 +40,7 @@ export function form(content, { readOnly, changed, extra }) {
   const list = h('div', { class: 'panel__body panel__body--flush' });
   const ids = () => [...new Set([...known.keys(), ...Object.keys(entries)])].sort();
   const open = new Set(); // repositories whose settings are unfolded
+  const moved = new Map(); // repository → the pull request a move opened here
   // The repositories another one can be linked to: the other enabled ones.
   // A link to one that is not enabled stays listed, marked, so it can be removed.
   const linkable = (self) => Object.keys(entries).filter((other) => other !== self && entries[other]?.enabled).sort()
@@ -63,7 +72,10 @@ export function form(content, { readOnly, changed, extra }) {
         entry?.enabled && events > 0 && tag(`acts on ${events} event${events === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && limited > 0 && tag(`limited to ${limited} skill${limited === 1 ? '' : 's'}`, 'line'),
         entry?.enabled && linked > 0 && tag(`linked to ${linked} other${linked === 1 ? '' : 's'}`, 'line'),
-        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'));
+        entry?.enabled && entry?.follow_up?.checks && tag('follows up failed checks', 'line'),
+        entry?.enabled && entry?.follow_up?.default_branch && tag('fixes a red default branch', 'line'),
+        info.factory?.merge_policy_key && tag('merge policy in .factory/', 'line'),
+        moved.has(id) && tag(`move to .factory/: pull request #${moved.get(id).number}`, 'line'));
     };
     drawTags();
     const auto = entry?.auto || {};
@@ -89,25 +101,44 @@ export function form(content, { readOnly, changed, extra }) {
       entry && !entry.enabled && !readOnly && h('button', {
         class: 'btn btn--quiet btn--small', type: 'button',
         on: { click: () => { delete entries[id]; if (known.has(id)) redraw(); else { el.remove(); changed(); } } },
-      }, 'Forget settings')));
+      }, 'Forget settings'),
+      isAdmin && entry && info.factory?.movable && !moved.has(id) && h('button', {
+        class: 'btn btn--quiet btn--small', type: 'button',
+        on: { click: () => moveToRepository(id, () => redraw(null, false)) },
+      }, 'Move to the repository')));
 
     if (entry?.enabled && open.has(id)) {
       el.append(h('div', { class: 'repo__body' },
         h('fieldset', null,
           h('legend', null, 'Act without being mentioned'),
-          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => field(label, selectInput(
-            [{ value: '', label: 'Do nothing' }, ...extra.skills], auto[ev] || '',
-            {
-              disabled: readOnly,
-              onChange: (v) => {
-                const next = { ...(entry.auto || {}) };
-                if (v) next[ev] = v; else delete next[ev];
-                if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
-                drawTags();
-                changed();
-              },
-            })))),
-          h('p', { class: 'field__hint' }, 'With “Do nothing” everywhere, kōjō only acts in this repository when someone mentions it.')),
+          // One line per event, naming its skills; the checklist opens
+          // under it, so four lists of every skill do not fill the page.
+          h('div', { class: 'repo__events' }, EVENTS.map(([ev, label]) => {
+            const chosen = h('span', { class: 'repo__chosen' });
+            const show = (list) => set(chosen, list.length ? h('span', { class: 'mono' }, list.join(', ')) : h('span', { class: 'faint' }, 'Do nothing'));
+            show(skillsOf(auto[ev]));
+            return h('details', { class: 'repo__event' },
+              h('summary', null, h('span', { class: 'repo__evlabel' }, label), chosen),
+              checklist(label, extra.skills.map((s) => ({ value: s, label: s })), skillsOf(auto[ev]), {
+                disabled: readOnly, grid: 'hostgrid',
+                onChange: (ticked) => {
+                  // The list keeps its order (a follow-up runs the first skill
+                  // of check_failed); a newly ticked skill goes last. One
+                  // skill is saved as a name, as before lists existed.
+                  const next = { ...(entry.auto || {}) };
+                  const prev = skillsOf(next[ev]).filter((s) => ticked.includes(s));
+                  const list = prev.concat(ticked.filter((s) => !prev.includes(s)));
+                  if (list.length === 1) next[ev] = list[0];
+                  else if (list.length) next[ev] = list;
+                  else delete next[ev];
+                  if (Object.keys(next).length) entry.auto = next; else delete entry.auto;
+                  show(list);
+                  drawTags();
+                  changed();
+                },
+              }));
+          })),
+          h('p', { class: 'field__hint' }, 'Each ticked skill starts its own session. With nothing ticked anywhere, kōjō only acts in this repository when someone mentions it.')),
         checklist('Limit to these skills', extra.skills.map((s) => ({ value: s, label: s })), entry.skills || [], {
           disabled: readOnly, grid: 'hostgrid',
           onChange: (v) => { if (v.length) entry.skills = v; else delete entry.skills; drawTags(); changed(); },
@@ -126,33 +157,62 @@ export function form(content, { readOnly, changed, extra }) {
             : 'Only an admin can change this.',
           onChange: (v) => { if (v) entry.allow_auto_merge = true; else delete entry.allow_auto_merge; drawTags(); changed(); },
         }),
-        followUp(entry)));
+        followUp(entry, drawTags)));
     }
     return el;
   }
 
-  // follow_up: how kōjō continues its own pull requests here. An empty
-  // setting is left out of the object.
-  function followUp(entry) {
+  // moveToRepository opens the pull request that creates the repository's
+  // .factory/ files from its merge policy and schedules.
+  async function moveToRepository(id, done) {
+    const ok = await confirmDialog({
+      title: `Move the settings of ${id} to the repository?`,
+      message: 'Open a pull request that creates .factory/ files from this repository’s merge policy and schedules? Later edits here then open pull requests.',
+      confirmLabel: 'Open pull request',
+    });
+    if (!ok) return;
+    try {
+      const r = await api.post(`/repos/${id.split('/').map(encodeURIComponent).join('/')}/factory`);
+      proposalToast(r);
+      if (r?.pull_request) moved.set(id, r.pull_request);
+      done();
+    } catch (err) { toastError(err); }
+  }
+
+  // follow_up: how kōjō continues pull requests and fixes failed checks
+  // here. An empty setting is left out of the object.
+  function followUp(entry, drawTags) {
     const fu = { ...(entry.follow_up || {}) };
     const save = () => {
       if (!fu.checks) delete fu.checks;
       if (!fu.max_rounds) delete fu.max_rounds;
+      if (!fu.default_branch) delete fu.default_branch;
+      if (!fu.label) delete fu.label;
       if (Object.keys(fu).length) entry.follow_up = { ...fu }; else delete entry.follow_up;
+      drawTags();
       changed();
     };
     return h('fieldset', null,
-      h('legend', null, 'Follow-ups on kōjō’s pull requests'),
+      h('legend', null, 'Follow-ups and failed checks'),
       h('p', { class: 'field__hint' }, 'A mention on a pull request kōjō opened adds commits to it instead of opening another one.'),
       checkbox('Follow up on a failed check', !!fu.checks, {
         disabled: readOnly,
-        hint: 'A failed check on one of kōjō’s open pull requests starts a follow-up, with the trust of whoever asked for the pull request while they still have it.',
+        hint: 'A failed check on one of kōjō’s open pull requests, or on a person’s pull request that has the label below, starts a follow-up. On kōjō’s it has the trust of whoever asked for the pull request; on a person’s, that of whoever added the label, while they still have it.',
         onChange: (v) => { fu.checks = v; save(); },
       }),
       field('Rounds per pull request', numberInput({
         value: fu.max_rounds, min: 1, max: 20, step: 1, placeholder: '3', disabled: readOnly,
         onChange: (v) => { fu.max_rounds = v; save(); },
-      }), { hint: 'Follow-ups one pull request gets, counted across sessions. Empty means 3; at most 20.' }));
+      }), { hint: 'Follow-ups one pull request gets, counted across sessions. Empty means 3; at most 20.' }),
+      field('Label that lets kōjō commit to a person’s pull request', textInput({
+        value: fu.label || '', mono: true, placeholder: 'kojo:commit', disabled: readOnly,
+        onChange: (v) => { fu.label = v.trim(); save(); },
+      }), { hint: 'A mention by the pull request’s author always commits to its branch. With this label, added by someone with the trigger permission, anyone’s mention does too. Empty means kojo:commit.' }),
+      checkbox('Fix a red default branch', !!fu.default_branch, {
+        disabled: readOnly,
+        hint: 'A failed check on the head of the default branch queues one session that opens a draft pull request with a fix. Nobody asked for it, so kōjō never marks it ready or merges it.',
+        onChange: (v) => { fu.default_branch = v; save(); },
+      }));
   }
 
   const draw = () => {

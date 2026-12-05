@@ -122,41 +122,67 @@ function spend(stats) {
       h('a', { href: '/settings/models' }, 'Change budgets')));
 }
 
-// Each team and each repository with limits, against them: spend over the
-// last 24 hours and this month, running sessions, and the queued ones a
-// limit holds back (GET /limits).
+// The install, each team, repository, skill and person with limits, against
+// them: spend over the last 24 hours and this month, running sessions, and
+// the queued ones a limit holds back (GET /limits). People are in the report
+// for operators only.
 function limitsSection(rep) {
+  const install = rep.install || {};
   const teams = rep.teams || [];
   const repos = (rep.repos || []).filter((r) => r.per_day_usd || r.per_month_usd || r.max_running);
+  const skills = rep.skills || [];
+  const people = rep.people || [];
   const triggers = rep.triggers || [];
-  const meta = 'spend and running sessions of each team and repository against its limits';
+  const meta = 'spend and running sessions against each limit';
   const edit = h('a', { class: 'btn btn--small', href: '/settings/limits' }, 'Limits');
-  if (!teams.length && !repos.length && !triggers.length) {
-    return section('Limits', { meta, actions: edit }, emptyState('No team or repository has limits',
-      'Only the install-wide budgets apply. An admin sets limits per team and repository under Settings, Limits.'));
+  const hidden = rep.people_hidden && h('p', { class: 'faint' }, 'People’s spend is shown to operators.');
+  const installed = install.per_day_usd > 0 || install.per_month_usd > 0;
+  if (!installed && !teams.length && !repos.length && !skills.length && !people.length && !triggers.length) {
+    return section('Limits', { meta, actions: edit }, emptyState('No limits are set',
+      'An admin sets limits per team, repository, skill and person under Settings, Limits, and the install’s daily and monthly budgets under Models & budgets.'),
+    hidden);
   }
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const rows = [...teams.map((t) => ({ ...t, kind: 'team' })), ...repos.map((r) => ({ ...r, kind: 'repo' }))];
+  const rows = [
+    ...(installed ? [{ ...install, name: 'Install', kind: 'install' }] : []),
+    ...teams.map((t) => ({ ...t, kind: 'team' })),
+    ...repos.map((r) => ({ ...r, kind: 'repo' })),
+    ...skills.map((k) => ({ ...k, kind: 'skill' })),
+    ...people.map((p) => ({ ...p, kind: 'person' })),
+  ];
+  const sub = (r) => {
+    switch (r.kind) {
+      case 'install': return 'every session';
+      case 'team': return `team, ${r.repos?.length ? plural(r.repos.length, 'repository', 'repositories') : 'owns no repository'}`;
+      case 'repo': return `repository, ${r.team ? `team ${r.team}` : 'no team'}`;
+      case 'skill': return 'skill';
+      default: return r.default ? 'person, default limits' : 'person';
+    }
+  };
   return section('Limits', { meta, actions: edit },
     rows.length > 0 && table([
       {
-        label: 'Team or repository', class: 'table__main',
+        label: 'Applies to', class: 'table__main',
         cell: (r) => [
-          h('span', { class: r.kind === 'repo' ? 'table__title mono' : 'table__title' }, r.name),
-          h('span', { class: 'table__sub' }, r.kind === 'team'
-            ? `team, ${r.repos?.length ? plural(r.repos.length, 'repository', 'repositories') : 'owns no repository'}`
-            : `repository, ${r.team ? `team ${r.team}` : 'no team'}`),
+          h('span', { class: r.kind === 'repo' || r.kind === 'skill' || r.kind === 'person' ? 'table__title mono' : 'table__title' }, r.name),
+          h('span', { class: 'table__sub' }, sub(r)),
         ],
       },
       { label: 'Last 24 hours', cell: (r) => use(r.spent_day_usd, r.per_day_usd, money, 'daily limit') },
       { label: 'This month', cell: (r) => use(r.spent_month_usd, r.per_month_usd, money, 'monthly limit') },
-      // A full cap is the cap at work, not a fault: amber, not red.
-      { label: 'Running', cell: (r) => use(r.running, r.max_running, String, 'cap on running sessions', 'warn') },
+      // A full cap is the cap at work, not a fault: amber, not red. A skill
+      // has no cap on running sessions (its sessions are not known to be
+      // its own until the orchestrator delegates).
+      {
+        label: 'Running',
+        cell: (r) => (r.kind === 'skill' ? h('span', { class: 'faint' }, '—') : use(r.running, r.max_running, String, 'cap on running sessions', 'warn')),
+      },
       {
         label: 'Queued', class: 'num',
-        cell: (r) => [String(r.queued || 0), r.held > 0 && [' ', tag(`${r.held} held`, 'warn')]],
+        cell: (r) => [r.kind === 'skill' ? h('span', { class: 'faint' }, '—') : String(r.queued || 0), r.held > 0 && [' ', tag(`${r.held} held`, 'warn')]],
       },
-    ], rows, { caption: 'Limits per team and repository' }),
+    ], rows, { caption: 'Limits of the install, teams, repositories, skills and people' }),
+    hidden,
     triggers.length > 0 && h('p', { class: 'faint' }, 'Caps per trigger: ', triggers.map((t, i) => [i ? '; ' : '',
       h('span', { class: 'mono' }, t.name), ` ${t.running} of ${t.max_running} running${t.held ? `, ${t.held} held` : ''}`]), '.'));
 }

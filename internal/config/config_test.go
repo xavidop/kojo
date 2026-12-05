@@ -322,3 +322,32 @@ func TestManagerRevisionsHotReloadAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, fresh.ActiveAll(), len(res), "a new install is seeded from an export")
 }
+
+// PutRawIf writes only over the revision it was given: a write made from a
+// revision that is no longer active is refused, and nothing is written.
+func TestPutRawIfRefusesAStaleBase(t *testing.T) {
+	ctx := context.Background()
+	m := config.NewManager(memory.New(), nil)
+	require.NoError(t, m.Load(ctx))
+	r1, err := m.Put(ctx, store.ScopeOrg, config.ObjLimits, config.Limits{Repos: map[string]config.Limit{"github/acme/api": {MaxRunning: 1}}}, "ana", "")
+	require.NoError(t, err)
+
+	r2, err := m.PutRawIf(ctx, r1.ID, store.ScopeOrg, config.ObjLimits, json.RawMessage(`{"repos":{"github/acme/api":{"max_running":2}}}`), "ana", "two")
+	require.NoError(t, err)
+	assert.NotEqual(t, r1.ID, r2.ID)
+
+	_, err = m.PutRawIf(ctx, r1.ID, store.ScopeOrg, config.ObjLimits, json.RawMessage(`{"repos":{"github/acme/api":{"max_running":3}}}`), "bo", "three")
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.NotContains(t, err.Error(), "config: ", "not a validation error")
+	cur, ok := m.Active(store.ScopeOrg, config.ObjLimits)
+	require.True(t, ok)
+	assert.Equal(t, r2.ID, cur.ID, "nothing was written")
+	assert.Equal(t, 2, m.Limits().Repos["github/acme/api"].MaxRunning)
+
+	_, err = m.PutRawIf(ctx, "rev_unknown", store.ScopeOrg, config.ObjLimits, json.RawMessage(`{}`), "bo", "")
+	assert.ErrorIs(t, err, store.ErrConflict)
+
+	// An object without a revision yet is written over the base "".
+	_, err = m.PutRawIf(ctx, "", store.ScopeOrg, config.ObjPlan, json.RawMessage(`{"mode":"always"}`), "ana", "")
+	require.NoError(t, err)
+}

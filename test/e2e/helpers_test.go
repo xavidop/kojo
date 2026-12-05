@@ -61,6 +61,12 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 // is not nil). It returns the status code and the raw body.
 func call(t *testing.T, method, url, auth string, in, out any) (int, []byte) {
 	t.Helper()
+	return callWith(t, method, url, auth, nil, in, out)
+}
+
+// callWith is call with more request headers.
+func callWith(t *testing.T, method, url, auth string, headers map[string]string, in, out any) (int, []byte) {
+	t.Helper()
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -75,6 +81,9 @@ func call(t *testing.T, method, url, auth string, in, out any) (int, []byte) {
 	req.Header.Set("Accept", "application/json")
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := httpClient.Do(req)
 	require.NoError(t, err, "%s %s", method, url)
@@ -99,6 +108,14 @@ func (s stack) forgejo(t *testing.T, method, path string, in, out any) {
 	t.Helper()
 	code, raw := call(t, method, s.forgejoURL+"/api/v1"+path, "token "+s.forgejoToken, in, out)
 	require.Less(t, code, 300, "forgejo %s %s: HTTP %d: %s", method, path, code, raw)
+}
+
+// forgejoAs calls Forgejo's API as another user, through the Sudo header
+// the maintainer's site-admin token may send, and requires a 2xx answer.
+func (s stack) forgejoAs(t *testing.T, user, method, path string, in, out any) {
+	t.Helper()
+	code, raw := callWith(t, method, s.forgejoURL+"/api/v1"+path, "token "+s.forgejoToken, map[string]string{"Sudo": user}, in, out)
+	require.Less(t, code, 300, "forgejo as %s: %s %s: HTTP %d: %s", user, method, path, code, raw)
 }
 
 // repoPath is the repository's path in Forgejo's API.
@@ -142,6 +159,8 @@ type session struct {
 		Branch   string            `json:"branch"`
 		PRNumber int               `json:"pr_number"`
 		PRURL    string            `json:"pr_url"`
+		Round    int               `json:"round"`
+		Commit   string            `json:"commit"`
 		Passed   bool              `json:"passed"`
 		Outputs  map[string]string `json:"outputs"`
 	} `json:"result"`

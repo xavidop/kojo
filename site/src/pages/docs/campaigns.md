@@ -60,7 +60,7 @@ The bound holds only while `settings/models` bounds each session. If the per-ses
 
 The campaign moves on when one of its sessions ends and every 30 seconds on every replica. The worker that ran the session does not wait for that: it hands the campaign to the replica's campaign loop and goes on. Each move holds the campaign's row; a replica that finds it held leaves the campaign to the holder and looks again 30 seconds later. Each repository's session has a key of its own, so two replicas never start the same repository twice, and a restart picks up where the campaign was.
 
-Campaign sessions are ordinary sessions for [limits](/docs/models/#limits-per-team-and-repository): they count against their repository's and team's spend and running caps, against the daily budget, and against `settings/limits` `triggers.campaign.max_running`. A session a limit holds back stays queued and counts as open in the campaign, so a limit also slows the campaign down.
+Campaign sessions are ordinary sessions for [limits](/docs/models/#limits-per-team-and-repository): they count against their repository's and team's spend and running caps, against the [limits of the person](/docs/models/#people) who created the campaign, against the skill's spend limit when the campaign names a skill, against the daily and monthly budgets, and against `settings/limits` `triggers.campaign.max_running`. A session a limit holds back stays queued and counts as open in the campaign, so a limit also slows the campaign down.
 
 ## Operate a campaign
 

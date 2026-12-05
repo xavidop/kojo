@@ -22,6 +22,8 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo sessions cancel`, `message`, `approve`, `decline`, `report` | against a server | `--server`, `--token` (role `operator`; `admin` for `report --revoke`) |
 | `kojo campaigns list`, `show` | against a server | `--server`, `--token` (role `viewer`) |
 | `kojo campaigns create`, `continue`, `cancel`, `retry` | against a server | `--server`, `--token` (role `operator`) |
+| `kojo limits` | against a server | `--server`, `--token` (role `viewer`; people are listed to `operator`) |
+| `kojo limits set`, `unset` | against a server | `--server`, `--token` (role `admin`; `operator` for `install`) |
 | `kojo eval` | against a server | `--server`, `--token` (role `skill:edit`) |
 | `kojo eval --local` | locally | `kojo.yaml`; no Postgres, no forge |
 | `kojo config export`, `apply` | against a server | `--server`, `--token` (role `admin`) |
@@ -426,6 +428,63 @@ Runs again the repositories whose session failed or could not be started, each a
 kojo campaigns retry <campaign>
 ```
 
+## kojo limits
+
+Prints every [limit](/docs/models/#limits-per-team-and-repository) and what counts against it now: the install's spend in the last 24 hours and this month with its running, queued and held sessions, then a table each for teams, repositories, skills, people and triggers. A spend cell reads `$1.50 of $4.00` and a running cell `1 of 2` when there is a limit. People are listed to the `operator` role and up; for a viewer the people table is replaced by `people: hidden (needs the operator role)`.
+
+```text
+kojo limits [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | `false` | Print the server's JSON (`GET /api/v1/limits`). |
+
+### kojo limits set
+
+Sets the limits of one entry. Only the flags given change; the entry's other limits stay. Teams, repositories, skills, people and triggers are `settings/limits` (role `admin`); `install` is the daily and monthly budget of `settings/models` (role `operator`). A person is an email or `<surface>:<id>` (the command lower-cases it), or `default` for everyone without an entry of their own; a person's entry replaces the default as a whole, so a person set with no flag is exempt from it.
+
+```text
+kojo limits set <team|repo|skill|person|trigger|install> [name] [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--per-day` | unchanged | USD over the last 24 hours (0 for no limit). Not for a trigger. |
+| `--per-month` | unchanged | USD since the first of the calendar month, UTC (0 for no limit). Not for a trigger. |
+| `--max-running` | unchanged | Sessions running at once (0 for no cap). Not for a skill or `install`. |
+
+The command reads the object, changes the entry and writes it back with the revision it read. When another revision was activated in between, nothing is written and it fails with `<object> changed since it was read: run the command again`.
+
+```sh
+kojo limits set team platform --per-day 50 --max-running 3
+kojo limits set repo github/acme/api --per-month 300
+kojo limits set skill fix-bug --per-day 20 --per-month 300
+kojo limits set person default --per-day 10 --max-running 2
+kojo limits set trigger eval --max-running 2
+kojo limits set install --per-month 3000
+```
+
+### kojo limits unset
+
+Removes the limits the flags name, or the whole entry when no flag is given. A team, repository or skill entry left with no limit is removed; a trigger is removed whole. A person's entry left with no limit stays, because it exempts that person from `people.default`, and the command says so. `unset install` removes the daily and monthly budgets, never `per_session_usd`.
+
+```text
+kojo limits unset <team|repo|skill|person|trigger|install> [name] [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--per-day` | `false` | Remove the daily limit. |
+| `--per-month` | `false` | Remove the monthly limit. |
+| `--max-running` | `false` | Remove the cap on running sessions. |
+
+```sh
+kojo limits unset skill fix-bug --per-day
+kojo limits unset person alice@example.com
+kojo limits unset install --per-month
+```
+
 ## kojo eval
 
 Runs a skill against its eval fixtures, or on issues a repository already fixed (`--history`), and reports the pass rate, the attempts, the cost and how close each diff is to the reference fix. [Evals](/docs/evals/) explains fixtures, evals from history and the activation gate.
@@ -476,16 +535,20 @@ kojo config export [flags]
 
 With `--factory` and `--scope` it writes one scope as the `.factory/` files kōjō reads from git instead: `skills/<name>/` for each dashboard-managed skill, and for a repository `factory.yaml` (its merge policy, without `trigger_permission`) and `schedules.yaml`. A file that exists with other content stops it before anything is written, unless `--force`. It then lists what stays in the dashboard and the next steps. See [Moving a scope to git](/docs/manage/git/#moving-a-scope-to-git).
 
+With `--scope repo:<forge/owner/name> --pr` nothing is written here: kōjō opens one pull request on the repository that creates `.factory/factory.yaml` and `.factory/schedules.yaml` from its merge policy and schedules, and leaves files that exist alone (a `factory.yaml` without a `merge_policy` key gains one). It prints the pull request and each file as `created` or `left alone`. `--factory` may be given too and is not written to. See [Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard).
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `-o`, `--output` | empty | Write to this file instead of standard output. |
 | `--factory` | empty | Write one scope as `.factory/` files into this directory. Not with `--output`. |
-| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. |
+| `--scope` | empty | With `--factory`, required: `org` or `repo:<forge/owner/name>`. With `--pr`, required: `repo:<forge/owner/name>`. |
 | `--force` | `false` | With `--factory`: replace files whose content differs from the export. |
+| `--pr` | `false` | Open a pull request that creates the repository's `.factory/` files instead of writing them. Not with `--output` or `--force`. |
 
 ```sh
 kojo config export -o kojo-state.yaml
 kojo config export --factory .factory --scope repo:github/acme/api
+kojo config export --scope repo:github/acme/api --pr
 ```
 
 ### kojo config apply
@@ -503,7 +566,7 @@ kojo config apply [flags]
 | `-i`, `--input` | empty | The export to apply (`-` for standard input). Required. |
 | `--dry-run` | `false` | Show what would change without writing. |
 
-`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count.
+`apply` prints one line per object (`changed` or `unchanged`, the scope, the object and its revision) and a count. A repository's merge policy or schedules that the repository keeps in `.factory/`, and that differs from its active revision, becomes a pull request instead of a revision, printed as `opened`, `updated` or `unchanged` with the object, the pull request's number and its link ([Editing a setting that lives in git](/docs/manage/git/#editing-a-setting-that-lives-in-git)).
 
 ```sh
 kojo config apply -i kojo-state.yaml --dry-run

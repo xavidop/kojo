@@ -160,6 +160,9 @@ const (
 	// KindCampaign is one repository's session of a campaign: the same
 	// task run across many repositories (Request.Campaign).
 	KindCampaign = "campaign"
+	// KindBranchRed is a failed check on the head of a repository's
+	// default branch, where follow_up.default_branch is on (Request.Check).
+	KindBranchRed = "branch_red"
 )
 
 // Request is the one shape every surface normalizes into: who, where, what,
@@ -193,6 +196,13 @@ type Request struct {
 	// Alert is the production alert, when the request came from one
 	// (Sentry).
 	Alert *AlertRef `json:"alert,omitempty"`
+	// Check is the failed check a branch_red request is about.
+	Check *CheckRef `json:"check,omitempty"`
+	// Stacked says why a mention on a person's pull request stacks a pull
+	// request on theirs instead of committing to their branch, when its
+	// author or a valid label asked for the commit. The session tells the
+	// pull request.
+	Stacked string `json:"stacked,omitempty"`
 	// DryRun runs the session without pushing or commenting anywhere
 	// (skill tests from the dashboard, evals).
 	DryRun bool `json:"dry_run,omitempty"`
@@ -220,9 +230,18 @@ type Request struct {
 	// Plan asks the session to write a plan and wait for a person's
 	// go-ahead before a skill that changes code runs (kojo run --plan).
 	Plan bool `json:"plan,omitempty"`
+	// AfterMerge says Number names a pull request that was merged: the
+	// session works on the default branch and opens its own pull request
+	// against it (repos.<id>.on_merge naming the repository itself).
+	AfterMerge bool `json:"after_merge,omitempty"`
 	// Campaign is the campaign whose session this is, for one of its
 	// repositories.
 	Campaign string `json:"campaign,omitempty"`
+	// Person is who the session counts against in settings/limits people:
+	// an email, or "<surface>:<id>"; empty when no person asked for it
+	// (events, schedules, alerts). Engine.Submit sets it, whatever the
+	// caller put there; a surface never does.
+	Person string `json:"person,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -240,8 +259,8 @@ const (
 type FollowUp struct {
 	// Session is the session that opened the pull request.
 	Session string `json:"session"`
-	// Branch is the pull request's kojo/* branch, where the follow-up
-	// commits.
+	// Branch is the pull request's branch, where the follow-up commits:
+	// a kojo/* branch unless Foreign.
 	Branch string `json:"branch"`
 	// Trigger is mention or check_failed.
 	Trigger string `json:"trigger"`
@@ -250,6 +269,9 @@ type FollowUp struct {
 	// Thread is the chat thread of the session that opened the pull
 	// request: where the merge policy asks again when it asks.
 	Thread *ThreadRef `json:"thread,omitempty"`
+	// Foreign says the branch is a person's, not kōjō's: its pull request
+	// is theirs, and Session is empty.
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // CheckRef names a failed check: its name, the commit it ran on and where
@@ -306,6 +328,9 @@ type Session struct {
 	Trigger string `json:"trigger"`
 	Title   string `json:"title,omitempty"`
 	Actor   string `json:"actor,omitempty"`
+	// Person is copied from the request for listing and claiming, like
+	// Repo: the claim caps running sessions per person.
+	Person string `json:"person,omitempty"`
 
 	CostUSD   float64 `json:"cost_usd"`
 	TokensIn  int64   `json:"tokens_in"`
@@ -478,6 +503,9 @@ type SessionFilter struct {
 	// (request kinds), such as "eval": the dashboard's session list hides
 	// the many sessions an eval run starts unless asked for them.
 	ExcludeTriggers []string
+	// Triggers lists only the sessions started by these triggers
+	// (request kinds), such as "branch_red".
+	Triggers []string
 	// Open lists only sessions that are not over: queued, running or
 	// waiting.
 	Open bool
@@ -883,6 +911,18 @@ func PersonKey(namespace, id string) string {
 	return namespace + ":" + id
 }
 
+// SkillOfPurpose is the skill a model call's purpose names: the <skill> of
+// subagent:<skill>, judge:<skill> or plan:<skill>, else "". A model step's
+// Name is its call's purpose.
+func SkillOfPurpose(purpose string) string {
+	for _, prefix := range []string{"subagent:", "judge:", "plan:"} {
+		if rest, ok := strings.CutPrefix(purpose, prefix); ok {
+			return rest
+		}
+	}
+	return ""
+}
+
 // MemoryQuery searches memory. With an Embedding the search is by cosine
 // similarity; otherwise by full-text match on Text.
 type MemoryQuery struct {
@@ -1156,6 +1196,17 @@ type Store interface {
 	// the repository of their session, "" for sessions without one. A zero
 	// to means up to now.
 	SpendByRepo(ctx context.Context, from, to time.Time) (map[string]float64, error)
+	// SpendBySkill sums the model cost of the steps started in [from, to)
+	// whose name is a skill's purpose (subagent:, judge: or plan:<skill>),
+	// by skill. Steps of sessions whose request is a dry run (evals, skill
+	// tests, history evals) are left out: they never count toward a
+	// skill's limit. Self-improvement sessions name no skill in their own
+	// calls, and their evals are dry runs. A zero to means up to now.
+	SpendBySkill(ctx context.Context, from, to time.Time) (map[string]float64, error)
+	// SpendByPerson sums the model cost of the steps started in [from, to)
+	// by the person of their session (Session.Person). Sessions without a
+	// person are left out. A zero to means up to now.
+	SpendByPerson(ctx context.Context, from, to time.Time) (map[string]float64, error)
 
 	// AppendStep stores a step and assigns its Seq.
 	AppendStep(ctx context.Context, st *Step) error

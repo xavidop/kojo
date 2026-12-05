@@ -54,7 +54,7 @@ flowchart TD
   policy --> pr["Pull request<br/>draft by default"]
 ```
 
-The core holds the credentials and never runs a repository command. Everything a repository or a model wants to run happens in the sandbox, which reaches the network only through kojo-proxy: it allows the hosts a skill names and adds credentials on the way out, so no secret is ever inside. Pushes are made by the core, through the forge's API, to `kojo/*` branches.
+The core holds the credentials and never runs a repository command. Everything a repository or a model wants to run happens in the sandbox, which reaches the network only through kojo-proxy: it allows the hosts a skill names and adds credentials on the way out, so no secret is ever inside. Pushes are made by the core, through the forge's API, to `kojo/*` branches, and to the branch of a person's open pull request in the same repository when its author asked or the `kojo:commit` label was added by someone allowed to trigger work; the forge adapters read that pull request themselves before writing.
 
 <p align="center">
   <img src="site/public/screenshots/dashboard-session.webp" alt="The dashboard's session page: the request, the critic's report, the risk assessment, the pull requests and the step-by-step replay." width="100%">

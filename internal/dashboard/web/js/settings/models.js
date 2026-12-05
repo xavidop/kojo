@@ -100,7 +100,9 @@ export function form(content, { readOnly, changed }) {
         field('Per session', numberInput({ value: content.budgets.per_session_usd || undefined, min: 0, step: 'any', readOnly, placeholder: 'no cap', onChange: budget('per_session_usd') }),
           { hint: 'A session stops before the model call that would pass it.' }),
         field('Per day', numberInput({ value: content.budgets.per_day_usd || undefined, min: 0, step: 'any', readOnly, placeholder: 'no cap', onChange: budget('per_day_usd') }),
-          { hint: 'Across all sessions, over the last 24 hours.' }))));
+          { hint: 'Across all sessions, over the last 24 hours.' }),
+        field('Per month', numberInput({ value: content.budgets.per_month_usd || undefined, min: 0, step: 'any', readOnly, placeholder: 'no cap', onChange: budget('per_month_usd') }),
+          { hint: 'Across all sessions, since the first of the month (UTC).' }))));
 
   return { node, value: () => content };
 }

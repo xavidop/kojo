@@ -131,6 +131,7 @@ func (s *Store) Enqueue(_ context.Context, req store.Request) (*store.Session, e
 		Trigger:   req.Kind,
 		Title:     store.SessionTitle(req),
 		Actor:     req.Actor.ID,
+		Person:    req.Person,
 		RunAfter:  now,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -212,6 +213,7 @@ func (s *Store) ListSessions(_ context.Context, f store.SessionFilter) ([]store.
 			f.Repo != "" && ses.Repo != f.Repo,
 			f.Surface != "" && ses.Surface != f.Surface,
 			slices.Contains(f.ExcludeTriggers, ses.Trigger),
+			len(f.Triggers) > 0 && !slices.Contains(f.Triggers, ses.Trigger),
 			!f.Since.IsZero() && ses.CreatedAt.Before(f.Since),
 			f.Before != "" && ses.ID >= f.Before,
 			!f.Match(ses):

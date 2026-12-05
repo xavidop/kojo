@@ -21,7 +21,7 @@ function shortDuration(d) {
 const DEFAULT_LOW = 0.3;
 const DEFAULT_HIGH = 0.6;
 
-export function form(content, { readOnly, changed }) {
+export function form(content, { readOnly, changed, gitManaged }) {
   content.risk = content.risk || {};
   const risk = content.risk;
   const bands = h('div', { class: 'bands', role: 'img' });
@@ -58,8 +58,9 @@ export function form(content, { readOnly, changed }) {
       h('div', { class: 'fields' },
         field('Who can cause write actions', selectInput([
           { value: '', label: 'Default (write)' }, 'read', 'triage', 'write', 'maintain', 'admin',
-        ], content.trigger_permission || '', { disabled: readOnly, onChange: put(content, 'trigger_permission') }),
-        { hint: 'The forge permission a person needs. Requests from anyone else are answered read-only: issue text is data.' }),
+        ], content.trigger_permission || '', { disabled: readOnly || gitManaged, onChange: put(content, 'trigger_permission') }),
+        { hint: gitManaged ? 'Set at the org: .factory/factory.yaml cannot decide who may trigger work.'
+          : 'The forge permission a person needs. Requests from anyone else are answered read-only: issue text is data.' }),
         field('Merge method', selectInput([
           { value: '', label: 'Default (squash)' }, 'merge', 'squash', 'rebase',
         ], content.merge_method || '', { disabled: readOnly, onChange: put(content, 'merge_method') })),

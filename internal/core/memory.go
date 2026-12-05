@@ -75,6 +75,25 @@ func personOf(ms config.MemorySettings, req store.Request) string {
 
 func (r *run) person() string { return personOf(r.snap.Memory, r.ses.Request) }
 
+// requester returns who a request's session counts against in
+// settings/limits people, or "" when no person asked for it. A person asked
+// for a mention, a chat message, a run started by hand, a campaign (its
+// creator) and a ticket; events, schedules, alerts, evals, feedback and
+// self-improvement count against no one. Unlike personOf it does not depend
+// on personal memory being on, and a dry run someone started counts against
+// them. Logins identities link to an email count under the email.
+func requester(ms config.MemorySettings, req store.Request) string {
+	switch req.Kind {
+	case store.KindMention, store.KindChat, store.KindManual, store.KindCampaign, store.KindTicket:
+		return limitKey(PersonKey(ms, req.Surface, req.Actor))
+	}
+	return ""
+}
+
+// limitKey is a PersonKey in the form settings/limits people names: an
+// email without its "email:" prefix, or <surface>:<id>.
+func limitKey(personKey string) string { return strings.TrimPrefix(personKey, "email:") }
+
 // memorySearch is the memory_search tool: team memory and, when the session
 // has a person, that person's own. Each hit says which it is.
 func (r *run) memorySearch(ctx context.Context, query string) (any, error) {

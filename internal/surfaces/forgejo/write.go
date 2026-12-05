@@ -101,9 +101,41 @@ func (f *Forge) blobSHA(ctx context.Context, repo forge.Repo, branch, filePath s
 	return c.SHA, nil
 }
 
-// CommitFiles writes the changes on top of branch, which must be kojo/* and
-// exist, and returns the SHA of the last commit it made: one commit for all
-// files, or one per file on a server without the multi-file endpoint.
+// writableBranch is the branch rule of CommitFiles. A kojo/* branch is
+// written as before. A branch outside kojo/* is written only when the
+// context names a pull request (forge.WithTargetPullRequest) and an expected
+// head (forge.WithExpectedHead), and that pull request, read here from the
+// forge, is open, has exactly this head branch, comes from this repository
+// and not a fork, and the branch is not the default branch
+// (forge.CheckPullRequestBranch). Without either mark the kojo/* refusal
+// stands and no request is made.
+func (f *Forge) writableBranch(ctx context.Context, repo forge.Repo, branch string) error {
+	if strings.HasPrefix(branch, branchPrefix) {
+		return checkBranch(branch)
+	}
+	number, named := forge.TargetPullRequest(ctx)
+	if _, pinned := forge.ExpectedHead(ctx); !named || !pinned {
+		return checkBranch(branch)
+	}
+	if !validRefName(branch) {
+		return fmt.Errorf("forgejo: %q is not a valid branch name", branch)
+	}
+	pr, err := f.GetPR(ctx, repo, number)
+	if err != nil {
+		return fmt.Errorf("forgejo: reading pull request #%d before writing to its branch: %w", number, err)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("forgejo: reading the repository before writing to a pull request's branch: %w", err)
+	}
+	return forge.CheckPullRequestBranch(repo, info.DefaultBranch, pr, branch)
+}
+
+// CommitFiles writes the changes on top of branch, which must exist, and
+// returns the SHA of the last commit it made: one commit for all files, or
+// one per file on a server without the multi-file endpoint. The branch is
+// kojo/*, or the head of a person's pull request that the write names
+// (writableBranch).
 //
 // It looks at the branch to choose between create and update and to find
 // the blob each update or delete replaces; when the branch changed in
@@ -117,7 +149,7 @@ func (f *Forge) blobSHA(ctx context.Context, repo forge.Repo, branch, filePath s
 // creating a file with mode 100755 is refused, and an updated file keeps the
 // mode it has.
 func (f *Forge) CommitFiles(ctx context.Context, repo forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
-	if err := checkBranch(branch); err != nil {
+	if err := f.writableBranch(ctx, repo, branch); err != nil {
 		return "", err
 	}
 	if err := checkChanges(changes); err != nil {

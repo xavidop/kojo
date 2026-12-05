@@ -318,10 +318,13 @@ type Price struct {
 // delivers what it has with a report. The daily cap counts every session of
 // the install over the last 24 hours, evals included: once it is reached,
 // sessions that have not started wait, and running ones stop at their next
-// model call.
+// model call. The monthly cap works the same way over the calendar month.
 type Budgets struct {
 	PerSessionUSD float64 `yaml:"per_session_usd,omitempty" json:"per_session_usd,omitempty"`
 	PerDayUSD     float64 `yaml:"per_day_usd,omitempty" json:"per_day_usd,omitempty"`
+	// PerMonthUSD caps the whole install's spend since the first of the
+	// calendar month, 00:00 UTC.
+	PerMonthUSD float64 `yaml:"per_month_usd,omitempty" json:"per_month_usd,omitempty"`
 }
 
 // Providers hold per-provider settings. API keys are read from here or from
