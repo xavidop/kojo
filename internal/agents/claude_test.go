@@ -101,6 +101,23 @@ func TestClaudeEnvAndFiles(t *testing.T) {
 	assert.Equal(t, "stdio", k.Type)
 	assert.Equal(t, "sh", k.Command)
 	assert.Equal(t, []string{"/h/mcp/relay.sh"}, k.Args)
+	assert.NotContains(t, files, "config/.claude.json", "no key value, no approval")
+}
+
+func TestClaudeApprovesTheKey(t *testing.T) {
+	a := claudeAdapter(t)
+	files, err := a.Files(Config{Home: "/h", KeyValue: "kojo-placeholder-anthropic-api-key"})
+	require.NoError(t, err)
+	var cfg struct {
+		Onboarded bool `json:"hasCompletedOnboarding"`
+		Keys      struct {
+			Approved []string `json:"approved"`
+		} `json:"customApiKeyResponses"`
+	}
+	require.NoError(t, json.Unmarshal(files["config/.claude.json"], &cfg))
+	assert.True(t, cfg.Onboarded)
+	assert.Equal(t, []string{"kojo-placeholder-anthropic-api-key"[14:]}, cfg.Keys.Approved)
+	assert.Equal(t, "kojo", keySuffix(" kojo\n"))
 }
 
 func TestClaudeKeyAndInstall(t *testing.T) {

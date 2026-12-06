@@ -70,7 +70,31 @@ func (claude) Files(c Config) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{"mcp.json": append(b, '\n')}, nil
+	files := map[string][]byte{"mcp.json": append(b, '\n')}
+	if c.KeyValue != "" {
+		// Without this, -p does not take ANTHROPIC_API_KEY: the CLI uses a
+		// key from the environment only once its last 20 characters are in
+		// customApiKeyResponses.approved of <config dir>/.claude.json.
+		cfg, err := json.MarshalIndent(map[string]any{
+			"hasCompletedOnboarding": true,
+			"customApiKeyResponses":  map[string]any{"approved": []string{keySuffix(c.KeyValue)}, "rejected": []string{}},
+		}, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		files["config/.claude.json"] = append(cfg, '\n')
+	}
+	return files, nil
+}
+
+// keySuffix is what Claude Code remembers of an approved key: the last 20
+// characters of the trimmed value.
+func keySuffix(k string) string {
+	k = strings.TrimSpace(k)
+	if len(k) > 20 {
+		k = k[len(k)-20:]
+	}
+	return k
 }
 
 func (claude) Command(c Config) []string {

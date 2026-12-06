@@ -4,11 +4,20 @@ package agents
 //
 // Claude Code (recorded: 2.1.332, `--bare`, claude-haiku-5-5; testdata/claude):
 //
-//  1. The recording was made with `--bare`, because without it the CLI did not
-//     take ANTHROPIC_API_KEY from the environment in a fresh CLAUDE_CONFIG_DIR
-//     ("Not logged in"). kōjō's argv has no `--bare`; it only lets the key
-//     work (apiKeySource ANTHROPIC_API_KEY). Whether the key is honoured
-//     without `--bare` in a sandbox is to be seen on the first real run.
+//  1. The first recordings were made with `--bare`, because without it the
+//     CLI did not take ANTHROPIC_API_KEY in a fresh CLAUDE_CONFIG_DIR ("Not
+//     logged in", apiKeySource none). Cause, read from the 2.1.332 binary and
+//     confirmed by a run without `--bare`: a key from the environment is used
+//     only when its last 20 characters (after trim) are in
+//     customApiKeyResponses.approved of <CLAUDE_CONFIG_DIR>/.claude.json.
+//     Files() writes that file from Config.KeyValue (the placeholder the
+//     sandbox sees), plus hasCompletedOnboarding: true. The run with the real
+//     key's suffix in that file, no --bare, `--setting-sources user` and
+//     `--disable-slash-commands` reported apiKeySource ANTHROPIC_API_KEY and
+//     answered. Not isolated: whether hasCompletedOnboarding is needed. The
+//     placeholder's own suffix working is the same code path, not a separate
+//     recording. kōjō's argv has no `--bare`, which would cut the tools and
+//     skip plugin sync.
 //  2. The flags --permission-mode, --append-system-prompt-file, --mcp-config,
 //     --strict-mcp-config, --setting-sources, --disable-slash-commands,
 //     --max-turns, --max-budget-usd, --plugin-dir and --disallowedTools come

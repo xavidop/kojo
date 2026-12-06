@@ -16,6 +16,7 @@ type Config struct {
 	Model      string
 	BaseURL    string
 	KeyEnv     string // set by the adapter's Key(); the run fills its value with the placeholder
+	KeyValue   string // what the sandbox sees in KeyEnv: the placeholder; adapters that must approve the key write it into their config
 	System     string // the system text itself, for adapters that take it in argv
 	SystemFile string // path in the sandbox
 	PromptFile string
