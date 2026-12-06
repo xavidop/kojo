@@ -550,10 +550,21 @@ func newStepIndex(steps []store.Step) *stepIndex {
 }
 
 // isToolCall reports whether id is a tool call of the session that can
-// change the workspace.
+// change the workspace: one of kōjō's tools that can, or a tool of a
+// coding-agent CLI's run, which is snapshotted only when its adapter says
+// the tool may change files (agentrun.go).
 func (x *stepIndex) isToolCall(id string) bool {
 	s, ok := x.byID[id]
-	return ok && (s.Kind == store.StepTool || s.Kind == store.StepExec) && changesWorkspace(s.Name)
+	if !ok || (s.Kind != store.StepTool && s.Kind != store.StepExec) {
+		return false
+	}
+	return changesWorkspace(s.Name) || x.underAgent(s)
+}
+
+// underAgent reports whether s is a step of a coding-agent CLI's run.
+func (x *stepIndex) underAgent(s *store.Step) bool {
+	p := x.byID[s.ParentID]
+	return p != nil && p.Kind == store.StepAgent
 }
 
 // describe is what provenance says about a step: its number, its tool,
@@ -564,13 +575,23 @@ func (x *stepIndex) describe(id string) store.ProvenanceStep {
 		return store.ProvenanceStep{}
 	}
 	out := store.ProvenanceStep{Seq: s.Seq, Tool: s.Name}
-	if p := x.byID[s.ParentID]; p != nil && p.Kind == store.StepSubagent {
+	p := x.byID[s.ParentID]
+	if p != nil && p.Kind == store.StepAgent {
+		// A CLI's tool: its skill is the agent step's parent.
+		p = x.byID[p.ParentID]
+	}
+	if p != nil && p.Kind == store.StepSubagent {
 		out.Skill = p.Name
 	}
 	var in struct {
 		Purpose string `json:"purpose"`
 		Command string `json:"command"`
 		Path    string `json:"path"`
+		// A CLI's tools name the file file_path (Claude Code's Write and
+		// Edit), and Claude Code's Bash says what a command is for in
+		// description.
+		FilePath    string `json:"file_path"`
+		Description string `json:"description"`
 	}
 	_ = json.Unmarshal(s.Input, &in)
 	intent := in.Purpose
@@ -585,6 +606,16 @@ func (x *stepIndex) describe(id string) store.ProvenanceStep {
 			intent = "wrote " + in.Path
 		case skills.ToolEditFile:
 			intent = "edited " + in.Path
+		default:
+			// A CLI's tool.
+			switch {
+			case strings.TrimSpace(in.Description) != "":
+				intent = in.Description
+			case in.Command != "":
+				intent = "ran " + firstLine(in.Command)
+			case firstNonEmpty(in.FilePath, in.Path) != "":
+				intent = s.Name + " " + firstNonEmpty(in.FilePath, in.Path)
+			}
 		}
 	}
 	out.Intent = plainLine(intent, maxIntentRunes)

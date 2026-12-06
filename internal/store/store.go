@@ -242,6 +242,12 @@ type Request struct {
 	// (events, schedules, alerts). Engine.Submit sets it, whatever the
 	// caller put there; a surface never does.
 	Person string `json:"person,omitempty"`
+	// Engine names the engine every skill of the session that can run on a
+	// CLI runs on (settings/agents' engine names), for an operator's run or
+	// an eval that compares engines. A skill that cannot run on it fails
+	// with the reason instead of running elsewhere. Empty: settings/agents
+	// decides.
+	Engine string `json:"engine,omitempty"`
 	// DedupeKey makes Enqueue idempotent (the forge's delivery ID).
 	DedupeKey string    `json:"dedupe_key,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -572,6 +578,7 @@ const (
 	StepSandbox      StepKind = "sandbox"      // sandbox created or destroyed
 	StepMessage      StepKind = "message"      // a person's message read by a model of the session
 	StepPlan         StepKind = "plan"         // the plan written before code changes
+	StepAgent        StepKind = "agent"        // a skill's run on a coding-agent CLI
 )
 
 // Step is one recorded action of a session. Steps are append-only and form

@@ -91,6 +91,10 @@ type Engine struct {
 	Workers int
 	// KeepSandboxes leaves sandboxes running after a session, for debugging.
 	KeepSandboxes bool
+	// TestAgentPath is a directory of the host put first on PATH for a
+	// coding-agent CLI's run (KOJO_TEST_AGENT_PATH), so tests can stand
+	// in for the CLIs with the fake local driver. Empty outside tests.
+	TestAgentPath string
 	// Reap removes sandboxes whose TTL has passed, when the driver can.
 	Reap func(ctx context.Context) error
 
@@ -138,6 +142,9 @@ type Engine struct {
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
+	// heartbeat is how often a running session's lock is renewed and its
+	// cancellation looked for; zero means lease/4. Tests shorten it.
+	heartbeat time.Duration
 }
 
 // dockerAvailable reports whether the driver's sandboxes can run their own
@@ -244,7 +251,11 @@ func (e *Engine) runClaimed(ctx context.Context, ses *store.Session) {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		t := time.NewTicker(lease / 4)
+		every := lease / 4
+		if e.heartbeat > 0 {
+			every = e.heartbeat
+		}
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -379,26 +390,8 @@ func (r *run) step(ctx context.Context, parent string, kind store.StepKind, name
 // generate is the only way the session calls a model: it enforces the
 // budgets first, records the turn as a step and adds its cost to the session.
 func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, req models.Request) (*models.Response, error) {
-	b := r.snap.Models.Budgets
-	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
-		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
-		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
-	}
-	// The install's day and month, then the team's, the repository's, the
-	// skill's the call is made for, and the person's limits. A skill's
-	// limit stops only the subagent working on it (skillLimitError).
-	sub := subject{repo: r.ses.Repo, person: r.ses.Person}
-	if countsSkills(r.ses.Request) {
-		sub.skill = store.SkillOfPurpose(req.Purpose)
-	}
-	if h, err := r.e.overBudget(ctx, b, sub); err != nil {
+	if err := r.spendLimit(ctx, req.Purpose); err != nil {
 		return nil, err
-	} else if h != nil {
-		r.e.Metrics.budgetStop(h)
-		if h.Scope == "skill" {
-			return nil, &skillLimitError{hold: h}
-		}
-		return nil, fmt.Errorf("%w: %s", errBudget, h)
 	}
 	req.Settings, req.SessionID = r.snap.Models, r.ses.ID
 	st, done := r.step(ctx, parent, kind, req.Purpose, map[string]any{"tier": req.Tier, "messages": len(req.Messages)})
@@ -414,6 +407,36 @@ func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, 
 	r.ses.TokensOut += resp.TokensOut
 	r.e.Metrics.modelCall(req.Tier, resp)
 	return resp, nil
+}
+
+// spendLimit is what a model call for purpose meets before it is made: the
+// session's own budget, then the install's day and month, the team's, the
+// repository's, the skill's the call is made for, and the person's limits.
+// A skill's limit stops only the subagent working on it (skillLimitError);
+// any other wraps errBudget, which stops the session. A coding-agent CLI's
+// run meets it before it starts and after each turn (agentrun.go).
+func (r *run) spendLimit(ctx context.Context, purpose string) error {
+	b := r.snap.Models.Budgets
+	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
+		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
+		return fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
+	}
+	sub := subject{repo: r.ses.Repo, person: r.ses.Person}
+	if countsSkills(r.ses.Request) {
+		sub.skill = store.SkillOfPurpose(purpose)
+	}
+	h, err := r.e.overBudget(ctx, b, sub)
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return nil
+	}
+	r.e.Metrics.budgetStop(h)
+	if h.Scope == "skill" {
+		return &skillLimitError{hold: h}
+	}
+	return fmt.Errorf("%w: %s", errBudget, h)
 }
 
 // save writes the session with its checkpoint. It is called after every

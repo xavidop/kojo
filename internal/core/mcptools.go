@@ -97,6 +97,9 @@ type mcpSet struct {
 	cannedErr  error
 	// fork is holdsForkCode's answer, once forkKnown.
 	fork, forkKnown bool
+	// extra adds to the skill's policy while a coding-agent CLI runs: the
+	// engine's API host and credential, and its egress (agentrun.go).
+	extra func(sandbox.Policy) sandbox.Policy
 }
 
 // mcpConn is one server's connection; mu serializes dialing it.
@@ -705,7 +708,7 @@ func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
 			return nil
 		}
 	}
-	p := m.r.policyFor(m.a.sk)
+	p := m.base()
 	for _, w := range append(slices.Clone(m.widened), srv) {
 		p = withServer(p, w)
 	}
@@ -837,11 +840,34 @@ func (m *mcpSet) narrow(ctx context.Context) error {
 	if len(m.widened) == 0 || m.a.sb == nil {
 		return nil
 	}
-	if err := m.a.sb.ApplyPolicy(ctx, m.r.policyFor(m.a.sk)); err != nil {
+	if err := m.a.sb.ApplyPolicy(ctx, m.base()); err != nil {
 		return fmt.Errorf("take the MCP servers' hosts out of the sandbox policy: %w", err)
 	}
 	m.widened = nil
 	return nil
+}
+
+// base is the policy of the run without its command servers: the skill's,
+// with what a CLI's run adds while it lasts. Called with mu held.
+func (m *mcpSet) base() sandbox.Policy {
+	p := m.r.policyFor(m.a.sk)
+	if m.extra != nil {
+		p = m.extra(p)
+	}
+	return p
+}
+
+// applyWith makes extra what the run adds to the skill's policy (nil for
+// nothing) and applies the result with the widened command servers.
+func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandbox.Policy) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extra = extra
+	p := m.base()
+	for _, w := range m.widened {
+		p = withServer(p, w)
+	}
+	return m.a.sb.ApplyPolicy(ctx, p)
 }
 
 // redact takes a url server's credential out of a text from or about it.

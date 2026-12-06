@@ -99,6 +99,12 @@ type state struct {
 	// Red is what a red default branch's fix found when it started
 	// (branchred.go).
 	Red *redState `json:"red,omitempty"`
+	// AgentRun is the KOJO_AGENT_RUN of the coding-agent CLI running for a
+	// skill, set before it starts and cleared once it ended on its own. A
+	// resumed session finds it set when kōjō stopped during the run: it
+	// kills what is left of that run before the skill runs again
+	// (agentrun.go).
+	AgentRun string `json:"agent_run,omitempty"`
 }
 
 type prRef struct {

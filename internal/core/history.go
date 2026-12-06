@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -829,11 +830,17 @@ func exitText(t store.TestRun) string {
 	return fmt.Sprintf("exit %d", t.ExitCode)
 }
 
+// tail is the end of s, at most n bytes after the mark, starting on a
+// character boundary.
 func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return "…" + s[len(s)-n:]
+	cut := len(s) - n
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return "…" + s[cut:]
 }
 
 // scoreResult rebuilds the result of another session of the case at the

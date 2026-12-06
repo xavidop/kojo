@@ -1,0 +1,992 @@
+package core_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/sandbox/fake"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
+)
+
+// A skill's subagent on a coding-agent CLI (agentrun.go). The CLI is
+// test/fakeagent's cli mode, which the tests put first on the sandbox's
+// PATH as claude, codex, grok and agy (Engine.TestAgentPath): it does what
+// a script says, run by run, and logs what it was given.
+
+// cliSecret is the engine credential's value. No sandbox, file, step, audit
+// entry or log line may ever hold it: the sandbox gets the placeholder, and
+// only kojo-proxy (here, nobody) sets the value on requests.
+const cliSecret = "kojo-test-SECRET-0d1e2f"
+
+// meanFiles is the repository: lib/mean.sh is the skill's to write.
+var meanFiles = map[string]string{
+	"README.md": "Numbers.\n",
+	"test.sh":   "#!/bin/sh\n[ \"$(sh lib/mean.sh 2 4)\" = 3 ] || { echo \"expected 3, got $(sh lib/mean.sh 2 4 2>&1)\"; exit 1; }\n",
+}
+
+const (
+	meanRight = "echo $(( ($1 + $2) / 2 ))\n"
+	meanWrong = "echo $(( $1 + $2 ))\n"
+)
+
+const cliChangeSkill = `---
+name: change
+description: Change the code.
+model_tier: strong
+tools: [read_file, write_file, edit_file, exec, git_diff, set_output]
+outputs: [TEST_CMD]
+---
+
+Write lib/mean.sh, which prints the mean of its two arguments, and record the test command as TEST_CMD.
+`
+
+const cliGoals = `max_attempts: 1
+checks:
+  - name: tests pass
+    run: ${TEST_CMD}
+`
+
+// noShellSkill cannot run commands: a CLI's shell is turned off for it.
+const noShellSkill = `---
+name: look
+description: Change the code without a shell.
+model_tier: strong
+tools: [read_file, write_file, edit_file, set_output]
+outputs: [TEST_CMD]
+---
+
+Write lib/mean.sh, which prints the mean of its two arguments, and record the test command as TEST_CMD.
+`
+
+// readOnlySkill only reads: an untrusted request may run it.
+const readOnlySkill = `---
+name: peek
+description: Read the README.
+model_tier: strong
+tools: [read_file, list_files]
+---
+
+Say what README.md says.
+`
+
+// noSandboxSkill needs no sandbox.
+const noSandboxSkill = `---
+name: chat
+description: Answer.
+model_tier: strong
+tools: [memory_search]
+---
+
+Answer the question.
+`
+
+// cliRecordings are kōjō's own agent for each skill, for the runs that
+// fall back to it.
+const cliRecordings = `
+- purpose: subagent:change
+  turns:
+    - tool_calls:
+        - { name: write_file, input: { path: lib/mean.sh, content: "echo $(( ($1 + $2) / 2 ))\n" } }
+        - { name: set_output, input: { name: TEST_CMD, value: "sh test.sh" } }
+    - text: "Wrote lib/mean.sh on kōjō's agent."
+- purpose: subagent:look
+  turns:
+    - tool_calls:
+        - { name: write_file, input: { path: lib/mean.sh, content: "echo $(( ($1 + $2) / 2 ))\n" } }
+        - { name: set_output, input: { name: TEST_CMD, value: "sh test.sh" } }
+    - text: "Wrote lib/mean.sh on kōjō's agent."
+- purpose: subagent:peek
+  turns:
+    - text: "README.md says: Numbers."
+- purpose: subagent:chat
+  turns:
+    - text: "Hello."
+`
+
+// cliSetup is what a test changes in the fixture.
+type cliSetup struct {
+	files  map[string]string     // the repository's, besides meanFiles
+	agents *config.AgentSettings // default: change on claude-code
+	goals  string                // the change skill's goals.yaml
+	skill  string                // the change skill's SKILL.md
+	fork   bool                  // a pull request from a fork, #pr
+}
+
+type cliFixture struct {
+	t      *testing.T
+	h      *harness
+	f      *gitForge
+	repo   forge.Repo
+	pr     int
+	script string // the fake CLI's script
+	log    string // what it logs
+	hooks  *hookDriver
+}
+
+func claudeEngine() config.EngineConfig {
+	return config.EngineConfig{Credential: "anthropic", Model: "claude-opus-5-5", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15}}
+}
+
+func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
+	t.Helper()
+	for _, tool := range []string{"sh", "mkfifo", "cat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("a CLI's run needs %s on the host: this test did not run", tool)
+		}
+	}
+	bin := fakeagent(t)
+	f := newGitForge(t, "github")
+	files := maps.Clone(meanFiles)
+	maps.Copy(files, s.files)
+	x := &cliFixture{t: t, f: f, repo: f.addRepo("acme/adder", files)}
+	f.SetPermission(x.repo, "ana", forge.PermissionWrite)
+	f.SetPermission(x.repo, "eve", forge.PermissionRead)
+	if s.fork {
+		fx := &fuFixture{f: f, repo: x.repo}
+		fx.addBranch(t, "feature", "main")
+		f.push(x.repo, "feature", "a person's commit", map[string]string{"NOTES.md": "ana's notes\n"})
+		x.pr = fx.addPR(t, forge.PullRequest{Title: "A feature", Head: "feature", Author: "ana", Fork: true, HeadRepo: "ana/adder"})
+	}
+
+	h := newHarness(t, cliRecordings, map[string]forge.Forge{"github": f}, nil)
+	x.h = h
+	skill, goals := firstNonEmptyString(s.skill, cliChangeSkill), firstNonEmptyString(s.goals, cliGoals)
+	h.putSkill("change", map[string]string{"SKILL.md": skill, "goals.yaml": goals})
+	h.putSkill("look", map[string]string{"SKILL.md": noShellSkill, "goals.yaml": cliGoals})
+	h.putSkill("peek", map[string]string{"SKILL.md": readOnlySkill, "goals.yaml": "max_attempts: 1\n"})
+	h.putSkill("chat", map[string]string{"SKILL.md": noSandboxSkill, "goals.yaml": "max_attempts: 1\n"})
+	putRepos(t, h, map[string]config.RepoEntry{fuRepoID: {Enabled: true}})
+	h.engine.NamedCredentials = map[string]config.NamedCredential{
+		"anthropic": {Value: cliSecret, Header: "x-api-key", Format: "%s"},
+		"openai":    {Value: cliSecret},
+		"gemini":    {Value: cliSecret, Header: "x-goog-api-key", Format: "%s"},
+	}
+	agents := config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}
+	if s.agents != nil {
+		agents = *s.agents
+	}
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjAgents, agents, "test", "")
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	x.script, x.log = filepath.Join(dir, "script.yaml"), filepath.Join(dir, "log")
+	binDir := filepath.Join(dir, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+	for name, format := range map[string]string{"claude": "claude", "codex": "codex", "grok": "grok", "agy": "agy"} {
+		wrapper := fmt.Sprintf("#!/bin/sh\nFAKEAGENT_SCRIPT=%s; export FAKEAGENT_SCRIPT\nFAKEAGENT_LOG=%s; export FAKEAGENT_LOG\nexec %s cli --format %s \"$@\"\n",
+			shq(x.script), shq(x.log), shq(bin), format)
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(wrapper), 0o755))
+	}
+	h.engine.TestAgentPath = binDir
+	x.hooks = &hookDriver{Driver: h.driver}
+	h.engine.Driver = x.hooks
+	return x
+}
+
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// op is one operation of the fake CLI's script.
+type op = map[string]any
+
+// runs writes the fake CLI's script: one list of operations per run.
+func (x *cliFixture) runs(runs ...[]op) {
+	x.t.Helper()
+	data, err := yaml.Marshal(map[string]any{"runs": runs})
+	require.NoError(x.t, err)
+	require.NoError(x.t, os.WriteFile(x.script, data, 0o600))
+}
+
+func emit(v any) op {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return op{"emit": string(b)}
+}
+
+func writeOp(path, content string) op {
+	return op{"write": map[string]string{"path": path, "content": content}}
+}
+
+func callOp(tool string, args map[string]any) op {
+	return op{"call": map[string]any{"tool": tool, "args": args}}
+}
+
+func claudeInit() op {
+	return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.332"})
+}
+
+// claudeTurn is an assistant message of Claude Code's stream-json, with
+// its usage and any tool calls.
+func claudeTurn(id, text string, in, out int, tools ...map[string]any) op {
+	content := []any{}
+	if text != "" {
+		content = append(content, map[string]any{"type": "text", "text": text})
+	}
+	for _, t := range tools {
+		content = append(content, t)
+	}
+	return emit(map[string]any{"type": "assistant", "message": map[string]any{"id": id, "model": "claude-opus-5-5",
+		"content": content, "usage": map[string]any{"input_tokens": in, "output_tokens": out}}})
+}
+
+func toolUse(id, name string, input map[string]any) map[string]any {
+	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}
+}
+
+func claudeToolResult(id, content string) op {
+	return emit(map[string]any{"type": "user", "message": map[string]any{"content": []any{
+		map[string]any{"type": "tool_result", "tool_use_id": id, "content": content}}}})
+}
+
+func claudeResult(text string, turns int, cost float64) op {
+	return emit(map[string]any{"type": "result", "subtype": "success", "result": text, "num_turns": turns, "total_cost_usd": cost})
+}
+
+// writeMean is a run that writes lib/mean.sh with content through Claude
+// Code's Write tool, records TEST_CMD through kōjō's set_output, which
+// Claude Code names mcp__kojo__set_output, and reports.
+func writeMean(content, report string) []op {
+	output := map[string]any{"name": "TEST_CMD", "value": "sh test.sh"}
+	return []op{
+		claudeInit(),
+		claudeTurn("m1", "I will write the mean.", 1000, 200,
+			toolUse("t1", "Write", map[string]any{"file_path": "lib/mean.sh", "content": content}),
+			toolUse("t2", "mcp__kojo__set_output", output)),
+		writeOp("lib/mean.sh", content),
+		claudeToolResult("t1", "File created successfully at: lib/mean.sh"),
+		callOp("set_output", output),
+		claudeToolResult("t2", `{"ok":true}`),
+		claudeTurn("m2", "Wrote lib/mean.sh.", 1500, 100),
+		claudeResult(report, 2, 0.5),
+	}
+}
+
+// submit queues a request for a skill of the repository, by default the
+// change skill asked for by ana.
+func (x *cliFixture) submit(req store.Request) string {
+	x.t.Helper()
+	req.Surface, req.Kind, req.Repo = "cli", store.KindManual, fuRepoID
+	if req.Skill == "" {
+		req.Skill = "change"
+	}
+	if req.Text == "" {
+		req.Text = "Write lib/mean.sh."
+	}
+	if req.Actor.ID == "" {
+		req.Actor = store.Actor{ID: "ana", Trusted: true}
+	}
+	if x.pr > 0 {
+		req.IsPR, req.Number = true, x.pr
+	}
+	ses, err := x.h.engine.Submit(context.Background(), req)
+	require.NoError(x.t, err)
+	return ses.ID
+}
+
+func (x *cliFixture) logText() string {
+	x.t.Helper()
+	b, err := os.ReadFile(x.log)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	require.NoError(x.t, err)
+	return string(b)
+}
+
+// promptOfRun is the prompt the fake CLI got on its run n.
+func (x *cliFixture) promptOfRun(n int) string {
+	x.t.Helper()
+	l := x.logText()
+	i := strings.Index(l, fmt.Sprintf("run %d ", n))
+	require.GreaterOrEqual(x.t, i, 0, "no run %d in the log:\n%s", n, l)
+	l = l[i:]
+	if j := strings.Index(l[1:], "\nrun "); j >= 0 {
+		l = l[:j+1]
+	}
+	_, p, ok := strings.Cut(l, "prompt:\n")
+	require.True(x.t, ok)
+	return p
+}
+
+// stepsUnder are a session's steps of kind under parent ("" for any).
+func stepsUnder(h *harness, id string, kind store.StepKind, parent string) []store.Step {
+	var out []store.Step
+	for _, s := range h.steps(id) {
+		if s.Kind == kind && (parent == "" || s.ParentID == parent) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// skillResultOf is the result the last subagent step of a skill recorded.
+func skillResultOf(t *testing.T, h *harness, id, skill string) core.SkillResult {
+	t.Helper()
+	var last *store.Step
+	for _, s := range stepsUnder(h, id, store.StepSubagent, "") {
+		if s.Name == skill {
+			last = &s
+		}
+	}
+	require.NotNil(t, last, "no subagent step for %s", skill)
+	var res core.SkillResult
+	require.NoError(t, json.Unmarshal(last.Output, &res), "subagent step %s: %s", skill, last.Error)
+	return res
+}
+
+func outputOf(t *testing.T, s store.Step) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(s.Output, &out))
+	return out
+}
+
+func detailOf(t *testing.T, e store.AuditEntry) map[string]any {
+	t.Helper()
+	var d map[string]any
+	require.NoError(t, json.Unmarshal(e.Detail, &d))
+	return d
+}
+
+// hookDriver lets a test change what a fake sandbox's Exec does, count
+// the Execs in flight, and look at a sandbox before it is destroyed.
+type hookDriver struct {
+	*fake.Driver
+	exec     func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error)
+	destroy  func(id string)
+	inFlight atomic.Int64
+}
+
+func (d *hookDriver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Create(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return &hookBox{Sandbox: sb, d: d}, nil
+}
+
+func (d *hookDriver) Get(ctx context.Context, id string) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &hookBox{Sandbox: sb, d: d}, nil
+}
+
+func (d *hookDriver) Destroy(ctx context.Context, id string) error {
+	if d.destroy != nil {
+		d.destroy(id)
+	}
+	return d.Driver.Destroy(ctx, id)
+}
+
+type hookBox struct {
+	sandbox.Sandbox
+	d *hookDriver
+}
+
+func (b *hookBox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+	b.d.inFlight.Add(1)
+	defer b.d.inFlight.Add(-1)
+	if b.d.exec != nil {
+		return b.d.exec(b.Sandbox, ctx, req)
+	}
+	return b.Sandbox.Exec(ctx, req)
+}
+
+// scriptName is the name a core script runs as ($0 of sh -c), or "".
+func scriptName(req sandbox.ExecRequest) string {
+	if len(req.Command) > 3 && req.Command[0] == "sh" && req.Command[1] == "-c" {
+		return req.Command[3]
+	}
+	return ""
+}
+
+// A skill set to run on Claude Code runs there: the CLI's turns are model
+// steps priced with the engine's price and counted in the session's cost,
+// its tools are steps under the run's, kōjō's set_output reaches it through
+// the bridge, the critic judges the result as for kōjō's agent, and
+// provenance credits the lines to the CLI's Write.
+func TestSkillRunsOnClaudeCode(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	x.runs(writeMean(meanRight, "Wrote lib/mean.sh, which prints the mean."))
+	id := x.submit(store.Request{})
+	x.h.drain()
+
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "change")
+	assert.True(t, res.Passed, "the critic accepted: %v", res.Failures)
+	assert.Equal(t, "claude-code", res.Engine)
+	assert.Empty(t, res.Fallback)
+	assert.Equal(t, map[string]string{"TEST_CMD": "sh test.sh"}, res.Outputs, "set_output reached kōjō through the bridge")
+	assert.Equal(t, "Wrote lib/mean.sh, which prints the mean.", res.Summary)
+
+	sub := stepsUnder(x.h, id, store.StepSubagent, "")
+	require.Len(t, sub, 1)
+	runs := stepsUnder(x.h, id, store.StepAgent, sub[0].ID)
+	require.Len(t, runs, 1)
+	run := runs[0]
+	assert.Equal(t, "claude-code run", run.Name)
+	assert.Equal(t, "ok", run.Status)
+	out := outputOf(t, run)
+	assert.Equal(t, "ok", out["outcome"])
+	assert.EqualValues(t, 2, out["turns"])
+	assert.InDelta(t, 0.012, out["cost_usd"], 1e-9)
+	assert.InDelta(t, 0.5, out["reported_cost_usd"], 1e-9, "the CLI's own figure is kept, not used")
+	var in map[string]any
+	require.NoError(t, json.Unmarshal(run.Input, &in))
+	assert.Equal(t, map[string]any{"engine": "claude-code", "version": "2.1.332", "model": "claude-opus-5-5"}, in)
+
+	turns := stepsUnder(x.h, id, store.StepModel, run.ID)
+	require.Len(t, turns, 2)
+	var sum float64
+	for i, want := range []struct{ in, out int64 }{{1000, 200}, {1500, 100}} {
+		assert.Equal(t, "subagent:change", turns[i].Name)
+		assert.Equal(t, "claude-opus-5-5", turns[i].Model)
+		assert.Equal(t, want.in, turns[i].TokensIn)
+		assert.Equal(t, want.out, turns[i].TokensOut)
+		assert.InDelta(t, float64(want.in)*3/1e6+float64(want.out)*15/1e6, turns[i].CostUSD, 1e-12)
+		sum += turns[i].CostUSD
+	}
+	assert.InDelta(t, sum, got.CostUSD, 1e-12, "the session's cost is its turns'")
+	assert.Equal(t, int64(2500), got.TokensIn)
+	assert.Equal(t, int64(300), got.TokensOut)
+
+	tools := stepsUnder(x.h, id, store.StepTool, run.ID)
+	names := []string{}
+	for _, s := range tools {
+		names = append(names, s.Name)
+	}
+	assert.ElementsMatch(t, []string{"Write", "set_output"}, names,
+		"the CLI's tool and kōjō's, one step each: the stream's mcp__kojo__set_output is the bridge's call, which made its step")
+	var write store.Step
+	for _, s := range tools {
+		if s.Name == "Write" {
+			write = s
+		}
+	}
+	assert.Equal(t, "ok", write.Status)
+
+	runsAudited := auditOf(t, x.h, id, "agent.run")
+	require.Len(t, runsAudited, 1)
+	d := detailOf(t, runsAudited[0])
+	assert.Equal(t, "claude-code", d["engine"])
+	assert.Equal(t, "change", d["skill"])
+	assert.Equal(t, "ok", d["outcome"])
+	assert.Empty(t, auditOf(t, x.h, id, "agent.fallback"))
+
+	// Provenance: lib/mean.sh's line is the Write's.
+	require.NotNil(t, got.Result)
+	require.NotNil(t, got.Result.Provenance)
+	p := got.Result.Provenance
+	require.Empty(t, p.Missing)
+	require.Len(t, p.Repos, 1)
+	mean := fileOf(t, p.Repos[0], "lib/mean.sh")
+	assert.Equal(t, "A", mean.Status)
+	assert.Equal(t, []store.LineBlock{{Start: 1, End: 1, Step: write.ID}}, mean.Added)
+	assert.Equal(t, store.ProvenanceStep{Seq: write.Seq, Tool: "Write", Skill: "change", Intent: "I will write the mean."}, p.Steps[write.ID])
+
+	// The engine's host and credential were in the policy for the run, and
+	// left it before the critic's checks.
+	pols := x.h.driver.Policies()
+	during := false
+	for _, pr := range pols[1:] {
+		for _, c := range pr.Policy.Credentials {
+			if c.Name == "anthropic" {
+				during = true
+				assert.Equal(t, []string{"api.anthropic.com"}, c.Hosts)
+				assert.Contains(t, pr.Policy.EgressAllow, "api.anthropic.com")
+			}
+		}
+	}
+	assert.True(t, during, "a policy gave the run the engine's credential")
+	last := pols[len(pols)-1].Policy
+	assert.Equal(t, -1, credentialIndex(last, "anthropic"), "the credential left the policy after the run")
+	assert.NotContains(t, last.EgressAllow, "api.anthropic.com")
+
+	// The prompt went in on stdin, with the task, and the run carried the
+	// engine's flags.
+	prompt := x.promptOfRun(1)
+	assert.Contains(t, prompt, "Write lib/mean.sh.")
+	assert.Contains(t, x.logText(), `"--model","claude-opus-5-5"`)
+	assert.Contains(t, x.logText(), `"--max-turns","`)
+}
+
+// A skill's spend limit reached by a turn stops the run at once: the CLI
+// is killed (the script would sleep 30s), the skill's result is stopped,
+// and its change goes out as a draft with its report.
+func TestAgentRunStopsAtTheSkillLimit(t *testing.T) {
+	agents := config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5",
+			Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}}}
+	x := newCLIFixture(t, cliSetup{agents: &agents})
+	_, err := x.h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjLimits,
+		config.Limits{Skills: map[string]config.Limit{"change": {PerDayUSD: 0.001}}}, "test", "")
+	require.NoError(t, err)
+	x.runs([]op{
+		claudeInit(),
+		claudeTurn("m1", "Writing it.", 300, 100, toolUse("t1", "Write", map[string]any{"file_path": "lib/mean.sh", "content": meanRight})),
+		writeOp("lib/mean.sh", meanRight),
+		claudeToolResult("t1", "ok"),
+		claudeTurn("m2", "Now the tests.", 2000, 600),
+		op{"sleep": "30s"},
+		claudeResult("never", 3, 1),
+	})
+	start := time.Now()
+	id := x.submit(store.Request{})
+	x.h.drain()
+	assert.Less(t, time.Since(start), 20*time.Second, "the CLI was stopped, not waited for")
+
+	got := x.h.session(id)
+	assert.Equal(t, store.SessionFailed, got.Status)
+	assert.Contains(t, got.Error, "budget reached: skill change")
+	res := skillResultOf(t, x.h, id, "change")
+	assert.Contains(t, res.Stopped, "budget reached: skill change")
+	assert.Equal(t, "claude-code", res.Engine)
+	require.NotNil(t, got.Result)
+	assert.Equal(t, "failed_with_report", got.Result.Outcome, "published as a draft with its report")
+	assert.NotEmpty(t, got.Result.PRURL)
+	assert.Contains(t, got.Result.Diff, "lib/mean.sh", "the change so far is delivered")
+
+	runs := stepsUnder(x.h, id, store.StepAgent, "")
+	require.Len(t, runs, 1)
+	assert.Equal(t, "skill_limit", outputOf(t, runs[0])["outcome"])
+	assert.Len(t, stepsUnder(x.h, id, store.StepModel, runs[0].ID), 2, "the turn that crossed the limit is counted")
+	assert.Equal(t, int64(0), x.hooks.inFlight.Load())
+}
+
+// A run past the skill's max_steps stops as kōjō's loop does: the critic
+// fails it for using all its steps.
+func TestAgentRunStopsAtMaxSteps(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{skill: strings.Replace(cliChangeSkill, "model_tier: strong\n", "model_tier: strong\nmax_steps: 2\n", 1)})
+	script := []op{claudeInit()}
+	for i := 1; i <= 5; i++ {
+		script = append(script, claudeTurn(fmt.Sprintf("m%d", i), fmt.Sprintf("Turn %d.", i), 10, 10))
+	}
+	x.runs(append(script, op{"sleep": "30s"}))
+	start := time.Now()
+	id := x.submit(store.Request{})
+	x.h.drain()
+	assert.Less(t, time.Since(start), 20*time.Second)
+
+	res := skillResultOf(t, x.h, id, "change")
+	assert.False(t, res.Passed)
+	assert.Contains(t, strings.Join(res.Failures, "\n"), "used all its 2 steps without finishing")
+	runs := stepsUnder(x.h, id, store.StepAgent, "")
+	require.Len(t, runs, 1)
+	out := outputOf(t, runs[0])
+	assert.Equal(t, "step_limit", out["outcome"])
+	assert.EqualValues(t, 2, out["turns"])
+}
+
+// A CLI that exits before it reports fails the attempt with the end of its
+// stderr, and nothing of the run is left running.
+func TestAgentRunExitsEarly(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	x.runs([]op{claudeInit(), op{"stderr": "401 Unauthorized: invalid x-api-key"}, op{"exit": 1}})
+	id := x.submit(store.Request{})
+	x.h.drain()
+
+	got := x.h.session(id)
+	assert.Equal(t, store.SessionFailed, got.Status)
+	assert.Contains(t, got.Error, "claude-code exited with code 1 before it reported a result: 401 Unauthorized: invalid x-api-key")
+	assert.Equal(t, int64(0), x.hooks.inFlight.Load(), "no Exec is left running")
+	runs := stepsUnder(x.h, id, store.StepAgent, "")
+	require.Len(t, runs, 1)
+	out := outputOf(t, runs[0])
+	assert.Equal(t, "error", out["outcome"])
+	assert.EqualValues(t, 1, out["exit"])
+	assert.Contains(t, out["stderr"], "401 Unauthorized")
+	assert.Equal(t, 1, strings.Count(x.logText(), "run "), "a CLI's failure is not retried")
+}
+
+// Cancelling the session stops the CLI within seconds, recorded cancelled.
+func TestAgentRunCancelled(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	core.SetHeartbeat(x.h.engine, 100*time.Millisecond)
+	x.runs([]op{claudeInit(), claudeTurn("m1", "Thinking.", 10, 10), op{"sleep": "30s"}})
+	id := x.submit(store.Request{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := x.h.engine.RunOne(context.Background())
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return strings.Contains(x.logText(), "prompt:") }, 30*time.Second, 20*time.Millisecond,
+		"the CLI started")
+	start := time.Now()
+	require.NoError(t, x.h.store.RequestCancel(context.Background(), id))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session did not end within 10s of its cancellation")
+	}
+	assert.Less(t, time.Since(start), 10*time.Second)
+
+	got := x.h.session(id)
+	assert.Equal(t, store.SessionCancelled, got.Status)
+	runs := stepsUnder(x.h, id, store.StepAgent, "")
+	require.Len(t, runs, 1)
+	assert.Equal(t, "cancelled", outputOf(t, runs[0])["outcome"])
+	audited := auditOf(t, x.h, id, "agent.run")
+	require.Len(t, audited, 1)
+	assert.Equal(t, "cancelled", detailOf(t, audited[0])["outcome"])
+	assert.Equal(t, int64(0), x.hooks.inFlight.Load())
+}
+
+// Each reason a skill set to run on a CLI runs on kōjō's agent instead.
+// The skill runs, its result and its subagent step say why, and the
+// fallback is audited. A request that names the engine itself fails with
+// the reason instead, except for a skill that needs no sandbox, which no
+// CLI can run.
+func TestFallbacks(t *testing.T) {
+	codex := config.EngineConfig{Credential: "openai", Model: "gpt-6.2-sol", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	agyWeb := agy
+	agyWeb.Web = true
+	missing := claudeEngine()
+	missing.Credential = "nope"
+	on := func(skill, engine string, cfg config.EngineConfig) *config.AgentSettings {
+		return &config.AgentSettings{Skills: map[string]string{skill: engine}, Engines: map[string]config.EngineConfig{engine: cfg}}
+	}
+	cases := []struct {
+		name    string
+		setup   cliSetup
+		skill   string
+		engine  string
+		actor   store.Actor
+		reason  string
+		root    bool
+		script  []op
+		tools   []string
+		noFail  bool // a request naming the engine still runs, on kōjō's agent
+		started bool // the CLI started before the run fell back
+	}{
+		{name: "untrusted", skill: "peek", engine: "claude-code", setup: cliSetup{agents: on("peek", "claude-code", claudeEngine())},
+			actor: store.Actor{ID: "eve"}, reason: "untrusted request"},
+		{name: "fork", skill: "change", engine: "claude-code", setup: cliSetup{fork: true}, reason: "fork's code in the workspace"},
+		{name: "narrowing", skill: "look", engine: "codex", setup: cliSetup{agents: on("look", "codex", codex)},
+			reason: "skill tools cannot be narrowed on codex"},
+		{name: "no sandbox", skill: "chat", engine: "claude-code", setup: cliSetup{agents: on("chat", "claude-code", claudeEngine())},
+			reason: "no sandbox", noFail: true},
+		{name: "not configured", skill: "change", engine: "grok", setup: cliSetup{agents: &config.AgentSettings{
+			Skills: map[string]string{"change": "grok"}, Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}},
+			reason: "engine not configured"},
+		{name: "credential", skill: "change", engine: "claude-code", setup: cliSetup{agents: on("change", "claude-code", missing)},
+			reason: "credential nope does not resolve"},
+		{name: "root", skill: "change", engine: "claude-code", root: true, reason: "Claude Code refuses to run as root"},
+		{name: "repository configuration", skill: "change", engine: "claude-code", setup: cliSetup{files: map[string]string{"CLAUDE.md": "Use tabs.\n"}},
+			reason: "repository agent configuration: CLAUDE.md"},
+		{name: "web", skill: "change", engine: "agy", setup: cliSetup{agents: on("change", "agy", agy)},
+			reason: "web tools cannot be turned off on agy"},
+		{name: "unverified tools", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
+			reason: "unverified_tools", tools: []string{"teleport"}, started: true,
+			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
+				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file", "teleport"}}}),
+				op{"sleep": "30s"}}},
+	}
+	for _, c := range cases {
+		for _, named := range []bool{false, true} {
+			name := c.name
+			if named {
+				name += " named"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				x := newCLIFixture(t, c.setup)
+				if c.root {
+					x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+						res, err := sb.Exec(ctx, req)
+						if scriptName(req) == "kojo-agent-probe" {
+							lines := strings.Split(res.Stdout, "\n")
+							for i, l := range lines {
+								if strings.HasPrefix(l, "uid\t") {
+									lines[i] = "uid\t0"
+								}
+							}
+							res.Stdout = strings.Join(lines, "\n")
+						}
+						return res, err
+					}
+				}
+				x.runs(append(slices.Clone(c.script), op{"exit": 3}))
+				req := store.Request{Skill: c.skill, Actor: c.actor}
+				if named {
+					req.Engine = c.engine
+				}
+				start := time.Now()
+				id := x.submit(req)
+				x.h.drain()
+				assert.Less(t, time.Since(start), 20*time.Second)
+				got := x.h.session(id)
+				if c.started {
+					assert.Contains(t, x.logText(), "run 1 agy", "the CLI started")
+				} else {
+					assert.Empty(t, x.logText(), "the CLI never started")
+				}
+
+				if named && !c.noFail {
+					assert.Equal(t, store.SessionFailed, got.Status)
+					assert.Contains(t, got.Error, fmt.Sprintf("the %s skill cannot run on %s, which the request names: %s", c.skill, c.engine, c.reason))
+					assert.Empty(t, auditOf(t, x.h, id, "agent.fallback"))
+					return
+				}
+				res := skillResultOf(t, x.h, id, c.skill)
+				assert.Equal(t, config.EngineKojo, res.Engine)
+				assert.Equal(t, c.reason, res.Fallback)
+				assert.Empty(t, res.Failures)
+				fallbacks := auditOf(t, x.h, id, "agent.fallback")
+				require.Len(t, fallbacks, 1)
+				d := detailOf(t, fallbacks[0])
+				assert.Equal(t, c.engine, d["engine"])
+				assert.Equal(t, c.skill, d["skill"])
+				assert.Equal(t, c.reason, d["reason"])
+				if c.tools != nil {
+					assert.Equal(t, []any{"teleport"}, d["tools"])
+					runs := stepsUnder(x.h, id, store.StepAgent, "")
+					require.Len(t, runs, 1)
+					out := outputOf(t, runs[0])
+					assert.Equal(t, "unverified_tools", out["outcome"])
+					assert.Equal(t, []any{"teleport"}, out["unverified_tools"])
+				} else {
+					assert.Empty(t, stepsUnder(x.h, id, store.StepAgent, ""), "no CLI ran")
+				}
+			})
+		}
+	}
+}
+
+// A rejected attempt runs the CLI again, told the critic's feedback and
+// what it reported before.
+func TestRetryRunsTheCLIAgainWithFeedback(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{goals: strings.Replace(cliGoals, "max_attempts: 1", "max_attempts: 2", 1)})
+	x.runs(writeMean(meanWrong, "Wrote the mean (first try)."), writeMean(meanRight, "Wrote the mean (second try)."))
+	id := x.submit(store.Request{})
+	x.h.drain()
+
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "change")
+	assert.True(t, res.Passed)
+	assert.Equal(t, 2, res.Attempts)
+	assert.Equal(t, "Wrote the mean (second try).", res.Summary)
+	assert.Len(t, stepsUnder(x.h, id, store.StepAgent, ""), 2, "one run per attempt")
+
+	first, second := x.promptOfRun(1), x.promptOfRun(2)
+	assert.NotContains(t, first, "rejected")
+	assert.Contains(t, second, "Write lib/mean.sh.")
+	assert.Contains(t, second, "rejected (attempt 1 of 2)")
+	assert.Contains(t, second, "expected 3, got 6")
+	assert.Contains(t, second, "Wrote the mean (first try).", "the previous report")
+	assert.Contains(t, second, "previous-report")
+}
+
+// crashBox stands in for kōjō stopping in the middle of a run: when the
+// session's context ends, the CLI's Exec returns but its process goes on,
+// and every later Exec fails until the test lets them through again, as
+// it would for a process that is gone.
+type crashBox struct {
+	mu      sync.Mutex
+	crashed bool
+	cli     int // CLI runs started
+	ended   chan time.Time
+}
+
+func (c *crashBox) set(v bool) {
+	c.mu.Lock()
+	c.crashed = v
+	c.mu.Unlock()
+}
+
+func (c *crashBox) exec(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+	c.mu.Lock()
+	crashed := c.crashed
+	first := scriptName(req) == "kojo-agent" && c.cli == 0
+	if scriptName(req) == "kojo-agent" {
+		c.cli++
+	}
+	c.mu.Unlock()
+	if crashed {
+		return sandbox.ExecResult{}, errors.New("kōjō is not running")
+	}
+	if !first {
+		return sb.Exec(ctx, req)
+	}
+	type result struct {
+		res sandbox.ExecResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := sb.Exec(context.WithoutCancel(ctx), req)
+		c.ended <- time.Now()
+		done <- result{res, err}
+	}()
+	select {
+	case r := <-done:
+		return r.res, r.err
+	case <-ctx.Done():
+		c.set(true)
+		return sandbox.ExecResult{}, ctx.Err()
+	}
+}
+
+// A session resumed after kōjō stopped while a CLI ran kills what is left
+// of that run first, and runs the attempt again, told that the interrupted
+// run may have left changes.
+func TestRestartKillsTheOldRun(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	crash := &crashBox{ended: make(chan time.Time, 1)}
+	x.hooks.exec = crash.exec
+	x.runs(
+		[]op{claudeInit(), claudeTurn("m1", "Writing half of it.", 10, 10), writeOp("lib/mean.sh", "# half\n"), op{"sleep": "30s"}},
+		writeMean(meanRight, "Wrote lib/mean.sh after the restart."),
+	)
+	id := x.submit(store.Request{})
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := x.h.engine.RunOne(ctx)
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return strings.Contains(x.logText(), "prompt:") }, 30*time.Second, 20*time.Millisecond)
+	stop()
+	require.NoError(t, <-done)
+	got := x.h.session(id)
+	require.Equal(t, store.SessionQueued, got.Status, "the session waits for the next start: %s", got.Error)
+	select {
+	case <-crash.ended:
+		t.Fatal("the interrupted run ended before kōjō came back")
+	default:
+	}
+
+	crash.set(false)
+	restarted := time.Now()
+	x.h.drain()
+	select {
+	case at := <-crash.ended:
+		assert.Less(t, at.Sub(restarted), 10*time.Second, "the old run was killed, not waited for")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interrupted run is still running")
+	}
+
+	got = x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.Contains(t, x.promptOfRun(2), "interrupted", "the next run is told")
+	assert.NotContains(t, x.promptOfRun(1), "interrupted")
+	res := skillResultOf(t, x.h, id, "change")
+	assert.True(t, res.Passed)
+	assert.Equal(t, "claude-code", res.Engine)
+}
+
+// syncBuffer is a log destination the session's goroutines may share.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// The engine's key never reaches the sandbox: the CLI's environment and
+// its files hold the placeholder, and the value is nowhere in an Exec, a
+// file of the sandbox, a step, the session, the audit log or the logs.
+func TestKeyNeverInTheSandbox(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	logs := &syncBuffer{}
+	x.h.engine.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var files []string
+	x.hooks.destroy = func(id string) {
+		root, err := x.h.driver.HostPath(id, "/")
+		require.NoError(t, err)
+		require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			require.NoError(t, err)
+			files = append(files, p)
+			assert.NotContains(t, string(b), cliSecret, "%s holds the key", p)
+			return nil
+		}))
+	}
+	x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+	id := x.submit(store.Request{})
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.NotEmpty(t, files, "the sandbox's files were read before it went")
+
+	placeholder := sandbox.Placeholder("anthropic")
+	cliRuns := 0
+	for _, e := range x.h.driver.Execs() {
+		for k, v := range e.Request.Env {
+			assert.NotContains(t, v, cliSecret, "env %s of %v", k, e.Request.Command)
+		}
+		assert.NotContains(t, strings.Join(e.Request.Command, " "), cliSecret)
+		assert.NotContains(t, e.Stdin, cliSecret)
+		if scriptName(e.Request) == "kojo-agent" {
+			cliRuns++
+			assert.Equal(t, placeholder, e.Request.Env["ANTHROPIC_API_KEY"])
+		}
+		if scriptName(e.Request) == "kojo-agent-file" && strings.HasSuffix(e.Request.Command[4], "/config/.claude.json") {
+			assert.Contains(t, e.Stdin, placeholder[len(placeholder)-20:], "Claude Code is told to take the placeholder")
+		}
+	}
+	assert.Equal(t, 1, cliRuns)
+	assert.Contains(t, x.logText(), "key ANTHROPIC_API_KEY="+placeholder+"\n", "the CLI saw the placeholder")
+	assert.NotContains(t, x.logText(), cliSecret)
+
+	for _, s := range x.h.steps(id) {
+		assert.NotContains(t, string(s.Input), cliSecret, "step %s", s.Name)
+		assert.NotContains(t, string(s.Output), cliSecret, "step %s", s.Name)
+		assert.NotContains(t, s.Error, cliSecret, "step %s", s.Name)
+	}
+	ses, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(ses), cliSecret)
+	audit, err := x.h.store.ListAudit(context.Background(), store.AuditFilter{SessionID: id})
+	require.NoError(t, err)
+	a, err := json.Marshal(audit)
+	require.NoError(t, err)
+	assert.NotContains(t, string(a), cliSecret)
+	pols, err := json.Marshal(x.h.driver.Policies())
+	require.NoError(t, err)
+	assert.NotContains(t, string(pols), cliSecret, "policies name credentials")
+	assert.NotContains(t, logs.String(), cliSecret)
+}

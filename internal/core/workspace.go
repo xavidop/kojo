@@ -296,11 +296,13 @@ func (r *run) credentialsFor(ctx context.Context, image string, base []sandbox.C
 
 // skillCredentials are the credentials a skill's run may give its sandbox:
 // its kit's (with the forge's clone credential), and those its run adds
-// later, the command servers' of settings/mcp it may use. fork says whether
-// the workspace holds a fork's code (holdsForkCode); it is asked only when
-// a credential depends on it.
+// later, the command servers' of settings/mcp it may use and the key of the
+// coding-agent CLI it runs on (agentrun.go). fork says whether the
+// workspace holds a fork's code (holdsForkCode); it is asked only when a
+// credential depends on it.
 func (r *run) skillCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
-	return append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk, fork)...)
+	out := append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk, fork)...)
+	return append(out, r.engineCredentials(sk, fork)...)
 }
 
 // mergeCredential adds c to refs: a new name is appended, a known one gets
