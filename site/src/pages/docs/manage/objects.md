@@ -25,6 +25,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | `settings/memory` | Learning from reviews, per-person memory, identity links | `admin` | Only `learn_from_reviews`: a repository's value overrides the org's |
 | `settings/improvement` | Whether kōjō proposes changes to its own skills | `admin` | Yes, each scope has its own: a repository does not inherit the org's |
 | `settings/plan` | When a session writes a plan and waits for the go-ahead before it changes code | `admin` | Yes, a repository's value replaces the org's |
+| `settings/agents` | Which engine runs each skill (kōjō's own loop or a coding-agent CLI) and how each CLI is set up | `admin` | Yes, a repository's `default` wins, and its `skills` and `engines` entries replace the org's one by one |
 | `settings/reports` | Which sessions may have a shareable report, and how long a link works | `admin` | Yes, a repository's keys override the org's |
 | `skill/<name>` | The files of one dashboard-managed skill | Through drafts only | Yes, a repository's skill shadows the org's |
 
@@ -555,6 +556,71 @@ objects:
       mode: always
       label: needs-plan
       max_revisions: 1
+```
+
+## settings/agents
+
+Not seeded: without it every skill runs on kōjō's own loop (`kojo`). It says which engine runs each skill and how each coding-agent CLI (`claude-code`, `codex`, `grok`, `agy`) is set up. A repository's object overrides the org's key by key: its `default` wins when set, and its `skills` and `engines` entries are merged with the org's, each entry replaced whole.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default` | `kojo` | The engine of skills not listed in `skills`: `kojo`, `claude-code`, `codex`, `grok` or `agy` |
+| `skills` | None | Skill name to engine |
+| `engines.<name>` | None | The setup of one CLI engine, below. `kojo` needs no entry. |
+
+An engine's entry:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. |
+| `model` | Required | The model the CLI is asked for |
+| `base_url` | The provider's | An `http://` or `https://` address that replaces the API host, for a gateway |
+| `version` | The image's | The CLI version kōjō installs when the image lacks it |
+| `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/). Zero is allowed. |
+| `timeout` | `30m` | How long one run may last, at least `1m` |
+| `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
+| `egress` | None | Hosts a run may reach beyond the kit's, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
+| `plugins` | None | Plugins installed for a run: `name`, `source`, `ref`, `path`, `credential` |
+| `repository_plugins` | `false` | In a repository's object only: lets the CLI load the repository's own plugin configuration. It is accepted in the org's object and ignored there. |
+| `args` | None | Flags added to the CLI's command, none of them empty |
+
+Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`; `credential`, `model` and `price` are given, and a price is not negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
+
+In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/agents
+    content:
+      default: kojo
+      skills:
+        fix-bug: claude-code
+        write-tests: codex
+      engines:
+        claude-code:
+          credential: anthropic
+          model: claude-opus-5-5
+          version: 2.1.332
+          price: {input_per_mtok: 5, output_per_mtok: 25}
+          timeout: 30m
+          egress: []
+          plugins:
+            - name: code-review
+              source: github.com/anthropics/claude-plugins-official
+              ref: 6c1f0e5b9d4a6c1f0e5b9d4a6c1f0e5b9d4a1234
+              path: plugins/code-review
+          args: []
+        codex:
+          credential: openai
+          model: gpt-6.2-sol
+          price: {input_per_mtok: 1.25, output_per_mtok: 10}
+  - scope: repo:github/acme/api
+    object: settings/agents
+    content:
+      skills:
+        fix-bug: codex
 ```
 
 ## settings/reports

@@ -1,0 +1,126 @@
+package config_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
+)
+
+const sha40 = "6c1f0e5b9d4a6c1f0e5b9d4a6c1f0e5b9d4a1234"
+
+func engineJSON(extra string) string {
+	body := `"credential":"anthropic","model":"claude-opus-5-5","price":{"input_per_mtok":5,"output_per_mtok":25}`
+	if extra != "" {
+		body += "," + extra
+	}
+	return `{"engines":{"claude-code":{` + body + `}}}`
+}
+
+func TestAgentSettingsValidate(t *testing.T) {
+	bad := map[string]string{
+		"an unknown engine key":     `{"engines":{"copilot":{"credential":"c","model":"m","price":{}}}}`,
+		"kojo as an entry":          `{"engines":{"kojo":{"credential":"c","model":"m","price":{}}}}`,
+		"an unknown default":        `{"default":"copilot"}`,
+		"an unknown skill engine":   `{"skills":{"fix-bug":"copilot"}}`,
+		"no credential":             `{"engines":{"codex":{"model":"m","price":{}}}}`,
+		"no model":                  `{"engines":{"codex":{"credential":"c","price":{}}}}`,
+		"no price":                  `{"engines":{"codex":{"credential":"c","model":"m"}}}`,
+		"a negative price":          `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":-1,"output_per_mtok":2}}}}`,
+		"a timeout under a minute":  engineJSON(`"timeout":"30s"`),
+		"a bad egress host":         engineJSON(`"egress":["*"]`),
+		"a short ref":               engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"abc123"}]`),
+		"an uppercase ref":          engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + strings.ToUpper(sha40) + `"}]`),
+		"a source with one segment": engineJSON(`"plugins":[{"name":"p","source":"github.com/a","ref":"` + sha40 + `"}]`),
+		"a source with three":       engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b/c","ref":"` + sha40 + `"}]`),
+		"an http source":            engineJSON(`"plugins":[{"name":"p","source":"http://example.com/p","ref":"` + sha40 + `"}]`),
+		"an https source no host":   engineJSON(`"plugins":[{"name":"p","source":"https://","ref":"` + sha40 + `"}]`),
+		"an absolute path":          engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + sha40 + `","path":"/etc"}]`),
+		"a path with ..":            engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + sha40 + `","path":"a/../../b"}]`),
+		"an empty arg":              engineJSON(`"args":["--ok",""]`),
+	}
+	for name, body := range bad {
+		_, err := config.DecodeObject(config.ObjAgents, []byte(body))
+		assert.Error(t, err, name)
+	}
+	_, err := config.DecodeObject(config.ObjAgents, []byte(`{"nope":1}`))
+	assert.Error(t, err, "an unknown key")
+
+	v, err := config.DecodeObject(config.ObjAgents, []byte(`{"default":"kojo","skills":{"fix-bug":"claude-code","write-tests":"codex"},
+		"engines":{"claude-code":{"credential":"anthropic","model":"claude-opus-5-5","base_url":"https://gw.example.com/v1","version":"2.1.332",
+		"price":{"input_per_mtok":5,"output_per_mtok":25},"timeout":"30m","web":true,"egress":["registry.npmjs.org","*.example.com:8443"],
+		"plugins":[{"name":"code-review","source":"github.com/anthropics/claude-plugins-official","ref":"`+sha40+`","path":"plugins/code-review"},
+		{"name":"x","source":"https://example.com/x.git","ref":"`+sha40+`","credential":"x"}],
+		"repository_plugins":true,"args":["--verbose"]},
+		"codex":{"credential":"openai","model":"gpt-6.2-sol","price":{"input_per_mtok":0,"output_per_mtok":0}}}}`))
+	require.NoError(t, err)
+	assert.Equal(t, "codex", v.(config.AgentSettings).Skills["write-tests"])
+}
+
+func TestMergeAgents(t *testing.T) {
+	price := &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+	org := config.AgentSettings{
+		Default: "codex",
+		Skills:  map[string]string{"fix-bug": "codex"},
+		Engines: map[string]config.EngineConfig{
+			"codex":       {Credential: "openai", Model: "gpt-6.2-sol", Price: price},
+			"claude-code": {Credential: "anthropic", Model: "org-model", Price: price, Version: "1.0.0"},
+		},
+	}
+	repo := config.AgentSettings{
+		Skills:  map[string]string{"fix-bug": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "repo-key", Model: "repo-model", Price: price}},
+	}
+	got := config.MergeAgents(org, repo)
+	assert.Equal(t, "codex", got.Default)
+	assert.Equal(t, "claude-code", got.Skills["fix-bug"])
+	assert.Equal(t, repo.Engines["claude-code"], got.Engines["claude-code"], "an entry is replaced whole")
+	assert.Equal(t, "openai", got.Engines["codex"].Credential)
+	assert.Equal(t, "codex", org.Skills["fix-bug"], "the org's object is not changed")
+
+	repo.Default = "grok"
+	assert.Equal(t, "grok", config.MergeAgents(org, repo).Default)
+	assert.Equal(t, config.AgentSettings{}, config.MergeAgents(config.AgentSettings{}, config.AgentSettings{}))
+}
+
+func TestEngineFor(t *testing.T) {
+	a := config.AgentSettings{Default: "codex", Skills: map[string]string{"fix-bug": "claude-code"}}
+	assert.Equal(t, "claude-code", a.EngineFor("fix-bug"))
+	assert.Equal(t, "codex", a.EngineFor("review-pr"))
+	assert.Equal(t, config.EngineKojo, config.AgentSettings{}.EngineFor("fix-bug"))
+	_, ok := a.Engine("codex")
+	assert.False(t, ok)
+}
+
+func TestSnapshotPinsAgents(t *testing.T) {
+	ctx := context.Background()
+	m := config.NewManager(memory.New(), nil)
+	require.NoError(t, m.Load(ctx))
+	const repo = "github/acme/api"
+	price := &config.Price{InputPerMTok: 1, OutputPerMTok: 2}
+	put := func(scope string, a config.AgentSettings) {
+		_, err := m.Put(ctx, scope, config.ObjAgents, a, "admin", "")
+		require.NoError(t, err)
+	}
+	put(store.ScopeOrg, config.AgentSettings{Default: "codex", Engines: map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "a", Price: price}}})
+	put(store.RepoScope(repo), config.AgentSettings{Skills: map[string]string{"fix-bug": "codex"}})
+
+	started := m.Snapshot(repo)
+	assert.Equal(t, "codex", started.Agents.EngineFor("fix-bug"))
+	assert.Equal(t, "a", started.Agents.Engines["codex"].Model)
+
+	put(store.ScopeOrg, config.AgentSettings{Default: "grok", Engines: map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "b", Price: price}}})
+	put(store.RepoScope(repo), config.AgentSettings{Skills: map[string]string{"fix-bug": "grok"}})
+
+	assert.Equal(t, "grok", m.Snapshot(repo).Agents.EngineFor("fix-bug"))
+	pinned := m.SnapshotAt(ctx, repo, started.Revisions).Agents
+	assert.Equal(t, "codex", pinned.EngineFor("fix-bug"), "a session in flight keeps its revisions")
+	assert.Equal(t, "codex", pinned.EngineFor("other"))
+	assert.Equal(t, "a", pinned.Engines["codex"].Model)
+}
