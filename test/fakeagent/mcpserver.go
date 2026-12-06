@@ -30,7 +30,8 @@ const exitDelay = 200 * time.Millisecond
 //     is not set);
 //   - fail returns a result with isError;
 //   - exit answers, then calls exit: the server going away between two
-//     calls.
+//     calls;
+//   - cwd returns the process's working directory.
 func newMCPServer(exit func()) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "fakeagent", Version: "1"}, nil)
 	sdk.AddTool(s, &sdk.Tool{Name: "echo", Description: "Returns the text it is given."},
@@ -49,6 +50,14 @@ func newMCPServer(exit func()) *sdk.Server {
 		func(context.Context, *sdk.CallToolRequest, noArgs) (*sdk.CallToolResult, any, error) {
 			go exit()
 			return text("bye", false), nil, nil
+		})
+	sdk.AddTool(s, &sdk.Tool{Name: "cwd", Description: "Returns the working directory."},
+		func(context.Context, *sdk.CallToolRequest, noArgs) (*sdk.CallToolResult, any, error) {
+			dir, err := os.Getwd()
+			if err != nil {
+				return text(err.Error(), true), nil, nil
+			}
+			return text(dir, false), nil, nil
 		})
 	return s
 }

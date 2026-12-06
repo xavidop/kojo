@@ -628,13 +628,13 @@ objects:
 
 Not seeded: without it no skill has an external MCP server. It lists the servers by name, each either remote (`url`) or local (`command`). A repository's object adds servers to the org's, and a server of the same name replaces the org's whole.
 
-A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is reserved: it is the name of kōjō's own server in the MCP configuration a coding-agent CLI gets. Its tools are offered to a subagent as `<server>__<tool>`; a tool whose full name is over 64 characters, or holds anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so.
+A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is reserved: it is the name of kōjō's own server in the MCP configuration a coding-agent CLI gets. Its tools are offered to a subagent as `<server>__<tool>`; a tool whose full name is over 64 characters, or holds anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so. What a server says about its tools and their arguments reaches the model inside a fence that marks it as data, and a tool's argument schema keeps only its structure (types, properties, required, items, bounds, single-word enum values).
 
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. |
 | `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. |
-| `command` | None | A local server: the argv it runs, inside the session's sandbox. Exclusive with `url`, and one of the two is required. |
+| `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
 | `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
 | `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist while the server runs. |
 | `tools` | Required | The tool names offered, or `["*"]`. Nothing outside the list is offered or callable. |
@@ -643,6 +643,8 @@ A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is r
 | `max_result_bytes` | `65536` | The largest result of a call, at most `1048576` |
 
 A skill uses a server when the server's `skills` names it (or `"*"`) or the skill's own `mcp:` list does. A subagent's servers are connected when it first lists or calls their tools. A local server stops, and its `egress` hosts and credentials leave the sandbox's policy, when the subagent finishes an attempt, before the goal critic's checks run the repository's code in the sandbox; if the critic sends the work back, the server starts again at the subagent's next call of one of its tools. A remote server stays connected until the subagent's run ends. The subagents of an untrusted request get no MCP tools. A dry run (an eval, a skill test, an eval from history) never reaches a server: an eval case can give canned answers in its `case.yaml` (`mcp: {linear: {get_issue: {text: "…"}}}`), and any other call answers that the tool is not available in a dry run.
+
+A local server whose `env` names a credential does not start in a session on a fork's pull request (or one whose pull request cannot be read): the fork's code runs in the same sandbox and could use the credential while the server runs. Its tools are left out, and the `mcp tools` step and the audit log (`mcp.skip`) say why; remote servers and local servers without a credential are offered as usual.
 
 A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
 

@@ -37,8 +37,13 @@ const (
 	// only. relaySetup also writes relay.sh from its stdin.
 	serverSetup = `mkdir -p -m 700 "$1" && rm -f "$1/in" && mkfifo -m 600 "$1/in"`
 	relaySetup  = `mkdir -p -m 700 "$1" && rm -f "$1/in" "$1/out" "$1/relay.sh" && mkfifo -m 600 "$1/in" "$1/out" && cat >"$1/relay.sh" && chmod 700 "$1/relay.sh"`
-	// serverScript runs a command with in as its stdin, held read-write.
-	serverScript = `exec 3<>"$1/in"; shift; exec "$@" <&3`
+	// serverScript runs a command with in as its stdin, held read-write,
+	// in the pipe's directory: not the workspace, whose files (.npmrc,
+	// node_modules/.bin, .env) must not shape a third-party server, and
+	// where what the server writes would join the session's change. A cd
+	// rather than ExecRequest.Dir, which the fake local driver maps into its
+	// sandbox directory although $HOME there is already a host path.
+	serverScript = `cd "$1" || exit 1; exec 3<>"$1/in"; shift; exec "$@" <&3`
 	// writeScript appends its stdin, one line, to in.
 	writeScript = `cat >>"$1/in"`
 )

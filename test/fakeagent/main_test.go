@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -48,6 +49,11 @@ func TestMCPServerTools(t *testing.T) {
 
 	res = call("fail", nil)
 	assert.True(t, res.IsError)
+
+	res = call("cwd", nil)
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, wd, res.Content[0].(*sdk.TextContent).Text)
 
 	res = call("exit", nil)
 	assert.Equal(t, "bye", res.Content[0].(*sdk.TextContent).Text)

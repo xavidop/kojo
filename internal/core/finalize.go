@@ -579,6 +579,21 @@ func (r *run) onFork(ctx context.Context) bool {
 	return err != nil || pr.Fork
 }
 
+// holdsForkCode reports whether the session's workspace holds code from a
+// fork: it works at the head of a fork's pull request (refs/pull/<n>/head),
+// as onFork says, rather than on the default branch after that pull request
+// merged. A pull request that cannot be read counts as a fork's. Nothing
+// that puts a secret within reach of every process in the sandbox may run
+// there, because the fork's code runs there too: a command MCP server
+// whose env names a credential (mcptools.go), or an engine's key
+// (docs/design.md §17.10).
+func (r *run) holdsForkCode(ctx context.Context) bool {
+	if r.ses.Request.AfterMerge {
+		return false
+	}
+	return r.onFork(ctx)
+}
+
 // capForFork keeps a pull request stacked on a fork's a draft that kōjō
 // never merges or asks about: it carries commits from outside the
 // repository that no risk rule looked at.

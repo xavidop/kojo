@@ -96,7 +96,7 @@ func TestServerPipeCallsATool(t *testing.T) {
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	assert.ElementsMatch(t, []string{"echo", "env", "fail", "exit"}, names)
+	assert.ElementsMatch(t, []string{"echo", "env", "fail", "exit", "cwd"}, names)
 
 	res, err := c.Call(ctx, "env", json.RawMessage(`{"name":"TOKEN"}`))
 	require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestPipeCloseRemovesFIFOs(t *testing.T) {
 			},
 			files: []string{"in"},
 			long: func(dir string) []string {
-				return []string{"sh", "-c", `exec 3<>"$1/in"; shift; exec "$@" <&3`, "sh", dir, fakeagent, "mcp-server"}
+				return []string{"sh", "-c", `cd "$1" || exit 1; exec 3<>"$1/in"; shift; exec "$@" <&3`, "sh", dir, fakeagent, "mcp-server"}
 			},
 			running: func(t *testing.T, p *Pipe, _ string) {
 				require.NoError(t, p.Write(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)))

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xavidop/kojo/internal/sandbox"
@@ -189,7 +190,7 @@ func (r *run) sandboxFor(ctx context.Context, parent string, sk *skills.Skill) (
 		// skills on this image may need. The egress allowlist stays this
 		// skill's, and is narrowed again before each skill runs.
 		createSpec := spec
-		createSpec.Policy.Credentials = r.withHistoryCredentials(r.withLinkedCredentials(r.withReferenceCredentials(r.credentialsFor(spec.Image, spec.Policy.Credentials))))
+		createSpec.Policy.Credentials = r.withHistoryCredentials(r.withLinkedCredentials(r.withReferenceCredentials(r.credentialsFor(ctx, spec.Image, spec.Policy.Credentials))))
 		_, done := r.step(ctx, parent, store.StepSandbox, "create sandbox", map[string]any{
 			"driver": r.e.Driver.Name(), "image": spec.Image, "skill": sk.Name, "needs_docker": spec.NeedsDocker,
 			"egress": spec.Policy.EgressAllow})
@@ -272,7 +273,8 @@ func (r *run) currentSandbox(ctx context.Context) (sandbox.Sandbox, error) {
 
 // credentialsFor returns the union of the credentials the session's usable
 // skills may give sandboxes of the given image, starting from base.
-func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandbox.CredentialRef {
+func (r *run) credentialsFor(ctx context.Context, image string, base []sandbox.CredentialRef) []sandbox.CredentialRef {
+	fork := sync.OnceValue(func() bool { return r.holdsForkCode(ctx) })
 	out := make([]sandbox.CredentialRef, 0, len(base))
 	for _, c := range base {
 		out = mergeCredential(out, c)
@@ -285,7 +287,7 @@ func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandb
 		if img != image {
 			continue
 		}
-		for _, c := range r.skillCredentials(sk) {
+		for _, c := range r.skillCredentials(sk, fork) {
 			out = mergeCredential(out, c)
 		}
 	}
@@ -294,9 +296,11 @@ func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandb
 
 // skillCredentials are the credentials a skill's run may give its sandbox:
 // its kit's (with the forge's clone credential), and those its run adds
-// later, the command servers' of settings/mcp it may use.
-func (r *run) skillCredentials(sk *skills.Skill) []sandbox.CredentialRef {
-	return append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk)...)
+// later, the command servers' of settings/mcp it may use. fork says whether
+// the workspace holds a fork's code (holdsForkCode); it is asked only when
+// a credential depends on it.
+func (r *run) skillCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
+	return append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk, fork)...)
 }
 
 // mergeCredential adds c to refs: a new name is appended, a known one gets
