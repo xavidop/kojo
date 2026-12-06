@@ -146,6 +146,9 @@ type Meta struct {
 	// chat thread the request came from (that is the team's own space), and
 	// a confidential skill should not list the comment tool.
 	Confidential bool `yaml:"confidential,omitempty" json:"confidential,omitempty"`
+	// MCP names the MCP servers of settings/mcp the skill may use, besides
+	// the ones whose own skills list names it.
+	MCP []string `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 }
 
 // Goals is goals.yaml: the acceptance criteria the goal critic enforces.
@@ -317,7 +320,7 @@ func (s *Skill) Policy() sandbox.Policy {
 }
 
 var (
-	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	nameRE   = config.SkillNameRE
 	outputRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	varRE    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 )
@@ -398,6 +401,13 @@ func (s *Skill) Validate() error {
 
 	if !nameRE.MatchString(s.Name) {
 		bad("name %q must be lowercase letters, digits and dashes", s.Name)
+	}
+	for i, n := range s.MCP {
+		if !config.MCPNameRE.MatchString(n) {
+			bad("mcp: %q is not an MCP server name (lowercase letters, digits and dashes, 1 to 20)", n)
+		} else if slices.Contains(s.MCP[:i], n) {
+			bad("mcp: %q is listed twice", n)
+		}
 	}
 	if strings.TrimSpace(s.Description) == "" {
 		bad("description is required: the orchestrator chooses skills by it")

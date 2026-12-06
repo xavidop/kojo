@@ -880,6 +880,12 @@ func DecodeObject(object string, content []byte) (any, error) {
 			return nil, err
 		}
 		return v, v.Validate()
+	case object == ObjMCP:
+		var v MCPSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
 	case object == ObjLimits:
 		var v Limits
 		if err := strict(&v); err != nil {

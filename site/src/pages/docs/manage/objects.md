@@ -26,6 +26,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | `settings/improvement` | Whether kōjō proposes changes to its own skills | `admin` | Yes, each scope has its own: a repository does not inherit the org's |
 | `settings/plan` | When a session writes a plan and waits for the go-ahead before it changes code | `admin` | Yes, a repository's value replaces the org's |
 | `settings/agents` | Which engine runs each skill (kōjō's own loop or a coding-agent CLI) and how each CLI is set up | `admin` | Yes, a repository's `default` wins, and its `skills` and `engines` entries replace the org's one by one |
+| `settings/mcp` | The external MCP servers skills may use | `admin` | Yes, a repository's servers are added, or replace the org's by name |
 | `settings/reports` | Which sessions may have a shareable report, and how long a link works | `admin` | Yes, a repository's keys override the org's |
 | `skill/<name>` | The files of one dashboard-managed skill | Through drafts only | Yes, a repository's skill shadows the org's |
 
@@ -621,6 +622,60 @@ objects:
     content:
       skills:
         fix-bug: codex
+```
+
+## settings/mcp
+
+Not seeded: without it no skill has an external MCP server. It lists the servers by name, each either remote (`url`) or local (`command`). A repository's object adds servers to the org's, and a server of the same name replaces the org's whole.
+
+A server's name is 1 to 20 lowercase letters, digits and dashes. Its tools are offered to a subagent as `<server>__<tool>`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. |
+| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. |
+| `command` | None | A local server: the argv it runs, inside the session's sandbox. Exclusive with `url`, and one of the two is required. |
+| `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>}`, which the sandbox sees as a placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
+| `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
+| `tools` | Required | The tool names offered, or `["*"]`. Nothing outside the list is offered or callable. |
+| `skills` | None | The skills that use the server, or `"*"`. A skill's front matter can name the server too, with `mcp: [<name>]`. |
+| `timeout` | `60s` | How long one call may last, at most `10m` |
+| `max_result_bytes` | `65536` | The largest result of a call, at most `1048576` |
+
+A skill uses a server when the server's `skills` names it (or `"*"`) or the skill's own `mcp:` list does.
+
+In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. `github/acme/api` replaces `linear` with a narrower tool list.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/mcp
+    content:
+      servers:
+        linear:
+          url: https://mcp.example.com/mcp
+          credential: linear
+          tools: [list_issues, get_issue, create_issue]
+          skills: [triage, fix-bug]
+          timeout: 60s
+          max_result_bytes: 65536
+        github-tools:
+          command: [npx, -y, "@acme/github-mcp@1.4.2"]
+          env:
+            GITHUB_TOKEN: {credential: github-pat}
+            LOG_LEVEL: warn
+          egress: [api.github.com, registry.npmjs.org]
+          tools: ["*"]
+  - scope: repo:github/acme/api
+    object: settings/mcp
+    content:
+      servers:
+        linear:
+          url: https://mcp.example.com/mcp
+          credential: linear
+          tools: [get_issue]
+          skills: [triage]
 ```
 
 ## settings/reports

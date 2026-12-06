@@ -133,6 +133,7 @@ type Snapshot struct {
 	Memory       MemorySettings      `json:"memory"`
 	Plan         PlanSettings        `json:"plan"`
 	Agents       AgentSettings       `json:"agents"`
+	MCP          MCPSettings         `json:"mcp"`
 	// Revisions are the revision IDs the snapshot was built from, by
 	// "scope/object".
 	Revisions map[string]string `json:"revisions"`
@@ -183,6 +184,14 @@ func (m *Manager) Snapshot(repo string) *Snapshot {
 		return v, id
 	})
 	maps.Copy(s.Revisions, agentRevs)
+	// MCP servers: the org's, with the repository's added or replacing by name.
+	var mcpRevs map[string]string
+	s.MCP, mcpRevs = m.mcpAt(repo, func(scope string) (MCPSettings, string) {
+		var v MCPSettings
+		id, _ := m.get(scope, ObjMCP, &v)
+		return v, id
+	})
+	maps.Copy(s.Revisions, mcpRevs)
 	s.MergePolicy.ApplyDefaults()
 	// auto_merge is opt-in per repository, by an admin.
 	if s.MergePolicy.Mode == MergeAuto && !s.Repos.Repos[repo].AllowAutoMerge {
@@ -562,6 +571,7 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 	// the loop.
 	pinnedMemory := map[string]*store.Revision{}
 	pinnedAgents := map[string]*store.Revision{}
+	pinnedMCP := map[string]*store.Revision{}
 	for k, id := range revisions {
 		if s.Revisions[k] == id {
 			continue
@@ -600,6 +610,9 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 		case ObjAgents:
 			pinnedAgents[rev.Scope] = rev
 			continue
+		case ObjMCP:
+			pinnedMCP[rev.Scope] = rev
+			continue
 		default:
 			continue
 		}
@@ -633,6 +646,18 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 			return v, id
 		})
 		maps.Copy(s.Revisions, agentRevs)
+	}
+	if len(pinnedMCP) > 0 {
+		var mcpRevs map[string]string
+		s.MCP, mcpRevs = m.mcpAt(repo, func(scope string) (MCPSettings, string) {
+			var v MCPSettings
+			if rev, ok := pinnedMCP[scope]; ok && json.Unmarshal(rev.Content, &v) == nil {
+				return v, rev.ID
+			}
+			id, _ := m.get(scope, ObjMCP, &v)
+			return v, id
+		})
+		maps.Copy(s.Revisions, mcpRevs)
 	}
 	s.MergePolicy.ApplyDefaults()
 	if s.MergePolicy.Mode == MergeAuto && !s.Repos.Repos[repo].AllowAutoMerge {

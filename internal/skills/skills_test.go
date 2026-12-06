@@ -181,3 +181,22 @@ func TestCheckLimitsPorts(t *testing.T) {
 	})
 	require.Error(t, err, "a port is a number")
 }
+
+func TestSkillMetaMCP(t *testing.T) {
+	s, err := skills.Parse(map[string]string{
+		"SKILL.md": "---\nname: a\ndescription: d\nmcp: [linear, github-tools]\n---\nbody",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"linear", "github-tools"}, s.MCP)
+
+	_, err = skills.Parse(map[string]string{
+		"SKILL.md": "---\nname: a\ndescription: d\nmcp: [Bad_Name]\n---\nbody",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Bad_Name")
+
+	_, err = skills.Parse(map[string]string{
+		"SKILL.md": "---\nname: a\ndescription: d\nmcp: [linear, linear]\n---\nbody",
+	})
+	require.Error(t, err, "a server named twice")
+}
