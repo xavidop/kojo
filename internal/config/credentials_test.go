@@ -47,6 +47,7 @@ func TestBootRefusesBadCredentials(t *testing.T) {
 		"header":  "credentials:\n  a: { value: k, header: \"bad header\" }\n",
 		"format":  "credentials:\n  a: { value: k, format: \"Bearer\" }\n",
 		"format2": "credentials:\n  a: { value: k, format: \"%s %s\" }\n",
+		"crlf":    "credentials:\n  a: { value: \"k\\r\\nX-Evil: 1\" }\n",
 		"port":    "mcp:\n  private_hosts: [\"mcp.svc:8080\"]\n",
 	}
 	_, err := config.Parse([]byte(credBase), env)
@@ -56,6 +57,7 @@ func TestBootRefusesBadCredentials(t *testing.T) {
 			_, err := config.Parse([]byte(credBase+extra), env)
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "unmarshal")
+			assert.NotContains(t, err.Error(), "X-Evil")
 		})
 	}
 	_, err = config.Parse([]byte(credBase+"credentials:\n  anthropic: { value: k, header: x-api-key, format: \"%s\" }\nmcp:\n  private_hosts: [mcp.svc]\n"), env)

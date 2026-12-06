@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // NamedCredential is an API key a kit or an agent engine names in
@@ -68,6 +69,9 @@ func (b *Boot) validateCredentials() []error {
 		}
 		if strings.TrimSpace(c.Value) == "" {
 			bad("credentials.%s.value is empty", name)
+		}
+		if strings.IndexFunc(c.Value, unicode.IsControl) >= 0 {
+			bad("credentials.%s.value contains a control character, which would inject a header", name)
 		}
 		if c.Header != "" && !headerTokenRE.MatchString(c.Header) {
 			bad("credentials.%s.header %q is not a valid header name", name, c.Header)
