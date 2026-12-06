@@ -21,6 +21,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -87,7 +88,7 @@ type mcpSet struct {
 	closed bool
 	home   string
 	// widened are the command servers whose egress and credentials the
-	// sandbox's policy holds; close takes them out.
+	// sandbox's policy holds; narrow takes them out.
 	widened []config.NamedMCPServer
 	canned  map[string]map[string]mcpclient.Canned
 	// cannedRead is set once the fixture's answers were read, with the
@@ -106,10 +107,7 @@ type mcpConn struct {
 // nil when there are none, and for an untrusted request, which gets no MCP
 // tools at all: a tool may do whatever it does.
 func (r *run) mcpFor(a *agent) *mcpSet {
-	if r.snap == nil || !r.ses.Request.Actor.Trusted {
-		return nil
-	}
-	servers := r.snap.MCP.ForSkill(a.sk.Name, a.sk.MCP)
+	servers := r.mcpServers(a.sk)
 	if len(servers) == 0 {
 		return nil
 	}
@@ -119,6 +117,54 @@ func (r *run) mcpFor(a *agent) *mcpSet {
 		m.byName[s.Name] = s
 	}
 	return m
+}
+
+// mcpServers are the servers of settings/mcp sk may use in this session:
+// none for an untrusted request, which gets no MCP tools at all.
+func (r *run) mcpServers(sk *skills.Skill) []config.NamedMCPServer {
+	if r.snap == nil || !r.ses.Request.Actor.Trusted {
+		return nil
+	}
+	return r.snap.MCP.ForSkill(sk.Name, sk.MCP)
+}
+
+// mcpCredentials are the credentials the command servers sk may use name
+// in their env, each on the hosts its entries give. A dry run starts no
+// server, and a name kojo.yaml's credentials do not hold starts none
+// (dial refuses it), so neither has any.
+func (r *run) mcpCredentials(sk *skills.Skill) []sandbox.CredentialRef {
+	if r.ses.Request.DryRun {
+		return nil
+	}
+	var out []sandbox.CredentialRef
+	for _, srv := range r.mcpServers(sk) {
+		if len(srv.Command) == 0 {
+			continue
+		}
+		for _, c := range serverCredentials(srv) {
+			if _, ok := r.e.NamedCredentials[c.Name]; ok {
+				out = mergeCredential(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// serverCredentials are the credentials a command server's env names, each
+// on the hosts its entries give, in the order of the variables' names.
+func serverCredentials(srv config.NamedMCPServer) []sandbox.CredentialRef {
+	names := make([]string, 0, len(srv.Env))
+	for n := range srv.Env {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []sandbox.CredentialRef
+	for _, n := range names {
+		if v := srv.Env[n]; v.Credential != "" {
+			out = mergeCredential(out, sandbox.CredentialRef{Name: v.Credential, Hosts: v.Hosts})
+		}
+	}
+	return out
 }
 
 // mcpDefs returns the MCP tools a's run is offered. The listing is a step,
@@ -432,8 +478,8 @@ func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclien
 		if _, ok := e.NamedCredentials[v.Credential]; !ok {
 			return nil, fmt.Errorf("env %s names the credential %s, which kojo.yaml's credentials do not hold", k, v.Credential)
 		}
-		if len(srv.Egress) == 0 {
-			return nil, fmt.Errorf("env %s names the credential %s, and the server has no egress hosts to set it on", k, v.Credential)
+		if len(v.Hosts) == 0 {
+			return nil, fmt.Errorf("env %s names the credential %s with no hosts to set it on", k, v.Credential)
 		}
 		env[k] = sandbox.Placeholder(v.Credential)
 	}
@@ -468,8 +514,8 @@ func (m *mcpSet) urlCredential(ctx context.Context, srv config.NamedMCPServer) (
 	return hcs[0], nil
 }
 
-// widen adds a command server's egress, and its env credentials on those
-// hosts, to the sandbox's policy for the rest of the run.
+// widen adds a command server's egress, and its env credentials on the
+// hosts each names, to the sandbox's policy until narrow or close.
 func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
 	if len(srv.Egress) == 0 {
 		return nil
@@ -493,7 +539,9 @@ func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
 }
 
 // withServer adds a command server's egress hosts to p, and each
-// credential its env names, set on those hosts.
+// credential its env names, set on the hosts that entry names (which
+// settings/mcp's validation keeps inside egress): not on every egress host,
+// where a package registry would get it too.
 func withServer(p sandbox.Policy, srv config.NamedMCPServer) sandbox.Policy {
 	p.EgressAllow = slices.Clone(p.EgressAllow)
 	p.Credentials = slices.Clone(p.Credentials)
@@ -502,27 +550,8 @@ func withServer(p sandbox.Policy, srv config.NamedMCPServer) sandbox.Policy {
 			p.EgressAllow = append(p.EgressAllow, h)
 		}
 	}
-	names := make([]string, 0, len(srv.Env))
-	for _, v := range srv.Env {
-		if v.Credential != "" && !contains(names, v.Credential) {
-			names = append(names, v.Credential)
-		}
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		i := slices.IndexFunc(p.Credentials, func(c sandbox.CredentialRef) bool { return c.Name == n })
-		if i < 0 {
-			p.Credentials = append(p.Credentials, sandbox.CredentialRef{Name: n, Hosts: slices.Clone(srv.Egress)})
-			continue
-		}
-		c := p.Credentials[i]
-		c.Hosts = slices.Clone(c.Hosts)
-		for _, h := range srv.Egress {
-			if !contains(c.Hosts, h) {
-				c.Hosts = append(c.Hosts, h)
-			}
-		}
-		p.Credentials[i] = c
+	for _, c := range serverCredentials(srv) {
+		p.Credentials = mergeCredential(p.Credentials, c)
 	}
 	return p
 }
@@ -550,6 +579,36 @@ func (m *mcpSet) sandboxHome(ctx context.Context) (string, error) {
 	return home, nil
 }
 
+// suspend stops the command servers and takes their egress and
+// credentials out of the sandbox's policy. runSkill calls it once the
+// subagent's attempt is over and before the goal critic's checks, which run
+// the repository's code in that sandbox: it must reach neither a server's
+// pipes nor its hosts with its credential. url servers, connected from
+// kōjō's process, stay connected. The set stays open: the next call of a
+// command server's tool (a rejected attempt's) starts it again. Safe on a
+// nil set.
+func (m *mcpSet) suspend(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	var conns []*mcpConn
+	for name, c := range m.conns {
+		if len(m.byName[name].Command) > 0 {
+			conns = append(conns, c)
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		m.closeConn(c)
+	}
+	return m.narrow(ctx)
+}
+
 // close ends the set's connections, a command server's Exec with them, and
 // takes the servers' egress and credentials out of the sandbox's policy.
 // Calls after it fail. It is safe to call on a nil set.
@@ -567,25 +626,44 @@ func (m *mcpSet) close() {
 	for _, c := range m.conns {
 		conns = append(conns, c)
 	}
-	widened := len(m.widened) > 0
 	m.mu.Unlock()
 	for _, c := range conns {
-		c.mu.Lock()
-		if c.client != nil {
-			if err := c.client.Close(); err != nil {
-				m.r.log.Debug("close an MCP server", "err", err)
-			}
-			c.client = nil
-		}
-		c.mu.Unlock()
+		m.closeConn(c)
 	}
-	if widened && m.a.sb != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), policyTimeout)
-		defer cancel()
-		if err := m.a.sb.ApplyPolicy(ctx, m.r.policyFor(m.a.sk)); err != nil {
-			m.r.log.Error("restore the sandbox policy after MCP servers", "skill", m.a.sk.Name, "err", err)
-		}
+	// The run's context may be over: the policy is put back regardless.
+	ctx, cancel := context.WithTimeout(context.Background(), policyTimeout)
+	defer cancel()
+	if err := m.narrow(ctx); err != nil {
+		m.r.log.Error("restore the sandbox policy after MCP servers", "skill", m.a.sk.Name, "err", err)
 	}
+}
+
+// closeConn ends a server's connection, waiting for a dial in progress.
+func (m *mcpSet) closeConn(c *mcpConn) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client != nil {
+		if err := c.client.Close(); err != nil {
+			m.r.log.Debug("close an MCP server", "err", err)
+		}
+		c.client = nil
+	}
+}
+
+// narrow puts the skill's own policy back when servers widened it. On
+// failure the servers stay recorded as widened, so a later narrow (close's)
+// tries again.
+func (m *mcpSet) narrow(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.widened) == 0 || m.a.sb == nil {
+		return nil
+	}
+	if err := m.a.sb.ApplyPolicy(ctx, m.r.policyFor(m.a.sk)); err != nil {
+		return fmt.Errorf("take the MCP servers' hosts out of the sandbox policy: %w", err)
+	}
+	m.widened = nil
+	return nil
 }
 
 // redact takes a url server's credential out of a text from or about it.

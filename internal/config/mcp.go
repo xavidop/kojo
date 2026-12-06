@@ -78,18 +78,25 @@ type NamedMCPServer struct {
 }
 
 // MCPEnv is one environment variable of a Command server: a plain string, or
-// {credential: <name>}, which the sandbox sees as the credential's
-// placeholder.
+// {credential: <name>, hosts: [<host>, …]}, which the sandbox sees as the
+// credential's placeholder. kojo-proxy sets the credential on Hosts only,
+// each of which must be one of the server's egress entries, as a kit's
+// credentials[].hosts must be in its egress.allow.
 type MCPEnv struct {
 	Value      string
 	Credential string
+	Hosts      []string
 }
 
 type mcpEnvObject struct {
-	Credential string `json:"credential" yaml:"credential"`
+	Credential string   `json:"credential" yaml:"credential"`
+	Hosts      []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
 }
 
-// UnmarshalJSON reads a string or {"credential": "<name>"}.
+// mcpEnvKeys are the keys of an env value's object form.
+var mcpEnvKeys = []string{"credential", "hosts"}
+
+// UnmarshalJSON reads a string or {"credential": "<name>", "hosts": [...]}.
 func (e *MCPEnv) UnmarshalJSON(b []byte) error {
 	b = bytes.TrimSpace(b)
 	if len(b) > 0 && b[0] == '"' {
@@ -107,21 +114,23 @@ func (e *MCPEnv) UnmarshalJSON(b []byte) error {
 		if err := dec.Decode(&o); err != nil {
 			return err
 		}
-		*e = MCPEnv{Credential: o.Credential}
+		*e = MCPEnv{Credential: o.Credential, Hosts: o.Hosts}
 		return nil
 	}
-	return errors.New("an env value is a string or {credential: <name>}")
+	return errors.New("an env value is a string or {credential: <name>, hosts: [<host>, …]}")
 }
 
 // MarshalJSON writes a plain value as a string and a credential as an object.
 func (e MCPEnv) MarshalJSON() ([]byte, error) {
-	if e.Credential != "" {
-		return json.Marshal(mcpEnvObject{Credential: e.Credential})
+	if e.Credential != "" || len(e.Hosts) > 0 {
+		return json.Marshal(mcpEnvObject{Credential: e.Credential, Hosts: e.Hosts})
 	}
 	return json.Marshal(e.Value)
 }
 
-// UnmarshalYAML reads a string or a mapping with a credential key.
+// UnmarshalYAML reads a string or a mapping with the keys credential and
+// hosts. Any other key is refused: a misspelt hosts would otherwise be
+// dropped without a word.
 func (e *MCPEnv) UnmarshalYAML(n *yaml.Node) error {
 	switch n.Kind {
 	case yaml.ScalarNode:
@@ -132,20 +141,25 @@ func (e *MCPEnv) UnmarshalYAML(n *yaml.Node) error {
 		*e = MCPEnv{Value: s}
 		return nil
 	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i]; !slices.Contains(mcpEnvKeys, k.Value) {
+				return fmt.Errorf("line %d: an env value's keys are credential and hosts, not %q", k.Line, k.Value)
+			}
+		}
 		var o mcpEnvObject
 		if err := n.Decode(&o); err != nil {
 			return err
 		}
-		*e = MCPEnv{Credential: o.Credential}
+		*e = MCPEnv{Credential: o.Credential, Hosts: o.Hosts}
 		return nil
 	}
-	return fmt.Errorf("line %d: an env value is a string or {credential: <name>}", n.Line)
+	return fmt.Errorf("line %d: an env value is a string or {credential: <name>, hosts: [<host>, …]}", n.Line)
 }
 
 // MarshalYAML writes a plain value as a string and a credential as a mapping.
 func (e MCPEnv) MarshalYAML() (any, error) {
-	if e.Credential != "" {
-		return mcpEnvObject{Credential: e.Credential}, nil
+	if e.Credential != "" || len(e.Hosts) > 0 {
+		return mcpEnvObject{Credential: e.Credential, Hosts: e.Hosts}, nil
 	}
 	return e.Value, nil
 }
@@ -227,6 +241,19 @@ func (s MCPServer) validate() error {
 			errs = append(errs, fmt.Errorf("env.%s: a value or a credential, not both", n))
 		case e.Credential != "" && !credentialNameRE.MatchString(e.Credential):
 			errs = append(errs, fmt.Errorf("env.%s: %q is not a credential name", n, e.Credential))
+		case e.Credential == "" && len(e.Hosts) > 0:
+			errs = append(errs, fmt.Errorf("env.%s: hosts is for a credential", n))
+		case e.Credential != "" && len(e.Hosts) == 0:
+			errs = append(errs, fmt.Errorf("env.%s: hosts is required: the egress hosts kojo-proxy may set the credential %s on", n, e.Credential))
+		case e.Credential != "":
+			for _, h := range e.Hosts {
+				switch err := ValidHostPattern(h); {
+				case err != nil:
+					errs = append(errs, fmt.Errorf("env.%s.hosts: %w", n, err))
+				case !HostAllowed(s.Egress, h):
+					errs = append(errs, fmt.Errorf("env.%s: the credential %s is for host %s, which is not in egress", n, e.Credential, h))
+				}
+			}
 		}
 	}
 	for _, h := range s.Egress {

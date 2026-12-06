@@ -236,8 +236,9 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		values[k] = v
 	}
 
-	// The skill's MCP servers are connected when the tools are listed, and
-	// stop when the run ends.
+	// The skill's MCP servers are connected when the tools are listed. The
+	// command servers stop before each round of the critic's checks and
+	// start again at the next call; all stop when the run ends.
 	a.mcp = r.mcpFor(a)
 	defer a.mcp.close()
 
@@ -255,6 +256,12 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			return r.stopRun(ctx, a, stopped(res, sk, task, h, lastText(msgs)), baseline)
 		}
 		if err != nil && !errors.Is(err, errStepLimit) {
+			return nil, err
+		}
+		// The critic's checks run the repository's code in the sandbox:
+		// the command servers stop, and their hosts and credentials leave
+		// the policy, before them.
+		if err := a.mcp.suspend(ctx); err != nil {
 			return nil, err
 		}
 		res.Summary = final

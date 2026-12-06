@@ -29,6 +29,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -447,7 +448,8 @@ Use the local server's tools.
 
 // localHarness is a harness whose org settings/mcp runs test/fakeagent's
 // MCP server, named local, as a command server for the local-tools skill,
-// with the credential local-key in its env as TOKEN.
+// with the credential local-key in its env as TOKEN. The server's egress
+// has two hosts, and the credential is for one of them.
 func localHarness(t *testing.T, recordings, secret string) (*harness, *watchedModels) {
 	t.Helper()
 	for _, tool := range []string{"sh", "mkfifo", "cat"} {
@@ -462,17 +464,22 @@ func localHarness(t *testing.T, recordings, secret string) (*harness, *watchedMo
 	h.engine.Fixtures = func(string) (fs.FS, error) { return adderFixture, nil }
 	h.engine.NamedCredentials = map[string]config.NamedCredential{"local-key": {Value: secret}}
 	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
-		"local": {Command: []string{bin, "mcp-server"}, Env: map[string]config.MCPEnv{"TOKEN": {Credential: "local-key"}, "MODE": {Value: "test"}},
-			Egress: []string{"api.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"}},
+		"local": {Command: []string{bin, "mcp-server"},
+			Env:    map[string]config.MCPEnv{"TOKEN": {Credential: "local-key", Hosts: []string{"api.example.com"}}, "MODE": {Value: "test"}},
+			Egress: []string{"api.example.com", "registry.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"}},
 	}}, "test", "")
 	require.NoError(t, err)
 	return h, mw
 }
 
-func submitLocal(t *testing.T, h *harness) string {
+func submitLocal(t *testing.T, h *harness, change ...func(*store.Request)) string {
 	t.Helper()
-	ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Skill: "local-tools",
-		Text: "Use it.", Inputs: map[string]string{"KOJO_FIXTURE": "adder"}, Actor: store.Actor{ID: "ana", Trusted: true}})
+	req := store.Request{Surface: "cli", Kind: store.KindManual, Skill: "local-tools",
+		Text: "Use it.", Inputs: map[string]string{"KOJO_FIXTURE": "adder"}, Actor: store.Actor{ID: "ana", Trusted: true}}
+	for _, c := range change {
+		c(&req)
+	}
+	ses, err := h.engine.Submit(context.Background(), req)
 	require.NoError(t, err)
 	h.drain()
 	return ses.ID
@@ -512,18 +519,17 @@ func TestCommandServerRunsInTheSandbox(t *testing.T) {
 		}
 	}
 	assert.True(t, setup, "the server's pipe is under <home>/.kojo/mcp/local")
+	// The first policy is the sandbox's creation (see
+	// TestSandboxIsCreatedWithTheMCPCredentials); then the skill's own.
+	pols := h.driver.Policies()
+	require.Greater(t, len(pols), 1)
 	var widened, after bool
-	for _, p := range h.driver.Policies() {
-		has := false
-		for _, c := range p.Policy.Credentials {
-			if c.Name == "local-key" {
-				has = true
-				assert.Equal(t, []string{"api.example.com"}, c.Hosts)
-			}
-		}
-		if has {
+	for _, p := range pols[1:] {
+		if i := credentialIndex(p.Policy, "local-key"); i >= 0 {
 			widened = true
-			assert.Contains(t, p.Policy.EgressAllow, "api.example.com")
+			assert.Equal(t, []string{"api.example.com"}, p.Policy.Credentials[i].Hosts,
+				"the credential is set on the host its env names, not on every egress host")
+			assert.Subset(t, p.Policy.EgressAllow, []string{"api.example.com", "registry.example.com"})
 		} else if widened {
 			after = true
 		}
@@ -578,4 +584,177 @@ func TestMCPRestartsACommandServerThatExited(t *testing.T) {
 	assert.Equal(t, "ok", steps[0].Status, steps[0].Error)
 	assert.Contains(t, string(steps[0].Output), "again")
 	assert.Equal(t, 2, servers(), "a second server after the first exited, and both ended with the run")
+}
+
+// credentialIndex is where p holds the credential name, or -1.
+func credentialIndex(p sandbox.Policy, name string) int {
+	return slices.IndexFunc(p.Credentials, func(c sandbox.CredentialRef) bool { return c.Name == name })
+}
+
+// sbx fixes a sandbox's credential routes when it is created, so a sandbox
+// is created knowing the credentials of the command servers its session's
+// skills may use, on the hosts their env names. The hosts stay off the
+// allowlist until a server starts. A request that starts no server (an
+// untrusted one, a dry run) declares none, nor does a name kojo.yaml does
+// not hold.
+func TestSandboxIsCreatedWithTheMCPCredentials(t *testing.T) {
+	const recording = `
+- purpose: subagent:local-tools
+  turns:
+    - text: "Nothing to call."
+`
+	// created is the policy of the session's sandbox when it was created
+	// (a fake forgets a destroyed sandbox's spec).
+	created := func(t *testing.T, seq *sequenced) sandbox.Policy {
+		t.Helper()
+		events := seq.list()
+		require.NotEmpty(t, events)
+		require.NotNil(t, events[0].policy, "a sandbox's first event is its creation")
+		return *events[0].policy
+	}
+
+	t.Run("trusted", func(t *testing.T) {
+		h, _ := localHarness(t, recording, "local-key-SECRET-42")
+		seq := &sequenced{Driver: h.driver}
+		h.engine.Driver = seq
+		id := submitLocal(t, h)
+		got := h.session(id)
+		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+		p := created(t, seq)
+		i := credentialIndex(p, "local-key")
+		require.GreaterOrEqual(t, i, 0, "the sandbox knows the server's credential from its creation")
+		assert.Equal(t, []string{"api.example.com"}, p.Credentials[i].Hosts)
+		assert.NotContains(t, p.EgressAllow, "api.example.com", "the server's hosts join the allowlist when it starts")
+		assert.NotContains(t, p.EgressAllow, "registry.example.com")
+	})
+
+	for name, change := range map[string]func(*harness, *store.Request){
+		"untrusted":          func(_ *harness, r *store.Request) { r.Actor.Trusted = false },
+		"dry run":            func(_ *harness, r *store.Request) { r.DryRun = true },
+		"unknown credential": func(h *harness, _ *store.Request) { h.engine.NamedCredentials = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := localHarness(t, recording, "local-key-SECRET-42")
+			seq := &sequenced{Driver: h.driver}
+			h.engine.Driver = seq
+			id := submitLocal(t, h, func(r *store.Request) { change(h, r) })
+			got := h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+			assert.Equal(t, -1, credentialIndex(created(t, seq), "local-key"))
+		})
+	}
+}
+
+// The goal critic's checks run the repository's code in the sandbox, so a
+// command server stops, and its hosts and credential leave the policy,
+// before them. When the critic sends the work back, the subagent's next call
+// starts the server again.
+func TestMCPServersStopBeforeTheChecks(t *testing.T) {
+	h, _ := localHarness(t, `
+- purpose: subagent:local-tools
+  turns:
+    - tool_calls:
+        - { name: local__echo, input: { text: one } }
+    - text: "First try."
+    - tool_calls:
+        - { name: local__echo, input: { text: two } }
+    - text: "Second try."
+`, "local-key-SECRET-42")
+	h.putSkill("local-tools", map[string]string{"SKILL.md": readFilesLocalSkill, "goals.yaml": `max_attempts: 2
+checks:
+  - name: the MCP servers are stopped
+    run: 'test ! -e "$HOME/.kojo/mcp/local/in"'
+  - name: passes the second time
+    run: 'test -e "$HOME/.again" || { touch "$HOME/.again"; exit 1; }'
+`})
+	seq := &sequenced{Driver: h.driver}
+	h.engine.Driver = seq
+
+	id := submitLocal(t, h)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.True(t, got.Result.Passed, "both checks passed on the second attempt")
+
+	var starts, checks int
+	widened := false
+	for _, e := range seq.list() {
+		switch {
+		case e.policy != nil:
+			widened = credentialIndex(*e.policy, "local-key") >= 0
+		case strings.Contains(e.exec, "mcp-server"):
+			starts++
+			assert.True(t, widened, "the server starts with its hosts and credential in the policy")
+		case strings.Contains(e.exec, "test ! -e"):
+			checks++
+			assert.False(t, widened, "a check runs without the server's hosts and credential")
+		}
+	}
+	assert.Equal(t, 2, checks, "one round of checks per attempt")
+	assert.Equal(t, 2, starts, "the second attempt started the server again")
+	steps := toolSteps(h, id, "local__echo")
+	require.Len(t, steps, 2)
+	for _, st := range steps {
+		assert.Equal(t, "ok", st.Status, st.Error)
+	}
+}
+
+// sequenced is the fake driver with one record, in order, of the policies
+// its sandboxes are given and the commands they start.
+type sequenced struct {
+	*fake.Driver
+	mu     sync.Mutex
+	events []sequencedEvent
+}
+
+type sequencedEvent struct {
+	policy *sandbox.Policy
+	exec   string
+}
+
+func (d *sequenced) note(e sequencedEvent) {
+	d.mu.Lock()
+	d.events = append(d.events, e)
+	d.mu.Unlock()
+}
+
+func (d *sequenced) list() []sequencedEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.events)
+}
+
+func (d *sequenced) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Create(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	p := spec.Policy
+	d.note(sequencedEvent{policy: &p})
+	return &sequencedBox{Sandbox: sb, d: d}, nil
+}
+
+func (d *sequenced) Get(ctx context.Context, id string) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &sequencedBox{Sandbox: sb, d: d}, nil
+}
+
+type sequencedBox struct {
+	sandbox.Sandbox
+	d *sequenced
+}
+
+func (b *sequencedBox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
+	if err := b.Sandbox.ApplyPolicy(ctx, p); err != nil {
+		return err
+	}
+	b.d.note(sequencedEvent{policy: &p})
+	return nil
+}
+
+func (b *sequencedBox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+	b.d.note(sequencedEvent{exec: strings.Join(req.Argv(), " ")})
+	return b.Sandbox.Exec(ctx, req)
 }

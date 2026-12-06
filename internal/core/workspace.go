@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -270,12 +271,11 @@ func (r *run) currentSandbox(ctx context.Context) (sandbox.Sandbox, error) {
 }
 
 // credentialsFor returns the union of the credentials the session's usable
-// skills declare for sandboxes of the given image, starting from base.
+// skills may give sandboxes of the given image, starting from base.
 func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandbox.CredentialRef {
-	out := append([]sandbox.CredentialRef{}, base...)
-	index := map[string]int{}
-	for i, c := range out {
-		index[c.Name] = i
+	out := make([]sandbox.CredentialRef, 0, len(base))
+	for _, c := range base {
+		out = mergeCredential(out, c)
 	}
 	for _, sk := range r.usable() {
 		img := sk.Kit.Image
@@ -285,21 +285,39 @@ func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandb
 		if img != image {
 			continue
 		}
-		for _, c := range r.policyFor(sk).Credentials {
-			i, ok := index[c.Name]
-			if !ok {
-				index[c.Name] = len(out)
-				out = append(out, sandbox.CredentialRef{Name: c.Name, Hosts: append([]string{}, c.Hosts...), Scope: c.Scope})
-				continue
-			}
-			for _, h := range c.Hosts {
-				if !contains(out[i].Hosts, h) {
-					out[i].Hosts = append(out[i].Hosts, h)
-				}
-			}
+		for _, c := range r.skillCredentials(sk) {
+			out = mergeCredential(out, c)
 		}
 	}
 	return out
+}
+
+// skillCredentials are the credentials a skill's run may give its sandbox:
+// its kit's (with the forge's clone credential), and those its run adds
+// later, the command servers' of settings/mcp it may use.
+func (r *run) skillCredentials(sk *skills.Skill) []sandbox.CredentialRef {
+	return append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk)...)
+}
+
+// mergeCredential adds c to refs: a new name is appended, a known one gets
+// the hosts it lacks (keeping its scope). refs is changed in place; the
+// host lists of its entries and of c are copied, never written to, so a
+// list shared with a kit or a policy stays as it was.
+func mergeCredential(refs []sandbox.CredentialRef, c sandbox.CredentialRef) []sandbox.CredentialRef {
+	i := slices.IndexFunc(refs, func(x sandbox.CredentialRef) bool { return x.Name == c.Name })
+	if i < 0 {
+		c.Hosts = slices.Clone(c.Hosts)
+		return append(refs, c)
+	}
+	merged := refs[i]
+	merged.Hosts = slices.Clone(merged.Hosts)
+	for _, h := range c.Hosts {
+		if !contains(merged.Hosts, h) {
+			merged.Hosts = append(merged.Hosts, h)
+		}
+	}
+	refs[i] = merged
+	return refs
 }
 
 // carryOver copies the workspace from the sandbox that has its latest state
