@@ -85,15 +85,21 @@ type Event struct {
 	Tools []string
 }
 
+// InstructionFiles are the names of the files coding-agent CLIs read as
+// instructions. They carry text, not tools, hooks, MCP servers, plugins or
+// settings, and whoever can change them can change the code the CLI already
+// runs with its key usable, so they are not repository agent configuration
+// (ruling R20): RepoPaths never names one, and a directory RepoPaths names
+// counts only for what it holds besides them at its top (.claude/CLAUDE.md,
+// .agents/AGENTS.md).
+var InstructionFiles = []string{"AGENTS.md", "Agents.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", "Claude.md", "GEMINI.md"}
+
 // Adapter is one coding-agent CLI.
 //
 // RepoPaths are the paths of a repository the CLI loads whatever kōjō
 // passes it that can add tools, hooks, MCP servers, plugins or settings: a
 // skill on a repository that has one falls back to kōjō's own agent unless
-// the repository's object allows them. Instruction files (CLAUDE.md,
-// AGENTS.md, GEMINI.md and the like) are not among them: they carry text,
-// not tools, and whoever can change them can change the code the CLI
-// already runs with its key usable.
+// the repository's object allows them. They are not InstructionFiles.
 type Adapter interface {
 	Name() string                              // "claude-code"
 	Binary() string                            // "claude"

@@ -85,6 +85,15 @@ func (e *unverifiedToolsError) Error() string {
 	return "the CLI offers tools its narrowing was not verified against: " + strings.Join(e.tools, ", ")
 }
 
+// repoConfigError stops a run before it starts: the workspace now holds
+// configuration the CLI would load (path, one of its RepoPaths). An
+// earlier attempt, or the critic's checks, may have written it. runSkill
+// runs the attempt on kōjō's agent instead, or fails it when the request
+// named the engine.
+type repoConfigError struct{ path string }
+
+func (e *repoConfigError) Error() string { return fmt.Sprintf(fallbackRepoConfig, e.path) }
+
 // engineChoice is the engine a skill run uses: kōjō's own agent (Name kojo,
 // no Adapter), a CLI, or a CLI it cannot use, with the reason in Fallback.
 type engineChoice struct {
@@ -240,12 +249,27 @@ func (r *run) engineCredentials(sk *skills.Skill, fork func() bool) []sandbox.Cr
 }
 
 // probeScript prints the sandbox user's ID, $HOME and SSL_CERT_FILE, and
-// which of the paths given as arguments exist in the workspace.
-const probeScript = `printf 'uid\t%s\n' "$(id -u 2>/dev/null)"
+// which of the paths given as arguments hold configuration a CLI would
+// load: a file or a link there, or a directory holding anything besides
+// instruction files at its top. Those are text, not configuration (ruling
+// R20, agents.InstructionFiles); deeper down a file of that name may be
+// something else (.claude/agents/CLAUDE.md is a subagent), so it counts.
+var probeScript = `printf 'uid\t%s\n' "$(id -u 2>/dev/null)"
 printf 'home\t%s\n' "$HOME"
 printf 'cert\t%s\n' "${SSL_CERT_FILE:-}"
 for p in "$@"; do
-  if [ -e "$p" ] || [ -L "$p" ]; then printf 'path\t%s\n' "$p"; fi
+  if [ -d "$p" ] && [ ! -L "$p" ]; then
+    for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+      [ -e "$e" ] || [ -L "$e" ] || continue
+      if [ -f "$e" ] && [ ! -L "$e" ]; then
+        case "${e##*/}" in ` + strings.Join(agents.InstructionFiles, "|") + `) continue ;; esac
+      fi
+      printf 'path\t%s\n' "$p"
+      break
+    done
+  elif [ -e "$p" ] || [ -L "$p" ]; then
+    printf 'path\t%s\n' "$p"
+  fi
 done
 `
 
@@ -547,7 +571,7 @@ type cliRun struct {
 	steps   int // the skill's max_steps
 
 	bridge  *bridge
-	widened bool // the engine's policy is applied
+	widened bool // the engine's policy was applied, or its apply tried
 	cancel  context.CancelFunc
 
 	model        string
@@ -587,6 +611,18 @@ type cliTool struct {
 func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineChoice, prompt string, turns *int) (string, error) {
 	sk := a.sk
 	purpose := "subagent:" + sk.Name
+	// The workspace is looked at again before every run, not only when the
+	// engine was chosen: a .mcp.json or a hooks file an earlier attempt
+	// wrote would give a narrowed skill back what its narrowing took.
+	if !ch.repoConfig {
+		probe, err := agentProbe(ctx, a.sb, ch.Adapter.RepoPaths())
+		if err != nil {
+			return "", err
+		}
+		if len(probe.paths) > 0 {
+			return "", &repoConfigError{path: probe.paths[0]}
+		}
+	}
 	if err := r.spendLimit(ctx, purpose); err != nil {
 		return "", err
 	}
@@ -613,7 +649,18 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	a.step = st.ID
 
 	final, res, err := c.execute(prompt, timeout)
-	c.finish()
+	if ferr := c.finish(); ferr != nil && ctx.Err() == nil {
+		// The CLI may still be running, or the engine's key still in the
+		// policy: the attempt goes no further. The run's own error is kept
+		// as text only, so a step limit, a fallback or a stop cannot send
+		// this sandbox on to the critic's checks, kōjō's agent or
+		// publishing. (When the session's context ended, the run's error is
+		// the cancellation, and the next start kills what is left.)
+		if err != nil {
+			ferr = fmt.Errorf("%w; the run itself: %v", ferr, err)
+		}
+		err = ferr
+	}
 
 	outcome := c.outcome(res, err)
 	out := map[string]any{"outcome": outcome, "turns": *turns, "cost_usd": c.cost, "tokens_in": c.in, "tokens_out": c.out}
@@ -679,10 +726,12 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	}
 	// Plugins are Task 13's (ch.Cfg.Plugins are not fetched yet).
 
+	// Set before the apply: one that failed half way (a driver that
+	// changes rules one by one) is undone by finish too.
+	c.widened = true
 	if err := a.applyRunPolicy(ctx, c.enginePolicy()); err != nil {
 		return "", nil, fmt.Errorf("apply the sandbox policy for the %s run: %w", ch.Name, err)
 	}
-	c.widened = true
 
 	env := map[string]string{}
 	for k, v := range ch.Adapter.Env(cfg) {
@@ -799,20 +848,26 @@ func (c *cliRun) enginePolicy() func(sandbox.Policy) sandbox.Policy {
 
 // finish ends the run whatever happened: what is left of it in the sandbox
 // is killed, the engine's host and credential leave the policy, and the
-// bridge closes, so no tool of the run is running once it returns. The
-// checkpoint forgets the run only when it ended on its own: a run the
-// session's end cut short is said to have left changes when it resumes.
-func (c *cliRun) finish() {
+// bridge closes, so no tool of the run is running once it returns. It
+// returns what failed of the kill and of the policy's restore: then the CLI
+// may still be changing the workspace, or its key still be usable there,
+// and runAgent fails the attempt. The checkpoint forgets the run only when
+// the kill worked and the run ended on its own: a run the session's end cut
+// short is said to have left changes when it resumes.
+func (c *cliRun) finish() error {
 	r, a := c.r, c.a
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), agentCleanupTimeout)
 	defer cancel()
+	var errs []error
 	killErr := r.killAgentRun(ctx, a.sb, c.id)
 	if killErr != nil {
 		r.log.Error("a CLI's run may still be running", "skill", a.sk.Name, "run", c.id, "err", killErr)
+		errs = append(errs, killErr)
 	}
 	if c.widened {
 		if err := a.applyRunPolicy(ctx, nil); err != nil {
 			r.log.Error("take the engine's host and credential out of the sandbox policy", "skill", a.sk.Name, "err", err)
+			errs = append(errs, fmt.Errorf("take the engine's host and key out of the sandbox policy: %w", err))
 		}
 	}
 	if c.bridge != nil {
@@ -823,6 +878,7 @@ func (c *cliRun) finish() {
 		r.st.AgentRun = ""
 		r.save(c.ctx)
 	}
+	return errors.Join(errs...)
 }
 
 // outcome names how the run ended, for the audit entry and the metric.

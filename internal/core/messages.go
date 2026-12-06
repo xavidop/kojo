@@ -352,7 +352,8 @@ func (r *run) listenOrchestrator(ctx context.Context) {
 // listen gives the subagent, before its next model call, the new messages.
 // Its first call also gets the ones other subagents of the session read
 // that the orchestrator has not seen yet: a subagent run again after a
-// restart gets what the lost run had read.
+// restart gets what the lost run had read, and so does each CLI run of a
+// skill and a fallback to kōjō's agent (a.relayed).
 func (a *agent) listen(ctx context.Context, msgs *[]models.Message) {
 	r := a.r
 	if r.st == nil {

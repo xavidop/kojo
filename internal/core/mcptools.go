@@ -100,6 +100,10 @@ type mcpSet struct {
 	// extra adds to the skill's policy while a coding-agent CLI runs: the
 	// engine's API host and credential, and its egress (agentrun.go).
 	extra func(sandbox.Policy) sandbox.Policy
+	// unsure is set when an apply of applyWith failed: the sandbox may
+	// hold part of it, so narrow applies the policy again even without a
+	// widened server.
+	unsure bool
 }
 
 // mcpConn is one server's connection; mu serializes dialing it.
@@ -837,13 +841,13 @@ func (m *mcpSet) closeConn(c *mcpConn) {
 func (m *mcpSet) narrow(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.widened) == 0 || m.a.sb == nil {
+	if (len(m.widened) == 0 && !m.unsure) || m.a.sb == nil {
 		return nil
 	}
 	if err := m.a.sb.ApplyPolicy(ctx, m.base()); err != nil {
 		return fmt.Errorf("take the MCP servers' hosts out of the sandbox policy: %w", err)
 	}
-	m.widened = nil
+	m.widened, m.unsure = nil, false
 	return nil
 }
 
@@ -858,7 +862,10 @@ func (m *mcpSet) base() sandbox.Policy {
 }
 
 // applyWith makes extra what the run adds to the skill's policy (nil for
-// nothing) and applies the result with the widened command servers.
+// nothing) and applies the result with the widened command servers. When
+// the apply fails, extra is dropped: a later apply (finish's, narrow's)
+// takes the run's additions out, whether this one was to add or to remove
+// them, and never puts the engine's key back.
 func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandbox.Policy) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -867,7 +874,12 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 	for _, w := range m.widened {
 		p = withServer(p, w)
 	}
-	return m.a.sb.ApplyPolicy(ctx, p)
+	if err := m.a.sb.ApplyPolicy(ctx, p); err != nil {
+		m.extra, m.unsure = nil, true
+		return err
+	}
+	m.unsure = false
+	return nil
 }
 
 // redact takes a url server's credential out of a text from or about it.

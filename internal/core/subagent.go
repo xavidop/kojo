@@ -137,7 +137,9 @@ type agent struct {
 	// started, by name: what the critic measures its change from.
 	linkedBase map[string]string
 	// relayed is set once the run was given the messages other subagents
-	// of the session read before it (messages.go).
+	// of the session read before it (messages.go). runSkill clears it for
+	// each CLI run and for a fallback to kōjō's agent, which start without
+	// the conversation the messages went into.
 	relayed bool
 	// mcp is the run's MCP servers (mcptools.go); nil when its skill may
 	// use none, for an untrusted request, and for a plan's reader.
@@ -307,18 +309,36 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		var final string
 		var err error
 		if cli {
+			// Each run is a fresh CLI: it is given every message the
+			// skill's runs were given (Relay), not only the new ones.
+			a.relayed = false
+			wasInterrupted := interrupted
 			final, err = r.runAgent(ctx, stepID, a, ch, a.cliPrompt(ctx, task, values, feedback, previous, interrupted), &turns)
 			interrupted = false
 			var ut *unverifiedToolsError
-			if errors.As(err, &ut) {
-				// The CLI offers tools its narrowing was never tried on:
-				// this attempt, and the next, run on kōjō's agent.
-				ch.Fallback = fallbackUnverified
-				if ferr := r.fallBack(ctx, sk, ch, ut.tools); ferr != nil {
+			var rc *repoConfigError
+			var reason string
+			var offered []string
+			switch {
+			case errors.As(err, &ut):
+				// The CLI offers tools its narrowing was never tried on.
+				reason, offered = fallbackUnverified, ut.tools
+			case errors.As(err, &rc):
+				// The workspace now holds configuration the CLI would load.
+				reason = rc.Error()
+			}
+			if reason != "" {
+				// This attempt, and the next, run on kōjō's agent, told what
+				// the CLI's run was told: the messages it read and an
+				// interrupted run's warning.
+				ch.Fallback = reason
+				if ferr := r.fallBack(ctx, sk, ch, offered); ferr != nil {
 					return nil, ferr
 				}
 				res.Engine, res.Fallback = config.EngineKojo, ch.Fallback
 				cli = false
+				a.relayed = false
+				interrupted = wasInterrupted
 				converse()
 				final, err = a.loop(ctx, system, tools, &msgs, &turns)
 			}

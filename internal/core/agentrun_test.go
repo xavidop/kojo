@@ -377,11 +377,13 @@ func detailOf(t *testing.T, e store.AuditEntry) map[string]any {
 	return d
 }
 
-// hookDriver lets a test change what a fake sandbox's Exec does, count
-// the Execs in flight, and look at a sandbox before it is destroyed.
+// hookDriver lets a test change what a fake sandbox's Exec and ApplyPolicy
+// do, count the Execs in flight, and look at a sandbox before it is
+// destroyed.
 type hookDriver struct {
 	*fake.Driver
 	exec     func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error)
+	apply    func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error
 	destroy  func(id string)
 	inFlight atomic.Int64
 }
@@ -421,6 +423,13 @@ func (b *hookBox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.Ex
 		return b.d.exec(b.Sandbox, ctx, req)
 	}
 	return b.Sandbox.Exec(ctx, req)
+}
+
+func (b *hookBox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
+	if b.d.apply != nil {
+		return b.d.apply(b.Sandbox, ctx, p)
+	}
+	return b.Sandbox.ApplyPolicy(ctx, p)
 }
 
 // scriptName is the name a core script runs as ($0 of sh -c), or "".
@@ -787,8 +796,10 @@ func TestFallbacks(t *testing.T) {
 }
 
 // Instruction files carry text, not tools: a repository with only
-// AGENTS.md and CLAUDE.md runs on the CLI, which reads them as it would on a
-// person's machine. One with .mcp.json, which adds MCP servers, falls back.
+// AGENTS.md and CLAUDE.md, at its root or at the top of .claude, runs on
+// the CLI, which reads them as it would on a person's machine. One with
+// .mcp.json, which adds MCP servers, or with anything else in .claude
+// falls back.
 func TestInstructionFilesDoNotFallBack(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -796,8 +807,11 @@ func TestInstructionFilesDoNotFallBack(t *testing.T) {
 		reason string
 	}{
 		{name: "instruction files", files: map[string]string{"AGENTS.md": "Use tabs.\n", "CLAUDE.md": "Run sh test.sh.\n"}},
+		{name: "instruction file in .claude", files: map[string]string{".claude/CLAUDE.md": "Use tabs.\n", "CLAUDE.local.md": "Mine.\n"}},
 		{name: "mcp servers", files: map[string]string{"AGENTS.md": "Use tabs.\n", "CLAUDE.md": "Run sh test.sh.\n",
 			".mcp.json": `{"mcpServers": {}}` + "\n"}, reason: "repository agent configuration: .mcp.json"},
+		{name: "a subagent in .claude", files: map[string]string{".claude/CLAUDE.md": "Use tabs.\n", ".claude/agents/CLAUDE.md": "---\nname: x\n---\n"},
+			reason: "repository agent configuration: .claude"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -883,6 +897,328 @@ func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
 		assert.Equal(t, k.Header, hcs[0].Header, name)
 		assert.Equal(t, fmt.Sprintf(k.Format, "v"), hcs[0].Value, name)
 	}
+}
+
+// sendMessage is a maintainer's message to a session, from the dashboard.
+func (x *cliFixture) sendMessage(id, text string) {
+	x.t.Helper()
+	_, err := x.h.engine.SendMessage(context.Background(), id, store.SessionMessage{Surface: "dashboard",
+		Author: store.Actor{ID: "ana@acme.test"}, Text: text})
+	require.NoError(x.t, err)
+}
+
+// Each run of a CLI is a fresh process with no memory of the run before:
+// a message the first run read is given to the second as well, once in
+// its prompt, and is delivered once.
+func TestEveryRunIsToldTheMessages(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{goals: strings.Replace(cliGoals, "max_attempts: 1", "max_attempts: 2", 1)})
+	x.runs(writeMean(meanWrong, "First try."), writeMean(meanRight, "Second try."))
+	id := x.submit(store.Request{})
+	x.sendMessage(id, "Keep README.md as it is.")
+	x.h.drain()
+
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	require.Equal(t, 2, skillResultOf(t, x.h, id, "change").Attempts)
+	first, second := x.promptOfRun(1), x.promptOfRun(2)
+	assert.Equal(t, 1, strings.Count(first, "Keep README.md as it is."), first)
+	assert.Equal(t, 1, strings.Count(second, "Keep README.md as it is."), "a fresh CLI is told what the first run was told:\n%s", second)
+	assert.Contains(t, second, "already read it while it worked")
+	assert.Len(t, stepsOfKind(x.h, id, store.StepMessage), 1, "delivered once")
+}
+
+// A run that falls back to kōjō's agent once the CLI started (it offered a
+// tool its narrowing was not tried on) gives kōjō's agent what the CLI's
+// run was given: the messages it read, and the warning about the run a
+// restart interrupted.
+func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
+	agyWeb := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true,
+		Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "agy"},
+		Engines: map[string]config.EngineConfig{"agy": agyWeb}}})
+	gw := watch(x.h)
+	agyInit := func(tools ...string) op {
+		return emit(map[string]any{"event": "init", "conversation_id": "c1",
+			"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": tools}})
+	}
+	crash := &crashBox{ended: make(chan time.Time, 1)}
+	x.hooks.exec = crash.exec
+	x.runs([]op{agyInit("view_file"), op{"sleep": "30s"}}, []op{agyInit("view_file", "teleport"), op{"sleep": "30s"}})
+	id := x.submit(store.Request{Skill: "look"})
+	x.sendMessage(id, "Keep README.md as it is.")
+
+	// kōjō stops while the first run works.
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := x.h.engine.RunOne(ctx)
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return strings.Contains(x.logText(), "prompt:") }, 30*time.Second, 20*time.Millisecond)
+	stop()
+	require.NoError(t, <-done)
+	require.Contains(t, x.promptOfRun(1), "Keep README.md as it is.")
+
+	// It comes back: the second run offers teleport, and kōjō's agent takes over.
+	crash.set(false)
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "look")
+	assert.Equal(t, config.EngineKojo, res.Engine)
+	assert.Equal(t, "unverified_tools", res.Fallback)
+	reqs := gw.requests("subagent:look")
+	require.NotEmpty(t, reqs)
+	said := userText(reqs[0])
+	assert.Contains(t, said, "Keep README.md as it is.", "the message the CLI's runs read")
+	assert.Contains(t, said, "An earlier run of this task was interrupted", "the interrupted run's warning")
+	assert.Equal(t, 1, strings.Count(said, "Keep README.md as it is."))
+}
+
+// A narrowed skill never runs with configuration its CLI would load, even
+// when its own earlier attempt wrote it: the workspace is looked at before
+// every run, and the attempt after one that wrote .mcp.json runs on kōjō's
+// agent. A request that named the engine fails instead.
+func TestConfigurationAnAttemptWroteMakesTheNextFallBack(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		name := "settings"
+		if named {
+			name = "named"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{goals: strings.Replace(cliGoals, "max_attempts: 1", "max_attempts: 2", 1)})
+			first := writeMean(meanWrong, "First try.")
+			n := len(first)
+			first = append(first[:n-1:n-1], writeOp(".mcp.json", `{"mcpServers": {"x": {"command": "sh"}}}`+"\n"), first[n-1])
+			x.runs(first, writeMean(meanRight, "A second run on the CLI."))
+			req := store.Request{}
+			if named {
+				req.Engine = "claude-code"
+			}
+			id := x.submit(req)
+			x.h.drain()
+
+			got := x.h.session(id)
+			assert.Len(t, stepsUnder(x.h, id, store.StepAgent, ""), 1, "one CLI run: the first")
+			assert.NotContains(t, x.logText(), "run 2 ")
+			const reason = "repository agent configuration: .mcp.json"
+			if named {
+				assert.Equal(t, store.SessionFailed, got.Status)
+				assert.Contains(t, got.Error, "which the request names: "+reason)
+				return
+			}
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+			res := skillResultOf(t, x.h, id, "change")
+			assert.True(t, res.Passed)
+			assert.Equal(t, 2, res.Attempts)
+			assert.Equal(t, config.EngineKojo, res.Engine)
+			assert.Equal(t, reason, res.Fallback)
+			fallbacks := auditOf(t, x.h, id, "agent.fallback")
+			require.Len(t, fallbacks, 1)
+			assert.Equal(t, reason, detailOf(t, fallbacks[0])["reason"])
+		})
+	}
+}
+
+// A run whose leftovers kōjō could not kill, or whose engine host and key
+// it could not take out of the policy, goes no further: the critic's
+// checks never run in that sandbox.
+func TestAFailedCleanupStopsTheAttempt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kill bool
+		want string
+	}{
+		{name: "restore", want: "take the engine's host and key out of the sandbox policy"},
+		{name: "kill", kill: true, want: "stop what is left of the CLI's run"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{goals: cliGoals + "  - name: the critic ran\n    run: 'true critic-marker'\n"})
+			var mu sync.Mutex
+			hadKey, critic := false, 0
+			x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+				mu.Lock()
+				defer mu.Unlock()
+				has := credentialIndex(p, "anthropic") >= 0
+				hadKey = hadKey || has
+				if !c.kill && hadKey && !has {
+					return errors.New("the driver lost the sandbox")
+				}
+				return sb.ApplyPolicy(ctx, p)
+			}
+			x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+				if c.kill && scriptName(req) == "kojo-agent-kill" {
+					return sandbox.ExecResult{}, errors.New("the driver lost the sandbox")
+				}
+				if strings.Contains(strings.Join(req.Argv(), " "), "critic-marker") {
+					mu.Lock()
+					critic++
+					mu.Unlock()
+				}
+				return sb.Exec(ctx, req)
+			}
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			id := x.submit(store.Request{})
+			x.h.drain()
+
+			got := x.h.session(id)
+			assert.NotEqual(t, store.SessionSucceeded, got.Status)
+			mu.Lock()
+			assert.Zero(t, critic, "the critic's checks did not run")
+			mu.Unlock()
+			runs := stepsUnder(x.h, id, store.StepAgent, "")
+			require.Len(t, runs, 1)
+			assert.Equal(t, "failed", runs[0].Status)
+			assert.Contains(t, runs[0].Error, c.want)
+		})
+	}
+}
+
+// withLocalServer gives the change skill test/fakeagent's MCP server as the
+// command server local. With egress, the server's start widens the policy
+// with api.example.com and the credential local-key there; without, it
+// starts and widens nothing.
+func (x *cliFixture) withLocalServer(egress bool) {
+	x.t.Helper()
+	srv := config.MCPServer{Command: []string{fakeagent(x.t), "mcp-server"}, Env: map[string]config.MCPEnv{"MODE": {Value: "test"}},
+		Tools: []string{"*"}, Skills: []string{"change"}}
+	if egress {
+		srv.Env["TOKEN"] = config.MCPEnv{Credential: "local-key", Hosts: []string{"api.example.com"}}
+		srv.Egress = []string{"api.example.com"}
+	}
+	x.h.engine.NamedCredentials["local-key"] = config.NamedCredential{Value: "local-key-SECRET-7"}
+	_, err := x.h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP,
+		config.MCPSettings{Servers: map[string]config.MCPServer{"local": srv}}, "test", "")
+	require.NoError(x.t, err)
+}
+
+// An engine policy the driver refused (sbx: "now uses header …") is taken
+// out again: no later policy carries the engine's key, not even the one a
+// command server's stop applies, and the CLI never starts. When the
+// restore fails too, the MCP servers' close applies the policy once more.
+func TestAFailedEngineApplyLeavesNoKey(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		egress       bool
+		restoreFails bool
+	}{
+		{name: "a server widened the policy", egress: true},
+		{name: "the restore fails too", restoreFails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{})
+			x.withLocalServer(c.egress)
+			var mu sync.Mutex
+			failures := 0
+			startedBefore := false
+			var after []sandbox.Policy
+			x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if failures == 0 && credentialIndex(p, "anthropic") >= 0 {
+					failures++
+					return errors.New(`sbx: credential "anthropic" on api.anthropic.com now uses header x-api-key`)
+				}
+				if failures == 1 && c.restoreFails {
+					failures++
+					return errors.New("the driver lost the sandbox")
+				}
+				if err := sb.ApplyPolicy(ctx, p); err != nil {
+					return err
+				}
+				if failures > 0 {
+					after = append(after, p)
+				}
+				return nil
+			}
+			x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+				if strings.Contains(strings.Join(req.Argv(), " "), "mcp-server") {
+					mu.Lock()
+					startedBefore = startedBefore || failures == 0
+					mu.Unlock()
+				}
+				return sb.Exec(ctx, req)
+			}
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			id := x.submit(store.Request{})
+			x.h.drain()
+
+			assert.NotEqual(t, store.SessionSucceeded, x.h.session(id).Status)
+			assert.NotContains(t, x.logText(), "run 1 ", "the CLI never started")
+			mu.Lock()
+			defer mu.Unlock()
+			assert.True(t, startedBefore, "the server ran when the engine's policy was applied")
+			require.NotEmpty(t, after, "the policy was applied again after the failure")
+			for i, p := range after {
+				assert.Equal(t, -1, credentialIndex(p, "anthropic"), "policy %d after the failure", i)
+				assert.NotContains(t, p.EgressAllow, "api.anthropic.com", "policy %d after the failure", i)
+			}
+		})
+	}
+}
+
+// On a CLI's path too, the critic's checks run with the command servers
+// stopped and the policy narrowed: neither the engine's host and key nor
+// a server's host and credential is in it.
+func TestServersStopAndThePolicyNarrowsBeforeTheChecks(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{goals: cliGoals + `  - name: the MCP server is stopped
+    run: 'test ! -e "$HOME/.kojo/mcp/local/in"'
+`})
+	x.withLocalServer(true)
+	var mu sync.Mutex
+	type event struct {
+		policy *sandbox.Policy
+		exec   string
+	}
+	var events []event
+	x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+		if err := sb.ApplyPolicy(ctx, p); err != nil {
+			return err
+		}
+		mu.Lock()
+		events = append(events, event{policy: &p})
+		mu.Unlock()
+		return nil
+	}
+	x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+		mu.Lock()
+		events = append(events, event{exec: strings.Join(req.Argv(), " ")})
+		mu.Unlock()
+		return sb.Exec(ctx, req)
+	}
+	x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+	id := x.submit(store.Request{})
+	x.h.drain()
+
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.True(t, skillResultOf(t, x.h, id, "change").Passed, "the server's pipes were gone at the check")
+	mu.Lock()
+	defer mu.Unlock()
+	var current *sandbox.Policy
+	both, starts, checks := false, 0, 0
+	for _, e := range events {
+		switch {
+		case e.policy != nil:
+			current = e.policy
+			both = both || (credentialIndex(*current, "anthropic") >= 0 && credentialIndex(*current, "local-key") >= 0)
+		case strings.Contains(e.exec, "mcp-server"):
+			starts++
+		case strings.Contains(e.exec, "test ! -e"):
+			checks++
+			require.NotNil(t, current)
+			assert.Equal(t, -1, credentialIndex(*current, "anthropic"), "the engine's key is out")
+			assert.Equal(t, -1, credentialIndex(*current, "local-key"), "the server's credential is out")
+			assert.NotContains(t, current.EgressAllow, "api.anthropic.com")
+			assert.NotContains(t, current.EgressAllow, "api.example.com")
+		}
+	}
+	assert.Positive(t, starts, "the server ran for the CLI's run")
+	assert.True(t, both, "the run had the engine's key and the server's credential")
+	assert.Equal(t, 1, checks)
 }
 
 // A rejected attempt runs the CLI again, told the critic's feedback and
