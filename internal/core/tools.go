@@ -129,12 +129,26 @@ type toolArgs struct {
 	FailedOnly     bool   `json:"failed_only"`
 }
 
+// caller says where a tool call came from.
+type caller int
+
+const (
+	// fromModel is kōjō's own model, in a subagent's or the planner's loop.
+	fromModel caller = iota
+	// fromCLI is a coding-agent CLI, through the bridge (bridge.go). Any
+	// process in the sandbox can write such a call, at no cost to it, so
+	// its step records the arguments and an error clipped, as an MCP
+	// tool's are (stepInput, clipStep).
+	fromCLI
+)
+
 // call runs one tool call and records it as a step. A failing tool is an
 // answer for the model (answer), or for a CLI a result with isError
 // (bridge.go), not a failure of the session.
-func (a *agent) call(ctx context.Context, tc models.ToolCall) (any, error) {
+func (a *agent) call(ctx context.Context, tc models.ToolCall, from caller) (any, error) {
 	if a.mcp != nil && isMCPTool(tc.Name) {
-		// The MCP set records the call's step itself (mcptools.go).
+		// The MCP set records the call's step itself, clipped
+		// (mcptools.go).
 		return a.dispatch(ctx, tc)
 	}
 	kind := store.StepTool
@@ -142,6 +156,9 @@ func (a *agent) call(ctx context.Context, tc models.ToolCall) (any, error) {
 		kind = store.StepExec
 	}
 	var input any = json.RawMessage(tc.Input)
+	if from == fromCLI {
+		input = stepInput(tc.Input)
+	}
 	st, done := a.r.step(ctx, a.step, kind, tc.Name, input)
 	out, err := a.dispatch(ctx, tc)
 	// A call that can change the workspace is followed by a snapshot that
@@ -151,7 +168,12 @@ func (a *agent) call(ctx context.Context, tc models.ToolCall) (any, error) {
 		defer a.r.recordProvenance(ctx, a.sb, st.ID)
 	}
 	if err != nil {
-		done(nil, err)
+		recorded := err
+		if from == fromCLI {
+			// A tool's error can quote its arguments (set_output's name).
+			recorded = errors.New(clipStep(err.Error()))
+		}
+		done(nil, recorded)
 		return nil, err
 	}
 	done(out, nil)

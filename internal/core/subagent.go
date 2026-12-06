@@ -344,7 +344,7 @@ func (a *agent) loop(ctx context.Context, system string, tools []models.ToolDef,
 		}
 		results := make([]models.ToolResult, 0, len(resp.Message.ToolCalls))
 		for _, call := range resp.Message.ToolCalls {
-			out := answer(a.call(ctx, call))
+			out := answer(a.call(ctx, call, fromModel))
 			b, _ := json.Marshal(out)
 			results = append(results, models.ToolResult{ID: call.ID, Name: call.Name, Output: b})
 		}

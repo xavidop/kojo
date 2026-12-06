@@ -661,7 +661,8 @@ func TestBridgeRefusesLargeParams(t *testing.T) {
 	require.NotNil(t, ans.Error, "any method's params")
 	c.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1,"_meta":{"pad":%s}}}`, meta))
 
-	// A small _meta, and large arguments, go through.
+	// A small _meta goes through. Large arguments pass the params' bound
+	// and meet their own (bridgeMaxArgs, TestBridgeBoundsArguments).
 	c.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_output","arguments":{"name":"KEPT","value":"make test"},"_meta":{"progressToken":"p"}}}`)
 	ans = c.next()
 	assert.Equal(t, "3", string(ans.ID))
@@ -672,11 +673,112 @@ func TestBridgeRefusesLargeParams(t *testing.T) {
 	ans = c.next()
 	assert.Equal(t, "4", string(ans.ID))
 	require.Nil(t, ans.Error, "arguments are not bounded by the params' limit")
-	assert.Contains(t, string(ans.Result), `"isError":true`, "set_output's own limit answers")
+	assert.Contains(t, string(ans.Result), `"isError":true`)
+	assert.Contains(t, string(ans.Result), "262144 bytes", "the arguments' own bound answers")
 
 	b.Close()
 	assert.Equal(t, map[string]string{"KEPT": "make test"}, a.outputs)
-	assert.Len(t, stepsOf(t, a), 2, "no step for a refused call")
+	assert.Len(t, stepsOf(t, a), 1, "no step for a refused call")
+}
+
+// A call's arguments to one of kōjō's tools are bounded (bridgeMaxArgs):
+// over the bound the call is refused and makes no step. Under it, the step
+// records the arguments, and the tool's error, clipped as an MCP call's
+// are, since any process in the sandbox can send them.
+func TestBridgeBoundsArguments(t *testing.T) {
+	a, _ := bridgeAgent(t, []string{skills.ToolSetOutput})
+	b, dir := openTestBridge(t, a)
+	c := newRawCLI(t, dir)
+	c.initialize()
+
+	// args is set_output's arguments in exactly n bytes, with a name that
+	// set_output refuses and quotes in its error.
+	args := func(n int) string {
+		head, tail := `{"name":"`, `","value":"x"}`
+		return head + strings.Repeat("n", n-len(head)-len(tail)) + tail
+	}
+	call := func(id int, arguments string) string {
+		c.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"set_output","arguments":%s}}`, id, arguments))
+		ans := c.next()
+		require.Equal(t, strconv.Itoa(id), string(ans.ID))
+		require.Nil(t, ans.Error)
+		assert.Contains(t, string(ans.Result), `"isError":true`)
+		return string(ans.Result)
+	}
+
+	assert.Contains(t, call(2, args(bridgeMaxArgs+1)), "refused: the arguments are over 262144 bytes")
+	assert.Empty(t, stepsOf(t, a), "a refused call makes no step")
+
+	assert.Contains(t, call(3, args(bridgeMaxArgs)), "UPPER_SNAKE_CASE", "at the bound, set_output answers")
+	b.Close()
+	steps := stepsOf(t, a)
+	require.Len(t, steps, 1)
+	assert.Equal(t, "failed", steps[0].Status)
+	var recorded string
+	require.NoError(t, json.Unmarshal(steps[0].Input, &recorded), "clipped arguments are recorded as text")
+	assert.LessOrEqual(t, len(recorded), stepClip)
+	assert.True(t, strings.HasPrefix(recorded, `{"name":"nnn`), "%.40s", recorded)
+	assert.LessOrEqual(t, len(steps[0].Error), stepClip, "the recorded error is clipped")
+	assert.True(t, strings.HasPrefix(steps[0].Error, `name "nnn`), "%.40s", steps[0].Error)
+}
+
+// kōjō's own model's calls record their arguments and errors whole, as
+// before the bridge.
+func TestModelCallsRecordArgumentsWhole(t *testing.T) {
+	a, _ := bridgeAgent(t, []string{skills.ToolSetOutput})
+	in := json.RawMessage(fmt.Sprintf(`{"name":"%s","value":"x"}`, strings.Repeat("n", 3*stepClip)))
+	_, err := a.call(context.Background(), models.ToolCall{Name: skills.ToolSetOutput, Input: in}, fromModel)
+	require.Error(t, err)
+	steps := stepsOf(t, a)
+	require.Len(t, steps, 1)
+	assert.JSONEq(t, string(in), string(steps[0].Input))
+	assert.Equal(t, err.Error(), steps[0].Error)
+}
+
+// A run's CLI makes at most bridgeCallsPerStep × max_steps calls, kōjō's
+// tools and MCP tools together. Past that every call is refused and makes
+// no step.
+func TestBridgeCapsItsCalls(t *testing.T) {
+	ctx := context.Background()
+	srv := newBridgeMCPServer(t)
+	a := mcpBridgeAgent(t, srv, "get_issue")
+	a.sk.MaxSteps = 1
+	b, _ := openTestBridge(t, a)
+	cs := cliSession(t, b)
+	limit := bridgeCallsPerStep * 1
+
+	for i := range limit - 1 {
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: skills.ToolSetOutput,
+			Arguments: map[string]any{"name": fmt.Sprintf("VALUE_%d", i), "value": "x"}})
+		require.NoError(t, err)
+		require.False(t, res.IsError, resultText(t, res))
+	}
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "linear__get_issue", Arguments: map[string]any{"number": 7}})
+	require.NoError(t, err)
+	require.False(t, res.IsError, "the last call within the bound: %s", resultText(t, res))
+
+	over := map[string]map[string]any{
+		"linear__get_issue":  {"number": 8},
+		skills.ToolSetOutput: {"name": "OVER", "value": "x"},
+	}
+	for name, args := range over {
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+		require.NoError(t, err)
+		assert.True(t, res.IsError, name)
+		assert.Contains(t, resultText(t, res), "too many calls", name)
+	}
+
+	b.Close()
+	assert.Equal(t, 1, srv.called("get_issue"))
+	assert.Len(t, a.outputs, limit-1)
+	assert.NotContains(t, a.outputs, "OVER")
+	var calls int
+	for _, s := range stepsOf(t, a) {
+		if s.Name != "mcp tools" {
+			calls++
+		}
+	}
+	assert.Equal(t, limit, calls, "no step past the bound")
 }
 
 // The pipe confirms the CLI's notifications with pings of its own, IDs

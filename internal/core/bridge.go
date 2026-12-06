@@ -28,11 +28,16 @@ import (
 // meet the same gating and dry-run rules.
 //
 // The far end of the pipe is untrusted: any process in the sandbox can
-// write to out. So the pipe bounds its lines lower than a server's pipe,
-// and the bridge refuses large params before the SDK decodes them
-// (bridgeMaxParams). No handler ever calls the CLI back (roots, sampling,
-// elicitation): while a handler waits, the pipe may be holding the CLI's
-// messages behind it, the answer among them.
+// write to out, and its calls cost it nothing. So the pipe bounds its lines
+// lower than a server's pipe, the bridge refuses large params before the
+// SDK decodes them (bridgeMaxParams), refuses large arguments to kōjō's
+// tools (bridgeMaxArgs), refuses every call past a bound per run
+// (bridgeCallsPerStep), and its calls' steps record their arguments and
+// errors clipped (fromCLI).
+//
+// No handler ever calls the CLI back (roots, sampling, elicitation): while
+// a handler waits, the pipe may be holding the CLI's messages behind it,
+// the answer among them.
 //
 // The pipe confirms the CLI's notifications with pings of its own, whose
 // IDs start kojo-pipe-probe-. The SDK answers them, as it answers the CLI's
@@ -47,6 +52,20 @@ import (
 // call's arguments stay raw until the tool reads them, so they are bounded
 // by the pipe's line only.
 const bridgeMaxParams = 64 << 10
+
+// bridgeMaxArgs bounds a call's arguments to one of kōjō's tools. The
+// largest they take is a comment's body, which the forges cap at 65,536
+// characters; the others take a line or a sentence. A call over it is
+// refused before it reaches the agent, so it makes no step. An MCP tool's
+// arguments go to its server, and its step records them clipped.
+const bridgeMaxArgs = 256 << 10
+
+// bridgeCallsPerStep bounds how many tool calls a CLI makes through the
+// bridge in one run: this many per step of the skill's max_steps, kōjō's
+// tools and MCP tools together. Calls cost the sandbox nothing, and tools
+// such as comment act outside it, so past the bound every call is refused
+// and makes no step.
+const bridgeCallsPerStep = 10
 
 // cliTools are kōjō's tools that a CLI's own tools replace: the bridge never
 // offers them.
@@ -69,6 +88,9 @@ type bridge struct {
 	// them, since the agent's tools keep state (outputs, the comment count)
 	// without locks.
 	turn chan struct{}
+	// calls counts the calls that reached call, and maxCalls bounds them
+	// (bridgeCallsPerStep). calls is changed only with turn held.
+	calls, maxCalls int
 	// unwatch stops closing the bridge when the opening context ends.
 	unwatch func() bool
 	once    sync.Once
@@ -87,7 +109,8 @@ func (r *run) openBridge(ctx context.Context, a *agent, dir string) (*bridge, er
 	if a.sb == nil {
 		return nil, fmt.Errorf("the %s skill has no sandbox to run a CLI in", a.sk.Name)
 	}
-	b := &bridge{a: a, dir: path.Clean(dir), offered: map[string]bool{}, turn: make(chan struct{}, 1)}
+	b := &bridge{a: a, dir: path.Clean(dir), offered: map[string]bool{}, turn: make(chan struct{}, 1),
+		maxCalls: bridgeCallsPerStep * a.sk.Steps()}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, &sdk.ServerOptions{
 		// Tools only, and no list_changed: the list is fixed. The default
 		// capabilities would also announce logging.
@@ -159,7 +182,9 @@ func (b *bridge) shut() {
 
 // call runs one of the CLI's tool calls through a.call. A tool's error is a
 // result with isError and its message, as for kōjō's model a tool result
-// with the error: the CLI goes on.
+// with the error: the CLI goes on. So is a call past the run's bound
+// (maxCalls), and a call to one of kōjō's tools with arguments over
+// bridgeMaxArgs; neither reaches a.call, so neither makes a step.
 func (b *bridge) call(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 	select {
 	case b.turn <- struct{}{}:
@@ -167,7 +192,15 @@ func (b *bridge) call(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallT
 		return nil, ctx.Err()
 	}
 	defer func() { <-b.turn }()
-	out, err := b.a.call(ctx, models.ToolCall{Name: req.Params.Name, Input: req.Params.Arguments})
+	b.calls++
+	if b.calls > b.maxCalls {
+		return toolResult(fmt.Sprintf("too many calls: a CLI may make %d tool calls to kōjō in this run", b.maxCalls), true), nil
+	}
+	name, args := req.Params.Name, req.Params.Arguments
+	if !isMCPTool(name) && len(args) > bridgeMaxArgs {
+		return toolResult(fmt.Sprintf("refused: the arguments are over %d bytes", bridgeMaxArgs), true), nil
+	}
+	out, err := b.a.call(ctx, models.ToolCall{Name: name, Input: args}, fromCLI)
 	if err != nil {
 		return toolResult(err.Error(), true), nil
 	}
