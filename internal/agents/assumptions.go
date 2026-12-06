@@ -193,3 +193,119 @@ package agents
 //     (getting-started page). The hosts are x.ai and storage.googleapis.com;
 //     the second is not in the docs and is a guess at where the installer
 //     downloads from. `grok --version` is documented; its output format is not.
+
+// agy, Google's Antigravity CLI (recorded: agy 1.5.3 on macOS, gemini-3.8-flash-medium
+// through GEMINI_API_KEY with `modelProvider: gemini`, a fresh HOME; testdata/agy:
+// run.jsonl a write and a read, shell.jsonl a command and an edit, denied.jsonl
+// the deny rules at work, error.jsonl a refused key; paths rewritten to
+// /workspace). The saved docs' permissions page is a 404, so the rule syntax
+// below comes from the settings, sandbox, MCP and headless pages and from
+// running the CLI.
+//
+//  1. Usage is per step, not cumulative: each DONE `agent_response` step has
+//     its own `usage`, and the `result`'s usage is their sum (7091 + 2398 + 2191
+//     input tokens = 11680 in run.jsonl). `input_tokens` leaves out
+//     `cache_read_tokens` (total_tokens = input + output) and `output_tokens`
+//     already holds `thinking_tokens`. So every DONE response step is one Turn,
+//     MessageID `<conversation>:<step index>`, and the result adds nothing;
+//     only a stream whose steps carry no usage gets one Turn from the result's
+//     total. A step that answers with a tool call has usage and no text. The
+//     result's `num_turns` was 1 for three model responses (it seems to count
+//     the user's turn), so Result.Turns is the number of DONE response steps,
+//     and num_turns only when there were none. The stream reports no cost:
+//     CostUSD is 0 and the core prices the tokens.
+//  2. `text_delta` fragments come on ACTIVE lines and the last one on the DONE
+//     line; the parser joins them per step (a Streamer) and the Turn carries
+//     the text at DONE.
+//  3. A tool step has no call ID. Its ID here is `<conversation>:<step index>`
+//     (a subagent's steps may carry their own conversation ID: not seen). ACTIVE
+//     has `tool_info.parameters` (write_file and edit_file give the Path only,
+//     not the content); DONE adds `output` for run_command (the stdout and exit
+//     code) and read_file ("2 lines, 8 bytes"), none for a write. A refused call
+//     ends in state `ERROR` (the headless page lists only ACTIVE and DONE) with
+//     `tool_info.error` {type: TOOL_ERROR, message}; it is a ToolResult with
+//     IsError and no Changes. Tool names in the stream: run_command, read_file,
+//     write_file, edit_file, search_web, invoke_subagent, manage_subagents,
+//     manage_task, schedule. The init event's `tools` lists 62 names, among them
+//     write_to_file, replace_file_content, multi_replace_file_content, sed_file,
+//     view_file and notebook_edit, which the model said it did not have: the
+//     stream does not name tools as init does. agyChanges therefore counts every
+//     tool as a change except a short list known to only read.
+//  4. Narrowing. A permission rule is `action(target)` in settings.json's
+//     `permissions.deny`. The actions the docs and the runs show are `command`,
+//     `read_file`, `write_file`, `read_url` and `mcp`. Run against the real CLI
+//     with --dangerously-skip-permissions (the flag the command uses):
+//     `command(*)` refused run_command, whatever the command (`a; b`, a pipe,
+//     two lines); `write_file(*)` refused both write_file and edit_file, for a
+//     file in the workspace, one outside it and one with a space in its name (a
+//     relative path is refused earlier, "must be an absolute path"); a subagent
+//     (`invoke_subagent`, type `self`) was refused the same way; and the rules
+//     won over the flag ("Matches user-configured deny rule"). Narrow is true on
+//     that. What was not run: the tools init lists that the model did not have
+//     (sed_file, multi_replace_file_content, replace_file_content,
+//     write_to_file, notebook_edit, run_workflow, send_command_input, the browser
+//     tools), a subagent of another type (`define_subagent`), and an MCP server
+//     other than kōjō's. The rules are by action, so a tool that goes through
+//     `command` or `write_file` is covered; one with an action of its own is
+//     not. `unsandboxed(...)` is for business accounts and is not set.
+//  5. Web. `read_url(*)` is the only web rule the docs name (`read_url`
+//     allowlists the sandbox's domains). `search_web` ran under `read_url(*)`,
+//     `search_web(*)`, `web_search(*)` and `search_web`, so no rule found stops
+//     it: Web=false does not turn agy's web search off. Whether it goes out
+//     from the sandbox or from Google's side was not checked. `read_url_content`
+//     was not offered to the model.
+//  6. A refused key (a made-up one): exit 3, stderr `error: agent executor error
+//     ...` and `AGY_ERROR: {...}`, stdout `init`, a `user_input` step, an
+//     `error_message` step with no text and a `result` with status ERROR and
+//     `error` (Google's 400, API_KEY_INVALID). The Result's text is `error`.
+//     A tool refused by a deny rule does not fail the run (exit 0, SUCCESS);
+//     an unknown --model exits 1 (headless page). Status other than SUCCESS
+//     (ERROR, CANCELED, INTERRUPTED, INVALID, WAITING) is an error Result. A
+//     stream that ends without `result` (a kill, a crash, a timeout) yields no
+//     Result: the core builds one from the exit status.
+//  7. No system flag. Files writes `system-prompt.md` (the system text and a
+//     blank line; empty without one) under HOME, and Command is
+//     `sh -c <script> agy <prompt file> <system file> [--model m] [args]` whose
+//     script joins `cat "$2" "$1"` into one argument of `-p`. Nothing but the
+//     script's own words is in the script. `$(...)` drops trailing newlines. A
+//     prompt starting with `--model ...` stayed the value of `-p` (run). The
+//     prompt is one argv element, so the system text and the prompt together
+//     are limited by the OS (Linux: 128 KiB per argument); nothing here knows
+//     the prompt's size, so the core must bound it. `--input-format stream-json`
+//     would take the prompt on stdin but needs it as JSON, which POSIX sh cannot
+//     write safely.
+//  8. Environment. GOOGLE_GEMINI_BASE_URL is in the install page; set to a dead
+//     address, the request went to `<base>/v1beta/models/<m>:streamGenerateContent`,
+//     so a base URL has no /v1beta. AGY_CLI_DISABLE_AUTO_UPDATE is in the
+//     binary's strings and in none of the saved docs. The key's header
+//     (`x-goog-api-key`, no prefix) is the Gemini API's; agy's own request was
+//     not observed, and the recordings were made with the key in the
+//     environment, not through kojo-proxy. agy keeps state under HOME/.gemini
+//     (config/, antigravity-cli/: conversations, logs, brain, builtin plugins)
+//     and, with `modelProvider: gemini`, needed no sign-in.
+//  9. Install. The manifests are `linux_amd64.json` and `linux_arm64.json` (not
+//     x64) with `version`, `url` and `sha512`; the tarball holds one file,
+//     `antigravity`, installed as `agy` (a Debian container ran it: 1.5.25). The
+//     manifest names the newest build only, so an older pin fails with a message.
+//     The tarball must be on storage.googleapis.com. The script ran in
+//     debian:stable-slim (dash) with curl installed. PATH must reach
+//     $HOME/.local/bin of the user that installed; the saved install page has no
+//     install commands. `agy --version` prints just `1.5.3`.
+// 10. MCP. mcp_config.json is `{"mcpServers": {"kojo": {"command", "args"}}}` as in
+//     the MCP page. A server of the same name in the workspace's
+//     `.agents/mcp_config.json` is ignored if the global one is already
+//     running ("the server that is already running keeps it"): not tried. The
+//     bridge was not run: no kojo server exists in a recording. With
+//     --dangerously-skip-permissions an MCP tool is approved.
+// 11. RepoPaths: AGENTS.md and GEMINI.md, `.agents/{AGENTS.md,GEMINI.md,rules/,
+//     rules.json,mcp_config.json,hooks.json,plugins/,skills/}` (rules.json may
+//     point outside the repository), the legacy `.agent/rules`, all in the
+//     working folder and its parents up to the repository root. There is no
+//     switch to turn any of it off. `.gemini/skills` was the old skills path
+//     and is no longer read.
+// 12. Not supported by agy and left to the core: MaxTurns, BudgetUSD (no flag
+//     for either). `--print-timeout` is not used. Plugins are copied into
+//     HOME/.gemini/config/plugins/<name> (settings page); the plugin manifest
+//     (`plugin.json`) was not read, and nothing was run with a plugin.
+// 13. The model slug is what `agy models` lists (gemini-3.8-flash-medium; the
+//     Gemini API lists gemini-3.8-flash and the gemini-4 models).
