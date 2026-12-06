@@ -66,6 +66,7 @@ type Options struct {
 // Client is a connection to one server.
 type Client struct {
 	session   *sdk.ClientSession
+	transport *http.Transport
 	timeout   time.Duration
 	maxResult int
 
@@ -98,6 +99,7 @@ func newTransport(o Options) *http.Transport {
 		DialContext:         g.DialContext,
 		TLSClientConfig:     o.tlsConfig,
 		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
 		// A proxy from the environment would be dialed instead of the
 		// server, and the guard would check the proxy only.
 		Proxy: nil,
@@ -127,15 +129,20 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	if o.MaxResult <= 0 {
 		o.MaxResult = defaultMaxResult
 	}
-	hc := &http.Client{Transport: headerTransport{next: newTransport(o), header: o.Header, value: o.Value}}
+	tr := newTransport(o)
+	hc := &http.Client{Transport: headerTransport{next: tr, header: o.Header, value: o.Value}}
 	c := sdk.NewClient(&sdk.Implementation{Name: "kojo", Version: "1"}, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	cs, err := c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: rawURL, HTTPClient: hc, MaxRetries: -1}, nil)
+	cs, err := c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: rawURL, HTTPClient: hc, MaxRetries: -1,
+		// Nothing here needs server-initiated messages, and with retries
+		// off the session would end for good when that stream does.
+		DisableStandaloneSSE: true}, nil)
 	if err != nil {
+		tr.CloseIdleConnections()
 		return nil, fmt.Errorf("mcp connect: %w", err)
 	}
-	return &Client{session: cs, timeout: o.Timeout, maxResult: o.MaxResult}, nil
+	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
 }
 
 // Tools lists the server's tools. The list is cached after the first call.
@@ -228,5 +235,9 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 	return out, nil
 }
 
-// Close ends the session.
-func (c *Client) Close() error { return c.session.Close() }
+// Close ends the session and closes its idle connections.
+func (c *Client) Close() error {
+	err := c.session.Close()
+	c.transport.CloseIdleConnections()
+	return err
+}

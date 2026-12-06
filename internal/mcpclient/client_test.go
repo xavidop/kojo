@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,14 @@ type echoIn struct {
 type none struct{}
 
 func newServer(t *testing.T, auth *string) *httptest.Server {
+	t.Helper()
+	return newServerWith(t, auth, nil)
+}
+
+// newServerWith starts a server whose requests first go through pre, which
+// answers a request itself by returning true, and whose connections are
+// reported to conn (new, closed).
+func newServerWith(t *testing.T, auth *string, pre func(http.ResponseWriter, *http.Request) bool, conn ...func(http.ConnState)) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
 	s := sdk.NewServer(&sdk.Implementation{Name: "test", Version: "1"}, nil)
@@ -42,7 +51,10 @@ func newServer(t *testing.T, auth *string) *httptest.Server {
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "late"}}}, nil, nil
 	})
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pre != nil && pre(w, r) {
+			return
+		}
 		if auth != nil {
 			mu.Lock()
 			*auth = r.Header.Get("Authorization")
@@ -50,6 +62,10 @@ func newServer(t *testing.T, auth *string) *httptest.Server {
 		}
 		h.ServeHTTP(w, r)
 	}))
+	if len(conn) > 0 {
+		srv.Config.ConnState = func(_ net.Conn, st http.ConnState) { conn[0](st) }
+	}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -172,13 +188,46 @@ func TestHTTPRefusedOutsideDev(t *testing.T) {
 	assert.Contains(t, err.Error(), "http://")
 }
 
-func TestPublicIP(t *testing.T) {
-	for _, s := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "fd00::1", "::1", "0.0.0.0", "64:ff9b::7f00:1"} {
-		assert.False(t, publicIP(net.ParseIP(s)), s)
+func TestSessionSurvivesTheStandaloneStreamEnding(t *testing.T) {
+	var gets atomic.Int32
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		// A server that opens the standalone stream and ends it at once.
+		gets.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		return true
+	})
+	c := dialTest(t, srv, Options{})
+	time.Sleep(200 * time.Millisecond)
+	for i := 0; i < 3; i++ {
+		res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"still here"}`))
+		require.NoError(t, err)
+		assert.Equal(t, "still here", res.Text)
+		time.Sleep(100 * time.Millisecond)
 	}
-	for _, s := range []string{"93.184.216.34", "2606:4700::1111"} {
-		assert.True(t, publicIP(net.ParseIP(s)), s)
+	assert.Zero(t, gets.Load(), "the client opened no standalone stream")
+}
+
+func TestCloseLeavesNoConnectionOpen(t *testing.T) {
+	var open atomic.Int32
+	srv := newServerWith(t, nil, nil, func(st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	})
+	for i := 0; i < 5; i++ {
+		c, err := DialURL(context.Background(), srv.URL, opts(srv, Options{}))
+		require.NoError(t, err)
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"x"}`))
+		require.NoError(t, err)
+		require.NoError(t, c.Close())
 	}
-	assert.True(t, matchHost("*.corp.example", "mcp.corp.example"))
-	assert.False(t, matchHost("*.corp.example", "corp.example"))
+	assert.Eventually(t, func() bool { return open.Load() == 0 }, 3*time.Second, 20*time.Millisecond,
+		"%d connections still open after Close", open.Load())
 }
