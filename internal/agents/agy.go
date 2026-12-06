@@ -28,11 +28,14 @@ func (agy) Binary() string { return "agy" }
 // that is not on storage.googleapis.com, checks the digest, and installs the
 // one file in the tarball (named `antigravity`) as `agy`. The manifest names
 // only the newest build, so a pin of an older version fails here. The version
-// is the only value in the script, and shellWord leaves it only its own
-// characters.
+// is the only value in the script; one with other characters than a
+// version's makes the command fail without it.
 func (agy) Install(version string) []string {
 	if version == "" {
 		return nil
+	}
+	if shellWord(version) != version {
+		return []string{`echo "agy: the pinned version is not a valid version" >&2; exit 1`}
 	}
 	return []string{`set -eu
 case "$(uname -m)" in
@@ -40,15 +43,16 @@ case "$(uname -m)" in
   aarch64|arm64) arch=arm64 ;;
   *) echo "agy: no Linux build for $(uname -m)" >&2; exit 1 ;;
 esac
-m=$(curl -fsSL "https://` + agyManifestHost + `/manifests/linux_$arch.json")
+m=$(curl --proto '=https' --proto-redir '=https' -fsSL "https://` + agyManifestHost + `/manifests/linux_$arch.json")
 field() { printf '%s\n' "$m" | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' | head -n 1; }
 v=$(field version); u=$(field url); s=$(field sha512)
-[ "$v" = ` + shQuote(shellWord(version)) + ` ] || { echo "agy: the updater serves $v, not the pinned version" >&2; exit 1; }
+[ "$v" = ` + shQuote(version) + ` ] || { echo "agy: the updater serves another version than the one pinned" >&2; exit 1; }
 case "$u" in https://storage.googleapis.com/*) ;; *) echo "agy: the updater named a download outside storage.googleapis.com" >&2; exit 1 ;; esac
-[ -n "$s" ] || { echo "agy: the updater gave no sha512" >&2; exit 1; }
+case "$s" in *[!0-9a-f]*) s= ;; esac
+[ "${#s}" -eq 128 ] || { echo "agy: the updater gave no valid sha512" >&2; exit 1; }
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-curl -fsSL -o "$d/agy.tar.gz" "$u"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$d/agy.tar.gz" "$u"
 printf '%s  %s\n' "$s" "$d/agy.tar.gz" | sha512sum -c -
 tar -xzf "$d/agy.tar.gz" -C "$d" antigravity
 mkdir -p "$HOME/.local/bin"
@@ -86,7 +90,8 @@ func (agy) Env(c Config) map[string]string {
 // rules are one per action, not per tool: `command(*)` stops run_command and
 // `write_file(*)` stops write_file and edit_file, in subagents too, and both
 // win over --dangerously-skip-permissions (testdata/agy/denied.jsonl).
-// `read_url(*)` is the only web rule agy has; search_web is not under it.
+// `read_url(*)` denies the read_url_content tool when agy offers it; it does
+// not reach search_web, which nothing turns off (CanDisableWeb).
 func (agy) Files(c Config) (map[string][]byte, error) {
 	settings := map[string]any{"modelProvider": "gemini"}
 	var deny []string
@@ -148,9 +153,19 @@ func (agy) Command(c Config) []string {
 	return append(argv, c.Args...)
 }
 
-// Narrow: both kinds of tool are denied by action rule and the rules held in
-// every recording, subagents included (assumptions.go, agy 6).
+// Narrow: true for both sides because every tool agy 1.5.3 offers the model
+// that runs a command or writes a file (run_command, write_file, edit_file, and
+// through define_subagent/invoke_subagent, schedule and send_message) was
+// refused by the `command(*)` and `write_file(*)` rules on the real CLI, with
+// --dangerously-skip-permissions on (assumptions.go, agy 4). The docs say only
+// that a `write_file` rule governs creating or editing files.
 func (agy) Narrow(noShell, noEdit bool) bool { return true }
+
+// CanDisableWeb is false: agy's search_web ran under every deny rule, mode and
+// setting tried (assumptions.go, agy 5), and runs on Google's side, outside
+// the sandbox's egress allowlist. The core runs agy only for an engine with
+// `web: true` and otherwise uses kōjō's own agent (ruling R11).
+func (agy) CanDisableWeb() bool { return false }
 
 // RepoPaths: what agy loads from a workspace whatever kōjō says. `.agents`
 // holds the workspace MCP config, hooks (which run commands), plugins, rules,

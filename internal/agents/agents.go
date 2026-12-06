@@ -135,3 +135,12 @@ func Names() []string {
 	sort.Strings(out)
 	return out
 }
+
+// WebLimiter is implemented by an adapter that may be unable to turn the
+// CLI's own web access off. The core runs an engine whose adapter answers
+// false only when the engine is configured with web: true, and otherwise falls
+// back to kōjō's own agent (§17.10, ruling R11). An adapter that does not
+// implement it counts as able.
+type WebLimiter interface {
+	CanDisableWeb() bool
+}

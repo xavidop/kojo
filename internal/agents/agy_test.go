@@ -111,7 +111,8 @@ func TestAgyFiles(t *testing.T) {
 		string(files[".gemini/config/mcp_config.json"]))
 	assert.Equal(t, "Be brief.\n\n", string(files["system-prompt.md"]))
 
-	// Each tool a skill keeps is one deny rule fewer; web search is a rule too.
+	// Each tool a skill keeps is one deny rule fewer. read_url(*) only covers
+	// the read_url_content tool: it does not turn web search off (CanDisableWeb).
 	for _, tc := range []struct {
 		c    Config
 		deny string
@@ -148,13 +149,21 @@ func sortedKeys(m map[string][]byte) []string {
 	return out
 }
 
-// Narrow is true because a permission rule per action (`command`,
-// `write_file`) denied every tool the recordings could provoke, subagents
-// included; the rules are pinned here and in TestAgyFiles.
+// The tools agy 1.5.3 offered the model in tools.jsonl (the model listed them;
+// init names 62, the rest are listed but not offered).
+var agyOffered = []string{"ask_question", "define_subagent", "edit_file", "invoke_subagent", "manage_subagents",
+	"manage_task", "read_file", "run_command", "schedule", "search_web", "send_message", "write_file"}
+
+// Narrow is true for each side because every offered tool that runs a command
+// or writes a file was refused on the real CLI with the approve-all flag on:
+// run_command, write_file, edit_file directly (denied.jsonl), through a
+// subagent of the built-in type and of a type the model defined with
+// enable_write_tools (subagent.jsonl), and through a scheduled prompt and a
+// message to itself (schedule.jsonl).
 func TestAgyNarrow(t *testing.T) {
 	a := agyAdapter(t)
 	for _, c := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
-		assert.True(t, a.Narrow(c[0], c[1]))
+		assert.True(t, a.Narrow(c[0], c[1]), "%v", c)
 		files, err := a.Files(Config{Web: true, NoShell: c[0], NoEdit: c[1]})
 		require.NoError(t, err)
 		var s struct {
@@ -166,10 +175,63 @@ func TestAgyNarrow(t *testing.T) {
 		assert.Equal(t, c[0], contains(s.Permissions.Deny, "command(*)"))
 		assert.Equal(t, c[1], contains(s.Permissions.Deny, "write_file(*)"))
 	}
-	// The flag that approves everything is on the command line, so the rules
-	// must beat it: they did, in testdata/agy/denied.jsonl.
-	argv := a.Command(Config{PromptFile: "/p", NoShell: true})
-	assert.Contains(t, argv, "sh")
+	assert.Equal(t, agyOffered, agyOfferedIn(t))
+	for _, f := range []string{"denied.jsonl", "schedule.jsonl"} {
+		var refused, ran int
+		for _, e := range agyEvents(t, f) {
+			if e.Kind != ToolResult || (e.ToolName != "run_command" && e.ToolName != "write_file" && e.ToolName != "edit_file") {
+				continue
+			}
+			if e.IsError && strings.Contains(string(e.Output), "Matches user-configured deny rule") {
+				refused++
+			} else {
+				ran++
+			}
+			assert.False(t, e.Changes, f)
+		}
+		assert.Zero(t, ran, f)
+		assert.Positive(t, refused, f)
+	}
+	// A subagent's own steps are not in the stream: its refusals are in the
+	// model's report of them, a command and a write, and nothing was created.
+	var last string
+	for _, e := range agyEvents(t, "subagent.jsonl") {
+		if e.Kind == Result {
+			last = e.Text
+		}
+	}
+	assert.Contains(t, last, "Permission denied for command(echo built)")
+	assert.Contains(t, last, "Permission denied for write_file(")
+}
+
+// agyOfferedIn reads the tool names the model listed in tools.jsonl.
+func agyOfferedIn(t *testing.T) []string {
+	t.Helper()
+	evs := agyEvents(t, "tools.jsonl")
+	var text string
+	for _, e := range evs {
+		if e.Kind == Result {
+			text = e.Text
+		}
+	}
+	return strings.Fields(text)
+}
+
+// agy offers a web search no rule turns off, so the core must not trust it to
+// keep to the allowlist.
+func TestAgyCannotDisableWeb(t *testing.T) {
+	wl, ok := agyAdapter(t).(WebLimiter)
+	require.True(t, ok)
+	assert.False(t, wl.CanDisableWeb())
+	_, ok = mustGet(t, "claude-code").(WebLimiter)
+	assert.False(t, ok, "an adapter without the method counts as able")
+}
+
+func mustGet(t *testing.T, name string) Adapter {
+	t.Helper()
+	a, ok := Get(name)
+	require.True(t, ok)
+	return a
 }
 
 func contains(s []string, v string) bool {
@@ -200,12 +262,16 @@ func TestAgyEnvKeyInstallAndVersion(t *testing.T) {
 	s := got[0]
 	assert.Contains(t, s, "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_$arch.json")
 	assert.Contains(t, s, "sha512sum -c")
+	assert.Contains(t, s, "curl --proto '=https' --proto-redir '=https' -fsSL")
+	assert.Contains(t, s, `-eq 128`)
+	assert.NotContains(t, s, `$v" >&2`)
 	assert.Contains(t, s, `"$HOME/.local/bin/agy"`)
 	assert.Contains(t, s, `'1.5.25'`)
 	// A hostile version never reaches the script.
 	got = a.Install("1.5.25'; rm -rf /")
 	assert.NotContains(t, got[0], "1.5.25")
-	assert.Contains(t, got[0], `= 'invalid'`)
+	assert.Contains(t, got[0], "not a valid version")
+	assert.Contains(t, got[0], "exit 1")
 }
 
 func TestAgyParsesARun(t *testing.T) {

@@ -233,27 +233,49 @@ package agents
 //     tool as a change except a short list known to only read.
 //  4. Narrowing. A permission rule is `action(target)` in settings.json's
 //     `permissions.deny`. The actions the docs and the runs show are `command`,
-//     `read_file`, `write_file`, `read_url` and `mcp`. Run against the real CLI
-//     with --dangerously-skip-permissions (the flag the command uses):
-//     `command(*)` refused run_command, whatever the command (`a; b`, a pipe,
-//     two lines); `write_file(*)` refused both write_file and edit_file, for a
-//     file in the workspace, one outside it and one with a space in its name (a
-//     relative path is refused earlier, "must be an absolute path"); a subagent
-//     (`invoke_subagent`, type `self`) was refused the same way; and the rules
-//     won over the flag ("Matches user-configured deny rule"). Narrow is true on
-//     that. What was not run: the tools init lists that the model did not have
-//     (sed_file, multi_replace_file_content, replace_file_content,
-//     write_to_file, notebook_edit, run_workflow, send_command_input, the browser
-//     tools), a subagent of another type (`define_subagent`), and an MCP server
-//     other than kōjō's. The rules are by action, so a tool that goes through
-//     `command` or `write_file` is covered; one with an action of its own is
-//     not. `unsandboxed(...)` is for business accounts and is not set.
-//  5. Web. `read_url(*)` is the only web rule the docs name (`read_url`
-//     allowlists the sandbox's domains). `search_web` ran under `read_url(*)`,
-//     `search_web(*)`, `web_search(*)` and `search_web`, so no rule found stops
-//     it: Web=false does not turn agy's web search off. Whether it goes out
-//     from the sandbox or from Google's side was not checked. `read_url_content`
-//     was not offered to the model.
+//     `read_file`, `write_file`, `read_url` and `mcp`. The docs (the saved
+//     permissions page is a 404) say only that a `write_file` rule governs
+//     creating or editing files and a `command` rule a command; they do not say
+//     the rules are categories of every tool, so Narrow rests on runs against
+//     agy 1.5.3 with --dangerously-skip-permissions (the flag the command uses).
+//     The model, asked to list its tools (tools.jsonl), has 12: ask_question,
+//     define_subagent, edit_file, invoke_subagent, manage_subagents,
+//     manage_task, read_file, run_command, schedule, search_web, send_message,
+//     write_file. Of these, with `command(*)` and `write_file(*)` denied:
+//     run_command was refused, whatever the command (`a; b`, a pipe, two lines);
+//     write_file and edit_file were refused, inside the workspace, outside it and
+//     with a space in the name (a relative path is refused earlier, "must be an
+//     absolute path"); an `invoke_subagent` subagent, of type `self` and of a type
+//     the model made with define_subagent (enable_write_tools true), was refused
+//     both (subagent.jsonl; its own steps are not in the stream, only its report);
+//     a `schedule`d prompt and a send_message to itself, run later, were refused
+//     (schedule.jsonl). manage_task and manage_subagents only list or stop;
+//     ask_question asks. So Narrow is true for both sides. The rules won over
+//     the flag ("Matches user-configured deny rule"). Listed by init (62 names)
+//     but not offered to the model, so neither covered nor refused: sed_file,
+//     multi_replace_file_content, replace_file_content, write_to_file,
+//     notebook_edit, run_workflow, send_command_input, execute_browser_javascript
+//     and the other browser tools, read_url_content. Another --mode, a Chrome in
+//     the sandbox or a newer agy may offer them; the rules are by action, so a
+//     tool that goes through `command` or `write_file` is covered and one with an
+//     action of its own is not. `unsandboxed(...)` is for business accounts and
+//     is not set.
+//  5. Web. agy's `search_web` cannot be turned off, and it is not under the
+//     sandbox's egress allowlist as far as seen (whether it leaves from the
+//     sandbox or from Google was not checked). Tried on 1.5.3: the deny rules
+//     `read_url(*)`, `search_web(*)`, `web_search(*)`, `search_web`, `web(*)`,
+//     `search(*)`, `browser(*)`; `--mode plan`; `--sandbox`; no approve-all flag
+//     with only `command`, `write_file` and `mcp` allowed (the docs say web
+//     tools ask in request-review; search_web ran without asking); and
+//     --settings keys webSearch, cascadeWebSearchEnabled, enableWebSearch,
+//     disableWebSearch, webSearchEnabled, enableWebSearchTool, disableWebTools
+//     (--settings refuses a key it does not know: "unknown setting"). The
+//     binary's strings name a CASCADE_WEB_SEARCH_ENABLED field, which no setting
+//     or documented switch reaches. So the adapter implements WebLimiter and
+//     CanDisableWeb() is false: by ruling R11 the core runs agy only for an
+//     engine with `web: true` and otherwise falls back to kōjō's own agent.
+//     `read_url(*)` is still written when Web is false, for read_url_content if
+//     agy offers it.
 //  6. A refused key (a made-up one): exit 3, stderr `error: agent executor error
 //     ...` and `AGY_ERROR: {...}`, stdout `init`, a `user_input` step, an
 //     `error_message` step with no text and a `result` with status ERROR and
@@ -287,8 +309,12 @@ package agents
 //     x64) with `version`, `url` and `sha512`; the tarball holds one file,
 //     `antigravity`, installed as `agy` (a Debian container ran it: 1.5.25). The
 //     manifest names the newest build only, so an older pin fails with a message.
-//     The tarball must be on storage.googleapis.com. The script ran in
-//     debian:stable-slim (dash) with curl installed. PATH must reach
+//     The tarball must be on storage.googleapis.com, both downloads use
+//     `--proto '=https'`, and the sha512 must be 128 hex characters. The
+//     checksum comes from the same manifest host as the tarball, so it detects a
+//     corrupt download, not a compromised manifest. A pin with other characters
+//     than a version's makes the install fail with "not a valid version". The
+//     script ran in debian:stable-slim (dash) with curl installed. PATH must reach
 //     $HOME/.local/bin of the user that installed; the saved install page has no
 //     install commands. `agy --version` prints just `1.5.3`.
 // 10. MCP. mcp_config.json is `{"mcpServers": {"kojo": {"command", "args"}}}` as in
