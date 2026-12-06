@@ -59,9 +59,15 @@ exec cat >"$d/out"
 `
 
 const (
-	// maxLine bounds one line from the far end, as the SDK's stdio
+	// maxLine bounds one line from a server's far end, as the SDK's stdio
 	// transport bounds a frame. A longer line ends the pipe.
 	maxLine = sdk.DefaultMaxLineLength
+	// relayMaxLine bounds one line from a relay's far end instead: any
+	// process in the sandbox can write to out, and the SDK's decoding of a
+	// line can take many times its size (a call's _meta of 15 MiB of
+	// empty objects held about 431 MiB). kōjō's tools and the MCP tools it
+	// passes on take far smaller arguments.
+	relayMaxLine = 4 << 20
 	// longExecTimeout bounds the reading Exec. A pipe lives until Close or
 	// until the far end exits; the sandbox's TTL ends it sooner.
 	longExecTimeout = 24 * time.Hour
@@ -117,6 +123,9 @@ type Pipe struct {
 	dir   string
 	files []string        // removed by Close
 	bg    context.Context // the opening context's values, for Close
+	// maxLine bounds one line from the far end: maxLine, or relayMaxLine
+	// for a relay.
+	maxLine int
 
 	lines  chan []byte
 	out    *lineWriter
@@ -159,7 +168,8 @@ func OpenServerPipe(ctx context.Context, sb sandbox.Sandbox, dir string, command
 
 // OpenRelayPipe makes the FIFOs in and out and the script relay.sh in dir,
 // and reads out until Close: the pipe of kōjō's own server for a CLI, which
-// starts relay.sh as its stdio server. ctx bounds the opening only.
+// starts relay.sh as its stdio server. ctx bounds the opening only. Its
+// lines are bounded at relayMaxLine, not maxLine.
 //
 // Until the CLI has started relay.sh, nothing reads in: a write blocks in
 // open(2) until its deadline, then fails, which ends the pipe and the
@@ -171,6 +181,7 @@ func OpenRelayPipe(ctx context.Context, sb sandbox.Sandbox, dir string) (*Pipe, 
 	if err != nil {
 		return nil, err
 	}
+	p.maxLine = relayMaxLine
 	p.start(ctx, sandbox.ExecRequest{Command: []string{"cat", path.Join(p.dir, "out")}})
 	return p, nil
 }
@@ -192,13 +203,14 @@ func newPipe(ctx context.Context, sb sandbox.Sandbox, dir, setup, stdin string, 
 		return nil, fmt.Errorf("mcp pipe: make the FIFOs in %s: exit code %d: %s", dir, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	p := &Pipe{
-		sb:     sb,
-		dir:    dir,
-		bg:     context.WithoutCancel(ctx),
-		lines:  make(chan []byte),
-		done:   make(chan struct{}),
-		sem:    make(chan struct{}, 1),
-		closed: make(chan struct{}),
+		sb:      sb,
+		dir:     dir,
+		bg:      context.WithoutCancel(ctx),
+		maxLine: maxLine,
+		lines:   make(chan []byte),
+		done:    make(chan struct{}),
+		sem:     make(chan struct{}, 1),
+		closed:  make(chan struct{}),
 	}
 	p.writeTimeout.Store(int64(defaultTimeout))
 	for _, f := range files {
@@ -396,9 +408,9 @@ func (w *lineWriter) Write(b []byte) (int, error) {
 		if i >= 0 {
 			chunk = b[:i]
 		}
-		if len(w.buf)+len(chunk) > maxLine {
+		if len(w.buf)+len(chunk) > w.p.maxLine {
 			w.finished, w.buf = true, nil
-			w.p.endNow(fmt.Errorf("mcp pipe: the process in the sandbox wrote a line longer than %d bytes", maxLine))
+			w.p.endNow(fmt.Errorf("mcp pipe: the process in the sandbox wrote a line longer than %d bytes", w.p.maxLine))
 			w.p.cancel()
 			break
 		}

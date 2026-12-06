@@ -509,6 +509,42 @@ func TestLineTooLongEndsThePipe(t *testing.T) {
 	assert.Contains(t, err.Error(), "longer than")
 }
 
+// A relay's far end is any process in the sandbox, and the SDK's decoding
+// of a line can take many times its size: a relay's lines are bounded at
+// 4 MiB, where a server's are at 16 MiB.
+func TestRelayLinesAreBoundedLower(t *testing.T) {
+	open := func(t *testing.T) (*Pipe, *os.File) {
+		t.Helper()
+		_, sb, dir := localSandbox(t)
+		p, err := OpenRelayPipe(context.Background(), sb, dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = p.Close() })
+		// Stands in for relay.sh, which writes the CLI's requests to out.
+		out, err := os.OpenFile(filepath.Join(dir, "out"), os.O_WRONLY, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = out.Close() })
+		return p, out
+	}
+	t.Run("a line of 4 MiB arrives", func(t *testing.T) {
+		p, out := open(t)
+		go func() { _, _ = io.WriteString(out, strings.Repeat("a", relayMaxLine)+"\n") }()
+		assert.Len(t, receive(t, p), relayMaxLine)
+	})
+	t.Run("a longer line ends the pipe", func(t *testing.T) {
+		p, out := open(t)
+		go func() { _, _ = io.WriteString(out, strings.Repeat("a", relayMaxLine+1)+"\n") }()
+		select {
+		case _, ok := <-p.Lines():
+			assert.False(t, ok, "a line arrived")
+		case <-time.After(20 * time.Second):
+			t.Fatal("the pipe did not end")
+		}
+		err := p.Write(context.Background(), []byte(`{}`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), fmt.Sprintf("longer than %d bytes", relayMaxLine))
+	})
+}
+
 func TestWriteTimeoutBoundsAWriteWithoutDeadline(t *testing.T) {
 	// jsonrpc2 writes a server's answers with a context that never ends:
 	// the pipe's own timeout is what bounds them.
@@ -818,7 +854,8 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 // answers unread gets a few of them taken, not one line's worth per call.
 func TestLargeCallsAreBounded(t *testing.T) {
 	_, _, dir, out := rawRelay(t, sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil))
-	const calls, size = maxPendingCalls, 4 << 20
+	// Each call's line just fits a relay's bound.
+	const calls, size = maxPendingCalls, relayMaxLine - 1<<10
 	pad := strings.Repeat("x", size)
 	var written atomic.Int64
 	go func() {
