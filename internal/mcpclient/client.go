@@ -1,6 +1,9 @@
-// Package mcpclient is kōjō's client for remote MCP servers over Streamable
-// HTTP. Every connection goes through an address guard (guard.go), so a
-// server name cannot be used to reach the host's own network.
+// Package mcpclient is kōjō's MCP client. It reaches remote servers over
+// Streamable HTTP (DialURL), each connection through an address guard
+// (guard.go) so a server name cannot be used to reach the host's own
+// network, and servers that run in a sandbox over FIFOs (DialSandbox,
+// pipe.go). Pipes also carry kōjō's own server to a coding-agent CLI in a
+// sandbox (OpenRelayPipe).
 package mcpclient
 
 import (
@@ -63,10 +66,25 @@ type Options struct {
 	tlsConfig *tls.Config
 }
 
+// withDefaults fills in Timeout and MaxResult.
+func (o Options) withDefaults() Options {
+	if o.Timeout <= 0 {
+		o.Timeout = defaultTimeout
+	}
+	if o.MaxResult <= 0 {
+		o.MaxResult = defaultMaxResult
+	}
+	return o
+}
+
+var clientImplementation = &sdk.Implementation{Name: "kojo", Version: "1"}
+
 // Client is a connection to one server.
 type Client struct {
-	session   *sdk.ClientSession
+	session *sdk.ClientSession
+	// transport is a URL server's; pipe is a sandbox server's.
 	transport *http.Transport
+	pipe      *Pipe
 	timeout   time.Duration
 	maxResult int
 
@@ -123,15 +141,10 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("mcp url: no host")
 	}
-	if o.Timeout <= 0 {
-		o.Timeout = defaultTimeout
-	}
-	if o.MaxResult <= 0 {
-		o.MaxResult = defaultMaxResult
-	}
+	o = o.withDefaults()
 	tr := newTransport(o)
 	hc := &http.Client{Transport: headerTransport{next: tr, header: o.Header, value: o.Value}}
-	c := sdk.NewClient(&sdk.Implementation{Name: "kojo", Version: "1"}, nil)
+	c := sdk.NewClient(clientImplementation, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	cs, err := c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: rawURL, HTTPClient: hc, MaxRetries: -1,
@@ -235,9 +248,16 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 	return out, nil
 }
 
-// Close ends the session and closes its idle connections.
+// Close ends the session and releases what it held: a URL server's idle
+// connections, or a sandbox server's Exec, its FIFO and the goroutines that
+// served them. It does so even when the session had already ended.
 func (c *Client) Close() error {
 	err := c.session.Close()
-	c.transport.CloseIdleConnections()
+	if c.transport != nil {
+		c.transport.CloseIdleConnections()
+	}
+	if c.pipe != nil {
+		err = errors.Join(err, c.pipe.Close())
+	}
 	return err
 }
