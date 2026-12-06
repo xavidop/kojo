@@ -200,3 +200,52 @@ func TestNarrow(t *testing.T) {
 	assert.Nil(t, a.LoadPlugins(Config{}))
 	assert.NotEmpty(t, a.RepoPaths())
 }
+
+// Claude Code repeats a message's usage on each of its lines; the tokens of a
+// run count once per message ID.
+func TestClaudeCountsTokensOncePerMessage(t *testing.T) {
+	raw, err := os.ReadFile("testdata/claude/run.jsonl")
+	require.NoError(t, err)
+	type usage struct{ in, out, cached int64 }
+	want := map[string]usage{}
+	lines := 0
+	for _, l := range strings.Split(string(raw), "\n") {
+		var d struct {
+			Type    string `json:"type"`
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+		}
+		if l == "" || json.Unmarshal([]byte(l), &d) != nil || d.Type != "assistant" {
+			continue
+		}
+		var u struct {
+			Message struct {
+				Usage struct {
+					In     int64 `json:"input_tokens"`
+					Out    int64 `json:"output_tokens"`
+					Cached int64 `json:"cache_read_input_tokens"`
+				} `json:"usage"`
+			} `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(l), &u))
+		lines++
+		want[d.Message.ID] = usage{u.Message.Usage.In, u.Message.Usage.Out, u.Message.Usage.Cached}
+	}
+	require.Less(t, len(want), lines, "the recording repeats a message on several lines")
+	var wantSum, got usage
+	for _, u := range want {
+		wantSum.in += u.in
+		wantSum.out += u.out
+		wantSum.cached += u.cached
+	}
+	for _, e := range readFile(t, claudeAdapter(t), "testdata/claude/run.jsonl") {
+		if e.Kind == Turn {
+			got.in += e.TokensIn
+			got.out += e.TokensOut
+			got.cached += e.TokensCached
+		}
+	}
+	assert.Equal(t, wantSum, got)
+	assert.Positive(t, got.out)
+}

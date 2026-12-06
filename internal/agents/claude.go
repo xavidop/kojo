@@ -152,6 +152,7 @@ type claudeLine struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
 	Message struct {
+		ID      string          `json:"id"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 		Usage   struct {
@@ -200,7 +201,7 @@ func (claude) Parse(line []byte) ([]Event, error) {
 				text = append(text, b.Text)
 			}
 		}
-		evs := []Event{{Kind: Turn, Model: l.Message.Model, TokensIn: l.Message.Usage.In,
+		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: l.Message.ID, TokensIn: l.Message.Usage.In,
 			TokensOut: l.Message.Usage.Out, TokensCached: l.Message.Usage.Cached,
 			Text: strings.Join(text, "\n")}}
 		for _, b := range blocks {

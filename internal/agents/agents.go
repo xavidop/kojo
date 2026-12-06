@@ -70,6 +70,7 @@ func (k EventKind) String() string {
 type Event struct {
 	Kind                              EventKind
 	Model                             string
+	MessageID                         string // Turn: the CLI's message ID; ReadEvents counts a repeated ID's tokens once
 	TokensIn, TokensOut, TokensCached int64
 	CostUSD                           float64 // only when the CLI reports one
 	Text                              string

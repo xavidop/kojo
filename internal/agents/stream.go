@@ -13,13 +13,15 @@ const MaxLine = 16 << 20
 // ReadEvents reads a CLI's stdout line by line and emits the events the
 // adapter finds. A line longer than MaxLine is skipped with a Note and the
 // reading goes on; a line that does not parse is a Note too. It returns the
-// reader's error, if any.
+// reader's error, if any. It also sets ToolName and Changes on tool results
+// (see Changer) and zeroes the tokens of a Turn whose MessageID it already saw.
 func ReadEvents(r io.Reader, a Adapter, emit func(Event)) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var line []byte
 	skipping := false
 	dropped := 0
 	calls := map[string]string{}
+	counted := map[string]bool{}
 	ch, _ := a.(Changer)
 	for {
 		chunk, err := br.ReadSlice('\n')
@@ -48,6 +50,16 @@ func ReadEvents(r io.Reader, a Adapter, emit func(Event)) error {
 				}
 				for _, e := range evs {
 					switch e.Kind {
+					case Turn:
+						// A CLI may repeat one message's usage on several lines
+						// (Claude Code writes a line per content block): count
+						// each message ID's tokens once.
+						if e.MessageID != "" {
+							if counted[e.MessageID] {
+								e.TokensIn, e.TokensOut, e.TokensCached = 0, 0, 0
+							}
+							counted[e.MessageID] = true
+						}
 					case ToolCall:
 						calls[e.ToolID] = e.ToolName
 					case ToolResult:

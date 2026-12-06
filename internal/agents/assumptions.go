@@ -26,10 +26,10 @@ package agents
 //     Edit, MultiEdit or NotebookEdit tool_use is covered by a hand-written
 //     line in the tests, taken from the documented tool names.
 //  4. A message's blocks come as separate `assistant` lines (thinking, text,
-//     tool_use). Each line is a Turn carrying the message's usage as that line
-//     reports it, and Parse is stateless, so a message split over lines may
-//     have its tokens counted more than once. The cost is the Result's
-//     total_cost_usd, which is not affected.
+//     tool_use), each repeating the message's id and usage (the recording
+//     shows it). Parse reports each line's usage with Event.MessageID;
+//     ReadEvents zeroes the tokens of a Turn whose MessageID it has already
+//     seen, so a message's tokens count once. Parse alone does not dedupe.
 //  5. A refused key is an assistant text "Invalid API key", then a `result`
 //     with is_error true, with exit code 1 (error.jsonl); the same Result
 //     shape holds for a 401 that comes later in a run.
