@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a24b50-5eda-7dd3-8c86-26eb1425dc49"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll write `hi` to `hello.txt` and read it back."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'printf %s hi > hello.txt && cat hello.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'printf %s hi > hello.txt && cat hello.txt'","aggregated_output":"hi","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":31707,"cached_input_tokens":15795,"cache_write_input_tokens":15906,"output_tokens":59,"reasoning_output_tokens":0}}
