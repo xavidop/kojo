@@ -1,0 +1,222 @@
+package agents
+
+import (
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+func init() { register(claude{}) }
+
+// claude is the Claude Code adapter.
+type claude struct{}
+
+func (claude) Name() string   { return "claude-code" }
+func (claude) Binary() string { return "claude" }
+
+func (claude) Install(version string) []string {
+	if version == "" {
+		return nil
+	}
+	return []string{"npm i -g @anthropic-ai/claude-code@" + shellWord(version)}
+}
+
+func (claude) InstallHosts() []string { return []string{"registry.npmjs.org"} }
+
+func (claude) Key(baseURL string) Key {
+	host := "api.anthropic.com"
+	if baseURL != "" {
+		if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
+			host = u.Host
+		}
+	}
+	return Key{Env: "ANTHROPIC_API_KEY", Host: host, Header: "x-api-key", Format: "%s"}
+}
+
+func (claude) VersionArgs() []string { return []string{"--version"} }
+
+var versionRE = regexp.MustCompile(`\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
+
+func (claude) ParseVersion(out string) string { return versionRE.FindString(out) }
+
+func (claude) Env(c Config) map[string]string {
+	env := map[string]string{
+		"CLAUDE_CONFIG_DIR":                        c.Home + "/config",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+		"DISABLE_AUTOUPDATER":                      "1",
+		"DISABLE_TELEMETRY":                        "1",
+		"DISABLE_ERROR_REPORTING":                  "1",
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":          "1",
+	}
+	if c.BaseURL != "" {
+		env["ANTHROPIC_BASE_URL"] = c.BaseURL
+	}
+	return env
+}
+
+func (claude) Files(c Config) (map[string][]byte, error) {
+	cmd := c.MCPCommand
+	if len(cmd) == 0 {
+		cmd = []string{"true"}
+	}
+	doc := map[string]any{"mcpServers": map[string]any{"kojo": map[string]any{
+		"type":    "stdio",
+		"command": cmd[0],
+		"args":    append([]string{}, cmd[1:]...),
+	}}}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{"mcp.json": append(b, '\n')}, nil
+}
+
+func (claude) Command(c Config) []string {
+	args := []string{"claude", "-p", "--output-format", "stream-json", "--verbose",
+		"--permission-mode", "bypassPermissions"}
+	if c.Model != "" {
+		args = append(args, "--model", c.Model)
+	}
+	if c.SystemFile != "" {
+		args = append(args, "--append-system-prompt-file", c.SystemFile)
+	}
+	args = append(args, "--mcp-config", c.Home+"/mcp.json")
+	if c.RepoConfig {
+		args = append(args, "--setting-sources", "user,project")
+	} else {
+		args = append(args, "--strict-mcp-config", "--setting-sources", "user")
+	}
+	args = append(args, "--disable-slash-commands")
+	if c.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(c.MaxTurns))
+	}
+	if c.BudgetUSD > 0 {
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(c.BudgetUSD, 'f', -1, 64))
+	}
+	var off []string
+	if c.NoShell {
+		off = append(off, "Bash")
+	}
+	if c.NoEdit {
+		off = append(off, "Edit", "Write", "MultiEdit", "NotebookEdit")
+	}
+	if !c.Web {
+		off = append(off, "WebSearch", "WebFetch")
+	}
+	if len(off) > 0 {
+		args = append(args, "--disallowedTools", strings.Join(off, ","))
+	}
+	for _, p := range c.PluginDirs {
+		args = append(args, "--plugin-dir", p.Dir)
+	}
+	return append(args, c.Args...)
+}
+
+func (claude) Narrow(noShell, noEdit bool) bool { return true }
+
+func (claude) RepoPaths() []string {
+	return []string{"CLAUDE.md", ".claude", ".mcp.json"}
+}
+
+func (claude) LoadPlugins(Config) []string { return nil }
+
+var changingTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "Bash": true}
+
+type claudeLine struct {
+	Type    string `json:"type"`
+	Subtype string `json:"subtype"`
+	Message struct {
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
+		Usage   struct {
+			In     int64 `json:"input_tokens"`
+			Out    int64 `json:"output_tokens"`
+			Cached int64 `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+	} `json:"message"`
+	IsError  bool    `json:"is_error"`
+	Result   string  `json:"result"`
+	NumTurns int     `json:"num_turns"`
+	Cost     float64 `json:"total_cost_usd"`
+	Model    string  `json:"model"`
+	Version  string  `json:"claude_code_version"`
+}
+
+type claudeBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+func (claude) Parse(line []byte) ([]Event, error) {
+	var l claudeLine
+	if err := json.Unmarshal(line, &l); err != nil {
+		return nil, err
+	}
+	switch l.Type {
+	case "system":
+		text := "system " + l.Subtype
+		if l.Subtype == "init" && l.Model != "" {
+			text = "claude " + l.Version + " started with " + l.Model
+		}
+		return []Event{{Kind: Note, Text: text, Model: l.Model}}, nil
+	case "assistant":
+		var blocks []claudeBlock
+		_ = json.Unmarshal(l.Message.Content, &blocks)
+		var text []string
+		for _, b := range blocks {
+			if b.Type == "text" {
+				text = append(text, b.Text)
+			}
+		}
+		evs := []Event{{Kind: Turn, Model: l.Message.Model, TokensIn: l.Message.Usage.In,
+			TokensOut: l.Message.Usage.Out, TokensCached: l.Message.Usage.Cached,
+			Text: strings.Join(text, "\n")}}
+		for _, b := range blocks {
+			if b.Type == "tool_use" {
+				evs = append(evs, Event{Kind: ToolCall, ToolID: b.ID, ToolName: b.Name,
+					Input: b.Input, Shell: b.Name == "Bash"})
+			}
+		}
+		return evs, nil
+	case "user":
+		var blocks []claudeBlock
+		if err := json.Unmarshal(l.Message.Content, &blocks); err != nil {
+			return nil, nil // a plain-text user turn carries no tool result
+		}
+		var evs []Event
+		for _, b := range blocks {
+			if b.Type != "tool_result" {
+				continue
+			}
+			// The result does not name its tool: ReadEvents sets ToolName and
+			// Changes from the call with the same ID (see Changer).
+			evs = append(evs, Event{Kind: ToolResult, ToolID: b.ToolUseID, Output: b.Content, IsError: b.IsError})
+		}
+		return evs, nil
+	case "result":
+		return []Event{{Kind: Result, Text: l.Result, IsError: l.IsError, Turns: l.NumTurns, CostUSD: l.Cost}}, nil
+	}
+	return nil, nil
+}
+
+// Changes says whether a tool may have changed files.
+func (claude) Changes(tool string) bool { return changingTools[tool] }
+
+// shellWord refuses anything but a version's characters.
+func shellWord(s string) string {
+	for _, r := range s {
+		ok := r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-' || r == '+' || r == '_'
+		if !ok {
+			return "invalid"
+		}
+	}
+	return s
+}
