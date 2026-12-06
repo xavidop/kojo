@@ -209,7 +209,7 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 		fixtures = evals.FS
 	}
 	a.Engine = &core.Engine{
-		Store: a.Store, Config: a.Config, Skills: a.Skills, Models: a.Models, Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers,
+		Store: a.Store, Config: a.Config, Skills: a.Skills, Models: a.Models, Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, NamedCredentials: boot.Credentials,
 		Fixtures: eval.Fixture(fixtures), FixtureForge: eval.FixtureForge(fixtures), DefaultImage: a.Image, SandboxTTL: boot.Sandbox.TTL.D(),
 		PublicURL: boot.Server.PublicURL, Workers: boot.Server.Workers, Log: log, Metrics: core.NewMetrics(a.Registry),
 	}

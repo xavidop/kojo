@@ -197,13 +197,13 @@ type ProposalRejectInput struct {
 // ObjectInput names a runtime config object.
 type ObjectInput struct {
 	Scope  string `json:"scope,omitempty" jsonschema:"org (the default) or repo:forge/owner/name"`
-	Object string `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, repos, rbac or schedules"`
+	Object string `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, settings/agents, settings/mcp, repos, rbac or schedules"`
 }
 
 // ObjectPutInput replaces a runtime config object.
 type ObjectPutInput struct {
 	Scope   string         `json:"scope,omitempty" jsonschema:"org (the default) or repo:forge/owner/name"`
-	Object  string         `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, repos, rbac or schedules"`
+	Object  string         `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, settings/agents, settings/mcp, repos, rbac or schedules"`
 	Content map[string]any `json:"content" jsonschema:"the whole object; it replaces the active one. Read it first with kojo_config_get and change what you need"`
 	Message string         `json:"message,omitempty" jsonschema:"why, for the revision history"`
 }

@@ -1,0 +1,252 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// ObjAgents is AgentSettings: which engine runs each skill, and how each
+// coding-agent CLI is set up. A repository's object overrides the org's key
+// by key, each skills entry and each engine replaced whole.
+const ObjAgents = "settings/agents"
+
+// EngineKojo is kōjō's own subagent loop, the default engine. It needs no
+// entry in AgentSettings.Engines.
+const EngineKojo = "kojo"
+
+// CLIEngines are the coding-agent CLIs an engine entry may configure.
+var CLIEngines = []string{"claude-code", "codex", "grok", "agy"}
+
+// MinEngineTimeout is the shortest EngineConfig.Timeout.
+const MinEngineTimeout = time.Minute
+
+// AgentSettings says which engine runs a skill and how each CLI engine is
+// set up.
+type AgentSettings struct {
+	// Default is the engine of skills not listed in Skills. Empty means kojo.
+	Default string `json:"default,omitempty" yaml:"default,omitempty"`
+	// Skills maps a skill name to the engine that runs it.
+	Skills map[string]string `json:"skills,omitempty" yaml:"skills,omitempty"`
+	// Engines holds the setup of each CLI engine, by engine name.
+	Engines map[string]EngineConfig `json:"engines,omitempty" yaml:"engines,omitempty"`
+}
+
+// EngineConfig is the setup of one CLI engine.
+type EngineConfig struct {
+	// Credential names an entry of kojo.yaml's credentials, or a forge. The
+	// day-2 object cannot see kojo.yaml, so whether the name resolves is
+	// checked where the engine is used and by doctor.
+	Credential string `json:"credential,omitempty" yaml:"credential,omitempty"`
+	Model      string `json:"model,omitempty" yaml:"model,omitempty"`
+	// BaseURL replaces the provider's API host, for a gateway.
+	BaseURL string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	// Version pins the CLI; kōjō installs it when the image lacks it.
+	Version string `json:"version,omitempty" yaml:"version,omitempty"`
+	// Price is what the model costs; every turn is priced with it.
+	Price *Price `json:"price,omitempty" yaml:"price,omitempty"`
+	// Timeout bounds one run (default 30m, at least 1m).
+	Timeout Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	// Web lets the CLI use the provider's own web search and fetch tools.
+	Web bool `json:"web,omitempty" yaml:"web,omitempty"`
+	// Egress is hosts a run may reach beyond the kit's.
+	Egress  []string      `json:"egress,omitempty" yaml:"egress,omitempty"`
+	Plugins []AgentPlugin `json:"plugins,omitempty" yaml:"plugins,omitempty"`
+	// RepositoryPlugins lets the CLI load the repository's own plugin
+	// configuration. It applies in a repository's object only; the core
+	// ignores it in the org's.
+	RepositoryPlugins bool `json:"repository_plugins,omitempty" yaml:"repository_plugins,omitempty"`
+	// Args are flags added to the CLI's command.
+	Args []string `json:"args,omitempty" yaml:"args,omitempty"`
+}
+
+// AgentPlugin is a plugin installed for a CLI run, pinned to a commit.
+type AgentPlugin struct {
+	Name       string `json:"name" yaml:"name"`
+	Source     string `json:"source" yaml:"source"`
+	Ref        string `json:"ref" yaml:"ref"`
+	Path       string `json:"path,omitempty" yaml:"path,omitempty"`
+	Credential string `json:"credential,omitempty" yaml:"credential,omitempty"`
+}
+
+var (
+	fullSHA        = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pluginName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	githubName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	cliVersionText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+)
+
+// validEngineName reports whether name is kojo or one of CLIEngines.
+func validEngineName(name string) bool {
+	return name == EngineKojo || slices.Contains(CLIEngines, name)
+}
+
+// Validate checks engine names, and every engine's setup.
+func (a AgentSettings) Validate() error {
+	var errs []error
+	list := strings.Join(append([]string{EngineKojo}, CLIEngines...), ", ")
+	if a.Default != "" && !validEngineName(a.Default) {
+		errs = append(errs, fmt.Errorf("default: %q is not an engine (one of %s)", a.Default, list))
+	}
+	for skill, engine := range a.Skills {
+		if skill == "" || strings.ContainsAny(skill, " \t/") {
+			errs = append(errs, fmt.Errorf("skills: %q is not a skill name", skill))
+		}
+		if !validEngineName(engine) {
+			errs = append(errs, fmt.Errorf("skills.%s: %q is not an engine (one of %s)", skill, engine, list))
+		}
+	}
+	for name, e := range a.Engines {
+		if !slices.Contains(CLIEngines, name) {
+			errs = append(errs, fmt.Errorf("engines: %q is not a configurable engine (one of %s); %s needs no entry", name, strings.Join(CLIEngines, ", "), EngineKojo))
+			continue
+		}
+		if err := e.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("engines.%s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (e EngineConfig) validate() error {
+	var errs []error
+	if e.Credential == "" {
+		errs = append(errs, errors.New("credential is required"))
+	}
+	if e.Model == "" {
+		errs = append(errs, errors.New("model is required"))
+	}
+	if e.BaseURL != "" {
+		if u, err := url.Parse(e.BaseURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			errs = append(errs, fmt.Errorf("base_url %q is not an http(s) URL", e.BaseURL))
+		}
+	}
+	if e.Version != "" && !cliVersionText.MatchString(e.Version) {
+		errs = append(errs, fmt.Errorf("version %q is not a version number", e.Version))
+	}
+	if e.Price == nil {
+		errs = append(errs, errors.New("price is required: every turn is priced so limits hold during a run"))
+	} else if e.Price.InputPerMTok < 0 || e.Price.OutputPerMTok < 0 {
+		errs = append(errs, errors.New("price cannot be negative"))
+	}
+	if e.Timeout != 0 && e.Timeout.D() < MinEngineTimeout {
+		errs = append(errs, fmt.Errorf("timeout %s is under %s", e.Timeout.D(), MinEngineTimeout))
+	}
+	for _, h := range e.Egress {
+		if err := ValidHostPattern(h); err != nil {
+			errs = append(errs, fmt.Errorf("egress: %w", err))
+		}
+	}
+	for i, p := range e.Plugins {
+		if err := p.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("plugins[%d]: %w", i, err))
+		}
+	}
+	for i, arg := range e.Args {
+		if arg == "" {
+			errs = append(errs, fmt.Errorf("args[%d] is empty", i))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p AgentPlugin) validate() error {
+	var errs []error
+	if !pluginName.MatchString(p.Name) {
+		errs = append(errs, fmt.Errorf("name %q is not a plugin name", p.Name))
+	}
+	if !validPluginSource(p.Source) {
+		errs = append(errs, fmt.Errorf("source %q is neither github.com/<owner>/<repo> nor an https:// URL", p.Source))
+	}
+	if !fullSHA.MatchString(p.Ref) {
+		errs = append(errs, fmt.Errorf("ref %q is not a full 40-character commit SHA", p.Ref))
+	}
+	if p.Path != "" {
+		if path.IsAbs(p.Path) || strings.HasPrefix(p.Path, "\\") || slices.Contains(strings.FieldsFunc(p.Path, func(r rune) bool { return r == '/' || r == '\\' }), "..") {
+			errs = append(errs, fmt.Errorf("path %q must be relative and stay inside the source", p.Path))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validPluginSource(s string) bool {
+	if rest, ok := strings.CutPrefix(s, "github.com/"); ok {
+		parts := strings.Split(rest, "/")
+		return len(parts) == 2 && githubName.MatchString(parts[0]) && githubName.MatchString(parts[1])
+	}
+	if strings.HasPrefix(s, "https://") {
+		u, err := url.Parse(s)
+		return err == nil && u.Host != ""
+	}
+	return false
+}
+
+// MergeAgents lays a repository's object over the org's: its default wins
+// when set; skills and engines are merged entry by entry, each entry
+// replaced whole.
+func MergeAgents(org, repo AgentSettings) AgentSettings {
+	out := AgentSettings{Default: org.Default}
+	if repo.Default != "" {
+		out.Default = repo.Default
+	}
+	if len(org.Skills)+len(repo.Skills) > 0 {
+		out.Skills = map[string]string{}
+		for _, m := range []map[string]string{org.Skills, repo.Skills} {
+			for k, v := range m {
+				out.Skills[k] = v
+			}
+		}
+	}
+	if len(org.Engines)+len(repo.Engines) > 0 {
+		out.Engines = map[string]EngineConfig{}
+		for _, m := range []map[string]EngineConfig{org.Engines, repo.Engines} {
+			for k, v := range m {
+				out.Engines[k] = v
+			}
+		}
+	}
+	return out
+}
+
+// EngineFor is the engine a skill runs on: its entry in Skills, else
+// Default, else kojo. It does not check that the engine is configured.
+func (a AgentSettings) EngineFor(skill string) string {
+	if e := a.Skills[skill]; e != "" {
+		return e
+	}
+	if a.Default != "" {
+		return a.Default
+	}
+	return EngineKojo
+}
+
+// Engine returns the setup of a CLI engine.
+func (a AgentSettings) Engine(name string) (EngineConfig, bool) {
+	e, ok := a.Engines[name]
+	return e, ok
+}
+
+// agentsAt builds the settings for repo from the org's and the repository's
+// objects, as pick reads them (with the revision ID, empty when absent).
+func (m *Manager) agentsAt(repo string, pick func(scope string) (AgentSettings, string)) (AgentSettings, map[string]string) {
+	revs := map[string]string{}
+	org, id := pick(store.ScopeOrg)
+	if id != "" {
+		revs[key(store.ScopeOrg, ObjAgents)] = id
+	}
+	if repo == "" {
+		return org, revs
+	}
+	over, id := pick(store.RepoScope(repo))
+	if id != "" {
+		revs[key(store.RepoScope(repo), ObjAgents)] = id
+	}
+	return MergeAgents(org, over), revs
+}

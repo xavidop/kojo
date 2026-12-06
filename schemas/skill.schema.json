@@ -40,6 +40,13 @@
         "confidential": {
           "type": "boolean",
           "description": "Confidential keeps the skill's report off the forge: on a repository\nthat is not private the closing comment on the issue or pull request\nis a pointer to the dashboard, not the report. Security audits set\nit, so an unfixed vulnerability is not published. It does not cover a\nchat thread the request came from (that is the team's own space), and\na confidential skill should not list the comment tool."
+        },
+        "mcp": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "MCP names the MCP servers of settings/mcp the skill may use, besides\nthe ones whose own skills list names it."
         }
       },
       "additionalProperties": false,

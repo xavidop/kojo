@@ -84,7 +84,7 @@ func TestObjectsPageHasAnExampleOfEveryObject(t *testing.T) {
 	for _, object := range []string{
 		config.ObjModels, config.ObjMergePolicy, config.ObjEgress, config.ObjActivation, config.ObjSkillsSource,
 		config.ObjRepos, config.ObjRBAC, config.ObjSchedules, config.ObjMemory, config.ObjImprovement, config.ObjSkillPrefix,
-		config.ObjLimits, config.ObjPlan, config.ObjReports,
+		config.ObjLimits, config.ObjPlan, config.ObjReports, config.ObjAgents, config.ObjMCP,
 	} {
 		assert.True(t, seen[object], "%s has no example on the page", object)
 	}

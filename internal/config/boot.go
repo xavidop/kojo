@@ -30,7 +30,13 @@ type Boot struct {
 	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	// Alerts are the sources of production alerts kōjō takes work from:
 	// Sentry and Datadog Error Tracking.
-	Alerts  Alerts  `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	Alerts Alerts `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	// Credentials are API keys by name, for kits and agent engines to
+	// name. kojo-proxy sets them on the way out; a sandbox sees a
+	// placeholder. A name may not be a configured forge's.
+	Credentials map[string]NamedCredential `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	// MCP is what the deployment allows MCP servers to reach.
+	MCP     MCPBoot `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Models  Models  `yaml:"models" json:"models"`
 	Sandbox Sandbox `yaml:"sandbox" json:"sandbox"`
 	// Defaults are initial values only: after install they are managed in
