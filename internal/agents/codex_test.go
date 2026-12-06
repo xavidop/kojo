@@ -56,6 +56,8 @@ func TestCodexEnvFilesAndKey(t *testing.T) {
 	assert.Equal(t, map[string]string{"CODEX_HOME": "/h/config"}, a.Env(Config{Home: "/h"}))
 	assert.Equal(t, Key{Env: "CODEX_API_KEY", Host: "api.openai.com", Header: "Authorization", Format: "Bearer %s"}, a.Key(""))
 	assert.Equal(t, "gw.example:8443", a.Key("https://gw.example:8443/v1").Host)
+	assert.Equal(t, "gw.example", a.Key("https://gw.example:443/v1").Host)
+	assert.Equal(t, "gw.example", a.Key("https://GW.example/v1").Host)
 	assert.Nil(t, a.Install(""))
 	assert.Equal(t, []string{"npm i -g @openai/codex@0.174.0"}, a.Install("0.174.0"))
 	assert.Equal(t, []string{"registry.npmjs.org"}, a.InstallHosts())

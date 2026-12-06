@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +87,18 @@ func TestMergeAgents(t *testing.T) {
 
 	repo.Default = "grok"
 	assert.Equal(t, "grok", config.MergeAgents(org, repo).Default)
+
+	// repository_plugins counts in a repository's own object only.
+	codex := org.Engines["codex"]
+	codex.RepositoryPlugins = true
+	org.Engines["codex"] = codex
+	assert.False(t, config.MergeAgents(org, repo).Engines["codex"].RepositoryPlugins, "the org's repository_plugins is dropped")
+	assert.False(t, config.MergeAgents(org, config.AgentSettings{}).Engines["codex"].RepositoryPlugins)
+	assert.True(t, org.Engines["codex"].RepositoryPlugins, "the org's object is not changed")
+	own := repo.Engines["claude-code"]
+	own.RepositoryPlugins = true
+	repo.Engines["claude-code"] = own
+	assert.True(t, config.MergeAgents(org, repo).Engines["claude-code"].RepositoryPlugins, "the repository's own entry keeps it")
 	assert.Equal(t, config.AgentSettings{}, config.MergeAgents(config.AgentSettings{}, config.AgentSettings{}))
 }
 
@@ -96,6 +109,12 @@ func TestEngineFor(t *testing.T) {
 	assert.Equal(t, config.EngineKojo, config.AgentSettings{}.EngineFor("fix-bug"))
 	_, ok := a.Engine("codex")
 	assert.False(t, ok)
+}
+
+func TestEngineRunTimeout(t *testing.T) {
+	assert.Equal(t, config.DefaultEngineTimeout, config.EngineConfig{}.RunTimeout(), "an engine that sets none")
+	assert.Equal(t, 30*time.Minute, config.DefaultEngineTimeout)
+	assert.Equal(t, 5*time.Minute, config.EngineConfig{Timeout: config.Duration(5 * time.Minute)}.RunTimeout())
 }
 
 func TestSnapshotPinsAgents(t *testing.T) {
@@ -123,4 +142,8 @@ func TestSnapshotPinsAgents(t *testing.T) {
 	assert.Equal(t, "codex", pinned.EngineFor("fix-bug"), "a session in flight keeps its revisions")
 	assert.Equal(t, "codex", pinned.EngineFor("other"))
 	assert.Equal(t, "a", pinned.Engines["codex"].Model)
+
+	put(store.ScopeOrg, config.AgentSettings{Engines: map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "b", Price: price, RepositoryPlugins: true}}})
+	assert.False(t, m.Snapshot(repo).Agents.Engines["codex"].RepositoryPlugins, "the org's repository_plugins does not reach a repository")
+	assert.False(t, m.Snapshot("").Agents.Engines["codex"].RepositoryPlugins, "nor a session without one")
 }

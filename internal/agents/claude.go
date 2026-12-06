@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 func init() { register(claude{}) }
@@ -25,11 +27,13 @@ func (claude) Install(version string) []string {
 
 func (claude) InstallHosts() []string { return []string{"registry.npmjs.org"} }
 
+// Key is the host as the egress list names it (sandbox.EgressHost): no port
+// for 443 and 80, so the credential's host agrees with the allowlist entry.
 func (claude) Key(baseURL string) Key {
 	host := "api.anthropic.com"
 	if baseURL != "" {
 		if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
-			host = u.Host
+			host = sandbox.EgressHost(u)
 		}
 	}
 	return Key{Env: "ANTHROPIC_API_KEY", Host: host, Header: "x-api-key", Format: "%s"}

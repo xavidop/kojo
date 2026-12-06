@@ -167,6 +167,39 @@ func (agy) Narrow(noShell, noEdit bool) bool { return true }
 // `web: true` and otherwise uses kōjō's own agent (ruling R11).
 func (agy) CanDisableWeb() bool { return false }
 
+// agyVerifiedTools are the tools agy 1.5.3's init event lists, the version
+// the deny rules were tried on (assumptions.go, agy 4). A tool a newer agy
+// adds may be one the rules do not reach.
+var agyVerifiedTools = map[string]bool{}
+
+func init() {
+	for _, t := range strings.Fields(`ask_custom_permission ask_permission ask_question browser_click_element
+		browser_drag_pixel_to_pixel browser_get_dom browser_get_network_request browser_input
+		browser_list_network_requests browser_mouse_down browser_mouse_up browser_move_mouse browser_press_key
+		browser_refresh_page browser_resize_window browser_scroll browser_scroll_dom browser_select_option
+		browser_subagent call_mcp_tool capture_browser_console_logs capture_browser_screenshot
+		click_browser_pixel command_status define_subagent delete_knowledge execute_browser_javascript
+		find_by_name finish generate_image grep_search invoke_subagent list_browser_pages list_dir
+		list_permissions list_plugin_accounts list_resources manage_inbox manage_subagents manage_task
+		multi_replace_file_content notebook_edit notebook_execution open_browser_url read_browser_page
+		read_resource read_url_content replace_file_content run_command run_workflow schedule
+		search_marketplace search_web sed_file send_command_input send_message view_file wait
+		wait_5_seconds write_to_file`) {
+		agyVerifiedTools[t] = true
+	}
+}
+
+// Unverified lists the tools outside the ones agy 1.5.3 offered.
+func (agy) Unverified(tools []string) []string {
+	var out []string
+	for _, t := range tools {
+		if !agyVerifiedTools[t] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // RepoPaths: what agy loads from a workspace whatever kōjō says. `.agents`
 // holds the workspace MCP config, hooks (which run commands), plugins, rules,
 // rules.json (which may point outside the repository) and skills; `.agent` is
@@ -196,7 +229,7 @@ func (agy) LoadPlugins(c Config) []string {
 }
 
 // toolChanges says whether a tool may have changed files. agy's tool set is
-// larger than what the recordings used (init lists 62 tools), so a tool not
+// larger than what the recordings used (init lists 60 tools), so a tool not
 // known to only read counts as a change: the cost of a wrong yes is one
 // provenance snapshot. It is not a Changer: ReadEvents would then set Changes
 // on a denied call too, and the parser sets it itself.
@@ -247,7 +280,8 @@ func (p *agyParser) Parse(line []byte) ([]Event, error) {
 	var l struct {
 		Event string `json:"event"`
 		Init  struct {
-			Model string `json:"model"`
+			Model string   `json:"model"`
+			Tools []string `json:"tools"`
 		} `json:"init"`
 		Step   agyStep `json:"step_update"`
 		Result struct {
@@ -264,6 +298,7 @@ func (p *agyParser) Parse(line []byte) ([]Event, error) {
 	switch l.Event {
 	case "init":
 		p.model = l.Init.Model
+		return []Event{{Kind: Note, Model: l.Init.Model, Text: "agy started with " + l.Init.Model, Tools: l.Init.Tools}}, nil
 	case "step_update":
 		return p.step(&l.Step), nil
 	case "result":

@@ -25,8 +25,12 @@ const EngineKojo = "kojo"
 // CLIEngines are the coding-agent CLIs an engine entry may configure.
 var CLIEngines = []string{"claude-code", "codex", "grok", "agy"}
 
-// MinEngineTimeout is the shortest EngineConfig.Timeout.
-const MinEngineTimeout = time.Minute
+// MinEngineTimeout is the shortest EngineConfig.Timeout, and
+// DefaultEngineTimeout the one of an engine that sets none.
+const (
+	MinEngineTimeout     = time.Minute
+	DefaultEngineTimeout = 30 * time.Minute
+)
 
 // AgentSettings says which engine runs a skill and how each CLI engine is
 // set up.
@@ -65,6 +69,15 @@ type EngineConfig struct {
 	RepositoryPlugins bool `json:"repository_plugins,omitempty" yaml:"repository_plugins,omitempty"`
 	// Args are flags added to the CLI's command.
 	Args []string `json:"args,omitempty" yaml:"args,omitempty"`
+}
+
+// RunTimeout is the engine's timeout, or DefaultEngineTimeout. The core
+// caps it further at the sandbox's lifetime.
+func (e EngineConfig) RunTimeout() time.Duration {
+	if e.Timeout == 0 {
+		return DefaultEngineTimeout
+	}
+	return e.Timeout.D()
 }
 
 // AgentPlugin is a plugin installed for a CLI run, pinned to a commit.
@@ -190,7 +203,9 @@ func validPluginSource(s string) bool {
 
 // MergeAgents lays a repository's object over the org's: its default wins
 // when set; skills and engines are merged entry by entry, each entry
-// replaced whole.
+// replaced whole. repository_plugins counts only in the repository's own
+// object: the org's engine entries lose it, so turning it on for every
+// repository at once is not possible.
 func MergeAgents(org, repo AgentSettings) AgentSettings {
 	out := AgentSettings{Default: org.Default}
 	if repo.Default != "" {
@@ -206,10 +221,12 @@ func MergeAgents(org, repo AgentSettings) AgentSettings {
 	}
 	if len(org.Engines)+len(repo.Engines) > 0 {
 		out.Engines = map[string]EngineConfig{}
-		for _, m := range []map[string]EngineConfig{org.Engines, repo.Engines} {
-			for k, v := range m {
-				out.Engines[k] = v
-			}
+		for k, v := range org.Engines {
+			v.RepositoryPlugins = false
+			out.Engines[k] = v
+		}
+		for k, v := range repo.Engines {
+			out.Engines[k] = v
 		}
 	}
 	return out
@@ -242,7 +259,7 @@ func (m *Manager) agentsAt(repo string, pick func(scope string) (AgentSettings, 
 		revs[key(store.ScopeOrg, ObjAgents)] = id
 	}
 	if repo == "" {
-		return org, revs
+		return MergeAgents(org, AgentSettings{}), revs
 	}
 	over, id := pick(store.RepoScope(repo))
 	if id != "" {

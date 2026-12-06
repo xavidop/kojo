@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 func init() { register(codex{}) }
@@ -29,11 +31,13 @@ func (codex) Install(version string) []string {
 
 func (codex) InstallHosts() []string { return []string{"registry.npmjs.org"} }
 
+// Key is the host as the egress list names it (sandbox.EgressHost): no port
+// for 443 and 80, so the credential's host agrees with the allowlist entry.
 func (codex) Key(baseURL string) Key {
 	host := "api.openai.com"
 	if baseURL != "" {
 		if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
-			host = u.Host
+			host = sandbox.EgressHost(u)
 		}
 	}
 	return Key{Env: "CODEX_API_KEY", Host: host, Header: "Authorization", Format: "Bearer %s"}

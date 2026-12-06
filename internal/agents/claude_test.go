@@ -124,6 +124,9 @@ func TestClaudeKeyAndInstall(t *testing.T) {
 	a := claudeAdapter(t)
 	assert.Equal(t, Key{Env: "ANTHROPIC_API_KEY", Host: "api.anthropic.com", Header: "x-api-key", Format: "%s"}, a.Key(""))
 	assert.Equal(t, "gw.example:8443", a.Key("https://gw.example:8443/v1").Host)
+	// The host as the egress list names it: no port for 443 or 80, lower case.
+	assert.Equal(t, "gw.example", a.Key("https://gw.example:443/v1").Host)
+	assert.Equal(t, "gw.example", a.Key("https://GW.example/v1").Host)
 	assert.Nil(t, a.Install(""))
 	assert.Equal(t, []string{"npm i -g @anthropic-ai/claude-code@2.1.332"}, a.Install("2.1.332"))
 	assert.Equal(t, []string{"npm i -g @anthropic-ai/claude-code@invalid"}, a.Install("1; rm -rf /"))

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -150,7 +151,7 @@ func sortedKeys(m map[string][]byte) []string {
 }
 
 // The tools agy 1.5.3 offered the model in tools.jsonl (the model listed them;
-// init names 62, the rest are listed but not offered).
+// init names 60, the rest are listed but not offered).
 var agyOffered = []string{"ask_question", "define_subagent", "edit_file", "invoke_subagent", "manage_subagents",
 	"manage_task", "read_file", "run_command", "schedule", "search_web", "send_message", "write_file"}
 
@@ -275,7 +276,7 @@ func TestAgyEnvKeyInstallAndVersion(t *testing.T) {
 }
 
 func TestAgyParsesARun(t *testing.T) {
-	evs := agyEvents(t, "run.jsonl")
+	evs := afterInit(t, agyEvents(t, "run.jsonl"))
 	var kinds []EventKind
 	for _, e := range evs {
 		kinds = append(kinds, e.Kind)
@@ -360,7 +361,7 @@ func TestAgyDeniedToolsAreErrors(t *testing.T) {
 }
 
 func TestAgyRefusedKey(t *testing.T) {
-	evs := agyEvents(t, "error.jsonl")
+	evs := afterInit(t, agyEvents(t, "error.jsonl"))
 	require.Len(t, evs, 1)
 	assert.Equal(t, Result, evs[0].Kind)
 	assert.True(t, evs[0].IsError)
@@ -456,4 +457,38 @@ func TestAgyLoadPlugins(t *testing.T) {
 		assert.NotContains(t, got[0], "cp -R", bad)
 		assert.Contains(t, got[0], "exit 1", bad)
 	}
+}
+
+// The init event lists the tools agy offers. Narrowing was verified against
+// 1.5.3's list, so a tool outside it is reported (ruling R12): the core then
+// runs a narrowed skill on kōjō's own agent.
+func TestAgyReportsTheToolsItOffers(t *testing.T) {
+	evs := agyEvents(t, "run.jsonl")
+	require.NotEmpty(t, evs)
+	first := evs[0]
+	assert.Equal(t, Note, first.Kind)
+	assert.Len(t, first.Tools, 60)
+	assert.Contains(t, first.Tools, "run_command")
+	c, ok := agyAdapter(t).(ToolChecker)
+	require.True(t, ok, "agy checks the tools a run offers")
+	assert.Empty(t, c.Unverified(first.Tools), "every tool 1.5.3 offers is verified")
+	assert.Equal(t, []string{"new_writer"}, c.Unverified(append(slices.Clone(first.Tools), "new_writer")))
+	for _, name := range Names() {
+		if name == "agy" {
+			continue
+		}
+		a, _ := Get(name)
+		_, checks := a.(ToolChecker)
+		assert.False(t, checks, "%s has no verified tool list", name)
+	}
+}
+
+// afterInit checks that a run's events start with the Note of its init
+// event, which lists the tools agy offers, and returns the rest.
+func afterInit(t *testing.T, evs []Event) []Event {
+	t.Helper()
+	require.NotEmpty(t, evs)
+	require.Equal(t, Note, evs[0].Kind)
+	require.NotEmpty(t, evs[0].Tools)
+	return evs[1:]
 }

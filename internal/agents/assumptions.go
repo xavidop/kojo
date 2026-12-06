@@ -226,7 +226,7 @@ package agents
 //     `tool_info.error` {type: TOOL_ERROR, message}; it is a ToolResult with
 //     IsError and no Changes. Tool names in the stream: run_command, read_file,
 //     write_file, edit_file, search_web, invoke_subagent, manage_subagents,
-//     manage_task, schedule. The init event's `tools` lists 62 names, among them
+//     manage_task, schedule. The init event's `tools` lists 60 names, among them
 //     write_to_file, replace_file_content, multi_replace_file_content, sed_file,
 //     view_file and notebook_edit, which the model said it did not have: the
 //     stream does not name tools as init does. agyChanges therefore counts every
@@ -251,7 +251,7 @@ package agents
 //     a `schedule`d prompt and a send_message to itself, run later, were refused
 //     (schedule.jsonl). manage_task and manage_subagents only list or stop;
 //     ask_question asks. So Narrow is true for both sides. The rules won over
-//     the flag ("Matches user-configured deny rule"). Listed by init (62 names)
+//     the flag ("Matches user-configured deny rule"). Listed by init (60 names)
 //     but not offered to the model, so neither covered nor refused: sed_file,
 //     multi_replace_file_content, replace_file_content, write_to_file,
 //     notebook_edit, run_workflow, send_command_input, execute_browser_javascript

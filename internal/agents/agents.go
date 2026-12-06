@@ -80,6 +80,9 @@ type Event struct {
 	Shell                             bool // ToolCall: the CLI's shell tool (exec step)
 	Changes                           bool // ToolResult: may have changed files (provenance)
 	Turns                             int  // Result
+	// Tools are the tools the CLI offers its model, on the Note of a run's
+	// start, when its stream lists them (see ToolChecker).
+	Tools []string
 }
 
 // Adapter is one coding-agent CLI.
@@ -143,4 +146,15 @@ func Names() []string {
 // implement it counts as able.
 type WebLimiter interface {
 	CanDisableWeb() bool
+}
+
+// ToolChecker is implemented by an adapter whose narrowing (Narrow) was
+// verified against the tools one version of its CLI offered. Its parser
+// reports the tools a run offers on a Note with Tools set; Unverified
+// returns those outside the verified set, in the order given. The core
+// stops a narrowed run that offers one, since a deny rule may not cover a
+// tool nobody tried, and runs the skill on kōjō's own agent instead
+// (ruling R12).
+type ToolChecker interface {
+	Unverified(tools []string) []string
 }
