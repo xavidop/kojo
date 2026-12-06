@@ -130,15 +130,12 @@ type toolArgs struct {
 }
 
 // call runs one tool call and records it as a step. A failing tool is an
-// answer for the model ({"error": ...}), not a failure of the session.
-func (a *agent) call(ctx context.Context, tc models.ToolCall) any {
+// answer for the model (answer), or for a CLI a result with isError
+// (bridge.go), not a failure of the session.
+func (a *agent) call(ctx context.Context, tc models.ToolCall) (any, error) {
 	if a.mcp != nil && isMCPTool(tc.Name) {
 		// The MCP set records the call's step itself (mcptools.go).
-		out, err := a.dispatch(ctx, tc)
-		if err != nil {
-			return map[string]any{"error": err.Error()}
-		}
-		return out
+		return a.dispatch(ctx, tc)
 	}
 	kind := store.StepTool
 	if tc.Name == skills.ToolExec {
@@ -155,9 +152,18 @@ func (a *agent) call(ctx context.Context, tc models.ToolCall) any {
 	}
 	if err != nil {
 		done(nil, err)
-		return map[string]any{"error": err.Error()}
+		return nil, err
 	}
 	done(out, nil)
+	return out, nil
+}
+
+// answer is what kōjō's model gets for a tool call: its output, or
+// {"error": ...} when it failed.
+func answer(out any, err error) any {
+	if err != nil {
+		return map[string]any{"error": err.Error()}
+	}
 	return out
 }
 
