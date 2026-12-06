@@ -201,7 +201,7 @@ func TestNarrow(t *testing.T) {
 	assert.True(t, a.Narrow(true, false))
 	assert.True(t, a.Narrow(false, true))
 	assert.Nil(t, a.LoadPlugins(Config{}))
-	assert.NotEmpty(t, a.RepoPaths())
+	assert.Equal(t, []string{".claude", ".mcp.json"}, a.RepoPaths())
 }
 
 // Claude Code repeats a message's usage on each of its lines; the tokens of a

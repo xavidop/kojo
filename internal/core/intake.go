@@ -366,10 +366,18 @@ func (e *Engine) addSchedule(ctx context.Context, ap *store.Approval, who string
 
 // namedCredential resolves a named API key of kojo.yaml for the hosts the
 // reference lists. It needs hosts: a key with no host to set it on would be
-// of no use, and naming none is more likely a mistake than a wish.
+// of no use, and naming none is more likely a mistake than a wish. A
+// reference with a header of its own (an engine's key) is sent in that
+// header and format instead of the credential's.
 func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sandbox.HostCredential, error) {
 	if len(ref.Hosts) == 0 {
 		return nil, fmt.Errorf("credential %s: the reference names no hosts to set it on", ref.Name)
+	}
+	if ref.Header != "" {
+		// The reference says how the value is sent: an engine's key goes in
+		// the header its CLI sends (engineCredential), whatever the
+		// credential's own header says, which kits and MCP servers use.
+		nc.Header, nc.Format = ref.Header, ref.Format
 	}
 	out := make([]sandbox.HostCredential, 0, len(ref.Hosts))
 	for _, h := range ref.Hosts {
@@ -388,7 +396,8 @@ func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sa
 // requests that cannot write (HostCredential.ReadOnly). On GitHub they are
 // also short-lived and scoped to that repository; on GitLab and Forgejo they
 // are the configured token. A name from kojo.yaml's `credentials` resolves to its key for the
-// hosts the reference lists. Nothing else resolves, so a kit cannot name its
+// hosts the reference lists, in its own header or, for an engine's key, the
+// header the engine's CLI sends (namedCredential). Nothing else resolves, so a kit cannot name its
 // way to another secret.
 func (e *Engine) Credentials() sandbox.CredentialSource {
 	return sandbox.CredentialSourceFunc(func(ctx context.Context, sessionID string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {

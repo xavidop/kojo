@@ -202,8 +202,18 @@ func (r *run) engineCredentialResolves(ctx context.Context, cfg config.EngineCon
 	if cfg.Credential == "" {
 		return false
 	}
-	hcs, err := r.e.Credentials().Resolve(ctx, r.ses.ID, sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{ad.Key(cfg.BaseURL).Host}})
+	hcs, err := r.e.Credentials().Resolve(ctx, r.ses.ID, engineCredential(cfg, ad))
 	return err == nil && len(hcs) > 0
+}
+
+// engineCredential is the reference to the engine's key on the host its CLI
+// sends the key to, in the header and format the CLI sends it in. The CLI
+// decides that header, so kojo-proxy replaces the adapter's, not the one
+// the named credential gives kits and MCP servers: a credential left on
+// Authorization: Bearer still reaches Claude Code as x-api-key.
+func engineCredential(cfg config.EngineConfig, ad agents.Adapter) sandbox.CredentialRef {
+	k := ad.Key(cfg.BaseURL)
+	return sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}
 }
 
 // engineCredentials is the engine's credential on its API host, for a
@@ -226,7 +236,7 @@ func (r *run) engineCredentials(sk *skills.Skill, fork func() bool) []sandbox.Cr
 	if fork() {
 		return nil
 	}
-	return []sandbox.CredentialRef{{Name: cfg.Credential, Hosts: []string{ad.Key(cfg.BaseURL).Host}}}
+	return []sandbox.CredentialRef{engineCredential(cfg, ad)}
 }
 
 // probeScript prints the sandbox user's ID, $HOME and SSL_CERT_FILE, and
@@ -669,7 +679,7 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	}
 	// Plugins are Task 13's (ch.Cfg.Plugins are not fetched yet).
 
-	if err := a.applyRunPolicy(ctx, c.enginePolicy(key.Host)); err != nil {
+	if err := a.applyRunPolicy(ctx, c.enginePolicy()); err != nil {
 		return "", nil, fmt.Errorf("apply the sandbox policy for the %s run: %w", ch.Name, err)
 	}
 	c.widened = true
@@ -769,18 +779,20 @@ func (r *run) budgetLeft() float64 {
 }
 
 // enginePolicy adds to the skill's policy, while the run lasts, the
-// engine's API host with its credential, and the engine's egress.
-func (c *cliRun) enginePolicy(keyHost string) func(sandbox.Policy) sandbox.Policy {
+// engine's API host with its credential in the CLI's header
+// (engineCredential), and the engine's egress.
+func (c *cliRun) enginePolicy() func(sandbox.Policy) sandbox.Policy {
 	cfg := c.ch.Cfg
+	ref := engineCredential(cfg, c.ch.Adapter)
 	return func(p sandbox.Policy) sandbox.Policy {
 		p.EgressAllow = slices.Clone(p.EgressAllow)
 		p.Credentials = slices.Clone(p.Credentials)
-		for _, h := range append([]string{keyHost}, cfg.Egress...) {
+		for _, h := range append(slices.Clone(ref.Hosts), cfg.Egress...) {
 			if !contains(p.EgressAllow, h) {
 				p.EgressAllow = append(p.EgressAllow, h)
 			}
 		}
-		p.Credentials = mergeCredential(p.Credentials, sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{keyHost}})
+		p.Credentials = mergeCredential(p.Credentials, ref)
 		return p
 	}
 }

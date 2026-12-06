@@ -434,11 +434,8 @@ func TestAgyParserIsFreshPerRun(t *testing.T) {
 }
 
 func TestAgyRepoPaths(t *testing.T) {
-	paths := agyAdapter(t).RepoPaths()
-	for _, p := range []string{".agents/mcp_config.json", ".agents/hooks.json", ".agents/plugins",
-		".agents", ".agent", "AGENTS.md", "GEMINI.md"} {
-		assert.Contains(t, paths, p)
-	}
+	assert.Equal(t, []string{".agents/mcp_config.json", ".agents/hooks.json", ".agents/plugins",
+		".agents", ".agent"}, agyAdapter(t).RepoPaths())
 }
 
 func TestAgyLoadPlugins(t *testing.T) {

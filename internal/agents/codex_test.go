@@ -189,7 +189,7 @@ func TestCodexPlugins(t *testing.T) {
 		"codex plugin marketplace add '/h/plugins/p'", "codex plugin add 'p'",
 		"codex plugin marketplace add '/h/it'\\''s'", "codex plugin add 'q'",
 	}, a.LoadPlugins(Config{PluginDirs: []PluginDir{{"p", "/h/plugins/p"}, {"q", "/h/it's"}}}))
-	assert.NotEmpty(t, a.RepoPaths())
+	assert.Equal(t, []string{".codex"}, a.RepoPaths())
 }
 
 // Codex reports one usage line for the run, summed over its model calls

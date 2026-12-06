@@ -153,6 +153,13 @@ type CredentialRef struct {
 	// not enforced from here: a forge's clone credential is read-only by
 	// construction (see HostCredential.ReadOnly), whatever a kit writes.
 	Scope string `json:"scope,omitempty" yaml:"scope,omitempty"`
+	// Header and Format, when Header is set, say how the value is sent on
+	// this reference's hosts instead of the named credential's own header
+	// and format. The core sets them for a coding-agent CLI's key, since
+	// the CLI decides which header it sends. They live in memory only: a
+	// kit's file cannot set them, and they are not encoded.
+	Header string `json:"-" yaml:"-"`
+	Format string `json:"-" yaml:"-"`
 }
 
 // HostCredential is a resolved credential for one host: the header the proxy

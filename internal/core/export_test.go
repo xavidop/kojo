@@ -3,6 +3,8 @@ package core
 import (
 	"time"
 
+	"github.com/xavidop/kojo/internal/agents"
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
@@ -10,6 +12,11 @@ import (
 
 // ActionOf exposes a decision's action to the tests of package core_test.
 func ActionOf(d decision) string { return d.Action }
+
+// EngineCredential exposes the reference to an engine's key.
+func EngineCredential(cfg config.EngineConfig, ad agents.Adapter) sandbox.CredentialRef {
+	return engineCredential(cfg, ad)
+}
 
 // PolicyFor exposes the sandbox policy the core builds for a skill of a
 // session cloned from cloneURL.

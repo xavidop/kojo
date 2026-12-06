@@ -145,11 +145,11 @@ func (grok) Command(c Config) []string {
 func (grok) Narrow(noShell, noEdit bool) bool { return true }
 
 // RepoPaths: what Grok reads from a repository whatever the compat switches
-// say: .grok (config.toml may add MCP servers, plugins and permission rules),
-// its rules files, and the MCP files.
+// say that can add tools: .grok (config.toml may add MCP servers, plugins
+// and permission rules) and the MCP files. Its rules files (AGENTS.md,
+// CLAUDE.md and the like) are instructions only.
 func (grok) RepoPaths() []string {
-	return []string{".grok", "Agents.md", "Claude.md", "CLAUDE.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md",
-		".mcp.json", ".cursor/mcp.json"}
+	return []string{".grok", ".mcp.json", ".cursor/mcp.json"}
 }
 
 // LoadPlugins runs nothing: a plugin is passed as --plugin-dir, which is not

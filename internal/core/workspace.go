@@ -309,10 +309,43 @@ func (r *run) skillCredentials(sk *skills.Skill, fork func() bool) []sandbox.Cre
 // the hosts it lacks (keeping its scope). refs is changed in place; the
 // host lists of its entries and of c are copied, never written to, so a
 // list shared with a kit or a policy stays as it was.
+//
+// A reference with a header of its own (an engine's key, sent the way its
+// CLI sends it) stays apart from one of the same name that uses the
+// credential's header, and on the hosts they share it wins: a credential is
+// sent one way on a host (sbx refuses one resolved twice for a host, and
+// kojo-proxy would set both headers there). A reference left with no host
+// is dropped.
 func mergeCredential(refs []sandbox.CredentialRef, c sandbox.CredentialRef) []sandbox.CredentialRef {
-	i := slices.IndexFunc(refs, func(x sandbox.CredentialRef) bool { return x.Name == c.Name })
+	c.Hosts = slices.Clone(c.Hosts)
+	shared := func(hosts []string) func(string) bool {
+		return func(h string) bool { return contains(hosts, h) }
+	}
+	taken := false // every host of c is another reference's
+	out := refs[:0]
+	for _, x := range refs {
+		if x.Name == c.Name && (x.Header != c.Header || x.Format != c.Format) {
+			switch {
+			case c.Header != "" && x.Header == "" && slices.ContainsFunc(x.Hosts, shared(c.Hosts)):
+				x.Hosts = slices.DeleteFunc(slices.Clone(x.Hosts), shared(c.Hosts))
+				if len(x.Hosts) == 0 {
+					continue
+				}
+			case x.Header != "" && slices.ContainsFunc(c.Hosts, shared(x.Hosts)):
+				c.Hosts = slices.DeleteFunc(c.Hosts, shared(x.Hosts))
+				taken = len(c.Hosts) == 0
+			}
+		}
+		out = append(out, x)
+	}
+	refs = out
+	if taken {
+		return refs
+	}
+	i := slices.IndexFunc(refs, func(x sandbox.CredentialRef) bool {
+		return x.Name == c.Name && x.Header == c.Header && x.Format == c.Format
+	})
 	if i < 0 {
-		c.Hosts = slices.Clone(c.Hosts)
 		return append(refs, c)
 	}
 	merged := refs[i]

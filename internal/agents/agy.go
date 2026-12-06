@@ -203,10 +203,11 @@ func (agy) Unverified(tools []string) []string {
 // RepoPaths: what agy loads from a workspace whatever kōjō says. `.agents`
 // holds the workspace MCP config, hooks (which run commands), plugins, rules,
 // rules.json (which may point outside the repository) and skills; `.agent` is
-// the legacy rules directory; AGENTS.md and GEMINI.md are always-on rules.
+// the legacy rules directory. AGENTS.md and GEMINI.md at the root are
+// always-on rules, instructions only.
 func (agy) RepoPaths() []string {
 	return []string{".agents/mcp_config.json", ".agents/hooks.json", ".agents/plugins",
-		".agents", ".agent", "AGENTS.md", "GEMINI.md"}
+		".agents", ".agent"}
 }
 
 var agyPluginName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)

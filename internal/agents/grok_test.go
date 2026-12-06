@@ -152,8 +152,7 @@ func TestGrokFiles(t *testing.T) {
 }
 
 func TestGrokRepoPaths(t *testing.T) {
-	assert.Equal(t, []string{".grok", "Agents.md", "Claude.md", "CLAUDE.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md",
-		".mcp.json", ".cursor/mcp.json"}, grokAdapter(t).RepoPaths())
+	assert.Equal(t, []string{".grok", ".mcp.json", ".cursor/mcp.json"}, grokAdapter(t).RepoPaths())
 }
 
 func TestGrokParsesARun(t *testing.T) {

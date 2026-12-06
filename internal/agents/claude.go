@@ -144,8 +144,10 @@ func (claude) Command(c Config) []string {
 
 func (claude) Narrow(noShell, noEdit bool) bool { return true }
 
+// RepoPaths: .claude (settings, hooks, agents, commands, skills) and
+// .mcp.json. CLAUDE.md and CLAUDE.local.md are instructions only.
 func (claude) RepoPaths() []string {
-	return []string{"CLAUDE.md", ".claude", ".mcp.json"}
+	return []string{".claude", ".mcp.json"}
 }
 
 func (claude) LoadPlugins(Config) []string { return nil }

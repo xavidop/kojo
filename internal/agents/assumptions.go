@@ -178,7 +178,8 @@ package agents
 //     Grok still loads with them off is not documented; `.mcp.json` is not one
 //     of the compat switches. RepoPaths lists `.grok` (its config.toml adds
 //     MCP servers, plugins and permission rules, and no switch turns that
-//     off), the rules files of 12-project-rules.md and both MCP files.
+//     off) and both MCP files. The rules files of 12-project-rules.md are
+//     instructions and are not listed.
 // 10. Authentication: XAI_API_KEY is "fallback when no session token is
 //     active" (credential order: api_key, env_key, session token, then
 //     XAI_API_KEY); a fresh GROK_HOME has no session token. Sent as
@@ -323,12 +324,14 @@ package agents
 //     running ("the server that is already running keeps it"): not tried. The
 //     bridge was not run: no kojo server exists in a recording. With
 //     --dangerously-skip-permissions an MCP tool is approved.
-// 11. RepoPaths: AGENTS.md and GEMINI.md, `.agents/{AGENTS.md,GEMINI.md,rules/,
-//     rules.json,mcp_config.json,hooks.json,plugins/,skills/}` (rules.json may
-//     point outside the repository), the legacy `.agent/rules`, all in the
-//     working folder and its parents up to the repository root. There is no
-//     switch to turn any of it off. `.gemini/skills` was the old skills path
-//     and is no longer read.
+// 11. RepoPaths: agy reads AGENTS.md and GEMINI.md, `.agents/{AGENTS.md,
+//     GEMINI.md,rules/,rules.json,mcp_config.json,hooks.json,plugins/,skills/}`
+//     (rules.json may point outside the repository) and the legacy
+//     `.agent/rules`, all in the working folder and its parents up to the
+//     repository root. There is no switch to turn any of it off. RepoPaths
+//     lists `.agents` and `.agent`; the root AGENTS.md and GEMINI.md are
+//     instructions and are not listed. `.gemini/skills` was the old skills
+//     path and is no longer read.
 // 12. Not supported by agy and left to the core: MaxTurns, BudgetUSD (no flag
 //     for either). `--print-timeout` is not used. Plugins are copied into
 //     HOME/.gemini/config/plugins/<name> (settings page); the plugin manifest

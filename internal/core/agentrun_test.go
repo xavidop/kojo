@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/sandbox"
@@ -180,9 +181,12 @@ func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
 	h.putSkill("chat", map[string]string{"SKILL.md": noSandboxSkill, "goals.yaml": "max_attempts: 1\n"})
 	putRepos(t, h, map[string]config.RepoEntry{fuRepoID: {Enabled: true}})
 	h.engine.NamedCredentials = map[string]config.NamedCredential{
-		"anthropic": {Value: cliSecret, Header: "x-api-key", Format: "%s"},
+		// Every credential is on its default header (Authorization: Bearer):
+		// an engine's key goes in the header its CLI sends whatever its
+		// credential says (TestEngineKeyUsesTheAdaptersHeader).
+		"anthropic": {Value: cliSecret},
 		"openai":    {Value: cliSecret},
-		"gemini":    {Value: cliSecret, Header: "x-goog-api-key", Format: "%s"},
+		"gemini":    {Value: cliSecret},
 	}
 	agents := config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
 		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}
@@ -701,8 +705,8 @@ func TestFallbacks(t *testing.T) {
 		{name: "credential", skill: "change", engine: "claude-code", setup: cliSetup{agents: on("change", "claude-code", missing)},
 			reason: "credential nope does not resolve"},
 		{name: "root", skill: "change", engine: "claude-code", root: true, reason: "Claude Code refuses to run as root"},
-		{name: "repository configuration", skill: "change", engine: "claude-code", setup: cliSetup{files: map[string]string{"CLAUDE.md": "Use tabs.\n"}},
-			reason: "repository agent configuration: CLAUDE.md"},
+		{name: "repository configuration", skill: "change", engine: "claude-code", setup: cliSetup{files: map[string]string{".claude/settings.json": "{}\n"}},
+			reason: "repository agent configuration: .claude"},
 		{name: "web", skill: "change", engine: "agy", setup: cliSetup{agents: on("change", "agy", agy)},
 			reason: "web tools cannot be turned off on agy"},
 		{name: "unverified tools", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
@@ -779,6 +783,105 @@ func TestFallbacks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Instruction files carry text, not tools: a repository with only
+// AGENTS.md and CLAUDE.md runs on the CLI, which reads them as it would on a
+// person's machine. One with .mcp.json, which adds MCP servers, falls back.
+func TestInstructionFilesDoNotFallBack(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		files  map[string]string
+		reason string
+	}{
+		{name: "instruction files", files: map[string]string{"AGENTS.md": "Use tabs.\n", "CLAUDE.md": "Run sh test.sh.\n"}},
+		{name: "mcp servers", files: map[string]string{"AGENTS.md": "Use tabs.\n", "CLAUDE.md": "Run sh test.sh.\n",
+			".mcp.json": `{"mcpServers": {}}` + "\n"}, reason: "repository agent configuration: .mcp.json"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{files: c.files})
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			id := x.submit(store.Request{})
+			x.h.drain()
+			got := x.h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+			res := skillResultOf(t, x.h, id, "change")
+			fallbacks := auditOf(t, x.h, id, "agent.fallback")
+			if c.reason == "" {
+				assert.Equal(t, "claude-code", res.Engine)
+				assert.Empty(t, res.Fallback)
+				assert.Empty(t, fallbacks)
+				assert.Len(t, stepsUnder(x.h, id, store.StepAgent, ""), 1, "the CLI ran")
+				return
+			}
+			assert.Equal(t, config.EngineKojo, res.Engine)
+			assert.Equal(t, c.reason, res.Fallback)
+			require.Len(t, fallbacks, 1)
+			assert.Equal(t, c.reason, detailOf(t, fallbacks[0])["reason"])
+			assert.Empty(t, stepsUnder(x.h, id, store.StepAgent, ""), "no CLI ran")
+		})
+	}
+}
+
+// The CLI decides which header carries its key, so kojo-proxy sets the
+// engine's key in the adapter's header and format, whatever the named
+// credential says. The fixture's credentials are on the default
+// Authorization: Bearer, which kits and MCP servers naming them keep.
+func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{})
+	require.Empty(t, x.h.engine.NamedCredentials["anthropic"].Header, "the credential is on its default header")
+	x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+	id := x.submit(store.Request{})
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	want := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s"}
+	pols := x.h.driver.Policies()
+	require.NotEmpty(t, pols)
+	created := pols[0].Policy
+	i := credentialIndex(created, "anthropic")
+	require.GreaterOrEqual(t, i, 0, "the sandbox was created knowing the engine's credential, as sbx needs")
+	assert.Equal(t, want, created.Credentials[i])
+	during := 0
+	for _, pr := range pols[1:] {
+		for _, c := range pr.Policy.Credentials {
+			if c.Name == "anthropic" {
+				during++
+				assert.Equal(t, want, c, "the run's policy")
+			}
+		}
+	}
+	assert.Positive(t, during, "a policy gave the run the engine's key")
+
+	src := x.h.engine.Credentials()
+	hcs, err := src.Resolve(context.Background(), id, want)
+	require.NoError(t, err)
+	assert.Equal(t, []sandbox.HostCredential{{Name: "anthropic", Host: "api.anthropic.com", Header: "x-api-key",
+		Value: cliSecret, Placeholder: sandbox.Placeholder("anthropic")}}, hcs, "the key as Claude Code sends it")
+
+	// A kit or MCP server naming the same credential keeps its header.
+	hcs, err = src.Resolve(context.Background(), id, sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}})
+	require.NoError(t, err)
+	require.Len(t, hcs, 1)
+	assert.Equal(t, "Authorization", hcs[0].Header)
+	assert.Equal(t, "Bearer "+cliSecret, hcs[0].Value)
+
+	// Every engine: the reference carries its adapter's header and format,
+	// and resolves to them on a credential left on the default.
+	e := &core.Engine{NamedCredentials: map[string]config.NamedCredential{"key": {Value: "v"}}}
+	for _, name := range agents.Names() {
+		ad, _ := agents.Get(name)
+		k := ad.Key("")
+		ref := core.EngineCredential(config.EngineConfig{Credential: "key"}, ad)
+		assert.Equal(t, sandbox.CredentialRef{Name: "key", Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}, ref, name)
+		hcs, err := e.Credentials().Resolve(context.Background(), "s1", ref)
+		require.NoError(t, err, name)
+		require.Len(t, hcs, 1, name)
+		assert.Equal(t, k.Header, hcs[0].Header, name)
+		assert.Equal(t, fmt.Sprintf(k.Format, "v"), hcs[0].Value, name)
 	}
 }
 

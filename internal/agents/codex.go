@@ -123,7 +123,9 @@ func (codex) Command(c Config) []string {
 // Narrow: Codex has no switch for its shell or its patch tool.
 func (codex) Narrow(noShell, noEdit bool) bool { return !noShell && !noEdit }
 
-func (codex) RepoPaths() []string { return []string{"AGENTS.md", ".codex"} }
+// RepoPaths: .codex (a project config.toml may add MCP servers and
+// settings). AGENTS.md is instructions only.
+func (codex) RepoPaths() []string { return []string{".codex"} }
 
 func (codex) LoadPlugins(c Config) []string {
 	var out []string

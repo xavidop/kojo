@@ -53,3 +53,40 @@ func TestForgeNameStillResolvesThroughTheForge(t *testing.T) {
 		assert.True(t, c.ReadOnly)
 	}
 }
+
+// An engine's key, which carries its CLI's header, stays apart from a kit's
+// or an MCP server's reference to the same credential and wins the hosts
+// they share: one credential is sent one way on a host.
+func TestMergeCredentialKeepsTheEnginesHeader(t *testing.T) {
+	kit := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com", "mcp.example"}, Scope: "mcp"}
+	engine := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s"}
+	other := sandbox.CredentialRef{Name: "openai", Hosts: []string{"api.openai.com"}}
+
+	for _, c := range []struct {
+		name string
+		in   []sandbox.CredentialRef
+		want []sandbox.CredentialRef
+	}{
+		{"engine after", []sandbox.CredentialRef{other, kit, engine}, []sandbox.CredentialRef{other,
+			{Name: "anthropic", Hosts: []string{"mcp.example"}, Scope: "mcp"}, engine}},
+		{"engine before", []sandbox.CredentialRef{engine, other, kit}, []sandbox.CredentialRef{engine, other,
+			{Name: "anthropic", Hosts: []string{"mcp.example"}, Scope: "mcp"}}},
+		{"kit on the engine's host only", []sandbox.CredentialRef{{Name: "anthropic", Hosts: []string{"api.anthropic.com"}}, engine},
+			[]sandbox.CredentialRef{engine}},
+		{"kit on the engine's host only, after", []sandbox.CredentialRef{engine, {Name: "anthropic", Hosts: []string{"api.anthropic.com"}}},
+			[]sandbox.CredentialRef{engine}},
+		{"same way merges", []sandbox.CredentialRef{engine, {Name: "anthropic", Hosts: []string{"proxy.example"}, Header: "x-api-key", Format: "%s"}},
+			[]sandbox.CredentialRef{{Name: "anthropic", Hosts: []string{"api.anthropic.com", "proxy.example"}, Header: "x-api-key", Format: "%s"}}},
+		{"no hosts kept", []sandbox.CredentialRef{{Name: "anthropic"}, engine}, []sandbox.CredentialRef{{Name: "anthropic"}, engine}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			kitHosts := append([]string(nil), kit.Hosts...)
+			var got []sandbox.CredentialRef
+			for _, r := range c.in {
+				got = mergeCredential(got, r)
+			}
+			assert.Equal(t, c.want, got)
+			assert.Equal(t, kitHosts, kit.Hosts, "the kit's host list is not written to")
+		})
+	}
+}
