@@ -37,15 +37,15 @@ func TestGrokCommand(t *testing.T) {
 	assert.NotContains(t, got, "--disable-web-search")
 	assert.Contains(t, got, "--plugin-dir=/h/plugins/p")
 	assert.Contains(t, got, "--plugin-dir=-evil", "a directory beginning with - stays in the value of its flag")
-	i := indexOf(got, "--disallowed-tools")
-	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, "run_terminal_cmd,search_replace", got[i+1])
+	assert.Equal(t, []string{"--deny", "Bash", "--deny", "Edit", "--deny", "Write",
+		"--disallowed-tools", "run_terminal_cmd,run_terminal_command,search_replace,write_file", "--no-subagents"},
+		got[indexOf(got, "--deny"):indexOf(got, "--no-subagents")+1])
 	assert.Equal(t, []string{"--effort", "high"}, got[len(got)-2:])
 
 	// The system text is one argv element, whatever it holds.
 	hostile := "x'; rm -rf / #\n$(id) `id`"
 	got = a.Command(Config{System: hostile})
-	i = indexOf(got, "--rules")
+	i := indexOf(got, "--rules")
 	require.GreaterOrEqual(t, i, 0)
 	assert.Equal(t, hostile, got[i+1])
 	assert.NotContains(t, a.Command(Config{}), "--rules")
@@ -63,9 +63,26 @@ func indexOf(s []string, v string) int {
 func TestGrokNarrow(t *testing.T) {
 	a := grokAdapter(t)
 	assert.True(t, a.Narrow(true, true))
-	assert.Equal(t, "run_terminal_cmd", a.Command(Config{NoShell: true})[indexOf(a.Command(Config{NoShell: true}), "--disallowed-tools")+1])
-	assert.Equal(t, "search_replace", a.Command(Config{NoEdit: true})[indexOf(a.Command(Config{NoEdit: true}), "--disallowed-tools")+1])
-	assert.NotContains(t, a.Command(Config{}), "--disallowed-tools")
+	deny := func(c Config) []string {
+		got := a.Command(c)
+		i := indexOf(got, "--deny")
+		if i < 0 {
+			return nil
+		}
+		return got[i:]
+	}
+	shell := []string{"--deny", "Bash", "--disallowed-tools", "run_terminal_cmd,run_terminal_command", "--no-subagents"}
+	edit := []string{"--deny", "Edit", "--deny", "Write", "--disallowed-tools", "search_replace,write_file", "--no-subagents"}
+	both := []string{"--deny", "Bash", "--deny", "Edit", "--deny", "Write",
+		"--disallowed-tools", "run_terminal_cmd,run_terminal_command,search_replace,write_file", "--no-subagents"}
+	web := append([]string{}, "--disable-web-search")
+	assert.Equal(t, append(append([]string{}, shell...), web...), deny(Config{NoShell: true}))
+	assert.Equal(t, append(append([]string{}, edit...), web...), deny(Config{NoEdit: true}))
+	assert.Equal(t, append(append([]string{}, both...), web...), deny(Config{NoShell: true, NoEdit: true}))
+	assert.Nil(t, deny(Config{}))
+	assert.NotContains(t, a.Command(Config{}), "--no-subagents")
+	// The denials hold with the web and the repository's config on.
+	assert.Equal(t, append(append([]string{}, both...), "--trust"), deny(Config{NoShell: true, NoEdit: true, Web: true, RepoConfig: true}))
 }
 
 func TestGrokEnv(t *testing.T) {
@@ -135,7 +152,8 @@ func TestGrokFiles(t *testing.T) {
 }
 
 func TestGrokRepoPaths(t *testing.T) {
-	assert.Equal(t, []string{".mcp.json", ".cursor/mcp.json"}, grokAdapter(t).RepoPaths())
+	assert.Equal(t, []string{".grok", "Agents.md", "Claude.md", "CLAUDE.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md",
+		".mcp.json", ".cursor/mcp.json"}, grokAdapter(t).RepoPaths())
 }
 
 func TestGrokParsesARun(t *testing.T) {
@@ -225,6 +243,14 @@ func TestGrokErrorsAndStates(t *testing.T) {
 	assert.Equal(t, ToolResult, evs[1].Kind)
 	assert.True(t, evs[1].Changes)
 
+	// ... and a final update after it is not a second result.
+	evs = nil
+	in = `{"type":"tool_call","toolCallId":"c","kind":"edit","status":"completed","toolName":"search_replace","rawInput":{}}` + "\n" +
+		`{"type":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":{"ok":true}}` + "\n"
+	require.NoError(t, ReadEvents(strings.NewReader(in), a, func(e Event) { evs = append(evs, e) }))
+	require.Len(t, evs, 2)
+	assert.Equal(t, ToolResult, evs[1].Kind)
+
 	// A run with no end or error line has no Result; the core builds one.
 	evs = nil
 	require.NoError(t, ReadEvents(strings.NewReader(`{"type":"text","data":"x"}`+"\n"), a, func(e Event) { evs = append(evs, e) }))
@@ -233,10 +259,10 @@ func TestGrokErrorsAndStates(t *testing.T) {
 
 func TestGrokChanges(t *testing.T) {
 	c := grokAdapter(t).(Changer)
-	for _, n := range []string{"run_terminal_cmd", "run_terminal_command", "search_replace", "write_file", "something_new"} {
+	for _, n := range []string{"run_terminal_cmd", "run_terminal_command", "search_replace", "write_file", "spawn_subagent", "use_tool", "something_new"} {
 		assert.True(t, c.Changes(n), n)
 	}
-	for _, n := range []string{"read_file", "grep", "list_dir", "web_search", "web_fetch", "todo_write", "memory_search", "search_tool", "use_tool"} {
+	for _, n := range []string{"read_file", "grep", "list_dir", "web_search", "web_fetch", "todo_write", "memory_search", "search_tool"} {
 		assert.False(t, c.Changes(n), n)
 	}
 }

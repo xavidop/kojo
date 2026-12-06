@@ -91,10 +91,11 @@ func (grok) Files(c Config) (map[string][]byte, error) {
 	return map[string][]byte{"config/config.toml": []byte(b.String())}, nil
 }
 
-// Tool IDs Grok's --disallowed-tools takes.
-const (
-	grokShell = "run_terminal_cmd"
-	grokEdit  = "search_replace"
+// Tool IDs Grok's --disallowed-tools takes. The docs name the shell tool two
+// ways, so both are listed (see assumptions.go).
+var (
+	grokShellTools = []string{"run_terminal_cmd", "run_terminal_command"}
+	grokEditTools  = []string{"search_replace", "write_file"}
 )
 
 // Command has no `-p`: --prompt-file starts headless mode on its own. A
@@ -112,15 +113,20 @@ func (grok) Command(c Config) []string {
 	if c.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(c.MaxTurns))
 	}
-	var deny []string
+	// Permission rules do not depend on a tool's ID and win over --yolo; the
+	// tool IDs remove the tools as well.
+	var tools []string
 	if c.NoShell {
-		deny = append(deny, grokShell)
+		args = append(args, "--deny", "Bash")
+		tools = append(tools, grokShellTools...)
 	}
 	if c.NoEdit {
-		deny = append(deny, grokEdit)
+		args = append(args, "--deny", "Edit", "--deny", "Write")
+		tools = append(tools, grokEditTools...)
 	}
-	if len(deny) > 0 {
-		args = append(args, "--disallowed-tools", strings.Join(deny, ","))
+	if len(tools) > 0 {
+		// A subagent could have the tools this run lacks.
+		args = append(args, "--disallowed-tools", strings.Join(tools, ","), "--no-subagents")
 	}
 	if !c.Web {
 		args = append(args, "--disable-web-search")
@@ -134,22 +140,31 @@ func (grok) Command(c Config) []string {
 	return append(args, c.Args...)
 }
 
-// Narrow: the shell and `search_replace` can be denied; whether Grok has
-// another tool that edits files is not documented (see assumptions.go).
+// Narrow: both are denied by permission rule and by tool ID, and subagents are
+// off. What the docs leave open is in assumptions.go (14).
 func (grok) Narrow(noShell, noEdit bool) bool { return true }
 
-func (grok) RepoPaths() []string { return []string{".mcp.json", ".cursor/mcp.json"} }
+// RepoPaths: what Grok reads from a repository whatever the compat switches
+// say: .grok (config.toml may add MCP servers, plugins and permission rules),
+// its rules files, and the MCP files.
+func (grok) RepoPaths() []string {
+	return []string{".grok", "Agents.md", "Claude.md", "CLAUDE.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md",
+		".mcp.json", ".cursor/mcp.json"}
+}
 
-// LoadPlugins: Grok loads a plugin from --plugin-dir at start, nothing to run.
+// LoadPlugins runs nothing: a plugin is passed as --plugin-dir, which is not
+// in the saved docs (see assumptions.go).
 func (grok) LoadPlugins(Config) []string { return nil }
 
 // Changes says whether a tool may have changed files. Grok's tool set is not
 // listed in full, so a tool that is not known to only read counts as a change:
-// the cost of a wrong yes is one provenance snapshot.
+// the cost of a wrong yes is one provenance snapshot. spawn_subagent and
+// use_tool count: subagents and MCP tools may write. This is the only source:
+// the parser sets Changes from the name too.
 func (grok) Changes(tool string) bool {
 	switch tool {
 	case "read_file", "grep", "list_dir", "web_search", "web_fetch", "todo_write",
-		"memory_search", "search_tool", "use_tool", "spawn_subagent":
+		"memory_search", "search_tool":
 		return false
 	}
 	return true
@@ -167,8 +182,9 @@ type grokParser struct {
 	grok
 	text      strings.Builder
 	last      string
-	kinds     map[string]string
+	names     map[string]string
 	started   map[string]bool
+	resulted  map[string]bool
 	sawUsage  bool
 	responses int
 }
@@ -222,10 +238,9 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 		p.text.Reset()
 		return []Event{e}, nil
 	case "tool_call":
-		if p.kinds == nil {
-			p.kinds, p.started = map[string]string{}, map[string]bool{}
+		if p.names == nil {
+			p.names, p.started, p.resulted = map[string]string{}, map[string]bool{}, map[string]bool{}
 		}
-		p.kinds[l.ID] = l.Kind
 		var evs []Event
 		if !p.started[l.ID] {
 			p.started[l.ID] = true
@@ -233,17 +248,23 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 			if name == "" {
 				name = l.Title
 			}
+			p.names[l.ID] = name
 			evs = append(evs, Event{Kind: ToolCall, ToolID: l.ID, ToolName: name, Input: l.RawInput, Shell: l.Kind == "execute"})
 		}
 		if grokFinal(l.Status) {
-			evs = append(evs, p.result(l.ID, l.ToolName, l.Status, l.RawOutput, l.Content))
+			if r := p.result(l.ID, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
+				evs = append(evs, r)
+			}
 		}
 		return evs, nil
 	case "tool_call_update":
 		if !grokFinal(l.Status) {
 			return nil, nil
 		}
-		return []Event{p.result(l.ID, l.ToolName, l.Status, l.RawOutput, l.Content)}, nil
+		if r := p.result(l.ID, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
+			return []Event{r}, nil
+		}
+		return nil, nil
 	case "end":
 		var evs []Event
 		if !p.sawUsage && l.Usage != nil {
@@ -272,14 +293,15 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 
 func grokFinal(status string) bool { return status == "completed" || status == "failed" }
 
-func (p *grokParser) result(id, name, status string, raw, content json.RawMessage) Event {
+func (p *grokParser) result(id, status string, raw, content json.RawMessage) Event {
+	if p.resulted[id] {
+		return Event{}
+	}
+	p.resulted[id] = true
+	name := p.names[id]
 	out := raw
 	if len(out) == 0 || string(out) == "null" {
 		out = content
 	}
-	switch p.kinds[id] {
-	case "edit", "execute", "delete", "move":
-		return Event{Kind: ToolResult, ToolID: id, ToolName: name, Output: out, IsError: status == "failed", Changes: true}
-	}
-	return Event{Kind: ToolResult, ToolID: id, ToolName: name, Output: out, IsError: status == "failed"}
+	return Event{Kind: ToolResult, ToolID: id, ToolName: name, Output: out, IsError: status == "failed", Changes: p.Changes(name)}
 }

@@ -106,7 +106,8 @@ package agents
 // by hand from the documented `streaming-json` events, not recorded):
 //
 //  1. `usage` is one line per model response (`messageId`, `usage` with
-//     input_tokens uncached only, output_tokens, cache_read_input_tokens,
+//     input_tokens, assumed uncached only as on the `end` line: the docs say
+//     so for `end` and the result object, not for `usage` lines; output_tokens, cache_read_input_tokens,
 //     cache_creation_input_tokens), so it is per call, not cumulative. Each
 //     becomes a Turn with Event.MessageID. TokensIn is input_tokens plus
 //     cache_creation_input_tokens (the buckets are disjoint, per the docs);
@@ -134,20 +135,24 @@ package agents
 //     `completed` or `failed` is the result (its kind comes from the call);
 //     `in_progress` updates are dropped. The doc does not list the statuses;
 //     ACP's are pending, in_progress, completed and failed. A `tool_call`
-//     line that already has a final status also yields the result. Kinds that
-//     change files: edit and execute, and, from ACP, delete and move. Through
-//     ReadEvents, Changes comes from Changes(name) instead, which is true for
-//     every tool not known to only read (read_file, grep, list_dir,
-//     web_search, web_fetch, todo_write, memory_search, search_tool, use_tool,
-//     spawn_subagent). The kind is not seen there.
-//  6. Tool IDs. The headless page says the shell tool is `run_terminal_cmd`
-//     and the getting-started page lists `run_terminal_command`; the adapter
-//     denies `run_terminal_cmd` (the headless page defines the IDs for
-//     --disallowed-tools) and Changes names both. The edit tool is
-//     `search_replace`. Grok may have other tools that write files (a
-//     write_file is not documented); Narrow says true, so noEdit may not
-//     remove every way to write. Whether --disallowed-tools refuses an unknown
-//     name is not documented. MCP tools reach the model through `search_tool`
+//     line that already has a final status also yields the result, and a
+//     later final update of the same call is dropped. Changes has one source,
+//     the tool's name (Changes(name), also used by the parser): true for every
+//     tool not known to only read (read_file, grep, list_dir, web_search,
+//     web_fetch, todo_write, memory_search, search_tool). spawn_subagent and
+//     use_tool count as changes. `kind` is read only for Shell.
+//  6. Narrowing. The headless page says the shell tool is `run_terminal_cmd`,
+//     the getting-started page `run_terminal_command`; the config reference
+//     lists `write_file` (features.write_file, on by default) beside
+//     `search_replace`. noShell passes `--deny Bash` and noEdit `--deny Edit
+//     --deny Write` (permission rules; "Recognized tool names: Bash, Read,
+//     Edit (and Write)"; deny rules are enforced and win over --yolo), plus
+//     --disallowed-tools with every ID above, and `--no-subagents`. Whether
+//     --disallowed-tools refuses an unknown ID is not documented (an ID of the
+//     wrong name may fail the start or deny nothing; the rules cover either).
+//     Narrow is true. Left open: a tool of another class (an image or video
+//     tool, a plugin's or MCP server's tool) is not covered by either; the
+//     admin's plugins are trusted. MCP tools reach the model through `search_tool`
 //     and `use_tool`; how their calls appear in the stream is not documented.
 //  7. `-p` is not passed. The docs say `-p, --single <PROMPT>` takes the
 //     prompt, and that `--prompt-file` also starts headless mode, so
@@ -171,7 +176,9 @@ package agents
 //     `endpoints.xai_api_base_url`'s variable. The compat switches are left
 //     out under RepoConfig. Which of `.mcp.json` and `.cursor/mcp.json`
 //     Grok still loads with them off is not documented; `.mcp.json` is not one
-//     of the compat switches, hence both are in RepoPaths.
+//     of the compat switches. RepoPaths lists `.grok` (its config.toml adds
+//     MCP servers, plugins and permission rules, and no switch turns that
+//     off), the rules files of 12-project-rules.md and both MCP files.
 // 10. Authentication: XAI_API_KEY is "fallback when no session token is
 //     active" (credential order: api_key, env_key, session token, then
 //     XAI_API_KEY); a fresh GROK_HOME has no session token. Sent as
