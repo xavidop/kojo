@@ -1100,6 +1100,114 @@ func (x *cliFixture) withLocalServer(egress bool) {
 	require.NoError(x.t, err)
 }
 
+// stepsByName are a session's steps of that name.
+func stepsByName(h *harness, id, name string) []store.Step {
+	var out []store.Step
+	for _, s := range h.steps(id) {
+		if s.Name == name {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// submitToOrchestrator queues ana's request with no skill named: the
+// orchestrator delegates the change skill (cliRecordings).
+func (x *cliFixture) submitToOrchestrator() *store.Session {
+	x.t.Helper()
+	ses, err := x.h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: fuRepoID,
+		Text: "Write lib/mean.sh.", Actor: store.Actor{ID: "ana", Trusted: true}})
+	require.NoError(x.t, err)
+	return ses
+}
+
+// The install of a CLI widens the policy with the installer's hosts. When
+// the restore after it fails, the session ends (errCleanup, ruling R22),
+// though the orchestrator delegated the skill: the sandbox could still
+// reach those hosts. The orchestrator is not asked again, no CLI runs, the
+// critic's checks never run and no pull request opens. And an install
+// whose widening the driver refused still gets its restore.
+func TestAFailedInstallRestoreEndsAnOrchestratedSession(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		widenFails bool
+	}{
+		{name: "restore fails"},
+		{name: "widening refused", widenFails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pinned := claudeEngine()
+			pinned.Version = "2.1.400" // the fake CLI is 2.1.332: it is installed
+			x := newCLIFixture(t, cliSetup{goals: cliGoals + "  - name: the critic ran\n    run: 'true critic-marker'\n",
+				agents: &config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+					Engines: map[string]config.EngineConfig{"claude-code": pinned}}})
+			gw := watch(x.h)
+			const npm = "registry.npmjs.org"
+			var mu sync.Mutex
+			had, failed := false, false
+			installs, critic := 0, 0
+			var after []sandbox.Policy
+			x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+				mu.Lock()
+				defer mu.Unlock()
+				open := slices.Contains(p.EgressAllow, npm)
+				had = had || open
+				switch {
+				case c.widenFails && open && !failed, !c.widenFails && had && !open && !failed:
+					failed = true
+					return errors.New("the driver lost the sandbox")
+				}
+				if err := sb.ApplyPolicy(ctx, p); err != nil {
+					return err
+				}
+				if failed {
+					after = append(after, p)
+				}
+				return nil
+			}
+			x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(req.Command) == 3 && req.Command[0] == "sh" && strings.HasPrefix(req.Command[2], "npm i -g ") {
+					installs++ // npm is not run on the host
+					return sandbox.ExecResult{}, nil
+				}
+				if strings.Contains(strings.Join(req.Argv(), " "), "critic-marker") {
+					critic++
+				}
+				return sb.Exec(ctx, req)
+			}
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			ses := x.submitToOrchestrator()
+			x.h.drain()
+
+			assert.NotContains(t, x.logText(), "run 1 ", "no CLI ran")
+			prs, err := x.f.ListPullRequests(context.Background(), x.repo, forge.ListPullRequestsOptions{State: "all"})
+			require.NoError(t, err)
+			assert.Empty(t, prs, "no pull request opened")
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Zero(t, critic, "the critic's checks did not run")
+			install := stepsByName(x.h, ses.ID, "agent install")
+			require.Len(t, install, 1)
+			assert.Equal(t, "failed", install[0].Status)
+			if c.widenFails {
+				assert.Zero(t, installs, "nothing was installed")
+				require.NotEmpty(t, after, "the install's restore ran after the refused apply")
+				for _, p := range after {
+					assert.NotContains(t, p.EgressAllow, npm)
+				}
+				return
+			}
+			assert.Equal(t, 1, installs)
+			assert.Contains(t, install[0].Error, "restore the sandbox policy after the install")
+			assert.Equal(t, store.SessionQueued, x.h.session(ses.ID).Status, "a transient failure: the session waits for its retry")
+			assert.Len(t, gw.requests("orchestrator"), 1, "the orchestrator was not asked again after the failure")
+		})
+	}
+}
+
 // A cleanup that fails after a skill the orchestrator delegated ends the
 // session, as it does for a skill the request names (ruling R22): the
 // orchestrator does not answer, the critic's checks never run, and no pull
@@ -1146,9 +1254,7 @@ func TestAFailedCleanupEndsAnOrchestratedSession(t *testing.T) {
 				return sb.Exec(ctx, req)
 			}
 			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
-			ses, err := x.h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: fuRepoID,
-				Text: "Write lib/mean.sh.", Actor: store.Actor{ID: "ana", Trusted: true}})
-			require.NoError(t, err)
+			ses := x.submitToOrchestrator()
 			x.h.drain()
 
 			got := x.h.session(ses.ID)

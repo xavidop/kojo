@@ -450,6 +450,22 @@ func (r *run) installAgent(ctx context.Context, parent string, a *agent, ch engi
 	var out []map[string]any
 	defer func() { done(out, err) }()
 	hosts := ch.Adapter.InstallHosts()
+	// The installer's hosts leave the policy, whatever happened, an apply
+	// of them that failed half way included. A restore that fails ends the
+	// session (errCleanup, ruling R22): the sandbox could still reach the
+	// installer's hosts. The install's own error is kept as text only.
+	defer func() {
+		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+		defer cancel()
+		if perr := a.applyRunPolicy(pctx, nil); perr != nil {
+			r.log.Error("take the installer's hosts out of the sandbox policy", "skill", a.sk.Name, "err", perr)
+			cerr := fmt.Errorf("%w: restore the sandbox policy after the install: %w", errCleanup, perr)
+			if err != nil {
+				cerr = fmt.Errorf("%w; the install itself: %v", cerr, err)
+			}
+			err = cerr
+		}
+	}()
 	if err := a.applyRunPolicy(ctx, func(p sandbox.Policy) sandbox.Policy {
 		p.EgressAllow = slices.Clone(p.EgressAllow)
 		for _, h := range hosts {
@@ -461,14 +477,6 @@ func (r *run) installAgent(ctx context.Context, parent string, a *agent, ch engi
 	}); err != nil {
 		return fmt.Errorf("apply the install's sandbox policy: %w", err)
 	}
-	defer func() {
-		// The installer's hosts leave the policy, whatever happened.
-		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
-		defer cancel()
-		if perr := a.applyRunPolicy(pctx, nil); perr != nil && err == nil {
-			err = fmt.Errorf("restore the sandbox policy after the install: %w", perr)
-		}
-	}()
 	for _, cmd := range cmds {
 		res, err := a.sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"sh", "-c", cmd}, Env: r.agentEnv(ch),
 			Timeout: agentInstallTimeout, MaxOutput: 16 << 10})
