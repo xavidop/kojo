@@ -22,12 +22,13 @@ var reserved = mustCIDRs(
 )
 
 // never lists what no host, listed or not, may resolve to: the link-local
-// ranges (cloud metadata services live there) and Alibaba Cloud's metadata
-// address.
+// ranges (cloud metadata services live there), and the metadata addresses of
+// Alibaba Cloud and of AWS over IPv6.
 var never = mustCIDRs(
 	"169.254.0.0/16",
 	"fe80::/10",
 	"100.100.100.200/32",
+	"fd00:ec2::254/128", // AWS instance metadata over IPv6
 )
 
 // nat64 is the well-known prefix that embeds an IPv4 address.

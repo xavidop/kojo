@@ -29,7 +29,7 @@ func TestPublic(t *testing.T) {
 }
 
 func TestAllowed(t *testing.T) {
-	for _, s := range []string{"169.254.169.254", "169.254.0.1", "fe80::1", "100.100.100.200", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "ff02::1"} {
+	for _, s := range []string{"169.254.169.254", "169.254.0.1", "fe80::1", "100.100.100.200", "::ffff:100.100.100.200", "64:ff9b::6464:64c8", "fd00:ec2::254", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "ff02::1", "224.0.0.1"} {
 		ip := net.ParseIP(s)
 		assert.False(t, Allowed(ip, true), "%s with private", s)
 		assert.False(t, Allowed(ip, false), "%s without", s)

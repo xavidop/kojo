@@ -806,14 +806,14 @@
         },
         "allow_private": {
           "type": "boolean",
-          "description": "AllowPrivate lets sandboxes reach every allowlisted host on loopback,\nlink-local and private addresses. It is off by default, which stops a\nsandbox from using the proxy to reach the cluster's or the cloud's\ninternal services. For a forge on a private network, name it in\nPrivateHosts instead."
+          "description": "AllowPrivate lets sandboxes reach every allowlisted host on loopback\nand private addresses. It is off by default, which stops a sandbox\nfrom using the proxy to reach the cluster's or the cloud's internal\nservices. For a forge on a private network, name it in PrivateHosts\ninstead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24,\nff02::/16) and the metadata addresses 100.100.100.200 and\nfd00:ec2::254 are refused whatever this says."
         },
         "private_hosts": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "PrivateHosts are the hostnames, or \"*.domain\" patterns, that may\nresolve to loopback, link-local and private addresses: a forge or a\nregistry on a private network. Every other allowlisted host must still\nresolve to public addresses only. A host here is reachable only when a\nsandbox's allowlist names it too."
+          "description": "PrivateHosts are the hostnames, or \"*.domain\" patterns, that may\nresolve to loopback and private addresses: a forge or a registry on a\nprivate network. Link-local and metadata addresses stay refused. Every\nother allowlisted host must still resolve to public addresses only. A host here is reachable only when a\nsandbox's allowlist names it too."
         },
         "upstream_ca_file": {
           "type": "string",
