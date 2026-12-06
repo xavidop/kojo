@@ -186,6 +186,17 @@
           "$ref": "#/$defs/Alerts",
           "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry and Datadog Error Tracking."
         },
+        "credentials": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NamedCredential"
+          },
+          "type": "object",
+          "description": "Credentials are API keys by name, for kits and agent engines to\nname. kojo-proxy sets them on the way out; a sandbox sees a\nplaceholder. A name may not be a configured forge's."
+        },
+        "mcp": {
+          "$ref": "#/$defs/MCPBoot",
+          "description": "MCP is what the deployment allows MCP servers to reach."
+        },
         "models": {
           "$ref": "#/$defs/Models"
         },
@@ -569,6 +580,20 @@
       "type": "object",
       "description": "Linear is a Linear workspace, reached with the API key of the Linear user kōjō acts as."
     },
+    "MCPBoot": {
+      "properties": {
+        "private_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "PrivateHosts are hosts an MCP server's URL may resolve to a private\naddress for (an MCP server on the cluster network). Names only, no\nport."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "MCPBoot is the `mcp` section of kojo.yaml: what the deployment allows MCP servers to reach."
+    },
     "Mattermost": {
       "properties": {
         "url": {
@@ -639,6 +664,28 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Models is the model gateway."
+    },
+    "NamedCredential": {
+      "properties": {
+        "value": {
+          "type": "string",
+          "description": "Value is the secret, usually \"${ANTHROPIC_API_KEY}\"."
+        },
+        "header": {
+          "type": "string",
+          "description": "Header is the request header the value goes in. Default\n\"Authorization\"."
+        },
+        "format": {
+          "type": "string",
+          "description": "Format is a printf format with one %s that turns the value into the\nheader's value. Default \"Bearer %s\"; \"%s\" sends the value as it is."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "description": "NamedCredential is an API key a kit or an agent engine names in `credentials`."
     },
     "OIDC": {
       "properties": {

@@ -364,18 +364,39 @@ func (e *Engine) addSchedule(ctx context.Context, ap *store.Approval, who string
 	return err
 }
 
+// namedCredential resolves a named API key of kojo.yaml for the hosts the
+// reference lists. It needs hosts: a key with no host to set it on would be
+// of no use, and naming none is more likely a mistake than a wish.
+func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sandbox.HostCredential, error) {
+	if len(ref.Hosts) == 0 {
+		return nil, fmt.Errorf("credential %s: the reference names no hosts to set it on", ref.Name)
+	}
+	out := make([]sandbox.HostCredential, 0, len(ref.Hosts))
+	for _, h := range ref.Hosts {
+		out = append(out, sandbox.HostCredential{
+			Name: ref.Name, Host: h, Header: nc.HeaderName(), Value: nc.HeaderValue(),
+			Placeholder: sandbox.Placeholder(ref.Name),
+		})
+	}
+	return out, nil
+}
+
 // Credentials returns the engine as the sandbox drivers' credential source.
 // A credential named after a forge resolves to clone credentials for the
 // session's own repository, or for one of its reference or linked
 // repositories while the core clones that one (credentialRepo). The proxy only sets them on
 // requests that cannot write (HostCredential.ReadOnly). On GitHub they are
 // also short-lived and scoped to that repository; on GitLab and Forgejo they
-// are the configured token. Nothing else resolves, so a kit cannot name its
+// are the configured token. A name from kojo.yaml's `credentials` resolves to its key for the
+// hosts the reference lists. Nothing else resolves, so a kit cannot name its
 // way to another secret.
 func (e *Engine) Credentials() sandbox.CredentialSource {
 	return sandbox.CredentialSourceFunc(func(ctx context.Context, sessionID string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		f, ok := e.Forges[ref.Name]
 		if !ok {
+			if nc, named := e.NamedCredentials[ref.Name]; named {
+				return namedCredential(ref, nc)
+			}
 			return nil, fmt.Errorf("credential %q is not known to this deployment", ref.Name)
 		}
 		ses, err := e.Store.GetSession(ctx, sessionID)

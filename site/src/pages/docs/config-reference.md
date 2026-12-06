@@ -209,6 +209,8 @@ telemetry:
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
+| `credentials` | map of objects | Credentials are API keys by name, for kits and agent engines to name. kojo-proxy sets them on the way out; a sandbox sees a placeholder. A name may not be a configured forge's. |
+| `mcp` | object | MCP is what the deployment allows MCP servers to reach. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -608,6 +610,40 @@ alerts:
 | `app_key` | string | AppKey is an application key with the error_tracking_read permission, sent as DD-APPLICATION-KEY. kōjō reads issues with it and writes nothing. |
 | `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
 | `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
+
+### `credentials`
+
+| Key | Type | Description |
+|---|---|---|
+| `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". **Required.** |
+| `header` | string | Header is the request header the value goes in. Default "Authorization". |
+| `format` | string | Format is a printf format with one %s that turns the value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
+
+API keys by name. A kit or an agent engine names one, and kojo-proxy sets it on requests to the hosts that kit allows; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
+
+```yaml
+credentials:
+  anthropic:
+    value: "${ANTHROPIC_API_KEY}"
+    header: x-api-key
+    format: "%s"
+  openai:
+    value: "${OPENAI_API_KEY}"          # sent as `Authorization: Bearer <key>`
+```
+
+### `mcp`
+
+| Key | Type | Description |
+|---|---|---|
+| `private_hosts` | list of strings | PrivateHosts are hosts an MCP server's URL may resolve to a private address for (an MCP server on the cluster network). Names only, no port. |
+
+What the deployment allows MCP servers to reach. `private_hosts` names hosts (no port) an MCP server's URL may resolve to a private address for.
+
+```yaml
+mcp:
+  private_hosts:
+    - mcp.tools.svc
+```
 
 ### `models`
 

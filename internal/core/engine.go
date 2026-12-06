@@ -48,6 +48,10 @@ type Engine struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the configured issue trackers, by name (tickets.go).
 	Trackers map[string]tracker.Tracker
+	// NamedCredentials are the API keys of kojo.yaml's `credentials`, by
+	// name. Credentials() resolves a kit's reference to one into a host
+	// credential for kojo-proxy. Values are never logged.
+	NamedCredentials map[string]config.NamedCredential
 	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
 	Fixtures func(name string) (fs.FS, error)
 	// FixtureForge opens the forge an eval fixture seeds with issues, pull

@@ -1,0 +1,5 @@
+# What the deployment allows MCP servers to reach. `private_hosts` names hosts (no port) an MCP server's URL may resolve to a private address for.
+
+mcp:
+  private_hosts:
+    - mcp.tools.svc

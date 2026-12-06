@@ -497,6 +497,7 @@ func (b *Boot) Validate() error {
 	}
 	errs = append(errs, b.validateTrackers()...)
 	errs = append(errs, b.validateAlerts()...)
+	errs = append(errs, b.validateCredentials()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -838,6 +839,13 @@ func (b *Boot) Redacted() *Boot {
 	}
 	c.Trackers = b.Trackers.redacted(mask)
 	c.Alerts = b.Alerts.redacted(mask)
+	if b.Credentials != nil {
+		c.Credentials = make(map[string]NamedCredential, len(b.Credentials))
+		for n, nc := range b.Credentials {
+			mask(&nc.Value)
+			c.Credentials[n] = nc
+		}
+	}
 	mask(&c.Models.GatewayAPIKey)
 	mask(&c.Models.Providers.Anthropic.APIKey)
 	mask(&c.Models.Providers.OpenAI.APIKey)
