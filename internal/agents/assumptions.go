@@ -100,3 +100,89 @@ package agents
 //     Codex has no switch for either (a `--sandbox read-only` would stop
 //     writes but is not combined with the bypass flag).
 // 10. Install: `npm i -g @openai/codex@<version>`, host registry.npmjs.org.
+
+// Grok Build (not installed, no xAI key: nothing below was run; the adapter is
+// written from the CLI's documentation and testdata/grok/run.jsonl is composed
+// by hand from the documented `streaming-json` events, not recorded):
+//
+//  1. `usage` is one line per model response (`messageId`, `usage` with
+//     input_tokens uncached only, output_tokens, cache_read_input_tokens,
+//     cache_creation_input_tokens), so it is per call, not cumulative. Each
+//     becomes a Turn with Event.MessageID. TokensIn is input_tokens plus
+//     cache_creation_input_tokens (the buckets are disjoint, per the docs);
+//     cache reads are TokensCached. The `end` line's own `usage` is the sum of
+//     the same calls (and of subagents that finished) and is read only when no
+//     `usage` line came, so tokens are not counted twice. `usage` lines of
+//     subagents are not documented; the end line's total may be larger.
+//     `reasoning_tokens` is not read. If `usage_is_incomplete` or
+//     `cost_is_partial` is set the cost is absent, and Result.CostUSD stays 0;
+//     the docs say absence is never free.
+//  2. `text` chunks are joined and become the Text of the next `usage` Turn;
+//     the Result's Text is the text after the last `usage`, else that Turn's.
+//     Not known: whether a response's `usage` line comes after its `text`
+//     chunks (the doc's example lists text before usage).
+//  3. A stream that ends without `end` or `error` (a kill, a crash, a timeout)
+//     yields no Result. Task 12 builds one from the exit status. Grok exits 130
+//     on SIGINT and 143 on SIGTERM, 1 on error.
+//  4. `end.stopReason` `refusal` and `cancelled` make the Result an error;
+//     `max_turn_requests` and `max_tokens` do not (the run did end). `error`
+//     lines are a Result with IsError; `max_turns_reached` is a Note. Other
+//     event types (thought, plan, available_commands, auto_compact_*) are
+//     ignored, as the docs call the list non-exhaustive.
+//  5. Tool calls: `toolCallId`, `toolName` (else `title`), `kind`, `rawInput`.
+//     Shell is `kind == "execute"`. A `tool_call_update` with status
+//     `completed` or `failed` is the result (its kind comes from the call);
+//     `in_progress` updates are dropped. The doc does not list the statuses;
+//     ACP's are pending, in_progress, completed and failed. A `tool_call`
+//     line that already has a final status also yields the result. Kinds that
+//     change files: edit and execute, and, from ACP, delete and move. Through
+//     ReadEvents, Changes comes from Changes(name) instead, which is true for
+//     every tool not known to only read (read_file, grep, list_dir,
+//     web_search, web_fetch, todo_write, memory_search, search_tool, use_tool,
+//     spawn_subagent). The kind is not seen there.
+//  6. Tool IDs. The headless page says the shell tool is `run_terminal_cmd`
+//     and the getting-started page lists `run_terminal_command`; the adapter
+//     denies `run_terminal_cmd` (the headless page defines the IDs for
+//     --disallowed-tools) and Changes names both. The edit tool is
+//     `search_replace`. Grok may have other tools that write files (a
+//     write_file is not documented); Narrow says true, so noEdit may not
+//     remove every way to write. Whether --disallowed-tools refuses an unknown
+//     name is not documented. MCP tools reach the model through `search_tool`
+//     and `use_tool`; how their calls appear in the stream is not documented.
+//  7. `-p` is not passed. The docs say `-p, --single <PROMPT>` takes the
+//     prompt, and that `--prompt-file` also starts headless mode, so
+//     `-p --prompt-file f` might read `--prompt-file` as the prompt.
+//     `--yolo`, `--rules`, `-m`, `--max-turns`, `--no-auto-update`,
+//     `--output-format streaming-json`, `--disallowed-tools` and
+//     `--disable-web-search` are in the headless page.
+//  8. `--trust` is named only in the permissions page ("headless startup with
+//     these sources requires `--trust` or a prior grant"), not in a flag
+//     table. `--plugin-dir` is in no saved page (the plugins page was not
+//     saved); it is written `--plugin-dir=<dir>` so a directory that begins
+//     with `-` stays a value. `plugins.paths` in config.toml is the documented
+//     alternative. Whether a plugin from --plugin-dir also needs enabling is
+//     unknown, so LoadPlugins runs nothing.
+//  9. Environment: GROK_HOME (config directory; config.toml in it holds
+//     `[mcp_servers.kojo]`), GROK_TELEMETRY_ENABLED, GROK_TELEMETRY_TRACE_UPLOAD,
+//     GROK_TELEMETRY_MIXPANEL_ENABLED, GROK_FEEDBACK_ENABLED,
+//     GROK_DISABLE_AUTOUPDATER, GROK_MANAGED_MCPS_ENABLED and
+//     GROK_{CLAUDE,CURSOR}_{AGENTS,RULES,SKILLS,MCPS,HOOKS}_ENABLED are in the
+//     configuration and config reference pages. GROK_XAI_API_BASE_URL is
+//     `endpoints.xai_api_base_url`'s variable. The compat switches are left
+//     out under RepoConfig. Which of `.mcp.json` and `.cursor/mcp.json`
+//     Grok still loads with them off is not documented; `.mcp.json` is not one
+//     of the compat switches, hence both are in RepoPaths.
+// 10. Authentication: XAI_API_KEY is "fallback when no session token is
+//     active" (credential order: api_key, env_key, session token, then
+//     XAI_API_KEY); a fresh GROK_HOME has no session token. Sent as
+//     `Authorization: Bearer`: assumed, as for OpenAI. The placeholder in
+//     XAI_API_KEY is not checked for shape (an `xai-` prefix is not required
+//     anywhere in the docs).
+// 11. The system text travels as `--rules <text>` in argv, so it is limited like
+//     Codex's (MaxSystem, 120 KiB raw bytes, one argv element; a Linux argument
+//     is limited to 128 KiB) and may not hold NUL. `--rules` adds to Grok's
+//     system prompt; it does not replace it.
+// 12. Install: `curl -fsSL https://x.ai/cli/install.sh | bash -s <version>`
+//     (getting-started page). The hosts are x.ai and storage.googleapis.com;
+//     the second is not in the docs and is a guess at where the installer
+//     downloads from. `grok --version` is documented; its output format is not.
