@@ -628,21 +628,23 @@ objects:
 
 Not seeded: without it no skill has an external MCP server. It lists the servers by name, each either remote (`url`) or local (`command`). A repository's object adds servers to the org's, and a server of the same name replaces the org's whole.
 
-A server's name is 1 to 20 lowercase letters, digits and dashes. Its tools are offered to a subagent as `<server>__<tool>`.
+A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is reserved: it is the name of kōjō's own server in the MCP configuration a coding-agent CLI gets. Its tools are offered to a subagent as `<server>__<tool>`; a tool whose full name is over 64 characters, or holds anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. |
 | `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. |
 | `command` | None | A local server: the argv it runs, inside the session's sandbox. Exclusive with `url`, and one of the two is required. |
-| `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>}`, which the sandbox sees as a placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
-| `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
+| `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>}`, which the sandbox sees as a placeholder; kojo-proxy sets the credential's header on the server's `egress` hosts, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
+| `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist from the server's start to the end of the subagent's run. |
 | `tools` | Required | The tool names offered, or `["*"]`. Nothing outside the list is offered or callable. |
 | `skills` | None | The skills that use the server, or `"*"`. A skill's front matter can name the server too, with `mcp: [<name>]`. |
 | `timeout` | `60s` | How long one call may last, at most `10m` |
 | `max_result_bytes` | `65536` | The largest result of a call, at most `1048576` |
 
-A skill uses a server when the server's `skills` names it (or `"*"`) or the skill's own `mcp:` list does.
+A skill uses a server when the server's `skills` names it (or `"*"`) or the skill's own `mcp:` list does. A subagent's servers are connected when its run starts and closed when it ends. The subagents of an untrusted request get no MCP tools. A dry run (an eval, a skill test, an eval from history) never reaches a server: an eval case can give canned answers in its `case.yaml` (`mcp: {linear: {get_issue: {text: "…"}}}`), and any other call answers that the tool is not available in a dry run.
+
+When `env` names a credential, list in `egress` only the hosts that credential is for: kojo-proxy sets it on every host there, so a package registry the command fetches from would get it too. Allow such a host in the skill's kit instead.
 
 In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. `github/acme/api` replaces `linear` with a narrower tool list.
 
@@ -665,7 +667,7 @@ objects:
           env:
             GITHUB_TOKEN: {credential: github-pat}
             LOG_LEVEL: warn
-          egress: [api.github.com, registry.npmjs.org]
+          egress: [api.github.com]
           tools: ["*"]
   - scope: repo:github/acme/api
     object: settings/mcp

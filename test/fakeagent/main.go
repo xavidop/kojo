@@ -1,7 +1,7 @@
 // Command fakeagent stands in, in tests, for the programs kōjō runs inside a
 // sandbox. Its first argument is the mode:
 //
-//	fakeagent mcp-server   a stdio MCP server with the tools echo, env and fail
+//	fakeagent mcp-server   a stdio MCP server with the tools echo, env, fail and exit
 package main
 
 import (

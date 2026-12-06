@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -59,6 +60,20 @@ type Engine struct {
 	// belong to. The forge tools of an eval session read it. Nil outside
 	// evals; forge.ErrNotFound for a fixture that seeds none.
 	FixtureForge func(name string) (forge.Forge, forge.Repo, error)
+	// FixtureMCP gives the canned answers an eval fixture gives the tools
+	// of settings/mcp's servers, by fixture name: server, then tool. A dry
+	// run never reaches a real server; a call the fixture gives no answer
+	// is "not available in a dry run". Nil outside evals.
+	FixtureMCP func(name string) (map[string]map[string]mcpclient.Canned, error)
+	// MCPPrivateHosts are kojo.yaml's mcp.private_hosts: hosts a url MCP
+	// server's address may resolve to a private address for.
+	MCPPrivateHosts []string
+	// Dev is kojo.yaml's dev: a url MCP server may then be http:// and at
+	// any address.
+	Dev bool
+	// MCPDial connects to a url MCP server. Nil is mcpclient.DialURL;
+	// tests replace it.
+	MCPDial func(ctx context.Context, url string, o mcpclient.Options) (*mcpclient.Client, error)
 	// Evals measures the proposals kōjō makes for its own skills. Without
 	// one a proposal is left for review unmeasured.
 	Evals Evaluator

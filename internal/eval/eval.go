@@ -20,7 +20,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -51,6 +53,10 @@ type Case struct {
 	// pull requests and comments (forge.go). Without it the forge tools
 	// fail, as in any session without a repository.
 	Forge *ForgeSeed `yaml:"forge,omitempty"`
+	// MCP gives tools of settings/mcp's servers canned answers, by server
+	// and tool: an eval is a dry run and never reaches a real server. A call
+	// it gives no answer is "not available in a dry run".
+	MCP map[string]map[string]mcpclient.Canned `yaml:"mcp,omitempty"`
 }
 
 // IsPR reports whether the case's request is about a pull request.
@@ -98,6 +104,9 @@ func readCase(fsys fs.FS, skill, name string) (Case, error) {
 		if err := c.Forge.validate(fsys, dir); err != nil {
 			return Case{}, fmt.Errorf("eval: fixture %s/%s: forge: %w", skill, name, err)
 		}
+	}
+	if err := validateMCP(c.MCP); err != nil {
+		return Case{}, fmt.Errorf("eval: fixture %s/%s: mcp: %w", skill, name, err)
 	}
 	if c.Number != 0 {
 		title, body, _, ok := c.Forge.item(c.Number)
@@ -159,6 +168,52 @@ func Fixture(fsys fs.FS) func(name string) (fs.FS, error) {
 			return nil, fmt.Errorf("eval: fixture %s has no %s directory", name, dir)
 		}
 		return sub, nil
+	}
+}
+
+// validateMCP checks a case's canned MCP answers: each server is one
+// settings/mcp could list, and each answers at least one named tool.
+func validateMCP(m map[string]map[string]mcpclient.Canned) error {
+	servers := make([]string, 0, len(m))
+	for s := range m {
+		servers = append(servers, s)
+	}
+	sort.Strings(servers)
+	var errs []error
+	for _, s := range servers {
+		switch {
+		case !config.MCPNameRE.MatchString(s):
+			errs = append(errs, fmt.Errorf("%q is not an MCP server name (lowercase letters, digits and dashes, 1 to 20)", s))
+			continue
+		case s == config.ReservedMCPName:
+			errs = append(errs, fmt.Errorf("%q is reserved: it is kōjō's own server", s))
+			continue
+		case len(m[s]) == 0:
+			errs = append(errs, fmt.Errorf("%s gives no tool an answer", s))
+		}
+		for tool := range m[s] {
+			if tool == "" {
+				errs = append(errs, fmt.Errorf("%s: a tool name is empty", s))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// FixtureMCP returns the function the engine reads a fixture's canned MCP
+// answers with, by fixture name ("<skill>/<case>"): server, then tool. A
+// case that gives none returns an empty map.
+func FixtureMCP(fsys fs.FS) func(name string) (map[string]map[string]mcpclient.Canned, error) {
+	return func(name string) (map[string]map[string]mcpclient.Canned, error) {
+		skill, cs, ok := strings.Cut(name, "/")
+		if !ok || strings.Contains(name, "..") || strings.Contains(cs, "/") {
+			return nil, fmt.Errorf("eval: %q is not a fixture name", name)
+		}
+		c, err := readCase(fsys, skill, cs)
+		if err != nil {
+			return nil, err
+		}
+		return c.MCP, nil
 	}
 }
 

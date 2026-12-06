@@ -67,6 +67,21 @@ func TestMCPSettingsValidate(t *testing.T) {
 	assert.NoError(t, err, "no servers is valid")
 }
 
+// kojo is the name of kōjō's own server in every coding-agent CLI's MCP
+// configuration, so no listed server may take it.
+func TestMCPServerNameKojoIsReserved(t *testing.T) {
+	for _, body := range []string{
+		serverJSON("kojo", `"url":"https://mcp.example.com/mcp","tools":["*"]`),
+		serverJSON("kojo", `"command":["x"],"tools":["*"]`),
+	} {
+		_, err := config.DecodeObject(config.ObjMCP, []byte(body))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `"kojo" is reserved`)
+	}
+	_, err := config.DecodeObject(config.ObjMCP, []byte(serverJSON("kojo-tools", `"command":["x"],"tools":["*"]`)))
+	assert.NoError(t, err, "only the name itself is reserved")
+}
+
 func TestMCPValidateErrorsAreDeterministic(t *testing.T) {
 	body := `{"servers":{"zz":{"tools":["*"]},"aa":{"tools":["*"]},"mm":{"tools":["*"]},"bb":{"tools":["*"]}}}`
 	_, first := config.DecodeObject(config.ObjMCP, []byte(body))

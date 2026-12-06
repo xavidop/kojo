@@ -33,6 +33,7 @@ type Metrics struct {
 	budgetWaits    *prometheus.CounterVec
 	budgetStops    *prometheus.CounterVec
 	configProps    *prometheus.CounterVec
+	mcpCalls       *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -82,11 +83,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		configProps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_config_proposals_total",
 			Help: "Edits of a repository's settings kept in .factory/ that became pull requests, by object and outcome."},
 			[]string{"object", "outcome"}),
+		mcpCalls: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_mcp_calls_total",
+			Help: "Calls of external MCP servers' tools, by server and outcome: ok, tool_error (the tool reported a failure), failed (no answer), refused (not listed for the server) or dry_run (answered without a server)."},
+			[]string{"server", "outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls)
 	}
 	return m
 }
@@ -96,6 +100,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 func (m *Metrics) configProposal(object, outcome string) {
 	m.configProps.WithLabelValues(object, outcome).Inc()
 }
+
+// mcpCall counts a call of an MCP server's tool (mcptools.go).
+func (m *Metrics) mcpCall(server, outcome string) { m.mcpCalls.WithLabelValues(server, outcome).Inc() }
 
 func boolLabel(b bool) string {
 	if b {

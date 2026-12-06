@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -23,7 +24,8 @@ func TestMCPServerTools(t *testing.T) {
 	t.Setenv("FAKEAGENT_TEST", "kojo-placeholder-x")
 	ctx := context.Background()
 	st, ct := sdk.NewInMemoryTransports()
-	ss, err := newMCPServer().Connect(ctx, st, nil)
+	exited := make(chan struct{})
+	ss, err := newMCPServer(func() { close(exited) }).Connect(ctx, st, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ss.Close() })
 	cs, err := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, ct, nil)
@@ -46,4 +48,12 @@ func TestMCPServerTools(t *testing.T) {
 
 	res = call("fail", nil)
 	assert.True(t, res.IsError)
+
+	res = call("exit", nil)
+	assert.Equal(t, "bye", res.Content[0].(*sdk.TextContent).Text)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exit did not end the server")
+	}
 }

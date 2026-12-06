@@ -96,7 +96,7 @@ func TestServerPipeCallsATool(t *testing.T) {
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	assert.ElementsMatch(t, []string{"echo", "env", "fail"}, names)
+	assert.ElementsMatch(t, []string{"echo", "env", "fail", "exit"}, names)
 
 	res, err := c.Call(ctx, "env", json.RawMessage(`{"name":"TOKEN"}`))
 	require.NoError(t, err)

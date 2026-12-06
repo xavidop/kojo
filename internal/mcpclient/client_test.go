@@ -75,7 +75,7 @@ func newServerWith(t *testing.T, auth *string, pre func(http.ResponseWriter, *ht
 func opts(srv *httptest.Server, o Options) Options {
 	pool := x509.NewCertPool()
 	pool.AddCert(srv.Certificate())
-	o.tlsConfig = &tls.Config{RootCAs: pool}
+	o.TLSConfig = &tls.Config{RootCAs: pool}
 	o.PrivateHosts = append(o.PrivateHosts, "127.0.0.1")
 	return o
 }

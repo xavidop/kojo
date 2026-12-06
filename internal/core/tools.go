@@ -87,8 +87,9 @@ func (a *agent) tools() []string {
 	return out
 }
 
-// toolDefs are the tools this subagent has.
-func (a *agent) toolDefs() []models.ToolDef {
+// toolDefs are the tools this subagent has: kōjō's, then its MCP servers'
+// (mcptools.go).
+func (a *agent) toolDefs(ctx context.Context) []models.ToolDef {
 	var out []models.ToolDef
 	for _, name := range a.tools() {
 		info, ok := skills.ToolByName(name)
@@ -97,7 +98,7 @@ func (a *agent) toolDefs() []models.ToolDef {
 		}
 		out = append(out, models.ToolDef{Name: name, Description: info.Description, Schema: toolSchemas[name]})
 	}
-	return out
+	return append(out, a.mcpDefs(ctx)...)
 }
 
 type toolArgs struct {
@@ -131,6 +132,14 @@ type toolArgs struct {
 // call runs one tool call and records it as a step. A failing tool is an
 // answer for the model ({"error": ...}), not a failure of the session.
 func (a *agent) call(ctx context.Context, tc models.ToolCall) any {
+	if a.mcp != nil && isMCPTool(tc.Name) {
+		// The MCP set records the call's step itself (mcptools.go).
+		out, err := a.dispatch(ctx, tc)
+		if err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		return out
+	}
 	kind := store.StepTool
 	if tc.Name == skills.ToolExec {
 		kind = store.StepExec
@@ -153,6 +162,11 @@ func (a *agent) call(ctx context.Context, tc models.ToolCall) any {
 }
 
 func (a *agent) dispatch(ctx context.Context, tc models.ToolCall) (any, error) {
+	// An MCP server's tool: the set checks that the skill may use it and
+	// that settings/mcp lists it.
+	if a.mcp != nil && isMCPTool(tc.Name) {
+		return a.mcp.call(ctx, a.step, tc.Name, tc.Input)
+	}
 	// The model only ever sees its skill's tools, but a model can name
 	// anything: the limit is enforced here.
 	if !contains(a.tools(), tc.Name) {

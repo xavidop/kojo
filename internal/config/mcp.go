@@ -21,6 +21,10 @@ import (
 // org object; a repository's object adds servers or replaces one by name.
 const ObjMCP = "settings/mcp"
 
+// ReservedMCPName is the name of kōjō's own server in the MCP configuration
+// it gives a coding-agent CLI, so no listed server may take it.
+const ReservedMCPName = "kojo"
+
 // Bounds of a server's settings.
 const (
 	DefaultMCPTimeout   = time.Minute
@@ -162,6 +166,10 @@ func (s MCPSettings) Validate() error {
 	for _, name := range s.sortedServerNames() {
 		if !MCPNameRE.MatchString(name) {
 			errs = append(errs, fmt.Errorf("servers: %q is not a server name (lowercase letters, digits and dashes, 1 to 20)", name))
+			continue
+		}
+		if name == ReservedMCPName {
+			errs = append(errs, fmt.Errorf("servers: %q is reserved: it is kōjō's own server in a coding-agent CLI's MCP configuration", name))
 			continue
 		}
 		if err := s.Servers[name].validate(); err != nil {

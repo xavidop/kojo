@@ -59,11 +59,13 @@ type Options struct {
 	Timeout time.Duration
 	// MaxResult bounds the text of a result in bytes (default 65536).
 	MaxResult int
+	// TLSConfig replaces the default TLS configuration, which trusts the
+	// system's roots. Only tests set it, to trust a test server.
+	TLSConfig *tls.Config
 
 	// Test hooks.
-	resolver  func(ctx context.Context, host string) ([]net.IP, error)
-	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
-	tlsConfig *tls.Config
+	resolver func(ctx context.Context, host string) ([]net.IP, error)
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // withDefaults fills in Timeout and MaxResult.
@@ -115,7 +117,7 @@ func newTransport(o Options) *http.Transport {
 	}
 	return &http.Transport{
 		DialContext:         g.DialContext,
-		TLSClientConfig:     o.tlsConfig,
+		TLSClientConfig:     o.TLSConfig,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 		// A proxy from the environment would be dialed instead of the

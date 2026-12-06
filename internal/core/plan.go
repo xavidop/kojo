@@ -276,7 +276,7 @@ func (r *run) planner(ctx context.Context, stepID string, sk *skills.Skill, task
 		a.sb = sb
 	}
 	var defs []models.ToolDef
-	for _, d := range a.toolDefs() {
+	for _, d := range a.toolDefs(ctx) {
 		info, _ := skills.ToolByName(d.Name)
 		prOnly := d.Name == skills.ToolGetPR || d.Name == skills.ToolGetPRDiff
 		if (!info.Sandbox || a.sb != nil) && (!prOnly || r.ses.Request.IsPR) {

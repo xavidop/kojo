@@ -1,0 +1,635 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// The tools of the external MCP servers in settings/mcp (docs/design.md
+// §17.10). A subagent is offered the tools its skill may use as
+// <server>__<tool>; a call is a step, an mcp.call audit entry and a count
+// in kojo_mcp_calls_total, and its result reaches the model as a tool
+// result, so as data.
+const (
+	// mcpSep joins a server's name and its tool's. A server's name has no
+	// underscore and none of kōjō's own tools has two in a row, so the
+	// first one splits the name.
+	mcpSep = "__"
+	// maxToolName is the longest tool name the model providers take.
+	maxToolName = 64
+	// stepClip bounds what a step records of a call's input and output.
+	stepClip = 4096
+	// maxToolDescription bounds the server's description of a tool.
+	maxToolDescription = 4096
+	// homeTimeout bounds finding the sandbox's home directory, and
+	// policyTimeout restoring the run's policy after it.
+	homeTimeout   = 30 * time.Second
+	policyTimeout = 30 * time.Second
+)
+
+// Outcomes of a call, in the audit log and kojo_mcp_calls_total.
+const (
+	mcpOK        = "ok"
+	mcpToolError = "tool_error"
+	mcpFailed    = "failed"
+	mcpRefused   = "refused"
+	mcpDryRun    = "dry_run"
+)
+
+// toolNameRE is what every model provider takes as a tool's name.
+var toolNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+var errMCPClosed = errors.New("the run's MCP servers are closed")
+
+// isMCPTool reports whether a tool's name is an MCP server's.
+func isMCPTool(name string) bool { return strings.Contains(name, mcpSep) }
+
+// mcpSet is the MCP servers of one subagent run: those of settings/mcp its
+// skill may use. A url server is reached from kōjō's process with its
+// credential's header; a command server runs in the run's sandbox, which
+// only ever sees placeholders. Each is connected when the run first needs
+// it and kept for the run; close ends them. It is safe for concurrent use.
+type mcpSet struct {
+	r       *run
+	a       *agent
+	servers []config.NamedMCPServer
+	byName  map[string]config.NamedMCPServer
+	// dry is a dry run's set: it never dials, and answers from the eval
+	// fixture's canned answers (FixtureMCP).
+	dry bool
+
+	listMu sync.Mutex
+	listed bool
+	tools  []models.ToolDef
+	notes  []string
+
+	mu     sync.Mutex
+	conns  map[string]*mcpConn
+	closed bool
+	home   string
+	// widened are the command servers whose egress and credentials the
+	// sandbox's policy holds; close takes them out.
+	widened []config.NamedMCPServer
+	canned  map[string]map[string]mcpclient.Canned
+	// cannedRead is set once the fixture's answers were read, with the
+	// error reading them gave.
+	cannedRead bool
+	cannedErr  error
+}
+
+// mcpConn is one server's connection; mu serializes dialing it.
+type mcpConn struct {
+	mu     sync.Mutex
+	client *mcpclient.Client
+}
+
+// mcpFor returns the MCP servers a's skill may use, not yet connected. It is
+// nil when there are none, and for an untrusted request, which gets no MCP
+// tools at all: a tool may do whatever it does.
+func (r *run) mcpFor(a *agent) *mcpSet {
+	if r.snap == nil || !r.ses.Request.Actor.Trusted {
+		return nil
+	}
+	servers := r.snap.MCP.ForSkill(a.sk.Name, a.sk.MCP)
+	if len(servers) == 0 {
+		return nil
+	}
+	m := &mcpSet{r: r, a: a, servers: servers, byName: map[string]config.NamedMCPServer{},
+		dry: r.ses.Request.DryRun, conns: map[string]*mcpConn{}}
+	for _, s := range servers {
+		m.byName[s.Name] = s
+	}
+	return m
+}
+
+// mcpDefs returns the MCP tools a's run is offered. The listing is a step,
+// which holds the notes on what was left out and why.
+func (a *agent) mcpDefs(ctx context.Context) []models.ToolDef {
+	if a.mcp == nil {
+		return nil
+	}
+	names := make([]string, len(a.mcp.servers))
+	for i, s := range a.mcp.servers {
+		names[i] = s.Name
+	}
+	_, done := a.r.step(ctx, a.step, store.StepTool, "mcp tools", map[string]any{"servers": names})
+	defs, notes := a.mcp.defs(ctx)
+	offered := make([]string, len(defs))
+	for i, d := range defs {
+		offered[i] = d.Name
+	}
+	out := map[string]any{"offered": offered}
+	if len(notes) > 0 {
+		out["notes"] = notes
+	}
+	done(out, nil)
+	return defs
+}
+
+// defs lists the tools the run is offered and notes on the tools and
+// servers left out. The servers are asked once; later calls return the
+// same list.
+func (m *mcpSet) defs(ctx context.Context) ([]models.ToolDef, []string) {
+	if m == nil {
+		return nil, nil
+	}
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+	if !m.listed {
+		m.tools, m.notes = m.list(ctx)
+		m.listed = true
+	}
+	return slices.Clone(m.tools), slices.Clone(m.notes)
+}
+
+func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
+	var defs []models.ToolDef
+	var notes []string
+	for _, srv := range m.servers {
+		var tools []mcpclient.Tool
+		if m.dry {
+			tools = m.dryTools(srv)
+		} else {
+			c, err := m.client(ctx, srv.Name)
+			if err == nil {
+				tools, err = c.Tools(ctx)
+			}
+			if err != nil {
+				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, err.Error())))
+				continue
+			}
+		}
+		for _, t := range tools {
+			if !srv.Allows(t.Name) {
+				continue
+			}
+			name := srv.Name + mcpSep + t.Name
+			switch {
+			case len(name) > maxToolName:
+				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(name), maxToolName))
+				continue
+			case !toolNameRE.MatchString(t.Name):
+				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(name)))
+				continue
+			}
+			defs = append(defs, models.ToolDef{Name: name, Description: describeTool(srv.Name, t.Description), Schema: toolSchema(t.InputSchema)})
+		}
+	}
+	return defs, notes
+}
+
+// dryTools are a server's tools in a dry run, which never lists them: the
+// names settings/mcp lists and those the fixture answers.
+func (m *mcpSet) dryTools(srv config.NamedMCPServer) []mcpclient.Tool {
+	canned, _ := m.cannedAnswers()
+	names := map[string]bool{}
+	for _, t := range srv.Tools {
+		if t != "*" {
+			names[t] = true
+		}
+	}
+	for t := range canned[srv.Name] {
+		names[t] = true
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	out := make([]mcpclient.Tool, len(sorted))
+	for i, n := range sorted {
+		out[i] = mcpclient.Tool{Name: n}
+	}
+	return out
+}
+
+// describeTool names the server a tool belongs to, then gives the server's
+// own description of it.
+func describeTool(server, desc string) string {
+	return strings.TrimSpace(fmt.Sprintf("A tool of the MCP server %s. %s", server, clipBytes(strings.TrimSpace(desc), maxToolDescription)))
+}
+
+// toolSchema is a tool's input schema as the gateway takes it; nil (any
+// object) when the server gave none that reads as an object's.
+func toolSchema(raw json.RawMessage) map[string]any {
+	var s map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s["type"] != "object" {
+		return nil
+	}
+	return s
+}
+
+// call runs a tool of the set as a step under parent. A refused or failed
+// call, and a tool that reported a failure, return an error; the model
+// gets it as the tool's answer. args is the model's JSON, passed to the
+// server as JSON.
+func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMessage) (any, error) {
+	server, tool, _ := strings.Cut(name, mcpSep)
+	_, done := m.r.step(ctx, parent, store.StepTool, name, stepInput(args))
+	srv, known := m.byName[server]
+	var (
+		res     mcpclient.Result
+		outcome string
+		err     error
+	)
+	switch {
+	case !known || tool == "":
+		err = fmt.Errorf("tool %s is not available to the %s skill", name, m.a.sk.Name)
+	case !srv.Allows(tool):
+		outcome, err = mcpRefused, fmt.Errorf("tool %s is not listed for the MCP server %s", tool, server)
+	case m.dry:
+		res, outcome, err = m.cannedCall(server, tool)
+	default:
+		res, outcome, err = m.invoke(ctx, srv, tool, args)
+	}
+	if outcome != "" {
+		m.r.audit(ctx, "mcp.call", name, map[string]any{"server": server, "tool": tool, "skill": m.a.sk.Name, "outcome": outcome})
+		m.r.e.Metrics.mcpCall(server, outcome)
+	}
+	if err != nil {
+		msg := m.redact(srv, err.Error())
+		done(nil, errors.New(clipStep(msg)))
+		return nil, errors.New(msg)
+	}
+	text := m.redact(srv, res.Text)
+	done(map[string]any{"content": clipStep(text)}, nil)
+	return map[string]any{"content": text}, nil
+}
+
+// invoke calls a tool on its server. A connection the SDK has closed (a
+// dropped stream, a server that forgot the session) stays closed, so it is
+// made again once and the call retried.
+func (m *mcpSet) invoke(ctx context.Context, srv config.NamedMCPServer, tool string, args json.RawMessage) (mcpclient.Result, string, error) {
+	c, err := m.client(ctx, srv.Name)
+	if err != nil {
+		return mcpclient.Result{}, mcpFailed, err
+	}
+	res, err := c.Call(ctx, tool, args)
+	if err != nil && connectionClosed(err) && ctx.Err() == nil {
+		if c, err = m.redial(ctx, srv.Name, c); err == nil {
+			res, err = c.Call(ctx, tool, args)
+		}
+	}
+	switch {
+	case err != nil:
+		return mcpclient.Result{}, mcpFailed, err
+	case res.IsError:
+		return res, mcpToolError, fmt.Errorf("the tool failed: %s", res.Text)
+	}
+	return res, mcpOK, nil
+}
+
+func connectionClosed(err error) bool {
+	return errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, sdk.ErrSessionMissing)
+}
+
+// cannedCall answers a dry run's call from the eval fixture.
+func (m *mcpSet) cannedCall(server, tool string) (mcpclient.Result, string, error) {
+	canned, err := m.cannedAnswers()
+	if err != nil {
+		return mcpclient.Result{}, mcpDryRun, err
+	}
+	a, ok := canned[server][tool]
+	switch {
+	case !ok:
+		return mcpclient.Result{}, mcpDryRun, fmt.Errorf("%s%s%s is not available in a dry run", server, mcpSep, tool)
+	case a.Error:
+		return mcpclient.Result{}, mcpDryRun, fmt.Errorf("the tool failed: %s", a.Text)
+	}
+	return mcpclient.Result{Text: a.Text}, mcpDryRun, nil
+}
+
+// cannedAnswers reads the eval fixture's answers once. A dry run that is
+// not an eval of a fixture has none.
+func (m *mcpSet) cannedAnswers() (map[string]map[string]mcpclient.Canned, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.cannedRead {
+		m.cannedRead = true
+		fixture := m.r.ses.Request.Inputs["KOJO_FIXTURE"]
+		if m.r.ses.Repo == "" && fixture != "" && m.r.e.FixtureMCP != nil {
+			m.canned, m.cannedErr = m.r.e.FixtureMCP(fixture)
+		}
+	}
+	return m.canned, m.cannedErr
+}
+
+// conn returns the server's connection slot.
+func (m *mcpSet) conn(name string) (*mcpConn, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errMCPClosed
+	}
+	c := m.conns[name]
+	if c == nil {
+		c = &mcpConn{}
+		m.conns[name] = c
+	}
+	return c, nil
+}
+
+func (m *mcpSet) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
+// client returns the server's client, connecting it at its first use.
+func (m *mcpSet) client(ctx context.Context, name string) (*mcpclient.Client, error) {
+	c, err := m.conn(name)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// close marks the set closed before it takes each slot: a client made
+	// after that would never be closed.
+	if m.isClosed() {
+		return nil, errMCPClosed
+	}
+	if c.client == nil {
+		cl, err := m.dial(ctx, m.byName[name])
+		if err != nil {
+			return nil, err
+		}
+		c.client = cl
+	}
+	return c.client, nil
+}
+
+// redial replaces dead, the server's client, with a new connection, unless
+// another call already did.
+func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client) (*mcpclient.Client, error) {
+	c, err := m.conn(name)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m.isClosed() {
+		return nil, errMCPClosed
+	}
+	if c.client == dead {
+		_ = dead.Close()
+		c.client = nil
+		cl, err := m.dial(ctx, m.byName[name])
+		if err != nil {
+			return nil, err
+		}
+		c.client = cl
+	}
+	return c.client, nil
+}
+
+// dial connects to a server.
+func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclient.Client, error) {
+	e := m.r.e
+	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult()}
+	if srv.URL != "" {
+		o.PrivateHosts, o.Dev = e.MCPPrivateHosts, e.Dev
+		if srv.Credential != "" {
+			hc, err := m.urlCredential(ctx, srv)
+			if err != nil {
+				return nil, err
+			}
+			o.Header, o.Value = hc.Header, hc.Value
+		}
+		dial := e.MCPDial
+		if dial == nil {
+			dial = mcpclient.DialURL
+		}
+		return dial(ctx, srv.URL, o)
+	}
+	if m.a.sb == nil {
+		return nil, fmt.Errorf("it runs in the sandbox, and the %s skill has none", m.a.sk.Name)
+	}
+	env := map[string]string{}
+	for k, v := range srv.Env {
+		if v.Credential == "" {
+			env[k] = v.Value
+			continue
+		}
+		if _, ok := e.NamedCredentials[v.Credential]; !ok {
+			return nil, fmt.Errorf("env %s names the credential %s, which kojo.yaml's credentials do not hold", k, v.Credential)
+		}
+		if len(srv.Egress) == 0 {
+			return nil, fmt.Errorf("env %s names the credential %s, and the server has no egress hosts to set it on", k, v.Credential)
+		}
+		env[k] = sandbox.Placeholder(v.Credential)
+	}
+	if err := m.widen(ctx, srv); err != nil {
+		return nil, err
+	}
+	home, err := m.sandboxHome(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return mcpclient.DialSandbox(ctx, m.a.sb, path.Join(home, ".kojo", "mcp", srv.Name), srv.Command, env, o)
+}
+
+// urlCredential is the header a url server's credential gives, resolved
+// for the server's host. Only a credential of kojo.yaml's credentials
+// goes to a server: a forge's clone credential never does.
+func (m *mcpSet) urlCredential(ctx context.Context, srv config.NamedMCPServer) (sandbox.HostCredential, error) {
+	if _, ok := m.r.e.NamedCredentials[srv.Credential]; !ok {
+		return sandbox.HostCredential{}, fmt.Errorf("the credential %s is not one of kojo.yaml's credentials", srv.Credential)
+	}
+	u, err := url.Parse(srv.URL)
+	if err != nil || u.Hostname() == "" {
+		return sandbox.HostCredential{}, fmt.Errorf("the url of the MCP server %s has no host", srv.Name)
+	}
+	hcs, err := m.r.e.Credentials().Resolve(ctx, m.r.ses.ID, sandbox.CredentialRef{Name: srv.Credential, Hosts: []string{u.Hostname()}})
+	if err != nil {
+		return sandbox.HostCredential{}, err
+	}
+	if len(hcs) == 0 {
+		return sandbox.HostCredential{}, fmt.Errorf("the credential %s gives no header for %s", srv.Credential, u.Hostname())
+	}
+	return hcs[0], nil
+}
+
+// widen adds a command server's egress, and its env credentials on those
+// hosts, to the sandbox's policy for the rest of the run.
+func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
+	if len(srv.Egress) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, w := range m.widened {
+		if w.Name == srv.Name {
+			return nil
+		}
+	}
+	p := m.r.policyFor(m.a.sk)
+	for _, w := range append(slices.Clone(m.widened), srv) {
+		p = withServer(p, w)
+	}
+	if err := m.a.sb.ApplyPolicy(ctx, p); err != nil {
+		return fmt.Errorf("apply the sandbox policy: %w", err)
+	}
+	m.widened = append(m.widened, srv)
+	return nil
+}
+
+// withServer adds a command server's egress hosts to p, and each
+// credential its env names, set on those hosts.
+func withServer(p sandbox.Policy, srv config.NamedMCPServer) sandbox.Policy {
+	p.EgressAllow = slices.Clone(p.EgressAllow)
+	p.Credentials = slices.Clone(p.Credentials)
+	for _, h := range srv.Egress {
+		if !contains(p.EgressAllow, h) {
+			p.EgressAllow = append(p.EgressAllow, h)
+		}
+	}
+	names := make([]string, 0, len(srv.Env))
+	for _, v := range srv.Env {
+		if v.Credential != "" && !contains(names, v.Credential) {
+			names = append(names, v.Credential)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		i := slices.IndexFunc(p.Credentials, func(c sandbox.CredentialRef) bool { return c.Name == n })
+		if i < 0 {
+			p.Credentials = append(p.Credentials, sandbox.CredentialRef{Name: n, Hosts: slices.Clone(srv.Egress)})
+			continue
+		}
+		c := p.Credentials[i]
+		c.Hosts = slices.Clone(c.Hosts)
+		for _, h := range srv.Egress {
+			if !contains(c.Hosts, h) {
+				c.Hosts = append(c.Hosts, h)
+			}
+		}
+		p.Credentials[i] = c
+	}
+	return p
+}
+
+// sandboxHome is $HOME in the run's sandbox: command servers keep their
+// pipes under it, outside the workspace.
+func (m *mcpSet) sandboxHome(ctx context.Context) (string, error) {
+	m.mu.Lock()
+	home := m.home
+	m.mu.Unlock()
+	if home != "" {
+		return home, nil
+	}
+	res, err := m.a.sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"sh", "-c", `printf '%s' "$HOME"`}, Timeout: homeTimeout, MaxOutput: 4096})
+	if err != nil {
+		return "", fmt.Errorf("find the sandbox's home: %w", err)
+	}
+	home = strings.TrimSpace(res.Stdout)
+	if res.ExitCode != 0 || !path.IsAbs(home) {
+		return "", errors.New("the sandbox has no home directory ($HOME)")
+	}
+	m.mu.Lock()
+	m.home = home
+	m.mu.Unlock()
+	return home, nil
+}
+
+// close ends the set's connections, a command server's Exec with them, and
+// takes the servers' egress and credentials out of the sandbox's policy.
+// Calls after it fail. It is safe to call on a nil set.
+func (m *mcpSet) close() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.closed = true
+	conns := make([]*mcpConn, 0, len(m.conns))
+	for _, c := range m.conns {
+		conns = append(conns, c)
+	}
+	widened := len(m.widened) > 0
+	m.mu.Unlock()
+	for _, c := range conns {
+		c.mu.Lock()
+		if c.client != nil {
+			if err := c.client.Close(); err != nil {
+				m.r.log.Debug("close an MCP server", "err", err)
+			}
+			c.client = nil
+		}
+		c.mu.Unlock()
+	}
+	if widened && m.a.sb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), policyTimeout)
+		defer cancel()
+		if err := m.a.sb.ApplyPolicy(ctx, m.r.policyFor(m.a.sk)); err != nil {
+			m.r.log.Error("restore the sandbox policy after MCP servers", "skill", m.a.sk.Name, "err", err)
+		}
+	}
+}
+
+// redact takes a url server's credential out of a text from or about it.
+// It never reaches the sandbox, but a server could echo it.
+func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
+	if srv.URL == "" || srv.Credential == "" {
+		return s
+	}
+	nc, ok := m.r.e.NamedCredentials[srv.Credential]
+	if !ok {
+		return s
+	}
+	for _, secret := range []string{nc.HeaderValue(), nc.Value} {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	return s
+}
+
+// stepInput is what a step records of a call's arguments.
+func stepInput(args json.RawMessage) any {
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) <= stepClip && json.Valid(args) {
+		return args
+	}
+	return clipStep(string(args))
+}
+
+// clipStep cuts s to stepClip bytes at most, marking the cut.
+func clipStep(s string) string { return clipBytes(s, stepClip) }
+
+// clipBytes cuts s to n bytes at most, "…" included, on a character
+// boundary.
+func clipBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	const mark = "…"
+	cut := n - len(mark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + mark
+}
