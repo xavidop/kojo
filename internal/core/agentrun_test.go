@@ -105,8 +105,14 @@ Answer the question.
 `
 
 // cliRecordings are kōjō's own agent for each skill, for the runs that
-// fall back to it.
+// fall back to it, and an orchestrator that delegates the change skill.
 const cliRecordings = `
+- purpose: orchestrator
+  turns:
+    - text: "Delegating the change."
+      tool_calls:
+        - { name: delegate, input: { skill: change, task: "Write lib/mean.sh." } }
+    - text: "lib/mean.sh is written."
 - purpose: subagent:change
   turns:
     - tool_calls:
@@ -1092,6 +1098,75 @@ func (x *cliFixture) withLocalServer(egress bool) {
 	_, err := x.h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP,
 		config.MCPSettings{Servers: map[string]config.MCPServer{"local": srv}}, "test", "")
 	require.NoError(x.t, err)
+}
+
+// A cleanup that fails after a skill the orchestrator delegated ends the
+// session, as it does for a skill the request names (ruling R22): the
+// orchestrator does not answer, the critic's checks never run, and no pull
+// request opens, whether kōjō could not kill the CLI's run, take the
+// engine's key out of the policy, or stop a command server.
+func TestAFailedCleanupEndsAnOrchestratedSession(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string
+	}{
+		{name: "restore", want: "take the engine's host and key out of the sandbox policy"},
+		{name: "kill", want: "stop what is left of the CLI's run"},
+		{name: "server", want: "take the MCP servers' hosts out of the sandbox policy"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{goals: cliGoals + "  - name: the critic ran\n    run: 'true critic-marker'\n"})
+			if c.name == "server" {
+				x.withLocalServer(true)
+			}
+			gw := watch(x.h)
+			var mu sync.Mutex
+			hadKey, hadServer, critic := false, false, 0
+			x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+				mu.Lock()
+				defer mu.Unlock()
+				key, server := credentialIndex(p, "anthropic") >= 0, credentialIndex(p, "local-key") >= 0
+				hadKey, hadServer = hadKey || key, hadServer || server
+				switch {
+				case c.name == "restore" && hadKey && !key, c.name == "server" && hadServer && !server:
+					return errors.New("the driver lost the sandbox")
+				}
+				return sb.ApplyPolicy(ctx, p)
+			}
+			x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+				if c.name == "kill" && scriptName(req) == "kojo-agent-kill" {
+					return sandbox.ExecResult{}, errors.New("the driver lost the sandbox")
+				}
+				if strings.Contains(strings.Join(req.Argv(), " "), "critic-marker") {
+					mu.Lock()
+					critic++
+					mu.Unlock()
+				}
+				return sb.Exec(ctx, req)
+			}
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			ses, err := x.h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: fuRepoID,
+				Text: "Write lib/mean.sh.", Actor: store.Actor{ID: "ana", Trusted: true}})
+			require.NoError(t, err)
+			x.h.drain()
+
+			got := x.h.session(ses.ID)
+			assert.Equal(t, store.SessionQueued, got.Status, "a transient failure: the session waits for its retry, which kills a CLI's run first")
+			sub := stepsUnder(x.h, ses.ID, store.StepSubagent, "")
+			require.Len(t, sub, 1)
+			assert.Equal(t, "failed", sub[0].Status)
+			assert.Contains(t, sub[0].Error, c.want)
+			assert.Len(t, gw.requests("orchestrator"), 1, "the orchestrator was not asked again after the failure")
+			prs, err := x.f.ListPullRequests(context.Background(), x.repo, forge.ListPullRequestsOptions{State: "all"})
+			require.NoError(t, err)
+			assert.Empty(t, prs, "no pull request opened")
+			mu.Lock()
+			assert.Zero(t, critic, "the critic's checks did not run")
+			mu.Unlock()
+			assert.Len(t, stepsUnder(x.h, ses.ID, store.StepAgent, ""), 1, "the CLI ran once")
+		})
+	}
 }
 
 // An engine policy the driver refused (sbx: "now uses header …") is taken

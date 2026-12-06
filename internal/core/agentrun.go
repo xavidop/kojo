@@ -85,6 +85,16 @@ func (e *unverifiedToolsError) Error() string {
 	return "the CLI offers tools its narrowing was not verified against: " + strings.Join(e.tools, ", ")
 }
 
+// errCleanup marks a failure to clean up after what ran in a sandbox: a
+// coding-agent CLI's run not killed, the engine's host and key or a
+// command server's not taken out of the policy, a command server not
+// stopped. Whatever ran may still be changing the workspace, or a key still
+// be usable there, so the session ends, whoever delegated the skill: never
+// the critic's checks, another skill or publishing in that sandbox (ruling
+// R22). The orchestrator returns it as it does errBudget. It is transient:
+// a retry kills a CLI's run first (runSkill).
+var errCleanup = errors.New("cleanup after a run in the sandbox failed")
+
 // repoConfigError stops a run before it starts: the workspace now holds
 // configuration the CLI would load (path, one of its RepoPaths). An
 // earlier attempt, or the critic's checks, may have written it. runSkill
@@ -254,11 +264,17 @@ func (r *run) engineCredentials(sk *skills.Skill, fork func() bool) []sandbox.Cr
 // instruction files at its top. Those are text, not configuration (ruling
 // R20, agents.InstructionFiles); deeper down a file of that name may be
 // something else (.claude/agents/CLAUDE.md is a subagent), so it counts.
+// A directory the probe cannot list counts (ruling R20a): a CLI still
+// opens .claude/settings.json by name in a .claude of mode 0311.
 var probeScript = `printf 'uid\t%s\n' "$(id -u 2>/dev/null)"
 printf 'home\t%s\n' "$HOME"
 printf 'cert\t%s\n' "${SSL_CERT_FILE:-}"
 for p in "$@"; do
   if [ -d "$p" ] && [ ! -L "$p" ]; then
+    if [ ! -r "$p" ] || [ ! -x "$p" ]; then
+      printf 'path\t%s\n' "$p"
+      continue
+    fi
     for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       if [ -f "$e" ] && [ ! -L "$e" ]; then
@@ -651,11 +667,13 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	final, res, err := c.execute(prompt, timeout)
 	if ferr := c.finish(); ferr != nil && ctx.Err() == nil {
 		// The CLI may still be running, or the engine's key still in the
-		// policy: the attempt goes no further. The run's own error is kept
-		// as text only, so a step limit, a fallback or a stop cannot send
-		// this sandbox on to the critic's checks, kōjō's agent or
-		// publishing. (When the session's context ended, the run's error is
-		// the cancellation, and the next start kills what is left.)
+		// policy: the session ends (errCleanup), whether the request named
+		// the skill or the orchestrator delegated it. The run's own error is
+		// kept as text only, so a step limit, a fallback or a stop cannot
+		// send this sandbox on to the critic's checks, kōjō's agent or
+		// stopRun. (When the session's context ended, the run's error is the
+		// cancellation, and the next start kills what is left.)
+		ferr = fmt.Errorf("%w: %w", errCleanup, ferr)
 		if err != nil {
 			ferr = fmt.Errorf("%w; the run itself: %v", ferr, err)
 		}

@@ -216,7 +216,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		a.sb = sb
 		if id := r.st.AgentRun; id != "" {
 			if err := r.killAgentRun(ctx, sb, id); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errCleanup, err)
 			}
 			r.st.AgentRun = ""
 			r.save(ctx)
@@ -359,7 +359,7 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		// the command servers stop, and their hosts and credentials leave
 		// the policy, before them.
 		if err := a.mcp.suspend(ctx); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errCleanup, err)
 		}
 		res.Summary = final
 		// The checks read the request's inputs, what earlier skills

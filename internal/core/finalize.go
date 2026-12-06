@@ -124,6 +124,13 @@ func (r *run) report() string {
 // a pull request as the merge policy allows. Failed work is still delivered,
 // as a draft with a report.
 func (r *run) finalize(ctx context.Context) error {
+	// A CLI's run the checkpoint still names may be changing the workspace:
+	// nothing is read out of a sandbox, let alone published, until a skill's
+	// next start kills it. runAgent and runSkill end the session before
+	// this; it is the backstop (ruling R22).
+	if r.st.AgentRun != "" {
+		return fmt.Errorf("%w: the coding-agent CLI's run %s may still be running, so nothing is published", errCleanup, r.st.AgentRun)
+	}
 	req := r.ses.Request
 	passed := r.allPassed()
 	res := &store.SessionResult{Summary: r.st.Summary, Report: r.report(), Outputs: r.st.Outputs, Passed: passed, Plan: r.currentPlan()}

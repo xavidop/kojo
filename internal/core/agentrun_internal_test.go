@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +16,7 @@ import (
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
+	"github.com/xavidop/kojo/internal/store"
 )
 
 // The probe finds what each CLI would load from the workspace. Instruction
@@ -21,6 +25,7 @@ import (
 // nothing. Anything else in such a directory counts, a file of an
 // instruction file's name further down (.claude/agents/CLAUDE.md is a
 // subagent), a directory or a link of that name, and hidden files included.
+// A directory the probe cannot list counts too (ruling R20a).
 func TestAgentProbeSkipsInstructionFiles(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("the probe needs sh on the host: this test did not run")
@@ -31,6 +36,8 @@ func TestAgentProbeSkipsInstructionFiles(t *testing.T) {
 		files  map[string]string
 		dirs   []string
 		links  map[string]string
+		modes  map[string]os.FileMode // set last
+		asUser bool                   // root reads any directory: the case means nothing then
 		want   []string
 	}{
 		{name: "root instruction files", engine: "claude-code", files: map[string]string{"CLAUDE.md": "x", "AGENTS.md": "x", "GEMINI.md": "x"}},
@@ -54,11 +61,22 @@ func TestAgentProbeSkipsInstructionFiles(t *testing.T) {
 		{name: "codex instructions only", engine: "codex", files: map[string]string{".codex/AGENTS.md": "x"}},
 		{name: "grok config", engine: "grok", files: map[string]string{".grok/config.toml": "", ".cursor/mcp.json": "{}"},
 			want: []string{".grok", ".cursor/mcp.json"}},
+		{name: "a .claude it cannot list", engine: "claude-code", files: map[string]string{".claude/settings.json": "{}"},
+			modes: map[string]os.FileMode{".claude": 0o311}, want: []string{".claude"}},
+		{name: "a .claude it cannot list, with memory only", engine: "claude-code", files: map[string]string{".claude/CLAUDE.md": "x"},
+			modes: map[string]os.FileMode{".claude": 0o311}, asUser: true, want: []string{".claude"}},
+		{name: "a .claude it cannot search", engine: "claude-code", files: map[string]string{".claude/CLAUDE.md": "x"},
+			modes: map[string]os.FileMode{".claude": 0o644}, asUser: true, want: []string{".claude"}},
+		{name: "an .agents it cannot list", engine: "agy", files: map[string]string{".agents/AGENTS.md": "x"},
+			modes: map[string]os.FileMode{".agents": 0o311}, asUser: true, want: []string{".agents"}},
 	}
 	ctx := context.Background()
 	drv := fake.NewLocal(t.TempDir())
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if c.asUser && os.Geteuid() == 0 {
+				t.Skip("root lists any directory: this case did not run")
+			}
 			sb, err := drv.Create(ctx, sandbox.SandboxSpec{Image: "probe"})
 			require.NoError(t, err)
 			root, err := drv.HostPath(sb.ID(), sandbox.WorkspacePath)
@@ -74,6 +92,11 @@ func TestAgentProbeSkipsInstructionFiles(t *testing.T) {
 			for name, target := range c.links {
 				require.NoError(t, os.Symlink(target, filepath.Join(root, name)))
 			}
+			for name, mode := range c.modes {
+				p := filepath.Join(root, name)
+				require.NoError(t, os.Chmod(p, mode))
+				t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+			}
 			ad, ok := agents.Get(c.engine)
 			require.True(t, ok)
 			got, err := agentProbe(ctx, sb, ad.RepoPaths())
@@ -85,4 +108,36 @@ func TestAgentProbeSkipsInstructionFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gettingDriver counts the sandboxes looked up.
+type gettingDriver struct {
+	*fake.Driver
+	gets atomic.Int32
+}
+
+func (d *gettingDriver) Get(ctx context.Context, id string) (sandbox.Sandbox, error) {
+	d.gets.Add(1)
+	return d.Driver.Get(ctx, id)
+}
+
+// finalize reads nothing out of a sandbox, and so publishes nothing, while
+// the checkpoint names a CLI's run that may still be running: the backstop
+// of ruling R22, behind runAgent and runSkill ending the session. The error
+// is transient, so the session is retried, a skill's start killing the run.
+func TestFinalizeRefusesWhileACLIRunMayBeRunning(t *testing.T) {
+	ctx := context.Background()
+	drv := &gettingDriver{Driver: fake.New()}
+	sb, err := drv.Create(ctx, sandbox.SandboxSpec{Image: "x"})
+	require.NoError(t, err)
+	r := &run{e: &Engine{Driver: drv}, ses: &store.Session{ID: "ses_1", Repo: "github/acme/adder"},
+		st:  &state{AgentRun: "ar_1", Current: sb.ID(), BaseSHA: "0123456789abcdef0123456789abcdef01234567", Summary: "Done."},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	err = r.finalize(ctx)
+	require.ErrorIs(t, err, errCleanup)
+	assert.Contains(t, err.Error(), "ar_1")
+	assert.True(t, isTransient(err))
+	assert.Nil(t, r.ses.Result, "no result was recorded")
+	assert.Zero(t, drv.gets.Load(), "nothing was read out of the sandbox")
 }
