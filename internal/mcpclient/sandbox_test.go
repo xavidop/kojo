@@ -3,16 +3,21 @@
 package mcpclient
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -120,16 +125,17 @@ func TestServerPipeCallsATool(t *testing.T) {
 
 func TestPipeWritesAreSerialized(t *testing.T) {
 	_, sb, dir := localSandbox(t)
-	c := dialSandbox(t, sb, dir, nil, Options{})
+	c := dialSandbox(t, sb, dir, nil, Options{MaxResult: 1 << 20})
 
-	// Each request is larger than PIPE_BUF and than a pipe's buffer, so two
-	// writers at once would interleave their bytes.
+	// Each request is larger than PIPE_BUF and than a pipe's buffer (16 KiB
+	// on macOS, 64 KiB on Linux), so two writers at once would interleave
+	// their bytes.
 	const calls = 50
 	var wg sync.WaitGroup
 	errs := make(chan error, calls)
 	for i := range calls {
 		wg.Go(func() {
-			text := strings.Repeat(fmt.Sprintf("%02d", i), 10<<10)
+			text := strings.Repeat(fmt.Sprintf("%02d", i), 40<<10)
 			res, err := c.Call(context.Background(), "echo", args(t, map[string]string{"text": text}))
 			switch {
 			case err != nil:
@@ -311,10 +317,14 @@ echo 'the server crashed' >&2; exit 3`
 		assert.Contains(t, err.Error(), "the server crashed")
 		assert.Less(t, time.Since(start), 5*time.Second, "a write waited")
 
-		// The SDK ended the session by itself; Close still removes the FIFO.
+		// Once the session had ended, the SDK closed its connection, and
+		// with it the pipe, by itself: the FIFO is gone before Client.Close,
+		// which still succeeds.
+		assert.Eventually(t, func() bool {
+			_, err := os.Stat(filepath.Join(dir, "in"))
+			return os.IsNotExist(err)
+		}, 10*time.Second, 20*time.Millisecond, "the FIFO is still there")
 		require.NoError(t, c.Close())
-		_, err = os.Stat(filepath.Join(dir, "in"))
-		assert.ErrorIs(t, err, os.ErrNotExist)
 	})
 }
 
@@ -365,6 +375,100 @@ func TestCloseLeavesNoGoroutine(t *testing.T) {
 	}
 }
 
+// TestCallsFromTheFarEndAreBounded floods kōjō's server with calls it
+// cannot answer yet, as any process in the sandbox could by opening out.
+func TestCallsFromTheFarEndAreBounded(t *testing.T) {
+	ctx := context.Background()
+	_, sb, dir := localSandbox(t)
+	p, err := OpenRelayPipe(ctx, sb, dir)
+	require.NoError(t, err)
+	ss, err := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil).Connect(ctx, p.Transport(), nil)
+	require.NoError(t, err)
+	// The pipe first, as Transport says.
+	t.Cleanup(func() { _ = ss.Close() })
+	t.Cleanup(func() { _ = p.Close() })
+	before := runtime.NumGoroutine()
+
+	// Stands in for relay.sh without reading in, so every answer waits in
+	// open(2) until its write timeout.
+	out, err := os.OpenFile(filepath.Join(dir, "out"), os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = out.Close() })
+	const calls = 100_000
+	var written atomic.Int64
+	go func() {
+		for i := range calls {
+			if _, err := fmt.Fprintf(out, `{"jsonrpc":"2.0","id":%d,"method":"ping"}`+"\n", i); err != nil {
+				return
+			}
+			written.Add(1)
+		}
+	}()
+
+	// Wait until the far end stops getting anywhere.
+	last := int64(-1)
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(300 * time.Millisecond)
+		n := written.Load()
+		if n == last || n == calls {
+			break
+		}
+		last = n
+	}
+	assert.Less(t, written.Load(), int64(calls), "the far end was never held back")
+	assert.LessOrEqual(t, goroutinesIn(t, "(*Pipe).Write+"), maxPendingCalls, "answers waiting to be written")
+	assert.LessOrEqual(t, runtime.NumGoroutine()-before, 2*maxPendingCalls+20, "goroutines added by the flood")
+
+	// Once the answers can go out, calls are taken again: the bound waits,
+	// it does not lose calls or deadlock.
+	in, err := os.OpenFile(filepath.Join(dir, "in"), os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = in.Close() })
+	var answered atomic.Int64
+	go func() {
+		sc := bufio.NewScanner(in)
+		for sc.Scan() {
+			answered.Add(1)
+		}
+	}()
+	stalled := written.Load()
+	if !assert.Eventually(t, func() bool {
+		return answered.Load() >= 2*maxPendingCalls && written.Load() > stalled
+	}, 20*time.Second, 50*time.Millisecond, "calls are not answered") {
+		t.Logf("answered %d, written %d (stalled at %d)", answered.Load(), written.Load(), stalled)
+	}
+
+	// With answers waiting in open(2) again, closing the pipe, then the
+	// session, does not wait for their write timeout.
+	require.NoError(t, in.Close())
+	assert.Eventually(t, func() bool { return goroutinesIn(t, "(*Pipe).Write+") > 0 }, 10*time.Second, 20*time.Millisecond)
+	start := time.Now()
+	require.NoError(t, p.Close())
+	require.NoError(t, ss.Close())
+	assert.Less(t, time.Since(start), 10*time.Second, "Close waited for the answers")
+}
+
+// goroutinesIn counts the goroutines whose stack holds frame.
+func goroutinesIn(t *testing.T, frame string) int {
+	t.Helper()
+	var b strings.Builder
+	require.NoError(t, pprof.Lookup("goroutine").WriteTo(&b, 1))
+	record := regexp.MustCompile(`^(\d+) @ `)
+	n, count, counted := 0, 0, false
+	for _, line := range strings.Split(b.String(), "\n") {
+		if m := record.FindStringSubmatch(line); m != nil {
+			count, _ = strconv.Atoi(m[1])
+			counted = false
+			continue
+		}
+		if !counted && strings.Contains(line, frame) {
+			n += count
+			counted = true
+		}
+	}
+	return n
+}
+
 func TestWriteWithNoReaderFailsAtTheDeadline(t *testing.T) {
 	// Nothing ever opens the relay's in: the write blocks in open(2) until
 	// its deadline.
@@ -402,6 +506,33 @@ func TestLineTooLongEndsThePipe(t *testing.T) {
 	err = p.Write(context.Background(), []byte(`{}`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "longer than")
+}
+
+func TestWriteTimeoutBoundsAWriteWithoutDeadline(t *testing.T) {
+	// jsonrpc2 writes a server's answers with a context that never ends:
+	// the pipe's own timeout is what bounds them.
+	_, sb, dir := localSandbox(t)
+	p, err := OpenRelayPipe(context.Background(), sb, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	p.SetWriteTimeout(300 * time.Millisecond)
+	start := time.Now()
+	err = p.Write(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestClientCloseReportsAnErrorOnce(t *testing.T) {
+	_, sb, dir := localSandbox(t)
+	c, err := DialSandbox(context.Background(), sb, dir, []string{fakeagent, "mcp-server"}, nil, Options{})
+	require.NoError(t, err)
+	// rm cannot remove the FIFO from a directory it may not write to.
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	err = c.Close()
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "remove the FIFOs"), err.Error())
 }
 
 func TestLineMayNotHoldANewline(t *testing.T) {

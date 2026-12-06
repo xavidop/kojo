@@ -67,6 +67,17 @@ const (
 	// smallOutput caps what the driver keeps of the output of the Execs
 	// whose output is not read from the result.
 	smallOutput = 4096
+	// maxPendingCalls bounds the far end's calls that kōjō has read and not
+	// yet answered. jsonrpc2 queues every call it reads, and each answer
+	// waits for the pipe's one write slot with no deadline of its own, so
+	// without a bound any process in the sandbox that can write to the pipe
+	// could make kōjō hold a goroutine and a pending answer for each line,
+	// without limit. At the bound Read stops reading, the reading Exec stops
+	// copying, and the far end blocks on its own stdout. A CLI runs a
+	// handful of tool calls at once and a command server rarely calls its
+	// client, so 16 leaves room for both while it keeps at most 16 answers
+	// (and their requests, up to maxLine each) in memory.
+	maxPendingCalls = 16
 )
 
 var errClosed = errors.New("mcp pipe: closed")
@@ -90,7 +101,7 @@ type Pipe struct {
 	end    context.Context
 	endNow context.CancelCauseFunc
 
-	writeTimeout time.Duration
+	writeTimeout atomic.Int64 // nanoseconds; see SetWriteTimeout
 	// sem is held by the one write in flight, and by Close.
 	sem chan struct{}
 	// broken is why no line can be written any more; guarded by sem.
@@ -121,8 +132,13 @@ func OpenServerPipe(ctx context.Context, sb sandbox.Sandbox, dir string, command
 
 // OpenRelayPipe makes the FIFOs in and out and the script relay.sh in dir,
 // and reads out until Close: the pipe of kōjō's own server for a CLI, which
-// starts relay.sh as its stdio server. Writes block until relay.sh runs and
-// fail at their deadline. ctx bounds the opening only.
+// starts relay.sh as its stdio server. ctx bounds the opening only.
+//
+// Until the CLI has started relay.sh, nothing reads in: a write blocks in
+// open(2) until its deadline, then fails and breaks the pipe like any failed
+// write, which ends the session served over it. So the server must send
+// nothing before the CLI's first request: no keepalive pings, and no
+// list-changed notifications from tools added after it connected.
 func OpenRelayPipe(ctx context.Context, sb sandbox.Sandbox, dir string) (*Pipe, error) {
 	p, err := newPipe(ctx, sb, dir, relaySetup, relayScript, "in", "out", "relay.sh")
 	if err != nil {
@@ -149,15 +165,15 @@ func newPipe(ctx context.Context, sb sandbox.Sandbox, dir, setup, stdin string, 
 		return nil, fmt.Errorf("mcp pipe: make the FIFOs in %s: exit code %d: %s", dir, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	p := &Pipe{
-		sb:           sb,
-		dir:          dir,
-		bg:           context.WithoutCancel(ctx),
-		lines:        make(chan []byte),
-		done:         make(chan struct{}),
-		writeTimeout: defaultTimeout,
-		sem:          make(chan struct{}, 1),
-		closed:       make(chan struct{}),
+		sb:     sb,
+		dir:    dir,
+		bg:     context.WithoutCancel(ctx),
+		lines:  make(chan []byte),
+		done:   make(chan struct{}),
+		sem:    make(chan struct{}, 1),
+		closed: make(chan struct{}),
 	}
+	p.writeTimeout.Store(int64(defaultTimeout))
 	for _, f := range files {
 		p.files = append(p.files, path.Join(dir, f))
 	}
@@ -200,10 +216,10 @@ func (p *Pipe) Lines() <-chan []byte { return p.lines }
 
 // Write sends one line, which must not hold a newline, to the far end. Writes
 // are serialized, so a line of any length arrives whole. A write that has not
-// finished by ctx's deadline, or by the pipe's own timeout (60s, or the
-// client's Timeout), fails; it fails at once when the far end has ended, with
-// the end of its stderr. A write that failed may have left part of its line
-// in the FIFO, so every later write fails too.
+// finished by ctx's deadline, or by the pipe's own timeout (SetWriteTimeout),
+// fails; it fails at once when the far end has ended, with the end of its
+// stderr. A write that failed may have left part of its line in the FIFO, so
+// every later write fails too.
 func (p *Pipe) Write(ctx context.Context, line []byte) error {
 	if bytes.IndexByte(line, '\n') >= 0 {
 		return errors.New("mcp pipe: a line may not hold a newline")
@@ -223,7 +239,8 @@ func (p *Pipe) Write(ctx context.Context, line []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	wctx, cancel := context.WithTimeout(ctx, p.writeTimeout)
+	timeout := time.Duration(p.writeTimeout.Load())
+	wctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// The far end ending, or Close, ends a write blocked in opening in.
 	stop := context.AfterFunc(p.end, cancel)
@@ -231,7 +248,7 @@ func (p *Pipe) Write(ctx context.Context, line []byte) error {
 	res, err := p.sb.Exec(wctx, sandbox.ExecRequest{
 		Command:   []string{"sh", "-c", writeScript, "sh", p.dir},
 		Stdin:     io.MultiReader(bytes.NewReader(line), strings.NewReader("\n")),
-		Timeout:   p.writeTimeout,
+		Timeout:   timeout,
 		MaxOutput: smallOutput,
 	})
 	if err == nil && res.ExitCode == 0 {
@@ -248,6 +265,17 @@ func (p *Pipe) Write(ctx context.Context, line []byte) error {
 			res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	return p.broken
+}
+
+// SetWriteTimeout sets how long one write may take whatever its context
+// says; zero or less restores the default, 60s. It is the only bound on the
+// answers of a server over the pipe, which jsonrpc2 writes with a context
+// that never ends.
+func (p *Pipe) SetWriteTimeout(d time.Duration) {
+	if d <= 0 {
+		d = defaultTimeout
+	}
+	p.writeTimeout.Store(int64(d))
 }
 
 // writeErr is why no write can start: the pipe is closed, the far end has
@@ -418,6 +446,10 @@ func (w *tailWriter) String() string {
 // Transport is JSON-RPC over the pipe, for an sdk.Client or an sdk.Server.
 // It connects once. The connection owns the pipe: closing it closes the
 // pipe. Reading Lines as well is not allowed.
+//
+// To end a session, close the pipe before the session: the session's Close
+// waits for the answers it is writing, and only the pipe's Close or their
+// write timeout ends a write the far end does not read.
 func (p *Pipe) Transport() sdk.Transport { return pipeTransport{p} }
 
 type pipeTransport struct{ p *Pipe }
@@ -426,37 +458,69 @@ func (t pipeTransport) Connect(context.Context) (sdk.Connection, error) {
 	if !t.p.connected.CompareAndSwap(false, true) {
 		return nil, errors.New("mcp pipe: already connected")
 	}
-	return &pipeConn{p: t.p, closed: make(chan struct{})}, nil
+	return &pipeConn{p: t.p, closed: make(chan struct{}), calls: make(chan struct{}, maxPendingCalls)}, nil
 }
 
 type pipeConn struct {
 	p      *Pipe
 	closed chan struct{}
 	once   sync.Once
+	// calls holds one token per call from the far end that Read returned
+	// and Write has not answered yet (maxPendingCalls).
+	calls chan struct{}
 }
 
-// Read returns the next message. When the far end has ended, its error
-// wraps io.EOF for an exit, so calls in flight fail with the end of the far
-// end's stderr instead of waiting.
+// Read returns the next message. A call from the far end waits while
+// maxPendingCalls of its calls are unanswered; notifications and responses
+// to kōjō's own calls do not count, and one that comes next is never held
+// back. A handler that waited for the far end while answering a call could
+// deadlock against the bound; kōjō's handlers do not.
+//
+// When the far end has ended, its error wraps io.EOF for an exit, so calls
+// in flight fail with the end of the far end's stderr instead of waiting.
 func (c *pipeConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	var line []byte
 	select {
-	case line, ok := <-c.p.lines:
+	case l, ok := <-c.p.lines:
 		if !ok {
 			return nil, context.Cause(c.p.end)
 		}
-		msg, err := jsonrpc.DecodeMessage(line)
-		if err != nil {
-			return nil, fmt.Errorf("mcp pipe: a line from the sandbox is not a JSON-RPC message: %w", err)
-		}
-		return msg, nil
+		line = l
 	case <-c.closed:
 		return nil, io.EOF
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	msg, err := jsonrpc.DecodeMessage(line)
+	if err != nil {
+		return nil, fmt.Errorf("mcp pipe: a line from the sandbox is not a JSON-RPC message: %w", err)
+	}
+	if req, ok := msg.(*jsonrpc.Request); ok && req.IsCall() {
+		select {
+		case c.calls <- struct{}{}:
+		case <-c.closed:
+			return nil, io.EOF
+		case <-c.p.end.Done():
+			return nil, context.Cause(c.p.end)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return msg, nil
 }
 
+// Write sends msg. A response frees its call's place among the unanswered
+// ones once it is written, or has failed: the count stays bounded by the
+// answers actually waiting, not by the calls read.
 func (c *pipeConn) Write(ctx context.Context, msg jsonrpc.Message) error {
+	if _, ok := msg.(*jsonrpc.Response); ok {
+		defer func() {
+			select {
+			case <-c.calls:
+			default:
+			}
+		}()
+	}
 	data, err := jsonrpc.EncodeMessage(msg)
 	if err != nil {
 		return fmt.Errorf("mcp pipe: encode a message: %w", err)

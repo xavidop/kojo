@@ -252,12 +252,17 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 // connections, or a sandbox server's Exec, its FIFO and the goroutines that
 // served them. It does so even when the session had already ended.
 func (c *Client) Close() error {
-	err := c.session.Close()
-	if c.transport != nil {
-		c.transport.CloseIdleConnections()
-	}
 	if c.pipe != nil {
-		err = errors.Join(err, c.pipe.Close())
+		// The pipe first: it ends answers still waiting to be written, which
+		// the session's Close would wait for. The session's Close then
+		// returns the pipe's error, so it is reported once.
+		perr := c.pipe.Close()
+		if err := c.session.Close(); err != nil {
+			return err
+		}
+		return perr
 	}
+	err := c.session.Close()
+	c.transport.CloseIdleConnections()
 	return err
 }

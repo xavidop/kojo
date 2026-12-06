@@ -22,7 +22,7 @@ func DialSandbox(ctx context.Context, sb sandbox.Sandbox, dir string, command []
 	if err != nil {
 		return nil, err
 	}
-	p.writeTimeout = o.Timeout
+	p.SetWriteTimeout(o.Timeout)
 	cs, err := sdk.NewClient(clientImplementation, nil).Connect(ctx, p.Transport(), nil)
 	if err != nil {
 		_ = p.Close()
