@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -595,4 +596,329 @@ func relaySession(t *testing.T) *sdk.ClientSession {
 		}
 	})
 	return cs
+}
+
+// rawRelay serves s over a relay pipe and opens out to write as relay.sh
+// does. Nothing reads in until the test calls readIn, so until then every
+// answer waits in open(2).
+func rawRelay(t *testing.T, s *sdk.Server) (*Pipe, *sdk.ServerSession, string, *os.File) {
+	t.Helper()
+	ctx := context.Background()
+	_, sb, dir := localSandbox(t)
+	p, err := OpenRelayPipe(ctx, sb, dir)
+	require.NoError(t, err)
+	ss, err := s.Connect(ctx, p.Transport(), nil)
+	require.NoError(t, err)
+	// Cleanups run last first: out, then the pipe, then the session.
+	t.Cleanup(func() { _ = ss.Close() })
+	t.Cleanup(func() { _ = p.Close() })
+	out, err := os.OpenFile(filepath.Join(dir, "out"), os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = out.Close() })
+	return p, ss, dir, out
+}
+
+// readIn opens in as relay.sh does and returns the lines kōjō writes to it.
+func readIn(t *testing.T, dir string) <-chan []byte {
+	t.Helper()
+	in, err := os.OpenFile(filepath.Join(dir, "in"), os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = in.Close() })
+	ch := make(chan []byte)
+	done := t.Context()
+	go func() {
+		sc := bufio.NewScanner(in)
+		sc.Buffer(make([]byte, 0, 64<<10), 2*maxLine)
+		for sc.Scan() {
+			select {
+			case ch <- slices.Clone(sc.Bytes()):
+			case <-done.Done():
+				return
+			}
+		}
+	}()
+	return ch
+}
+
+// send writes line to out as the far end, failing the test when kōjō has
+// not taken it within 20 s. A write left blocked ends with the pipe, whose
+// reading Exec is out's only reader.
+func send(t *testing.T, out *os.File, line string) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(out, line+"\n")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		require.FailNow(t, "kōjō stopped reading")
+	}
+}
+
+type answer struct {
+	ID     json.RawMessage `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+
+func nextAnswer(t *testing.T, ch <-chan []byte) answer {
+	t.Helper()
+	select {
+	case line := <-ch:
+		var a answer
+		require.NoError(t, json.Unmarshal(line, &a), "%.200s", line)
+		return a
+	case <-time.After(20 * time.Second):
+		require.FailNow(t, "no answer")
+		return answer{}
+	}
+}
+
+// flood writes n copies of line to out, counting those written whole.
+func flood(out *os.File, line string, n int) *atomic.Int64 {
+	var written atomic.Int64
+	go func() {
+		for range n {
+			if _, err := io.WriteString(out, line); err != nil {
+				return
+			}
+			written.Add(1)
+		}
+	}()
+	return &written
+}
+
+// stillAt waits until written stops moving for half a second, or reaches
+// n, and returns it.
+func stillAt(written *atomic.Int64, n int64) int64 {
+	last := int64(-1)
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(500 * time.Millisecond)
+		v := written.Load()
+		if v == last || v == n {
+			return v
+		}
+		last = v
+	}
+	return written.Load()
+}
+
+// heapPeak samples the heap until the returned function is called, and
+// that function returns by how much it grew at most.
+func heapPeak(t *testing.T) func() uint64 {
+	t.Helper()
+	var ms runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	var peak atomic.Uint64
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		var ms runtime.MemStats
+		for {
+			runtime.ReadMemStats(&ms)
+			if ms.HeapAlloc > base && ms.HeapAlloc-base > peak.Load() {
+				peak.Store(ms.HeapAlloc - base)
+			}
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	var once sync.Once
+	end := func() uint64 {
+		once.Do(func() { close(stop); <-stopped })
+		return peak.Load()
+	}
+	t.Cleanup(func() { end() })
+	return end
+}
+
+const initializeLine = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}`
+
+// progressLine is a notification of about size bytes.
+func progressLine(size int) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1,"message":%q}}`+"\n", strings.Repeat("x", size))
+}
+
+// A far end that leaves an answer unread and floods notifications behind
+// it does not make kōjō hold them: jsonrpc2 answers initialize, and a call
+// before it, in the one goroutine that also handles notifications.
+func TestNotificationsBehindAnUnreadAnswerAreBounded(t *testing.T) {
+	for _, tc := range []struct{ name, first, id string }{
+		{"after initialize", initializeLine, "1"},
+		{"after tools/list before initialize", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, dir, out := rawRelay(t, sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil))
+			grew := heapPeak(t)
+			send(t, out, tc.first)
+			const n = 4000
+			written := flood(out, progressLine(64<<10), n)
+			taken := stillAt(written, n)
+			peak := grew()
+			t.Logf("%d of %d notifications of 64 KiB taken; the heap grew by %d MiB at most", taken, n, peak>>20)
+			assert.Less(t, peak, uint64(128<<20), "the heap grew with the notifications")
+			// No handler waits on a write, so the session handles them while
+			// the answer waits.
+			assert.Equal(t, int64(n), taken, "the notifications waited for the unread answer")
+
+			// Once in is read, the answer goes out and the session answers.
+			in := readIn(t, dir)
+			a := nextAnswer(t, in)
+			assert.Equal(t, tc.id, string(a.ID))
+			assert.Equal(t, int64(n), stillAt(written, n), "notifications were lost")
+			send(t, out, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+			a = nextAnswer(t, in)
+			assert.Equal(t, "2", string(a.ID))
+			assert.JSONEq(t, `{}`, string(a.Result))
+		})
+	}
+}
+
+// While kōjō's handler is busy, the far end's notifications stop being
+// taken at the budget, and are all handled once it is free again.
+func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
+	release := make(chan struct{})
+	var handled atomic.Int64
+	s := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, &sdk.ServerOptions{
+		ProgressNotificationHandler: func(context.Context, *sdk.ProgressNotificationServerRequest) {
+			<-release
+			handled.Add(1)
+		},
+	})
+	_, _, dir, out := rawRelay(t, s)
+	line := progressLine(64 << 10)
+	const n = 600
+	written := flood(out, line, n)
+	taken := stillAt(written, n)
+	limit := int64(maxHeld/(len(line)+requestOverhead)) + 16
+	t.Logf("%d of %d notifications of 64 KiB taken while the handler was busy (budget: %d)", taken, n, limit)
+	assert.LessOrEqual(t, taken, limit, "notifications taken past the budget")
+
+	close(release)
+	assert.Equal(t, int64(n), stillAt(written, n), "the far end was not let go on")
+	require.Eventually(t, func() bool { return handled.Load() == n }, 20*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
+	// What confirmed them never reaches the far end: the first answer it
+	// reads is its own call's.
+	in := readIn(t, dir)
+	send(t, out, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+	assert.Equal(t, "9", string(nextAnswer(t, in).ID))
+}
+
+// Large calls count against the same budget: a far end that leaves the
+// answers unread gets a few of them taken, not one line's worth per call.
+func TestLargeCallsAreBounded(t *testing.T) {
+	_, _, dir, out := rawRelay(t, sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil))
+	const calls, size = maxPendingCalls, 4 << 20
+	pad := strings.Repeat("x", size)
+	var written atomic.Int64
+	go func() {
+		for i := range calls {
+			if _, err := fmt.Fprintf(out, `{"jsonrpc":"2.0","id":%d,"method":"ping","params":{"_meta":{"pad":%q}}}`+"\n", i+1, pad); err != nil {
+				return
+			}
+			written.Add(1)
+		}
+	}()
+	taken := stillAt(&written, calls)
+	limit := int64(maxHeld/size) + 3
+	t.Logf("%d of %d calls of 4 MiB taken with their answers unread (budget: %d)", taken, calls, limit)
+	assert.LessOrEqual(t, taken, limit, "calls taken past the budget")
+
+	in := readIn(t, dir)
+	var ids []string
+	for range calls {
+		a := nextAnswer(t, in)
+		assert.JSONEq(t, `{}`, string(a.Result))
+		ids = append(ids, string(a.ID))
+	}
+	slices.Sort(ids)
+	assert.Len(t, slices.Compact(ids), calls, "every call answered once")
+}
+
+// A call reusing the ID of one still unanswered waits for that answer
+// instead of being dropped by jsonrpc2, so it is answered, and its place
+// in the budget comes back.
+func TestCallReusingAnIDInFlightIsAnswered(t *testing.T) {
+	s := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil)
+	release := make(chan struct{})
+	sdk.AddTool(s, &sdk.Tool{Name: "slow"}, func(context.Context, *sdk.CallToolRequest, none) (*sdk.CallToolResult, any, error) {
+		<-release
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "done"}}}, nil, nil
+	})
+	_, _, dir, out := rawRelay(t, s)
+	in := readIn(t, dir)
+	send(t, out, initializeLine)
+	assert.Equal(t, "1", string(nextAnswer(t, in).ID))
+	send(t, out, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	for round := range maxPendingCalls + 1 {
+		send(t, out, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"slow","arguments":{}}}`, 100+round))
+		send(t, out, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping"}`, 100+round))
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	got := map[string][]string{}
+	for range 2 * (maxPendingCalls + 1) {
+		a := nextAnswer(t, in)
+		kind := "ping"
+		if strings.Contains(string(a.Result), "done") {
+			kind = "tool"
+		}
+		got[string(a.ID)] = append(got[string(a.ID)], kind)
+	}
+	for round := range maxPendingCalls + 1 {
+		assert.Equal(t, []string{"tool", "ping"}, got[strconv.Itoa(100+round)], "answers to id %d", 100+round)
+	}
+}
+
+// Closing the pipe is the end of the stream, not an error the session
+// reports.
+func TestSessionWaitAfterThePipeClosesIsNil(t *testing.T) {
+	p, ss, dir, out := rawRelay(t, sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil))
+	in := readIn(t, dir)
+	send(t, out, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	assert.Equal(t, "1", string(nextAnswer(t, in).ID))
+	require.NoError(t, p.Close())
+	waited := make(chan error, 1)
+	go func() { waited <- ss.Wait() }()
+	select {
+	case err := <-waited:
+		assert.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "the session did not end")
+	}
+}
+
+// A write of kōjō's own that fails, with its context still live, ends the
+// pipe: jsonrpc2 takes no more work on a broken stream, so a call of kōjō's
+// that went out before it fails at once instead of waiting for an answer
+// that may never be read.
+func TestAFailedWriteEndsThePipe(t *testing.T) {
+	p, ss, dir, _ := rawRelay(t, sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, nil))
+	p.SetWriteTimeout(300 * time.Millisecond)
+	in, err := os.OpenFile(filepath.Join(dir, "in"), os.O_RDWR, 0)
+	require.NoError(t, err)
+	first := make(chan error, 1)
+	go func() { first <- ss.Ping(context.Background(), nil) }()
+	line, err := bufio.NewReader(in).ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, line, `"ping"`)
+	// Nobody reads in any more: the next write waits in open(2) and fails.
+	require.NoError(t, in.Close())
+	require.Error(t, ss.Ping(context.Background(), nil))
+	select {
+	case err := <-first:
+		assert.ErrorContains(t, err, "a write failed")
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "kōjō's first call still waits")
+	}
 }

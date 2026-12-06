@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,19 +69,40 @@ const (
 	// whose output is not read from the result.
 	smallOutput = 4096
 	// maxPendingCalls bounds the far end's calls that kōjō has read and not
-	// yet answered. jsonrpc2 queues every call it reads, and each answer
-	// waits for the pipe's one write slot with no deadline of its own, so
-	// without a bound any process in the sandbox that can write to the pipe
-	// could make kōjō hold a goroutine and a pending answer for each line,
-	// without limit. At the bound Read stops reading, the reading Exec stops
-	// copying, and the far end blocks on its own stdout. A CLI runs a
-	// handful of tool calls at once and a command server rarely calls its
-	// client, so 16 leaves room for both while it keeps at most 16 answers
-	// (and their requests, up to maxLine each) in memory.
+	// yet answered: the handler goroutines jsonrpc2 runs for them, and the
+	// answers waiting to be written, which kōjō makes and the byte budget
+	// does not count. A CLI runs a handful of tool calls at once and a
+	// command server rarely calls its client, so 16 leaves room for both.
 	maxPendingCalls = 16
+	// maxHeld bounds the bytes of the far end's requests that kōjō has read
+	// and not yet released (see Transport). It is one frame of the largest
+	// size the SDK's stdio transport takes, maxLine: a single call that
+	// large still goes through, since a request is always taken when kōjō
+	// holds nothing else, and smaller requests, which is nearly all of them,
+	// never wait on each other. Lower, moderately large tool arguments would queue behind one
+	// another; higher, each pipe could hold more than one maximal frame for
+	// a far end that does not read its answers.
+	maxHeld = maxLine
+	// requestOverhead is charged for each request on top of its line: what
+	// jsonrpc2 allocates per request it queues (the decoded message, its
+	// context, its place in the queue). It bounds the count of small
+	// requests as maxHeld bounds their bytes: at most 16,384 at once.
+	requestOverhead = 1 << 10
+	// probeAfter is how many bytes of the far end's notifications may wait
+	// unconfirmed before Read sends a probe to confirm them.
+	probeAfter = 1 << 20
+	// probePrefix starts the IDs of the probes, so a log shows what they are.
+	probePrefix = "kojo-pipe-probe-"
 )
 
-var errClosed = errors.New("mcp pipe: closed")
+// errClosed is the end of a pipe kōjō closed. Like an exit, it wraps io.EOF:
+// for a session over the pipe it is the end of the stream, not an error.
+var errClosed error = closedError{}
+
+type closedError struct{}
+
+func (closedError) Error() string { return "mcp pipe: closed" }
+func (closedError) Unwrap() error { return io.EOF }
 
 // Pipe is a line channel to a process in a sandbox: lines arrive through
 // one long Exec whose stdout streams, and go out through short Execs
@@ -135,10 +157,10 @@ func OpenServerPipe(ctx context.Context, sb sandbox.Sandbox, dir string, command
 // starts relay.sh as its stdio server. ctx bounds the opening only.
 //
 // Until the CLI has started relay.sh, nothing reads in: a write blocks in
-// open(2) until its deadline, then fails and breaks the pipe like any failed
-// write, which ends the session served over it. So the server must send
-// nothing before the CLI's first request: no keepalive pings, and no
-// list-changed notifications from tools added after it connected.
+// open(2) until its deadline, then fails, which ends the pipe and the
+// session served over it. So the server must send nothing before the CLI's
+// first request: no keepalive pings, and no list-changed notifications from
+// tools added after it connected.
 func OpenRelayPipe(ctx context.Context, sb sandbox.Sandbox, dir string) (*Pipe, error) {
 	p, err := newPipe(ctx, sb, dir, relaySetup, relayScript, "in", "out", "relay.sh")
 	if err != nil {
@@ -447,9 +469,38 @@ func (w *tailWriter) String() string {
 // It connects once. The connection owns the pipe: closing it closes the
 // pipe. Reading Lines as well is not allowed.
 //
+// The far end cannot make kōjō hold more for it than a bound: the bytes of
+// its requests that kōjō has read and not yet dealt with (maxHeld, the size
+// of one maximal frame, plus requestOverhead each), and its calls not yet
+// answered (maxPendingCalls). At the bound the connection reads nothing
+// more, so the reading Exec stops copying and the far end blocks on its own
+// output, until kōjō has dealt with what it holds: a call is dealt with once
+// its answer is written, a notification once the session has handled it.
+// A request is always taken when kōjō holds nothing else, so one call as
+// large as a frame works.
+//
+// So a handler of the session must not wait for the far end: not for the
+// answer to a call of its own, nor for anything else the far end sends,
+// which may be waiting behind the bound for that very handler. The session
+// handles notifications one at a time in the order they came, and the
+// bound counts them until they are handled, so a slow notification handler
+// holds up the far end's later messages, answers to kōjō's own calls among
+// them. kōjō's handlers do not wait.
+//
+// Answers go out from a goroutine of the connection, so no handler, and not
+// the session's handling of notifications, waits on a write. An answer the
+// far end leaves unread past the pipe's write timeout (SetWriteTimeout) ends
+// the pipe: the far end would wait for it forever.
+//
+// To learn that the session has handled the far end's notifications, the
+// connection now and then hands the session a ping of its own, with an ID
+// that starts kojo-pipe-probe-, and keeps the answer: the session handles
+// requests in order, so once the ping is answered every notification before
+// it has been handled. Receiving middleware sees these pings.
+//
 // To end a session, close the pipe before the session: the session's Close
-// waits for the answers it is writing, and only the pipe's Close or their
-// write timeout ends a write the far end does not read.
+// waits for kōjō's calls in flight and for its handlers, and for a far end
+// that has stopped only the pipe's end ends them.
 func (p *Pipe) Transport() sdk.Transport { return pipeTransport{p} }
 
 type pipeTransport struct{ p *Pipe }
@@ -458,46 +509,108 @@ func (t pipeTransport) Connect(context.Context) (sdk.Connection, error) {
 	if !t.p.connected.CompareAndSwap(false, true) {
 		return nil, errors.New("mcp pipe: already connected")
 	}
-	return &pipeConn{p: t.p, closed: make(chan struct{}), calls: make(chan struct{}, maxPendingCalls)}, nil
+	c := &pipeConn{
+		p:       t.p,
+		closed:  make(chan struct{}),
+		changed: make(chan struct{}),
+		ids:     make(map[jsonrpc.ID]int),
+		wake:    make(chan struct{}, 1),
+	}
+	go c.writeAnswers()
+	return c, nil
 }
 
+// fail ends the pipe with err, unless it has ended already.
+func (p *Pipe) fail(err error) {
+	p.endNow(err)
+	p.cancel()
+}
+
+// pipeConn is the connection of Transport. Its budget is what Transport's
+// doc describes: held counts the bytes of the far end's requests that Read
+// returned and that are not yet released, calls its calls among them.
 type pipeConn struct {
 	p      *Pipe
 	closed chan struct{}
 	once   sync.Once
-	// calls holds one token per call from the far end that Read returned
-	// and Write has not answered yet (maxPendingCalls).
-	calls chan struct{}
+
+	// next is a request read from the pipe that does not fit the budget
+	// yet. Only Read uses it, and jsonrpc2 calls Read from one goroutine.
+	next     *jsonrpc.Request
+	nextCost int
+
+	mu sync.Mutex
+	// changed is closed, and replaced, whenever part of the budget is
+	// released or an ID becomes free again.
+	changed chan struct{}
+	held    int
+	calls   int
+	// ids holds what each of the far end's calls that Read returned is
+	// charged, until its answer reaches Write. jsonrpc2 forgets a call's ID
+	// before it writes the answer, so every ID jsonrpc2 holds is in ids.
+	ids map[jsonrpc.ID]int
+	// unconfirmed is the bytes of the notifications taken since the last
+	// probe was sent.
+	unconfirmed int
+	probe       *pendingProbe
+	probes      uint64 // probes sent, to number their IDs
+	// answers wait for writeAnswers, in order; at most one per call taken,
+	// so at most maxPendingCalls.
+	answers []pendingAnswer
+	stopped bool          // writeAnswers has stopped: the pipe has ended
+	wake    chan struct{} // tells writeAnswers that answers wait
 }
 
-// Read returns the next message. A call from the far end waits while
-// maxPendingCalls of its calls are unanswered; notifications and responses
-// to kōjō's own calls do not count, and one that comes next is never held
-// back. A handler that waited for the far end while answering a call could
-// deadlock against the bound; kōjō's handlers do not.
+// pendingProbe is a ping of the connection's own in the session's queue. Its
+// answer confirms the notifications taken before it.
+type pendingProbe struct {
+	id     jsonrpc.ID
+	covers int // bytes of notifications it confirms
+}
+
+// pendingAnswer is an answer to one of the far end's calls on its way out,
+// with what the call holds of the budget until the answer is written.
+type pendingAnswer struct {
+	line []byte
+	cost int
+	call bool // the call was charged: false for an ID Read never returned
+}
+
+// Read returns the next message. Responses to kōjō's own calls are never
+// held back. A request from the far end is returned once it fits the
+// budget, and until then nothing after it is read; a call is also held
+// while another call with its ID is unanswered, which jsonrpc2 would drop
+// without an answer. Read may return a probe first (see Transport).
 //
 // When the far end has ended, its error wraps io.EOF for an exit, so calls
 // in flight fail with the end of the far end's stderr instead of waiting.
 func (c *pipeConn) Read(ctx context.Context) (jsonrpc.Message, error) {
-	var line []byte
-	select {
-	case l, ok := <-c.p.lines:
-		if !ok {
-			return nil, context.Cause(c.p.end)
+	for {
+		if c.next == nil {
+			if probe := c.probeAfter(probeAfter); probe != nil {
+				return probe, nil
+			}
+			msg, cost, err := c.readLine(ctx)
+			if err != nil {
+				return nil, err
+			}
+			req, ok := msg.(*jsonrpc.Request)
+			if !ok {
+				return msg, nil
+			}
+			c.next, c.nextCost = req, cost
 		}
-		line = l
-	case <-c.closed:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	msg, err := jsonrpc.DecodeMessage(line)
-	if err != nil {
-		return nil, fmt.Errorf("mcp pipe: a line from the sandbox is not a JSON-RPC message: %w", err)
-	}
-	if req, ok := msg.(*jsonrpc.Request); ok && req.IsCall() {
+		probe, wait := c.admit(c.next, c.nextCost)
+		if probe != nil {
+			return probe, nil
+		}
+		if wait == nil {
+			req := c.next
+			c.next = nil
+			return req, nil
+		}
 		select {
-		case c.calls <- struct{}{}:
+		case <-wait:
 		case <-c.closed:
 			return nil, io.EOF
 		case <-c.p.end.Done():
@@ -506,26 +619,219 @@ func (c *pipeConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 			return nil, ctx.Err()
 		}
 	}
-	return msg, nil
 }
 
-// Write sends msg. A response frees its call's place among the unanswered
-// ones once it is written, or has failed: the count stays bounded by the
-// answers actually waiting, not by the calls read.
+// readLine reads and decodes the far end's next line, and says what it
+// costs the budget if it is a request.
+func (c *pipeConn) readLine(ctx context.Context) (jsonrpc.Message, int, error) {
+	var line []byte
+	select {
+	case l, ok := <-c.p.lines:
+		if !ok {
+			return nil, 0, context.Cause(c.p.end)
+		}
+		line = l
+	case <-c.closed:
+		return nil, 0, io.EOF
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
+	msg, err := jsonrpc.DecodeMessage(line)
+	if err != nil {
+		return nil, 0, fmt.Errorf("mcp pipe: a line from the sandbox is not a JSON-RPC message: %w", err)
+	}
+	return msg, len(line) + requestOverhead, nil
+}
+
+// admit charges req to the budget, or says what to wait for: a probe to
+// hand the session first, or a channel closed once something is released.
+// The first request is always admitted, whatever its size.
+func (c *pipeConn) admit(req *jsonrpc.Request, cost int) (*jsonrpc.Request, <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	call := req.IsCall()
+	if call {
+		if _, inFlight := c.ids[req.ID]; inFlight || (c.probe != nil && c.probe.id == req.ID) {
+			return nil, c.changed
+		}
+		if c.calls >= maxPendingCalls {
+			return nil, c.changed
+		}
+	}
+	if c.held > 0 && c.held+cost > maxHeld {
+		if probe := c.probeLocked(1, req.ID); probe != nil {
+			return probe, nil
+		}
+		return nil, c.changed
+	}
+	c.held += cost
+	if call {
+		c.calls++
+		c.ids[req.ID] = cost
+	} else {
+		c.unconfirmed += cost
+	}
+	return nil, nil
+}
+
+func (c *pipeConn) probeAfter(unconfirmed int) *jsonrpc.Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probeLocked(unconfirmed, jsonrpc.ID{})
+}
+
+// probeLocked starts a probe when none is in flight and at least
+// unconfirmed bytes of notifications wait for one. Its ID is not one the
+// far end has a call in flight with, nor avoid.
+func (c *pipeConn) probeLocked(unconfirmed int, avoid jsonrpc.ID) *jsonrpc.Request {
+	if c.probe != nil || c.unconfirmed == 0 || c.unconfirmed < unconfirmed {
+		return nil
+	}
+	var id jsonrpc.ID
+	for {
+		c.probes++
+		id, _ = jsonrpc.MakeID(probePrefix + strconv.FormatUint(c.probes, 10))
+		if _, taken := c.ids[id]; !taken && id != avoid {
+			break
+		}
+	}
+	c.probe = &pendingProbe{id: id, covers: c.unconfirmed}
+	c.unconfirmed = 0
+	return &jsonrpc.Request{ID: id, Method: "ping"}
+}
+
+// Write sends msg. kōjō's own calls and notifications are written before
+// Write returns. One that fails while ctx is live ends the pipe: jsonrpc2
+// takes such a failure for a broken stream and from then on handles nothing
+// the far end sends, so waiting on the reading side could only hold up
+// kōjō's calls in flight. An answer to the far end is queued for
+// writeAnswers, so the handler that made it never waits for the far end;
+// its call keeps its part of the budget until the answer is written, or has
+// failed. The answer to a probe confirms it and goes nowhere.
+//
+// pipeConn is not a jsonrpc2.ResponseDropper, so jsonrpc2 answers every
+// call Read returned, through Write, until the connection shuts down: the
+// budget counts on it.
 func (c *pipeConn) Write(ctx context.Context, msg jsonrpc.Message) error {
-	if _, ok := msg.(*jsonrpc.Response); ok {
-		defer func() {
-			select {
-			case <-c.calls:
-			default:
+	resp, ok := msg.(*jsonrpc.Response)
+	if !ok {
+		data, err := jsonrpc.EncodeMessage(msg)
+		if err != nil {
+			return fmt.Errorf("mcp pipe: encode a message: %w", err)
+		}
+		if err := c.p.Write(ctx, data); err != nil {
+			if ctx.Err() == nil {
+				c.p.fail(err)
 			}
-		}()
+			return err
+		}
+		return nil
+	}
+	a, isProbe := c.answered(resp.ID)
+	if isProbe {
+		return nil
 	}
 	data, err := jsonrpc.EncodeMessage(msg)
 	if err != nil {
+		c.release(a)
 		return fmt.Errorf("mcp pipe: encode a message: %w", err)
 	}
-	return c.p.Write(ctx, data)
+	a.line = data
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		c.releaseLocked(a)
+		return context.Cause(c.p.end)
+	}
+	c.answers = append(c.answers, a)
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// answered frees the ID of the call answered, and returns what the call
+// holds of the budget. For a probe's answer it releases what the probe
+// confirms instead, and reports it.
+func (c *pipeConn) answered(id jsonrpc.ID) (pendingAnswer, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.probe != nil && c.probe.id == id {
+		c.held -= c.probe.covers
+		c.probe = nil
+		c.signalLocked()
+		return pendingAnswer{}, true
+	}
+	cost, ok := c.ids[id]
+	if !ok {
+		return pendingAnswer{}, false
+	}
+	delete(c.ids, id)
+	c.signalLocked()
+	return pendingAnswer{cost: cost, call: true}, false
+}
+
+// writeAnswers writes the queued answers in order until the pipe ends. An
+// answer that cannot be written ends the pipe: the far end would wait for it
+// forever, and part of it may be in the FIFO.
+func (c *pipeConn) writeAnswers() {
+	for {
+		select {
+		case <-c.wake:
+		case <-c.p.end.Done():
+			c.stop()
+			return
+		}
+		for {
+			c.mu.Lock()
+			if len(c.answers) == 0 {
+				c.mu.Unlock()
+				break
+			}
+			a := c.answers[0]
+			c.answers[0] = pendingAnswer{}
+			c.answers = c.answers[1:]
+			c.mu.Unlock()
+			err := c.p.Write(context.Background(), a.line)
+			c.release(a)
+			if err != nil {
+				c.p.fail(fmt.Errorf("mcp pipe: an answer could not be written: %w", err))
+			}
+		}
+	}
+}
+
+// stop releases the answers left once the pipe has ended; Write releases
+// any later one at once.
+func (c *pipeConn) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	for _, a := range c.answers {
+		c.releaseLocked(a)
+	}
+	c.answers = nil
+}
+
+func (c *pipeConn) release(a pendingAnswer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.releaseLocked(a)
+}
+
+func (c *pipeConn) releaseLocked(a pendingAnswer) {
+	if !a.call {
+		return
+	}
+	c.held -= a.cost
+	c.calls--
+	c.signalLocked()
+}
+
+func (c *pipeConn) signalLocked() {
+	close(c.changed)
+	c.changed = make(chan struct{})
 }
 
 func (c *pipeConn) Close() error {
