@@ -669,7 +669,7 @@ kojo/
 
 ## 17. Designs added after the first build
 
-The first build covered §1–§16. The designs below were approved after it: §17.1–§17.5 on 2026-12-04, built for 0.4.0, and §17.6–§17.9 on 2026-12-05. Each is written as it was approved. Review and the security audit of the same release changed parts of each; `CLAUDE.md` records what was built where it differs, as it does for §1–§16.
+The first build covered §1–§16. The designs below were approved after it: §17.1–§17.5 on 2026-12-04, built for 0.4.0; §17.6–§17.9 on 2026-12-05, built for 0.5.0; and §17.10 on 2026-12-06. Each is written as it was approved. Review and the security audit of the same release changed parts of each; `CLAUDE.md` records what was built where it differs, as it does for §1–§16.
 
 ### 17.1 Production errors from Sentry
 
@@ -1697,6 +1697,338 @@ func (e *Engine) ProposeFactoryChange(ctx context.Context, p FactoryProposal) (*
 - `kojo config apply` with three repositories, one git-managed: two revisions and one pull request.
 - After the pull request merges, the push's `SyncRepo` makes the scope's object equal the proposal (an end-to-end test with the fake forge).
 - A viewer cannot propose: same roles as today.
+
+### 17.10 Coding-agent CLIs and external MCP servers
+
+Decided:
+- **CLIs.** kōjō can run a skill's work on a coding-agent CLI: Claude Code (`claude`), Codex (`codex`), Grok Build (`grok`) and Antigravity's `agy`.
+  - T3 Code is a window over those same CLIs, not an agent, so supporting the CLIs covers it.
+  - A CLI signs in with an API key only: never an interactive login, never a subscription's OAuth token.
+- **Plugins.** A CLI's plugins can be installed.
+- **MCP servers.** External MCP servers are declared once, and both kōjō's own agent and the CLIs use them.
+  - A tool may do whatever it does. An admin decides which tools to list, and kōjō adds no read-only rule of its own.
+- **Approach and repository plugins.** Both were proposed and not contested, and the owner asked for the whole of it to be built (2026-12-06):
+  - A CLI runs one skill's subagent (approach 1 below).
+  - A repository's own plugins load only when an admin allows it for that repository.
+
+**Intent.** Teams already use these CLIs and trust their agent loops, tools and plugins. With this, a skill can run on one of them while kōjō keeps its own parts: the orchestrator, plan first, the goal critic, retries, limits, the merge policy and publishing. A skill on a CLI is still judged by its `goals.yaml`, and its change is published the same way.
+
+External MCP servers (Linear, Sentry, Notion, an internal API) give an agent tools that kōjō does not ship. Before this design, kōjō only served MCP (`internal/surfaces/mcp`); its agents could call no outside server.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - Choosing a skill's engine:
+    - an admin chooses it per skill, per repository or for the organization;
+    - an operator can pick one for a single run or eval (`--engine`), so engines can be compared on the same fixtures.
+  - A CLI run behaves like a kōjō subagent from the outside:
+    - the same sandbox, egress and credentials;
+    - the same tools from kōjō (recorded outputs, memory, forge reads, MCP);
+    - steps in the replay, cost counted against every limit, stopped when a limit is reached;
+    - the goal critic and retries.
+  - API keys never enter a sandbox.
+  - MCP servers:
+    - kōjō's own agent and every CLI use the same servers, with the same tool list;
+    - every call is a step and an audit entry.
+  - Adding another CLI later (OpenCode, Gemini CLI, Cursor's) is one adapter.
+- Non-goals:
+  - T3 Code itself.
+  - The orchestrator, the planner, the critic's judge, the risk classifier, review lessons or self-improvement on a CLI: they stay on kōjō's model gateway.
+  - Subscription logins (Claude Pro/Max, ChatGPT plans, Google accounts). Anthropic's terms keep a subscription login to ordinary individual use, and a team bot is not that; the others depend on an interactive sign-in.
+  - MCP prompts and resources (tools only), sampling, and servers that need a browser sign-in (OAuth).
+  - Model tiers or engines in a repository's `.factory/factory.yaml`.
+  - Bedrock's, Vertex AI's and Azure's own authentication for a CLI (SigV4, refreshed OAuth tokens). An engine reaches a provider's first-party API with a key, or any gateway by `base_url` (hikyaku, for one), which is how those clouds are reached.
+  - Shipping the CLIs in the published toolchain image. Claude Code, Grok Build and `agy` are proprietary, and their terms are not kōjō's to accept for others.
+- Anti-goals:
+  - A secret readable inside a sandbox: in the environment, in a CLI's config file, in a plugin's.
+  - A CLI loading a repository's hooks, plugins or MCP servers without an admin's opt-in.
+  - A skill that silently runs somewhere other than where the admin said. A fallback is recorded and shown.
+  - A CLI run that escapes kōjō's limits because it reports cost only at its end.
+
+**Approaches**
+
+1. **A CLI runs a skill's subagent (chosen).** The engine replaces `a.loop` for one skill. kōjō prepares the sandbox, runs the CLI in it with the skill's instructions and the task, reads its event stream, then runs the goal critic as for its own agent.
+   - Costs: the replay sees the CLI's turns and tool calls as the CLI reports them, after they happen. Messages to a running session reach a CLI only when one of its runs starts. Provenance within a run is best effort.
+2. **A CLI as a tool of kōjō's agent.** kōjō's subagent hands pieces of work to a CLI.
+   - Keeps today's replay.
+   - Two agents and two bills for one piece of work, and the CLI sees only part of the job.
+3. **A CLI runs the whole session.** kōjō prepares the sandbox and publishes.
+   - Loses the skills' goals and the critic, which are what make kōjō's work checkable.
+
+**Design**
+
+1. **Named credentials** (`kojo.yaml`, new). Today `Engine.Credentials()` resolves only a forge's clone credential. A new boot section names other secrets:
+
+   ```yaml
+   credentials:
+     anthropic:
+       value: ${ANTHROPIC_API_KEY}
+       header: x-api-key        # default Authorization
+       format: "%s"             # default "Bearer %s"
+     linear:
+       value: ${LINEAR_API_KEY}
+   ```
+
+   - **Where they live.** `kojo.yaml` only, so never in Postgres or the dashboard. Changing one needs a restart. A name may not be a forge's name.
+   - **Hosts.** A named credential has no hosts of its own; each use names them: an engine's API host, an MCP server's URL host, or a kit's `credentials[].hosts`, which now accepts these names too.
+   - **Limits.** `settings/egress.allowed_credentials` limits kits as before. Engines and MCP servers are admin objects, so they are not checked against it.
+   - **Resolution.** `Engine.Credentials()` resolves a named credential to one `HostCredential` per host, with `Header` and `Value` from `format`, and the sandbox gets the placeholder.
+   - **The two transports.** kojo-proxy already replaces a header whose value contains the placeholder, or sets it when absent. On `sbx`, the credential joins the routes fixed when the sandbox is created (`credentialsFor`).
+2. **`settings/agents`** (new day-2 object). Admin role. An org object, which a repository's object overrides key by key, with each `skills` entry and each `engines.<name>` entry replaced whole.
+
+   ```yaml
+   default: kojo                 # engine for skills not listed below
+   skills:
+     fix-bug: claude-code
+     write-tests: codex
+   engines:
+     claude-code:
+       credential: anthropic
+       model: claude-opus-5-5
+       version: 2.1.332          # installed when the image lacks it
+       price: {input_per_mtok: 5, output_per_mtok: 25}
+       timeout: 30m
+       egress: []                # hosts a run may reach beyond the kit's
+       plugins:
+         - name: code-review
+           source: github.com/anthropics/claude-plugins-official
+           ref: 6c1f0e5b9d4a…    # a full commit SHA
+           path: plugins/code-review
+       repository_plugins: false # repository scope only
+       args: []                  # flags added to the CLI's command
+     codex:
+       credential: openai
+       model: gpt-6.2-sol
+   ```
+
+   - **Engine names.** `kojo` (built in, the default; needs no entry), `claude-code`, `codex`, `grok`, `agy`.
+   - **An engine's entry.**
+     - Required: `credential` and `model`.
+     - `base_url` replaces the API host, for a gateway such as hikyaku. The credential then goes to that host.
+     - `version` pins the CLI. It is required for kōjō to install a CLI the image lacks.
+     - `price` is required. Every turn's tokens are priced as they arrive, so limits hold during a run. Claude Code reports its cost only in its last event, and Codex and `agy` report none. A cost the CLI reports is recorded beside kōjō's for comparison and decides nothing.
+     - `web: true` lets the CLI use the web search and fetch tools that run on the provider's servers, outside the egress allowlist (Claude Code's `WebSearch` and `WebFetch`, Codex's `web_search`, Grok's search, Gemini's grounding). It is off by default, and never applies to history evals or confidential skills, where a search could leak code or find the fix.
+     - `timeout` (default 30m, 1m to the sandbox TTL − 30m).
+     - `max_steps` comes from the skill.
+   - **Choosing.** For one skill run, the engine is the first of:
+     1. the request's `engine`: an operator's manual run, API, MCP, CLI or eval;
+     2. the repository's `skills.<skill>`, then the org's;
+     3. the repository's `default`, then the org's;
+     4. `kojo`.
+   - **Where a CLI never runs:**
+     - an untrusted request;
+     - a workspace holding a fork's code (a fork's pull request), because while a run lasts the engine's key works for any process in the sandbox;
+     - a skill whose `tools` lack `exec`, or lack both `write_file` and `edit_file`, on an adapter that cannot turn off the CLI's matching tools (see 3.5);
+     - a skill whose kit needs no sandbox (`NeedsSandbox()` false);
+     - an engine without an entry, or whose credential does not resolve;
+     - Claude Code when the sandbox user is root (it refuses to run without prompts there);
+     - a workspace holding repository agent configuration the CLI would load and cannot be told to skip, unless `repository_plugins` is on (see 6).
+
+     In those cases the skill runs on kōjō's agent, with `agent.fallback` audited and the reason on the subagent step and the session page. A request that named the engine itself (`--engine`) fails the skill with the reason instead, so a comparison never runs the wrong engine.
+3. **A CLI run** (`internal/core/agentrun.go`), in place of `a.loop` inside `runSkill`'s attempt loop. Kit setup, `findPRBase`, the critic's baseline, provenance's first snapshot, the critic, `stopRun` and the attempt count are unchanged.
+   1. **Before the run.**
+      - `skillHold` and the budgets are checked as for a subagent.
+      - The CLI is found with `command -v`, and its version is checked when `version` is set. If it is missing, the adapter's install commands run as a `StepExec` "agent install", under a policy that adds only the installer's hosts.
+      - The published toolchain image ships no CLI. A team that wants no install step builds its kit image from the toolchain image with the CLI in it, and the docs give the Dockerfile lines. The install's hosts (`registry.npmjs.org`; `x.ai` and `storage.googleapis.com` for Grok; Antigravity's update manifest and GCS for `agy`) are allowed during that step only.
+   2. **The agent's home.**
+      - `$HOME/.kojo/agents/<engine>/` is outside the workspace, so nothing there reaches the diff.
+      - It holds the CLI's config directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`; for `agy`, `HOME` itself is pointed there, since it has no config variable), the prompt file and the bridge's FIFOs.
+      - kōjō writes the config there: telemetry, updates and feedback off; the MCP config naming one server, `kojo` (see 5); the model provider.
+      - The CLI is given flags that keep it from reading user or repository settings, hooks, plugins and MCP config (the adapters' table below).
+      - Repository instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are read as each CLI reads them. They are the repository's own text, as `AGENTS.md` already is for kōjō's agent.
+   3. **Plugins** are fetched once per sandbox and engine (see 6).
+   4. **Prompt.**
+      - The system part is kōjō's subagent system text: the skill's instructions, goals and constraints, the rules about outside text, and how to reach kōjō's tools.
+      - The task is the same text `a.prompt` builds, fenced the same way, with team memory found for the task inlined (a CLI may still call `memory_search`), messages waiting for the skill, and on a retry the critic's feedback and the previous report.
+      - Both are written to files in the agent's home. A CLI with an append-system-prompt option gets the system part there; `agy`, which has none, gets it at the top of the prompt.
+   5. **Run.**
+      - The CLI runs through one `Exec` with `Timeout` = the engine's `timeout`, in streaming JSON mode, without prompts and with its own sandbox off: the kōjō sandbox is the boundary.
+      - **The skill's `tools` still bind.** Without `exec`, the CLI's shell tool is turned off. Without `write_file` and `edit_file`, its editing tools are. Claude Code uses `--disallowedTools`, Grok `--disallowed-tools`, and `agy` its permission deny rules. Codex has no switch that works in a container, so such a skill does not run on Codex (2). A shell can still write files, on a CLI as with `exec` on kōjō's agent, and the critic's `no_changes` and `allowed_paths` judge the result.
+      - Provider-side web tools are turned off unless `web` is on (2).
+      - Its environment: the key variable set to the credential's placeholder, the base URL when set, the config-home variables, the CA variables kojo-proxy needs (drivers set `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`; the run adds `CODEX_CA_CERTIFICATE`), `KOJO_AGENT_RUN=<id>`, and `r.execEnv`'s values (`KOJO_PR_BASE`, `KOJO_LINKED`).
+      - Its egress is the kit's policy plus the engine's API host with the credential, the engine's `egress`, and the hosts of MCP servers the skill uses that run in the sandbox.
+      - The engine's credential is in the policy only while the run lasts: kōjō applies it before the run and the skill's own policy after. On `sbx`, credential routes are fixed when the sandbox is created, so there the key's route lasts as long as the sandbox.
+      - While it is in place, any process in the sandbox can use the key at the provider's API: the repository's tests, a plugin's hooks, a `command` server. Its use is counted only through the CLI's stream. The security page says so and recommends a spending limit on the key at the provider.
+   6. **Reading the stream.**
+      - Each line of stdout is parsed by the adapter into events as it arrives:
+        - `Turn{model, tokens in, out and cached, cost, text}`;
+        - `ToolCall{id, name, input}` and `ToolResult{id, output, error}`;
+        - `Result{text, error, turns, cost}`.
+      - Steps:
+        - The run is a new step kind, `agent` ("<engine> run"; input: engine, version, model; output: result text, turns, cost, exit).
+        - Each turn is a `model` step named `subagent:<skill>`, so `SpendBySkill` and the replay count it as today, with tokens and cost set before `done`. The session's totals are added by hand, as `generate` does.
+        - Each CLI tool call is a `tool` step named after the CLI's tool, or an `exec` step for its shell tool. Input and output are clipped to 4 KiB.
+   7. **Limits during the run.**
+      - After each turn's cost is added, kōjō checks the per-session budget and `overBudget` (install day and month, team, repository, person, skill), as `generate` does before a call.
+      - When one is over, or the turns reach the skill's `max_steps`, kōjō cancels the `Exec`; the driver kills the process group.
+      - The result is `stopRun` for the skill's own limit and the step limit, and `errBudget` for the others, as today.
+      - Claude Code also gets `--max-budget-usd` (what is left of the per-session budget) and `--max-turns`, and Grok `--max-turns`. These are backstops only: kōjō's own check is the rule for all four.
+      - A run can go over a limit by the turn that crossed it, as a kōjō subagent's last call can.
+   8. **The result.**
+      - The report is `Result.text`. Outputs are what `set_output` recorded through the bridge.
+      - The critic runs on the workspace. On a rejected attempt, the next attempt is a new CLI run whose task carries the critic's feedback. CLI sessions are not resumed, which keeps the adapters simple and the attempts independent.
+   9. **Provenance.**
+      - Each tool result of a tool the adapter marks as changing files (Claude Code `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`; Codex `file_change` and `command_execution`; the edit and execute kinds of Grok and `agy`) triggers `recordProvenance` with that tool step's ID.
+      - Snapshots run while the CLI goes on, so a change made between the tool result and the snapshot is credited to that step. The docs say provenance within a CLI run is best effort.
+      - The intent is the CLI's text before the call.
+   10. **Messages to the session.**
+       - Messages are read when a run starts and go into its task.
+       - Messages that arrive during a run reach the next model call kōjō makes: the next attempt, the orchestrator or the next skill.
+   11. **Restarts.**
+       - The checkpoint records the running `KOJO_AGENT_RUN`. On resume, kōjō kills processes carrying it, keeps the steps recorded so far, and runs the attempt again on the workspace as it is.
+       - The task then says an interrupted run left changes there.
+   12. **Audit and metrics.**
+       - `agent.run` records engine, version, model, skill, turns, cost and outcome.
+       - Metrics: `kojo_agent_runs_total{engine, outcome}` and `kojo_agent_run_seconds{engine}`.
+4. **The adapters** (`internal/agents`, one file per CLI, no import of the core; an `Adapter` interface with install commands and hosts, environment, files to write, argv, the stream parser, plugin loading, and the repository paths it would load regardless). From each CLI's documentation and `--help` (claude 2.1.332, codex 0.174.0, agy 1.5.3; grok from its online reference):
+
+   | | Claude Code | Codex | Grok Build | `agy` |
+   |---|---|---|---|---|
+   | Install | `npm i -g @anthropic-ai/claude-code@<v>` | `npm i -g @openai/codex@<v>` | `curl -fsSL https://x.ai/cli/install.sh \| bash -s <v>` | the versioned tarball from its update manifest, sha512 checked |
+   | Run | `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions --model <m>`, prompt on stdin from the file | `codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -m <m> -`, prompt on stdin | `grok -p --prompt-file <f> --output-format streaming-json --yolo -m <m> --no-auto-update` | `agy -p --output-format stream-json --dangerously-skip-permissions --model <m>` |
+   | System part | `--append-system-prompt-file` | `-c developer_instructions=…` (from the file) | `--rules` | top of the prompt |
+   | Key | `ANTHROPIC_API_KEY`, header `x-api-key`, `api.anthropic.com` | `CODEX_API_KEY`, `Authorization: Bearer`, `api.openai.com` | `XAI_API_KEY`, `Authorization: Bearer`, `api.x.ai` | `GEMINI_API_KEY` with `modelProvider: gemini`, `x-goog-api-key`, `generativelanguage.googleapis.com` |
+   | Config home | `CLAUDE_CONFIG_DIR` | `CODEX_HOME` | `GROK_HOME` | `HOME` |
+   | Isolation | `--setting-sources user --strict-mcp-config --disable-slash-commands`; `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | no `--trust` (project config loads only for trusted projects); `--ignore-user-config` is not needed, the home is kōjō's | no `--trust`; `GROK_CLAUDE_*_ENABLED=0`, `GROK_CURSOR_*_ENABLED=0` | none for `.agents/` |
+   | MCP config | `--mcp-config <file>` | `[mcp_servers.kojo]` in `config.toml` | `[mcp_servers.kojo]` in `config.toml` | `.gemini/config/mcp_config.json` |
+   | Cost | `total_cost_usd`, usage per turn | tokens per turn, no cost | `total_cost_usd`, usage events | tokens per step, no cost |
+   | Off | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_AUTOUPDATER=1` | `-c analytics.enabled=false`, `-c check_for_update_on_startup=false` | `GROK_TELEMETRY_ENABLED=0`, `GROK_DISABLE_AUTOUPDATER=1` | `AGY_CLI_DISABLE_AUTO_UPDATE=true` |
+
+   - **Repository paths each CLI loads regardless.**
+     - `agy`: `.agents/mcp_config.json`, `.agents/hooks.json`, `.agents/plugins/`, from the working directory up to the repository root.
+     - Grok: `.mcp.json` and `.cursor/mcp.json`, until shown to be trust-gated.
+     - Claude Code and Codex: none.
+     - When one of them exists and `repository_plugins` is off, the run falls back (2).
+   - **Unverified, to check first.**
+     - `agy`'s key header and its use of the proxy variables and `SSL_CERT_FILE`.
+     - Grok's CA variable.
+     - Each stream's exact field names.
+     - The live CLI runs (below) are what confirms them. Anything still unconfirmed goes into `internal/agents/assumptions.go`, as the sbx and Datadog adapters do.
+5. **kōjō is the only MCP client.** A CLI's MCP config names one server, `kojo`, a stdio command in the agent's home. Through it the CLI gets:
+   - kōjō's tools the skill lists that are not workspace tools: `set_output`, `memory_search`, `memory_save` and the forge tools, plus the follow-up tools when `Request.FollowUp` is set. The CLI's own tools replace `read_file`, `list_files`, `search`, `write_file`, `edit_file`, `exec` and `git_diff`.
+   - The listed tools of every MCP server the skill may use, named `<server>__<tool>`.
+
+   The calls go through `dispatch` and the MCP code below, so the gating, steps, audit and dry-run rules are the same for kōjō's agent and for a CLI.
+   - **The bridge** (`internal/core/bridge.go`) uses only what every driver has: one long `Exec` whose stdout streams, plus short `Exec`s. (e2b and the in-memory fake read stdin fully before starting, so a long-lived stdin is not available everywhere.)
+     - The agent's home has two FIFOs, `in` and `out`, and a script, `relay.sh`: `exec 3<>in; cat <&3 & exec cat >out`. It holds `in` open read-write, so it never sees end-of-file between writes.
+     - The CLI starts the relay as its `kojo` server. kōjō reads `out` with a long `Exec` (`cat out`), started before the CLI, and decodes JSON-RPC lines into a `go-sdk` server session with kōjō's tools.
+     - Each answer is written with a short `Exec` (`cat >>in`, the answer on stdin), one at a time per run.
+     - When the run ends, kōjō cancels the reader and removes the FIFOs.
+   - **Plugins' own MCP servers** are the CLI's, started by it inside the sandbox under the run's egress. They are not routed through kōjō: their calls appear as the CLI's tool steps, not as `mcp.call` entries.
+6. **Plugins.**
+   - **Declaring.** An engine's `plugins` entries are `{name, source, ref, path, credential}`:
+     - `source` is a git repository (`github.com/owner/repo` or an https URL);
+     - `ref` is a full commit SHA, required;
+     - `path` is the plugin's directory in it, or for Codex its marketplace's root;
+     - `credential` is optional, a named credential for a private repository's host.
+   - **Fetching.** Once per sandbox and engine, kōjō fetches each source at its commit into the agent's home, as reference repositories are fetched: `git fetch --depth 1 <sha>` under a policy with that host alone, read-only. Then the adapter loads them:
+     - Claude Code and Grok: `--plugin-dir <dir>` per plugin;
+     - Codex: `codex plugin marketplace add <dir>` and `codex plugin add <name>`;
+     - `agy`: a copy into `.gemini/config/plugins/<name>/`.
+   - **Running.** Hooks and servers a plugin brings run inside the sandbox under the run's egress, which includes the engine's `egress`.
+   - **Repository plugins.** `repository_plugins: true` in a repository's `settings/agents` lets the CLI load the repository's own configuration: Claude Code `--setting-sources user,project` with `.mcp.json` (no `--strict-mcp-config`), Codex and Grok `--trust`, `agy` as it does anyway. It never applies:
+     - to an untrusted request;
+     - to a workspace cloned from a fork's branch;
+     - to follow-ups on a person's pull request (`FollowUp.Foreign`).
+7. **`settings/mcp`** (new day-2 object). Admin role. An org object, with each repository `servers.<name>` added or replaced whole.
+
+   ```yaml
+   servers:
+     linear:                          # a remote server; kōjō connects to it
+       url: https://mcp.linear.app/mcp
+       credential: linear             # header from the named credential
+       tools: [list_issues, get_issue, create_issue]
+       skills: [triage, fix-bug]      # or ["*"]; a skill's front matter can also name it
+     github-tools:                    # a local server; it runs in the session's sandbox
+       command: [npx, -y, "@acme/github-mcp@1.4.2"]
+       env:
+         GITHUB_TOKEN: {credential: github-pat}   # the placeholder; kojo-proxy swaps it on the way out
+       egress: [api.github.com, registry.npmjs.org]
+       tools: ["*"]
+   ```
+
+   - **Which skills.** A skill may use a server when the server's `skills` names it (or `"*"`), or the skill's front matter names it in the new `mcp: [linear]`.
+   - **Which tools.** `tools` is required. It lists tool names or `"*"`, and nothing outside it is offered or callable. kōjō does not read annotations such as `readOnlyHint` to decide anything; the dashboard shows them.
+   - **`url` servers** use Streamable HTTP, https only outside dev.
+     - kōjō connects from its own process with the `go-sdk` client, adding the credential's header, so the secret never enters a sandbox.
+     - An address that is not public is refused unless its host is in `kojo.yaml`'s new `mcp.private_hosts`. Link-local and metadata addresses are always refused.
+   - **`command` servers** run inside the session's sandbox, because their code is not kōjō's.
+     - They use the same FIFO pattern as the bridge, reversed: a long `Exec` runs `exec 3<>in; exec <command> <&3` with stdout streaming to kōjō, and requests are short `Exec` writes.
+     - They start at the first call and stop when the subagent's run ends.
+     - `env` values are plain strings or `{credential: <name>}`, which gives the placeholder. A server whose secret is not an HTTP header (a database password) has to run outside the sandbox as a `url` server.
+     - `egress` is added to the run's policy.
+     - A skill whose kit needs no sandbox cannot use a `command` server; its tools are missing and the step says why.
+   - **Names.** A server name is `[a-z0-9-]{1,20}`. Tools are offered as `<server>__<tool>`, and a name over 64 characters is left out with a note. The tool descriptions and input schemas are the server's, listed when the run first needs them, then cached for the run.
+   - **Calls.**
+     - A call is a `tool` step named `<server>__<tool>`, with clipped input and output.
+     - It is audited `mcp.call` (server, tool, session, outcome; no arguments) and counted in `kojo_mcp_calls_total{server, outcome}`.
+     - It is bounded by `timeout` (default 60s) and `max_result_bytes` (default 64 KiB).
+     - The result is a tool result, so it reaches the model as data, the way every tool result does.
+   - **Trust.**
+     - An untrusted request gets no MCP tools.
+     - Alert and red-CI sessions get them. Their text comes from outside, and the docs say so next to the advice to list tools with care.
+     - A tool's arguments are model output. kōjō passes them to the server as JSON, never as shell syntax.
+   - **Dry runs.** Evals, skill tests and history evals never reach a real server.
+     - An eval case may give canned answers in `case.yaml` (`mcp: {linear: {get_issue: {text: "…"}}}`).
+     - Any other call in a dry run returns "not available in a dry run".
+8. **Surfaces.**
+   - **API:**
+     - `engine` on run and eval requests (operator).
+     - `GET /api/v1/mcp/servers?scope=` (admin): the servers in a scope and, for `url` servers, the live tool list with descriptions and annotations.
+     - `GET /api/v1/agents` (operator): the configured engines, the skills each runs, and doctor's verdict for each.
+   - **MCP:** `kojo_mcp_servers` and `kojo_agents`, one tool per operation as always.
+   - **CLI:**
+     - `kojo run --engine`, `kojo eval --engine`;
+     - `kojo agents` (`--json`);
+     - `kojo mcp servers [--scope]` (a subcommand group beside the existing `kojo mcp`, which keeps serving).
+   - **Dashboard:**
+     - Settings › Agents and Settings › MCP servers. The latter lists the tools of a `url` server, so an admin picks from the real names.
+     - The replay renders `agent` steps (engine, version, model, turns, cost) and their children.
+     - The session page names the engine per skill and any fallback.
+     - The skill page shows the engine it runs on and its MCP servers.
+     - The Run dialog has an Engine select.
+   - **Doctor:**
+     - `agents <engine>`: the credential resolves; the key is accepted by the provider's model list (`GET /v1/models`, or `/v1beta/models` for Gemini) from the kōjō host, or by `base_url`'s; plugins pinned to a full SHA. It warns when `web` is on, and that `agy`'s installer cannot pin.
+     - `mcp <server>`: a `url` server connects and lists every tool in `tools`; a `command` server is reported as checked at its first use.
+9. **Docs.**
+   - New pages:
+     - `agents.md` ("Coding-agent CLIs"), with one subpage per CLI under `agents/`;
+     - `mcp-servers.md`.
+   - Updated pages:
+     - `manage/objects.md` for the two objects;
+     - the configuration reference for `credentials` and `mcp.private_hosts`;
+     - `security.md`;
+     - `manage/cli.md`, `manage/api.md`, `manage/mcp.md`, `manage/dashboard.md`;
+     - `skills.md` for `mcp:` in front matter.
+   - Each new page has an illustration, a diagram of the bridge, and screenshots of the two settings pages and of a replay with an `agent` step.
+
+**Tests and verification**
+- **Adapters.** Parser tests on real stream output, recorded once from each installed CLI on a small task, with keys from the environment, never written to the recordings. Argv, environment and file tests per adapter.
+- **A fake CLI** (`test/fakeagent`, Go) emits a recorded stream in any adapter's format, makes recorded file changes, and calls kōjō's tools through the `kojo` server named in the config it was given. Core tests build it for the host and run it on the fake local driver:
+  - a run;
+  - a budget stop mid-run;
+  - the step limit;
+  - a fallback;
+  - a restart;
+  - provenance;
+  - the bridge with outputs, memory and an MCP tool.
+- **An integration test** (tag `integration`, Docker) builds the fake CLI for Linux, copies it into a container, and runs the bridge and a `command` MCP server (the fake also serves MCP over stdio) through the docker driver, behind kojo-proxy with a placeholder credential.
+- **MCP client.** Tests against an in-process `go-sdk` server over Streamable HTTP: the header, the tool allowlist, the SSRF guard, the size cap and the timeout.
+- **Live runs**, recorded in CLAUDE.md's verification table: `claude`, `codex` and `agy` each on one small task in the docker driver, through kojo-proxy with a placeholder key. Grok is not installed here, and its key is not available.
+
+**Settled after the builder check** (calls made without the owner, who asked for the build):
+- Provider-side web tools: off unless `web: true` (2).
+- Spend: `price` required; the key is in the policy only during a run; the gap (any process can use the key during a run) is documented (2, 3.5).
+- A skill's `tools` bind on a CLI, or the skill falls back (3.5).
+- No CLI ships in the published image (non-goals, 3.1).
+- Cloud authentication is out; gateways by `base_url` are in (non-goals).
+- `--engine` on a run applies to every skill of the session that can run on a CLI. The activation gate's evals run on the engine the skill is set to in the scope it is activated in. The critic's baseline and the attempt count are kept across a restart, as today.
+
+**Left to the builder**
+- The `Adapter` interface's exact shape, and how its parsers map tool kinds to `exec` and to provenance.
+- The FIFO protocol's error handling: the reader exiting early, a CLI that never starts the server, an answer larger than `PIPE_BUF` (writes are serialized, so one writer at a time suffices).
+- How `credentialsFor` on `sbx` learns the engine's and MCP servers' credentials before the sandbox exists.
+- The settings forms' layout.
 
 ## 18. References
 
