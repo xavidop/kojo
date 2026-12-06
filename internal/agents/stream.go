@@ -23,6 +23,9 @@ func ReadEvents(r io.Reader, a Adapter, emit func(Event)) error {
 	calls := map[string]string{}
 	counted := map[string]bool{}
 	ch, _ := a.(Changer)
+	if st, ok := a.(Streamer); ok {
+		a = st.NewParser()
+	}
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if len(chunk) > 0 && !skipping {

@@ -107,6 +107,15 @@ type Changer interface {
 	Changes(tool string) bool
 }
 
+// Streamer is implemented by an adapter whose parser keeps state across the
+// lines of one run (Codex reports its final message and its usage on
+// different lines). ReadEvents asks for a fresh parser per call, so the
+// registered adapter stays shared and stateless. The parser's Changes is the
+// Changer's, when the adapter has one.
+type Streamer interface {
+	NewParser() Adapter
+}
+
 var registry = map[string]Adapter{}
 
 func register(a Adapter) { registry[a.Name()] = a }
