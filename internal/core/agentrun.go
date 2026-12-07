@@ -1364,7 +1364,7 @@ func (c *cliRun) toolResult(e agents.Event) {
 		if e.Shell {
 			kind = store.StepExec
 		}
-		st, done := c.r.step(c.ctx, c.step, kind, firstNonEmpty(e.ToolName, "tool"), nil)
+		st, done := c.r.step(c.ctx, c.step, kind, firstNonEmpty(e.ToolName, agents.UnnamedTool), nil)
 		t = &cliTool{id: st.ID, done: done}
 	}
 	var err error

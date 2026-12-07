@@ -282,3 +282,26 @@ func TestGrokParserIsFreshPerRun(t *testing.T) {
 		}
 	}
 }
+
+// A call without a toolName is named with a fixed word. Its `title` is free
+// text the model wrote, and a step's name is what a report shows of a CLI's
+// own tool.
+func TestGrokNamesACallWithoutAToolNameWithAFixedWord(t *testing.T) {
+	in := `{"type":"tool_call","toolCallId":"t1","title":"Read the SECRET notes of the run","kind":"read","status":"pending"}` + "\n" +
+		`{"type":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":"ok"}` + "\n" +
+		`{"type":"tool_call","toolCallId":"t2","toolName":"read_file","title":"Read lib/mean.sh","status":"completed","rawOutput":"ok"}` + "\n"
+	a, ok := Get("grok")
+	require.True(t, ok)
+	var evs []Event
+	require.NoError(t, ReadEvents(strings.NewReader(in), a, func(e Event) { evs = append(evs, e) }))
+	require.Len(t, evs, 4)
+	assert.Equal(t, ToolCall, evs[0].Kind)
+	assert.Equal(t, UnnamedTool, evs[0].ToolName)
+	assert.Equal(t, UnnamedTool, evs[1].ToolName)
+	assert.True(t, evs[1].Changes, "a tool not known to only read")
+	assert.Equal(t, "read_file", evs[2].ToolName, "a named call keeps its name")
+	assert.Equal(t, "read_file", evs[3].ToolName)
+	for _, e := range evs {
+		assert.NotContains(t, e.ToolName, "SECRET")
+	}
+}

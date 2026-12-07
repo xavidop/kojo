@@ -244,11 +244,12 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 	case "tool_call":
 		var evs []Event
 		if !p.calls.has(id) {
-			name := l.ToolName
+			// A call that names no tool is not named by its `title`,
+			// which is free text.
+			name := clip(l.ToolName, MaxName)
 			if name == "" {
-				name = l.Title
+				name = UnnamedTool
 			}
-			name = clip(name, MaxName)
 			p.calls.set(id, name)
 			evs = append(evs, Event{Kind: ToolCall, ToolID: id, ToolName: name, Input: l.RawInput, Shell: l.Kind == "execute"})
 		}

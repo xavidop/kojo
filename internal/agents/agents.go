@@ -118,6 +118,10 @@ type Adapter interface {
 	LoadPlugins(c Config) []string             // sh commands to run before the first run, or nil
 }
 
+// UnnamedTool names a tool call whose line names no tool. It is a fixed
+// word: a step is named after its tool, and a report shows that name.
+const UnnamedTool = "tool"
+
 // Changer is implemented by an adapter whose results do not name their tool:
 // ReadEvents remembers each call's name by ID and sets ToolName and Changes
 // on the result that answers it. A result that names no tool and whose call

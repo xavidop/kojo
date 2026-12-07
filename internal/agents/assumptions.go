@@ -230,7 +230,9 @@ package agents
 //     lines are a Result with IsError; `max_turns_reached` is a Note. Other
 //     event types (thought, plan, available_commands, auto_compact_*) are
 //     ignored, as the docs call the list non-exhaustive.
-//  5. Tool calls: `toolCallId`, `toolName` (else `title`), `kind`, `rawInput`.
+//  5. Tool calls: `toolCallId`, `toolName`, `kind`, `rawInput`. A call
+//     without a `toolName` is named UnnamedTool, not by its `title`: a
+//     title is free text, and a step's name is shown in a report.
 //     Shell is `kind == "execute"`. A `tool_call_update` with status
 //     `completed` or `failed` is the result (its kind comes from the call);
 //     `in_progress` updates are dropped. The doc does not list the statuses;
