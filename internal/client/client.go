@@ -158,6 +158,8 @@ type NewSession struct {
 	Inputs  map[string]string `json:"inputs,omitempty"`
 	// Plan asks for a plan and a person's go-ahead before code changes.
 	Plan bool `json:"plan,omitempty"`
+	// Engine names the engine the session's skills run on.
+	Engine string `json:"engine,omitempty"`
 }
 
 // Run starts a session.
@@ -304,11 +306,15 @@ func (c *Client) Proposals(ctx context.Context, scope, skill string, open bool, 
 }
 
 // StartEval starts an eval of a skill and returns the run's ID.
-func (c *Client) StartEval(ctx context.Context, skill string) (string, error) {
+func (c *Client) StartEval(ctx context.Context, skill, engine string) (string, error) {
 	var out struct {
 		ID string `json:"id"`
 	}
-	return out.ID, c.do(ctx, http.MethodPost, "/evals", map[string]string{"skill": skill}, &out)
+	body := map[string]string{"skill": skill}
+	if engine != "" {
+		body["engine"] = engine
+	}
+	return out.ID, c.do(ctx, http.MethodPost, "/evals", body, &out)
 }
 
 // HistoryEval asks for an eval of a skill from a repository's history.
@@ -320,6 +326,8 @@ type HistoryEval struct {
 	// Since is a date (2026-06-01) or an RFC 3339 time; empty is the
 	// server's default.
 	Since string `json:"since,omitempty"`
+	// Engine names the engine the cases' sessions run on.
+	Engine string `json:"engine,omitempty"`
 }
 
 // StartHistoryEval starts mining and validating the cases of an eval from

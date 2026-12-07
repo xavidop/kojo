@@ -102,6 +102,16 @@ func validEngineName(name string) bool {
 	return name == EngineKojo || slices.Contains(CLIEngines, name)
 }
 
+// CheckEngineChoice checks the engine a request names: empty (the
+// configured one), kojo, or one of CLIEngines. Whether the engine is
+// configured is decided when the skill runs.
+func CheckEngineChoice(name string) error {
+	if name == "" || validEngineName(name) {
+		return nil
+	}
+	return fmt.Errorf("engine %q is not an engine (one of %s)", name, strings.Join(append([]string{EngineKojo}, CLIEngines...), ", "))
+}
+
 // Validate checks engine names, and every engine's setup.
 func (a AgentSettings) Validate() error {
 	var errs []error

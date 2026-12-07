@@ -37,6 +37,12 @@ type Evaluator interface {
 	HasFixtures(skill string) bool
 }
 
+// EngineEvaluator is an Evaluator that can run the cases on an engine
+// other than the configured one.
+type EngineEvaluator interface {
+	StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error)
+}
+
 // DoctorFunc runs the doctor checks and returns its report.
 type DoctorFunc func(ctx context.Context) any
 

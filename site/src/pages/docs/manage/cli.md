@@ -31,7 +31,7 @@ kojo run --repo github/acme/api --skill security-audit --dry-run "audit the auth
 kojo run --repo github/acme/api --plan --issue 416 "add CSV export"
 ```
 
-Without `--skill` the orchestrator chooses the skill. `--dry-run` does the work but pushes and posts nothing, and prints the diff. `--plan` has the session write a [plan](/docs/plan-first/) and wait for the go-ahead before it changes code; the command prints the plan and stops there. `--detach` prints the session ID and returns.
+Without `--skill` the orchestrator chooses the skill. `--dry-run` does the work but pushes and posts nothing, and prints the diff. `--plan` has the session write a [plan](/docs/plan-first/) and wait for the go-ahead before it changes code; the command prints the plan and stops there. `--engine kojo|claude-code|codex|grok|agy` runs every skill of the session on that engine instead of the one `settings/agents` names for it; the operator role can set it, and a name that is none of these is a usage error. `--detach` prints the session ID and returns.
 
 Look at sessions afterwards:
 
@@ -110,6 +110,8 @@ Run a skill against its eval fixtures and fail the job below a pass rate:
 ```sh
 kojo eval fix-bug --min-pass-rate 0.8
 ```
+
+`--engine` takes the same names and runs every case's skill on that engine, with `--local`, against a server and with `--history`.
 
 See [Evals](/docs/evals/).
 

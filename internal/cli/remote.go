@@ -13,6 +13,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/app"
 	"github.com/xavidop/kojo/internal/client"
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/eval"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
@@ -56,6 +57,9 @@ come back as a draft pull request, as the repository's merge policy allows.`,
 			if in.Plan && in.DryRun {
 				return usage("give --plan or --dry-run, not both: a dry run publishes nothing, so it does not wait for a plan")
 			}
+			if err := config.CheckEngineChoice(in.Engine); err != nil {
+				return usage("--engine: %v", err)
+			}
 			var err error
 			if in.Inputs, err = runInputs(inputs, references); err != nil {
 				return err
@@ -90,6 +94,7 @@ come back as a draft pull request, as the repository's merge policy allows.`,
 	f.IntVar(&pr, "pr", 0, "the pull request the request is about")
 	f.BoolVar(&in.DryRun, "dry-run", false, "do the work but push and post nothing; the diff is printed")
 	f.BoolVar(&in.Plan, "plan", false, "write a plan first and wait for the go-ahead (kojo sessions approve) before changing code")
+	f.StringVar(&in.Engine, "engine", "", "run every skill of the session on this engine (kojo, claude-code, codex, grok or agy) instead of the one settings/agents names")
 	f.BoolVarP(&detach, "detach", "d", false, "print the session ID and return without following it")
 	f.StringArrayVar(&inputs, "input", nil, "a named value for the skills, as name=value (repeatable)")
 	f.StringArrayVar(&references, "reference", nil, "a repository to read next to the workspace, as [name=]forge/owner/name[#pr|@ref|@base..head]; the name defaults to source (repeatable)")
@@ -427,7 +432,7 @@ type evalReport struct {
 
 func evalCmd(g *globals) *cobra.Command {
 	var local, all, asJSON bool
-	var factoryDir string
+	var factoryDir, engine string
 	var minRate float64
 	var hist historyFlags
 	cmd := &cobra.Command{
@@ -466,7 +471,11 @@ server only.`,
   kojo eval fix-bug --history github/acme/api --test-cmd 'go test ./...' --limit 10 --validate-only
   kojo eval fix-bug --history github/acme/api --test-cmd 'go test ./...' --limit 10 --since 2026-06-01 --yes`,
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			if err := config.CheckEngineChoice(engine); err != nil {
+				return usage("--engine: %v", err)
+			}
 			if hist.repo != "" {
+				hist.engine = engine
 				if local || all || len(args) != 1 || factoryDir != "" || asJSON {
 					return usage("--history evaluates one named skill on the server and prints text: drop --local, --all, --factory and --json")
 				}
@@ -565,7 +574,7 @@ server only.`,
 					go func() { _ = a.ProxyClient.Run(ctx) }()
 				}
 				run = func(ctx context.Context, skill string) (*store.EvalRun, error) {
-					return a.Eval.Run(ctx, skill, "", "cli")
+					return a.Eval.RunOn(ctx, skill, "", "cli", engine)
 				}
 			} else {
 				c, err := g.client()
@@ -579,7 +588,7 @@ server only.`,
 					}
 				}
 				run = func(ctx context.Context, skill string) (*store.EvalRun, error) {
-					id, err := c.StartEval(ctx, skill)
+					id, err := c.StartEval(ctx, skill, engine)
 					if err != nil {
 						return nil, err
 					}
@@ -623,6 +632,7 @@ server only.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&engine, "engine", "", "run every case's skill on this engine (kojo, claude-code, codex, grok or agy) instead of the one settings/agents names")
 	cmd.Flags().BoolVar(&local, "local", false, "run in this process from kojo.yaml, with an in-memory store")
 	cmd.Flags().BoolVar(&all, "all", false, "evaluate every skill that has fixtures (with --factory, every skill that has cases in its evals/)")
 	cmd.Flags().Float64Var(&minRate, "min-pass-rate", 0, "fail below this pass rate, 0 to 1 (default: the activation policy's minimum; with --local, seed.activation.min_eval_pass_rate; with --history, none)")

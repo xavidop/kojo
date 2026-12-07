@@ -176,7 +176,7 @@ func (r *Runner) forEachCase(ctx context.Context, run *store.EvalRun, fn func(i 
 // historyRequest is the request of a session of a case.
 func historyRequest(run *store.EvalRun, c *store.HistoryCase, author string) store.Request {
 	return store.Request{Surface: "eval", Kind: store.KindEval, Repo: run.History.Repo, Skill: run.Skill,
-		Number: c.Issue, Title: c.IssueTitle, DryRun: true, Actor: store.Actor{ID: author, Trusted: true},
+		Number: c.Issue, Title: c.IssueTitle, DryRun: true, Engine: run.History.Engine, Actor: store.Actor{ID: author, Trusted: true},
 		History: &store.HistoryRequest{FixPR: c.PR, FixSHA: c.FixSHA, BaseSHA: c.BaseSHA, PRBaseSHA: c.PRBaseSHA, Cutoff: c.Cutoff}}
 }
 

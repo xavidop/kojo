@@ -772,6 +772,16 @@ func TestFallbacks(t *testing.T) {
 				if named {
 					req.Engine = c.engine
 				}
+				if named && c.name == "untrusted" {
+					// Naming an engine is refused at intake for an untrusted
+					// request, before any skill runs (TestUntrustedIgnoresEngine).
+					req.Surface, req.Kind, req.Repo = "cli", store.KindManual, fuRepoID
+					req.Text = "Write lib/mean.sh."
+					_, err := x.h.engine.Submit(context.Background(), req)
+					require.ErrorIs(t, err, core.ErrRejected)
+					assert.Empty(t, x.logText(), "the CLI never started")
+					return
+				}
 				start := time.Now()
 				id := x.submit(req)
 				x.h.drain()

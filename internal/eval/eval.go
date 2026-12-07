@@ -246,6 +246,12 @@ type Runner struct {
 // Start begins an eval in the background and returns its run ID. It
 // implements dashboard.Evaluator.
 func (r *Runner) Start(ctx context.Context, skill, draftID, author string) (string, error) {
+	return r.StartOn(ctx, skill, draftID, author, "")
+}
+
+// StartOn is Start with every case's session on the named engine (empty is
+// what settings/agents says). It implements dashboard.EngineEvaluator.
+func (r *Runner) StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error) {
 	cases, err := Cases(r.FS, skill)
 	if err != nil {
 		return "", err
@@ -256,7 +262,7 @@ func (r *Runner) Start(ctx context.Context, skill, draftID, author string) (stri
 	}
 	go func() {
 		// The eval outlives the request that started it.
-		if _, err := r.finish(context.WithoutCancel(ctx), run, cases, author); err != nil && r.Log != nil {
+		if _, err := r.finish(context.WithoutCancel(ctx), run, cases, author, engine); err != nil && r.Log != nil {
 			r.Log.Error("eval failed", "skill", skill, "run", run.ID, "err", err)
 		}
 	}()
@@ -272,6 +278,11 @@ func (r *Runner) HasFixtures(skill string) bool {
 // Run evaluates a skill and waits for the result. The engine's workers must
 // be running.
 func (r *Runner) Run(ctx context.Context, skill, draftID, author string) (*store.EvalRun, error) {
+	return r.RunOn(ctx, skill, draftID, author, "")
+}
+
+// RunOn is Run with every case's session on the named engine.
+func (r *Runner) RunOn(ctx context.Context, skill, draftID, author, engine string) (*store.EvalRun, error) {
 	cases, err := Cases(r.FS, skill)
 	if err != nil {
 		return nil, err
@@ -280,10 +291,10 @@ func (r *Runner) Run(ctx context.Context, skill, draftID, author string) (*store
 	if err := r.Store.PutEvalRun(ctx, run); err != nil {
 		return nil, err
 	}
-	return r.finish(ctx, run, cases, author)
+	return r.finish(ctx, run, cases, author, engine)
 }
 
-func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, author string) (*store.EvalRun, error) {
+func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, author, engine string) (*store.EvalRun, error) {
 	timeout := r.CaseTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
@@ -291,7 +302,7 @@ func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, a
 	passed := 0
 	var firstErr error
 	for _, c := range cases {
-		res := r.runCase(ctx, c, run.DraftID, author, timeout)
+		res := r.runCase(ctx, c, run.DraftID, author, engine, timeout)
 		if res.Passed {
 			passed++
 		}
@@ -317,7 +328,7 @@ func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, a
 	return run, firstErr
 }
 
-func (r *Runner) runCase(ctx context.Context, c Case, draftID, author string, timeout time.Duration) store.EvalCase {
+func (r *Runner) runCase(ctx context.Context, c Case, draftID, author, engine string, timeout time.Duration) store.EvalCase {
 	out := store.EvalCase{Name: c.Name, Similarity: -1}
 	inputs := map[string]string{"KOJO_FIXTURE": c.Skill + "/" + c.Name}
 	if c.References {
@@ -328,7 +339,7 @@ func (r *Runner) runCase(ctx context.Context, c Case, draftID, author string, ti
 	}
 	ses, err := r.Engine.Submit(ctx, store.Request{Surface: "eval", Kind: store.KindEval, Skill: c.Skill, Text: c.Task,
 		Title: "Eval: " + c.Skill + "/" + c.Name, Number: c.Number, IsPR: c.IsPR(), DryRun: true, DraftID: draftID,
-		Inputs: inputs, Actor: store.Actor{ID: author, Trusted: true}})
+		Inputs: inputs, Engine: engine, Actor: store.Actor{ID: author, Trusted: true}})
 	if err != nil {
 		out.Detail = err.Error()
 		return out

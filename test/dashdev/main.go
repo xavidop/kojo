@@ -177,6 +177,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	if err := seedPlan(ctx, st, cfg, repo); err != nil {
 		return err
 	}
+	if err := seedAgents(ctx, cfg); err != nil {
+		return err
+	}
 
 	type demo struct {
 		title, kind, surface, skill string

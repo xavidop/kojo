@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -63,6 +64,9 @@ type newSession struct {
 	Inputs  map[string]string `json:"inputs"`
 	// Plan asks for a plan and a person's go-ahead before code changes.
 	Plan bool `json:"plan"`
+	// Engine names the engine every skill of the session runs on: kojo or a
+	// coding-agent CLI. Empty is what settings/agents says.
+	Engine string `json:"engine"`
 }
 
 // createSession starts a session by hand: `kojo run`, the dashboard's "Run"
@@ -82,11 +86,15 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		surface = v
 	}
 	req := store.Request{Surface: surface, Kind: store.KindManual, Repo: in.Repo, Text: in.Text, Skill: in.Skill,
-		Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, DraftID: in.DraftID, Inputs: in.Inputs, Plan: in.Plan,
+		Number: in.Number, IsPR: in.IsPR, DryRun: in.DryRun, DraftID: in.DraftID, Inputs: in.Inputs, Plan: in.Plan, Engine: in.Engine,
 		// Only operators reach this endpoint, so the request may write.
 		Actor: store.Actor{ID: id.Actor(), Name: id.Name, Email: id.Email, Trusted: true}}
 	if in.Plan && in.DryRun {
 		s.fail(w, r, bad("a dry run publishes nothing, so it does not wait for a plan: give plan or dry_run, not both"))
+		return
+	}
+	if err := config.CheckEngineChoice(in.Engine); err != nil {
+		s.fail(w, r, bad(err.Error()))
 		return
 	}
 	for k := range in.Inputs {
@@ -100,7 +108,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, "session.create", ses.ID, map[string]any{"repo": in.Repo, "skill": in.Skill, "dry_run": in.DryRun, "plan": in.Plan})
+	s.audit(r, "session.create", ses.ID, map[string]any{"repo": in.Repo, "skill": in.Skill, "dry_run": in.DryRun, "plan": in.Plan, "engine": in.Engine})
 	writeJSON(w, http.StatusAccepted, ses)
 }
 
@@ -532,22 +540,35 @@ func (s *Server) listEvals(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) startEval(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Skill string `json:"skill"`
+		Skill  string `json:"skill"`
+		Engine string `json:"engine"`
 	}
 	if err := decode(r, &in); err != nil || in.Skill == "" {
 		s.fail(w, r, bad("skill is required"))
+		return
+	}
+	if err := config.CheckEngineChoice(in.Engine); err != nil {
+		s.fail(w, r, bad(err.Error()))
 		return
 	}
 	if s.d.Eval == nil {
 		s.fail(w, r, bad("evals are not available in this process"))
 		return
 	}
-	id, err := s.d.Eval.Start(r.Context(), in.Skill, "", identity(r).Actor())
+	var id string
+	var err error
+	if in.Engine == "" {
+		id, err = s.d.Eval.Start(r.Context(), in.Skill, "", identity(r).Actor())
+	} else if ev, ok := s.d.Eval.(EngineEvaluator); ok {
+		id, err = ev.StartOn(r.Context(), in.Skill, "", identity(r).Actor(), in.Engine)
+	} else {
+		err = errors.New("evals on an engine are not available in this process")
+	}
 	if err != nil {
 		s.fail(w, r, bad(err.Error()))
 		return
 	}
-	s.audit(r, "eval.start", in.Skill, map[string]string{"run": id})
+	s.audit(r, "eval.start", in.Skill, map[string]string{"run": id, "engine": in.Engine})
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
 }
 

@@ -53,6 +53,14 @@ type fakeEval struct {
 	rate float64
 	// noFixtures names skills that have no eval fixtures.
 	noFixtures map[string]bool
+	// engines are the engines StartOn was asked for, in order.
+	engines []string
+}
+
+// StartOn makes fakeEval a dashboard.EngineEvaluator.
+func (f *fakeEval) StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error) {
+	f.engines = append(f.engines, engine)
+	return f.Start(ctx, skill, draftID, author)
 }
 
 func (f *fakeEval) HasFixtures(skill string) bool { return !f.noFixtures[skill] }

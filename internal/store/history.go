@@ -51,6 +51,9 @@ type HistoryRun struct {
 	TestCmd string `json:"test_cmd"`
 	// Limit is the most cases the run takes.
 	Limit int `json:"limit"`
+	// Engine names the engine the cases' sessions run on; empty is what
+	// settings/agents says.
+	Engine string `json:"engine,omitempty"`
 	// Since: only pull requests merged at or after it are mined.
 	Since time.Time `json:"since"`
 	// Scanned counts the merged pull requests mining looked at; Skipped

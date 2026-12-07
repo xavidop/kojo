@@ -245,7 +245,8 @@ type EvalsInput struct {
 
 // EvalStartInput starts an eval.
 type EvalStartInput struct {
-	Skill string `json:"skill" jsonschema:"the skill to run against its eval fixtures"`
+	Skill  string `json:"skill" jsonschema:"the skill to run against its eval fixtures"`
+	Engine string `json:"engine,omitempty" jsonschema:"run every case on this engine: kojo, claude-code, codex, grok or agy; empty is what settings/agents names"`
 }
 
 // EvalHistoryInput starts an eval from a repository's history.
@@ -255,6 +256,7 @@ type EvalHistoryInput struct {
 	TestCmd string `json:"test_cmd" jsonschema:"the shell command that runs the repository's tests; the fix's test files are in KOJO_HIDDEN_TESTS, one per line"`
 	Limit   int    `json:"limit" jsonschema:"the most cases to take, 1 to 50"`
 	Since   string `json:"since,omitempty" jsonschema:"only pull requests merged at or after this date (YYYY-MM-DD or RFC 3339); default 90 days ago"`
+	Engine  string `json:"engine,omitempty" jsonschema:"run every case on this engine: kojo, claude-code, codex, grok or agy; empty is what settings/agents names"`
 }
 
 // EvalConfirmInput confirms a validated eval from a repository's history.
@@ -471,12 +473,12 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in IDInput) call { return call{method: "GET", path: "/evals/" + seg(in.ID)} })
 	add(s, c, "kojo_eval_start", "Start an eval", "Run a skill against its eval fixtures in the background and return the run. Needs the skill:edit role.", adds,
 		func(in EvalStartInput) call {
-			return call{method: "POST", path: "/evals", body: map[string]any{"skill": in.Skill}}
+			return call{method: "POST", path: "/evals", body: map[string]any{"skill": in.Skill, "engine": in.Engine}}
 		})
 	add(s, c, "kojo_eval_history", "Start an eval from history", "Evaluate a skill on issues a repository already fixed: mine merged pull requests that close one issue and change tests and code, and check each in a sandbox (the fix's tests must fail without the fix and pass with it). No model runs: the run stops validated, with the valid cases and the most the model runs can cost, until kojo_eval_confirm. Needs the operator role.", adds,
 		func(in EvalHistoryInput) call {
 			return call{method: "POST", path: "/evals/history", body: map[string]any{"skill": in.Skill, "repo": in.Repo, "test_cmd": in.TestCmd,
-				"limit": in.Limit, "since": in.Since}}
+				"limit": in.Limit, "since": in.Since, "engine": in.Engine}}
 		})
 	add(s, c, "kojo_eval_confirm", "Confirm an eval from history", "Run the valid cases of a validated eval from history on live models: the skill works on each issue at the commit before its fix, as a dry run, and the fix's tests judge the result. Pass the cost bound the run reports. Needs the operator role.", adds,
 		func(in EvalConfirmInput) call {

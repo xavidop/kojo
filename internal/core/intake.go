@@ -27,6 +27,14 @@ func (e *Engine) Submit(ctx context.Context, req store.Request) (*store.Session,
 	if strings.TrimSpace(req.Text) == "" && req.Skill == "" {
 		return nil, fmt.Errorf("%w: the request has neither text nor a skill", ErrRejected)
 	}
+	if req.Engine != "" {
+		if err := config.CheckEngineChoice(req.Engine); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+		}
+		if !req.Actor.Trusted {
+			return nil, e.reject(ctx, req.Actor.ID, req.Repo, "engine_untrusted", map[string]any{"engine": req.Engine})
+		}
+	}
 	if req.DraftID != "" && !req.DryRun {
 		return nil, fmt.Errorf("%w: drafts never run in real sessions", ErrRejected)
 	}
