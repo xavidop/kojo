@@ -85,13 +85,14 @@ func (agy) Env(c Config) map[string]string {
 }
 
 // Files writes, under the agent's HOME: settings.json (the Gemini API key
-// provider and the deny rules), the MCP config, and the system text, which
-// Command puts in front of the prompt because agy has no system flag. The
-// rules are one per action, not per tool: `command(*)` stops run_command and
-// `write_file(*)` stops write_file and edit_file, in subagents too, and both
-// win over --dangerously-skip-permissions (testdata/agy/denied.jsonl).
-// `read_url(*)` denies the read_url_content tool when agy offers it; it does
-// not reach search_web, which nothing turns off (CanDisableWeb).
+// provider and, for an engine without web, one deny rule), the MCP config,
+// and the system text, which Command puts in front of the prompt because
+// agy has no system flag. The rule is `read_url(*)`: it denies the
+// read_url_content tool when agy offers it, and does not reach search_web,
+// which nothing turns off (CanDisableWeb). The adapter writes no rule for
+// commands or files (`command(*)`, `write_file(*)`): they stop run_command,
+// write_file and edit_file, in subagents too (testdata/agy/denied.jsonl),
+// but not a workflow's script (workflow.jsonl), so agy does not narrow.
 func (agy) Files(c Config) (map[string][]byte, error) {
 	settings := map[string]any{"modelProvider": "gemini"}
 	// No rule for a skill without the shell or the edit tools: agy is not

@@ -187,10 +187,11 @@ func (claude) Narrow(noShell, noEdit bool) bool { return true }
 
 // Unverified lists the built-in tools a narrowed run offers outside its
 // allow-list: a Claude Code that ignored `--tools`, or knows it by another
-// name. An MCP server's tools (`mcp__<server>__<tool>`) are not built in:
-// the only servers a narrowed run has are the ones kōjō's bridge serves
-// (ruling R10: no repository configuration). A run that is not narrowed has
-// the CLI's own set and nothing to check.
+// name. An MCP server's tools (`mcp__<server>__<tool>`) are not built in
+// and are let through: a narrowed run has the servers kōjō's bridge serves
+// and those of the plugins the engine's configuration names, and none from
+// the repository (ruling R10: no repository configuration). A run
+// that is not narrowed has the CLI's own set and nothing to check.
 func (claude) Unverified(c Config, tools []string) []string {
 	if !c.NoShell && !c.NoEdit {
 		return nil

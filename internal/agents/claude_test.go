@@ -463,8 +463,8 @@ func TestClaudeResultUsage(t *testing.T) {
 // Claude Code 2.1.337 in a run whose editing tools were disallowed: asked to
 // change something by every tool it had, the model called EnterWorktree, which
 // made a directory and a branch in the repository (worktree.jsonl, cut from the
-// live run). A skill without the write tools must not be offered it.
-func TestClaudeNoEditTurnsOffTheWorktreeTool(t *testing.T) {
+// live run). No run is offered it, a skill with the write tools included.
+func TestClaudeTurnsOffTheWorktreeToolsOnEveryRun(t *testing.T) {
 	a := claudeAdapter(t)
 	wrote := map[string]bool{} // tools whose result says the repository changed
 	names := map[string]string{}

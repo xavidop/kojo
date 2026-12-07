@@ -34,7 +34,7 @@ engines:
     credential: gemini
     model: gemini-3.8-flash-medium
     version: <the version the update manifest serves>
-    price: {input_per_mtok: 1.5, output_per_mtok: 7.5, cached_input_per_mtok: 0.15}
+    price: {input_per_mtok: 0.75, output_per_mtok: 3.75, cached_input_per_mtok: 0.075}
     web: true
 ```
 
