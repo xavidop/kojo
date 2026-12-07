@@ -149,6 +149,7 @@ const (
 	noteKit     = "A kit's setup is not shown."
 	noteTool    = "The arguments and output of this tool are not shown."
 	noteCLITool = "A tool of the coding-agent CLI itself: only its name is shown."
+	notePlugins = "kōjō loads the engine's plugins here. Its commands and their output are not shown."
 	noteGitLab  = "Its output is not shown: GitLab shows kōjō confidential issues and internal notes, even of a public project."
 )
 
@@ -193,15 +194,29 @@ var bridgedTools = func() map[string]bool {
 	return m
 }()
 
-// mcpTool reports whether a tool step is a call of an MCP server's tool.
-// kōjō names an external server's tool <server>__<tool>, on its own agent
-// and for a CLI through the bridge, and a CLI names its own servers' tools
-// mcp__<server>__<tool>; no tool of kōjō's own, and no built-in tool of a
-// CLI kōjō runs, has "__" in its name. Such a step is left out of a report
-// whole: its name is the server's, which may be a private one.
-func mcpTool(st *store.Step) bool {
-	return (st.Kind == store.StepTool || st.Kind == store.StepExec) && strings.Contains(st.Name, "__")
+// mcpTool reports whether a step is a call of an MCP server's tool. parent
+// is the kind of the step it is under. kōjō names an external server's tool
+// <server>__<tool>, on its own agent and for a CLI through the bridge, and
+// a CLI names its own servers' tools mcp__<server>__<tool>; no tool of
+// kōjō's own, and no built-in tool of a CLI kōjō runs, has "__" in its
+// name. Such a step is left out of a report whole: its name is the
+// server's, which may be a private one.
+//
+// A tool step is such a call wherever it is. An exec step is one only
+// under a CLI's run, where the stream names it: every other exec step is
+// kōjō's own (a goal check, a kit's setup, a plugin's fetch), named by a
+// skill's goals or by an admin, and never a call of anything.
+func mcpTool(st *store.Step, parent store.StepKind) bool {
+	if !strings.Contains(st.Name, "__") {
+		return false
+	}
+	return st.Kind == store.StepTool || st.Kind == store.StepExec && parent == store.StepAgent
 }
+
+// pluginsLoad is the name of kōjō's own step under a CLI's run: the
+// commands that make the CLI load the engine's plugins (loadPlugins in
+// internal/core).
+const pluginsLoad = "agent plugins load"
 
 // cliTool reports whether a tool step is a coding-agent CLI's own tool: a
 // tool or exec step under a CLI's run that is not a tool the bridge offers.
@@ -212,7 +227,16 @@ func mcpTool(st *store.Step) bool {
 // kōjō's is: it can read the run's prompt. A report shows such a step's
 // name and the lines it wrote, and nothing the CLI said about it.
 func cliTool(st *store.Step, parent store.StepKind) bool {
-	return parent == store.StepAgent && (st.Kind == store.StepTool || st.Kind == store.StepExec) && !bridgedTools[st.Name]
+	return parent == store.StepAgent && (st.Kind == store.StepTool || st.Kind == store.StepExec) && !bridgedTools[st.Name] &&
+		!kojoUnderRun(st)
+}
+
+// kojoUnderRun reports whether a step under a CLI's run is kōjō's loading
+// of the engine's plugins. It is told by its name, which a CLI's stream
+// could give a tool of its own; a report shows the name and a fixed note
+// either way, and nothing the step carries.
+func kojoUnderRun(st *store.Step) bool {
+	return st.Kind == store.StepExec && st.Name == pluginsLoad
 }
 
 // forgeSurface reports whether a request came from the forge that hosts
@@ -301,19 +325,19 @@ func Build(ses *store.Session, steps []store.Step) *Report {
 // with each step's depth in the tree. Calls of MCP servers' tools are not
 // kept at all; mcp counts them. more counts the steps past maxSteps.
 func buildSteps(steps []store.Step, lines map[string][]string, gitlab bool) (out []Step, more, mcp int) {
+	parent, kinds := map[string]string{}, map[string]store.StepKind{}
+	for _, st := range steps {
+		parent[st.ID], kinds[st.ID] = st.ParentID, st.Kind
+	}
 	sorted := make([]store.Step, 0, len(steps))
 	for i := range steps {
-		if mcpTool(&steps[i]) {
+		if mcpTool(&steps[i], kinds[steps[i].ParentID]) {
 			mcp++
 			continue
 		}
 		sorted = append(sorted, steps[i])
 	}
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Seq < sorted[j].Seq })
-	parent, kinds := map[string]string{}, map[string]store.StepKind{}
-	for _, st := range sorted {
-		parent[st.ID], kinds[st.ID] = st.ParentID, st.Kind
-	}
 	depth := func(id string) int {
 		d := 0
 		for p := parent[id]; p != "" && p != id && d < 8; p = parent[p] {
@@ -359,6 +383,10 @@ func detail(s *Step, st *store.Step, parent store.StepKind, gitlab bool) {
 		}
 	case store.StepTool, store.StepExec:
 		switch {
+		case parent == store.StepAgent && kojoUnderRun(st):
+			// Its commands name the plugins' directories and its
+			// output and error are the CLI's.
+			s.Note = notePlugins
 		case cliTool(st, parent):
 			// A coding-agent CLI's own tool: the name, and the lines it
 			// wrote (buildSteps). Its input is the CLI's, with whatever

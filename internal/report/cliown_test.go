@@ -116,3 +116,74 @@ func TestACLIsToolNamedLikeKojosShowsItsNameOnly(t *testing.T) {
 		})
 	}
 }
+
+// kojoStepsSession is a session with steps of kōjō's own whose names hold
+// "__": a goal check, a plugin's fetch, and beside them a CLI's shell tool
+// named like a goal check and kōjō's plugin loading under the run step.
+func kojoStepsSession() (*store.Session, []store.Step) {
+	ses := &store.Session{ID: "ses_5", Repo: "github/acme/api", Status: store.SessionSucceeded, Surface: "github",
+		Request: store.Request{Surface: "github", Repo: "github/acme/api", Number: 7, Title: "Add the mean", Actor: store.Actor{ID: "ana"}},
+		Result:  &store.SessionResult{Outcome: "draft_pr_opened", Passed: true}}
+	steps := []store.Step{
+		{ID: "s", Seq: 1, Kind: store.StepSubagent, Name: "change", Status: "ok", Output: raw(map[string]any{"passed": true, "attempts": 1})},
+		{ID: "p", Seq: 2, ParentID: "s", Kind: store.StepExec, Name: "agent plugin review__tools", Status: "ok",
+			Input: raw(map[string]any{"engine": "claude-code", "plugin": "review__tools"})},
+		{ID: "a", Seq: 3, ParentID: "s", Kind: store.StepAgent, Name: "claude-code run", Status: "ok",
+			Input: raw(map[string]any{"engine": "claude-code"}), Output: raw(map[string]any{"outcome": "ok"})},
+		{ID: "l", Seq: 4, ParentID: "a", Kind: store.StepExec, Name: "agent plugins load", Status: "failed", Error: "LOAD ERROR",
+			Input:  raw(map[string]any{"engine": "claude-code", "commands": []string{"LOAD COMMAND"}, "purpose": "LOAD PURPOSE"}),
+			Output: raw([]map[string]any{{"stdout": "LOAD OUTPUT", "exit_code": 1}})},
+		// The CLI's shell tool, named by the stream like a goal check
+		// and like an MCP server's tool.
+		{ID: "x", Seq: 5, ParentID: "a", Kind: store.StepExec, Name: "check: mcp__private-server__run", Status: "ok",
+			Input: raw(map[string]any{"command": "SPOOFED COMMAND"}), Output: raw(map[string]any{"output": "SPOOFED OUTPUT", "exit_code": 0})},
+		{ID: "c", Seq: 6, ParentID: "s", Kind: store.StepCritic, Name: "goal critic", Status: "ok", Output: raw(map[string]any{"passed": true})},
+		{ID: "k", Seq: 7, ParentID: "c", Kind: store.StepExec, Name: "check: lint__all", Status: "ok",
+			Input: raw(map[string]any{"command": "sh lint.sh"}), Output: raw(map[string]any{"exit_code": 0, "passed": true, "output": "lint ok"})},
+	}
+	return ses, steps
+}
+
+// Re-review item 3: a goal check's step is not an MCP call whatever its
+// name holds. A check named with "__" is listed with its command, and so is
+// every other exec step of kōjō's own; only under a CLI's run can an exec
+// step be an MCP server's tool, since there the stream names it.
+func TestAGoalCheckNamedWithTwoUnderscoresIsListed(t *testing.T) {
+	t.Parallel()
+	rep := Build(kojoStepsSession())
+	page := render(t, rep)
+
+	check := stepNamed(rep, "check: lint__all")
+	require.NotNil(t, check, "the goal check is listed")
+	assert.Equal(t, "sh lint.sh", check.Command)
+	assert.Equal(t, "0", check.ExitCode)
+	assert.Contains(t, check.Outputs, Field{"output", "lint ok"})
+	assert.NotNil(t, stepNamed(rep, "agent plugin review__tools"), "kōjō's fetch of a plugin is listed")
+
+	assert.Nil(t, stepNamed(rep, "check: mcp__private-server__run"), "a CLI's tool is what the stream names it")
+	assert.Equal(t, 1, rep.MCPStepsLeftOut)
+	for _, hidden := range []string{"private-server", "SPOOFED COMMAND", "SPOOFED OUTPUT"} {
+		assert.NotContains(t, page, hidden)
+	}
+}
+
+// kōjō's own step under a CLI's run, the loading of the engine's plugins, is
+// not called a tool of the CLI. Nothing of it but its name is shown: the
+// commands name the plugins' directories and their output is the CLI's.
+func TestKojosPluginLoadingUnderARunIsNotTheCLIsTool(t *testing.T) {
+	t.Parallel()
+	rep := Build(kojoStepsSession())
+	page := render(t, rep)
+	load := stepNamed(rep, "agent plugins load")
+	require.NotNil(t, load)
+	assert.Equal(t, notePlugins, load.Note)
+	assert.Empty(t, load.Purpose)
+	assert.Empty(t, load.Command)
+	assert.Empty(t, load.Fields)
+	assert.Empty(t, load.Outputs)
+	assert.Empty(t, load.Error)
+	assert.NotContains(t, page, html.EscapeString(noteCLITool))
+	for _, hidden := range []string{"LOAD COMMAND", "LOAD PURPOSE", "LOAD OUTPUT", "LOAD ERROR"} {
+		assert.NotContains(t, page, hidden)
+	}
+}
