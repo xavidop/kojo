@@ -110,7 +110,7 @@ The chart's README lists every value. These are the ones most installs touch:
 | `proxy.podAntiAffinity`, `proxy.topologySpreadConstraints` | `soft`, `[]` | Spread the proxy pods over nodes (`proxy.affinity` replaces the preset). |
 | `proxy.ca.existingSecret` | `""` | A `kubernetes.io/tls` Secret with an ECDSA CA. Empty generates one. |
 | `proxy.privateHosts` | `[]` | Hosts that may resolve to private addresses: a forge on a private network. |
-| `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses. Prefer `proxy.privateHosts`. |
+| `proxy.allowPrivate` | `false` | Let sandboxes reach every allowlisted host on private addresses; link-local and cloud metadata addresses stay refused. Prefer `proxy.privateHosts`. |
 | `proxy.maxConnsPerSandbox` | `64` | The most one sandbox may have open through a proxy replica at once; one more gets HTTP 429. |
 | `proxy.idleTimeout` | `5m` | How long a tunnel may carry nothing either way before the proxy closes it (at least `1s`). |
 | `proxy.upstreamCA.existingSecret` | `""` | A Secret with extra root certificates the proxy trusts (key `ca.crt`): a forge with a private CA. |
