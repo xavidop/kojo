@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -16,15 +17,44 @@ import (
 const mcpProbeTimeout = 20 * time.Second
 
 // checkMCP checks each server of the org's settings/mcp object
-// (CheckMCPServer).
+// (CheckMCPServer), then each enabled repository's servers that differ from
+// the org's, named "mcp <server> <repo>". A server equal to one already
+// checked is not dialled again; its result is reused.
 func checkMCP(ctx context.Context, d Deps, add func(name, status, format string, a ...any)) {
 	if d.Config == nil {
 		return
 	}
-	servers := d.Config.Snapshot("").MCP.Servers
-	for _, name := range sortedKeys(servers) {
-		status, detail := CheckMCPServer(ctx, d.Boot, name, servers[name])
-		add("mcp "+name, status, "%s", detail)
+	type result struct{ status, detail string }
+	type done struct {
+		name string
+		srv  config.MCPServer
+		result
+	}
+	var seen []done
+	run := func(name string, srv config.MCPServer) result {
+		for _, s := range seen {
+			if s.name == name && reflect.DeepEqual(s.srv, srv) {
+				return s.result
+			}
+		}
+		st, det := CheckMCPServer(ctx, d.Boot, name, srv)
+		seen = append(seen, done{name, srv, result{st, det}})
+		return result{st, det}
+	}
+	org := d.Config.Snapshot("").MCP.Servers
+	for _, name := range sortedKeys(org) {
+		r := run(name, org[name])
+		add("mcp "+name, r.status, "%s", r.detail)
+	}
+	for _, id := range enabledRepos(d) {
+		servers := d.Config.Snapshot(id).MCP.Servers
+		for _, name := range sortedKeys(servers) {
+			if o, ok := org[name]; ok && reflect.DeepEqual(o, servers[name]) {
+				continue
+			}
+			r := run(name, servers[name])
+			add("mcp "+name+" "+id, r.status, "%s", r.detail)
+		}
 	}
 }
 

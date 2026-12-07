@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,17 +20,58 @@ import (
 // hang doctor.
 const probeTimeout = 15 * time.Second
 
-// checkAgents checks each configured coding-agent engine of the org's
-// settings/agents object (CheckEngine).
+// checkAgents checks each engine of the org's settings/agents object
+// (CheckEngine), then each enabled repository's engine entries that differ
+// from the org's, named "agents <engine> <repo>". An entry equal to one
+// already checked is not probed again; its result is reused.
 func checkAgents(ctx context.Context, d Deps, add func(name, status, format string, a ...any)) {
 	if d.Config == nil {
 		return
 	}
-	engines := d.Config.Snapshot("").Agents.Engines
-	for _, name := range sortedKeys(engines) {
-		status, detail := CheckEngine(ctx, d.Boot, name, engines[name])
-		add("agents "+name, status, "%s", detail)
+	type result struct{ status, detail string }
+	type done struct {
+		engine string
+		cfg    config.EngineConfig
+		result
 	}
+	var seen []done
+	run := func(name string, cfg config.EngineConfig) result {
+		for _, s := range seen {
+			if s.engine == name && reflect.DeepEqual(s.cfg, cfg) {
+				return s.result
+			}
+		}
+		st, det := CheckEngine(ctx, d.Boot, name, cfg)
+		seen = append(seen, done{name, cfg, result{st, det}})
+		return result{st, det}
+	}
+	org := d.Config.Snapshot("").Agents.Engines
+	for _, name := range sortedKeys(org) {
+		r := run(name, org[name])
+		add("agents "+name, r.status, "%s", r.detail)
+	}
+	for _, id := range enabledRepos(d) {
+		engines := d.Config.Snapshot(id).Agents.Engines
+		for _, name := range sortedKeys(engines) {
+			if o, ok := org[name]; ok && reflect.DeepEqual(o, engines[name]) {
+				continue
+			}
+			r := run(name, engines[name])
+			add("agents "+name+" "+id, r.status, "%s", r.detail)
+		}
+	}
+}
+
+// enabledRepos are the enabled repositories, sorted.
+func enabledRepos(d Deps) []string {
+	var out []string
+	for id, r := range d.Config.Snapshot("").Repos.Repos {
+		if r.Enabled {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // CheckEngine checks one engine and returns the worst status found with

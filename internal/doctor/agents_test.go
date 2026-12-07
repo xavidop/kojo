@@ -53,7 +53,7 @@ func TestDoctorAgentKeyRefused(t *testing.T) {
 	defer prov.Close()
 	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"anthropic": {Value: testKey}}}
 	cfg := agentsConfig(t, map[string]config.EngineConfig{
-		"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", BaseURL: prov.URL, Price: price}})
+		"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}})
 
 	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
 	assert.Equal(t, doctor.Fail, status(r, "agents claude-code"))
@@ -74,7 +74,7 @@ func TestDoctorAgentKeyAccepted(t *testing.T) {
 		"agy":   {"x-goog-api-key", testKey, "/v1beta/models"},
 		"grok":  {"Authorization", "Bearer " + testKey, "/v1/models"},
 	}
-	models := map[string]string{"codex": "gpt-6.2-sol", "agy": "gemini-3.1-pro", "grok": "grok-5"}
+	models := map[string]string{"codex": "gpt-6.2-sol", "agy": "gemini-3.8-flash-medium", "grok": "grok-4.6"}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			var value, path string
@@ -128,7 +128,7 @@ func TestDoctorAgentHangingProvider(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	s, _ := doctor.CheckEngine(ctx, boot, "claude-code", config.EngineConfig{Credential: "k", Model: "claude-sonnet-5-5", BaseURL: prov.URL})
+	s, _ := doctor.CheckEngine(ctx, boot, "claude-code", config.EngineConfig{Credential: "k", Model: "claude-opus-5-5", BaseURL: prov.URL})
 	assert.Equal(t, doctor.Fail, s)
 	assert.Less(t, time.Since(start), 5*time.Second)
 }
@@ -233,4 +233,48 @@ func mcpServer(t *testing.T, auth *atomic.Value, tools ...string) *httptest.Serv
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestDoctorRepositoryEngineAndServer(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != testKey {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer ok.Close()
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
+		"good": {Value: testKey}, "bad": {Value: "sk-wrong-0000"}}}
+	orgEngine := config.EngineConfig{Credential: "good", Model: "claude-opus-5-5", BaseURL: ok.URL, Price: price}
+	repoEngine := orgEngine
+	repoEngine.Credential = "bad"
+	orgSrv := config.MCPServer{URL: srv.URL, Tools: []string{"search"}}
+	repoSrv := config.MCPServer{URL: srv.URL, Tools: []string{"search", "gone"}}
+	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		put := func(scope, obj string, v any) {
+			_, err := cfg.Put(ctx, scope, obj, v, "test", "")
+			require.NoError(t, err)
+		}
+		put(store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+			"forgejo/acme/api": {Enabled: true}, "forgejo/acme/same": {Enabled: true}, "forgejo/acme/off": {Enabled: false}}})
+		put(store.ScopeOrg, config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": orgEngine}})
+		put(store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{"docs": orgSrv}})
+		put(store.RepoScope("forgejo/acme/api"), config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": repoEngine}})
+		put(store.RepoScope("forgejo/acme/api"), config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{"docs": repoSrv}})
+		put(store.RepoScope("forgejo/acme/off"), config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": repoEngine}})
+	})
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	assert.Equal(t, doctor.OK, status(r, "agents claude-code"))
+	assert.Equal(t, doctor.Fail, status(r, "agents claude-code forgejo/acme/api"))
+	assert.Equal(t, doctor.OK, status(r, "mcp docs"))
+	assert.Equal(t, doctor.Fail, status(r, "mcp docs forgejo/acme/api"))
+	for _, c := range r.Checks {
+		if !strings.HasPrefix(c.Name, "agents ") && !strings.HasPrefix(c.Name, "mcp ") {
+			continue
+		}
+		assert.NotContains(t, c.Name, "forgejo/acme/same", "an entry equal to the org's is not checked again")
+		assert.NotContains(t, c.Name, "forgejo/acme/off", "a disabled repository is not checked")
+		assert.NotContains(t, c.Detail, "sk-wrong-0000")
+	}
 }
