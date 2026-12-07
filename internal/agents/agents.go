@@ -166,8 +166,11 @@ type WebLimiter interface {
 // run offers, that its narrowing did not take. Its parser reports the tools
 // on a Note with Tools set; Unverified returns those a run with c's NoShell,
 // NoEdit and Web should not have, in the order given. The core stops a
-// narrowed run that offers one, before the model is asked anything, and
-// runs the skill on kōjō's own agent instead (fallback `unverified_tools`).
+// narrowed run that offers one when that Note arrives, and one that reaches
+// a turn or a tool call before any list was seen and passed, and runs the
+// skill on kōjō's own agent instead (fallback `unverified_tools`). The CLI
+// has had its prompt since it started, so a request it sent before the stop
+// is not held back, and the core neither prices nor records it.
 type ToolChecker interface {
 	Unverified(c Config, tools []string) []string
 }

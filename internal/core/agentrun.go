@@ -36,8 +36,9 @@ const (
 	fallbackNotConfigured = "engine not configured"
 	fallbackRoot          = "Claude Code refuses to run as root"
 	// fallbackUnverified is a narrowed run whose CLI offered a tool its
-	// adapter did not allow it (agents.ToolChecker): the run is stopped as
-	// it starts.
+	// adapter did not allow it (agents.ToolChecker), or went to work
+	// without saying which tools it offers: the run is stopped when that
+	// is seen.
 	fallbackUnverified = "unverified_tools"
 	// With the engine's, the credential's or the path's name.
 	fallbackNarrow     = "skill tools cannot be narrowed on %s"
@@ -79,11 +80,15 @@ const interruptedNote = "An earlier run of this task was interrupted when kōjō
 
 // unverifiedToolsError stops a narrowed run whose CLI offers tools its
 // adapter did not allow it (agents.ToolChecker): the narrowing did not
-// take, or the CLI has a tool the adapter does not know. runSkill runs the
-// attempt on kōjō's agent instead.
+// take, or the CLI has a tool the adapter does not know. With no tools it
+// is a run that went to work before it said which tools it offers, so
+// nothing was checked. runSkill runs the attempt on kōjō's agent instead.
 type unverifiedToolsError struct{ tools []string }
 
 func (e *unverifiedToolsError) Error() string {
+	if len(e.tools) == 0 {
+		return "the CLI did not say which tools it offers before it went to work"
+	}
 	return "the CLI offers tools the skill does not allow it: " + strings.Join(e.tools, ", ")
 }
 
@@ -629,6 +634,7 @@ type cliRun struct {
 	notes        []string
 	halted       error
 	unverified   []string
+	listed       bool // a narrowed run's tool list was seen and passed
 	msgs         map[string]*cliTurn
 	tools        map[string]*cliTool
 	bridged      map[string]bool
@@ -983,11 +989,33 @@ func (c *cliRun) note(text string) {
 	}
 }
 
+// checker is the adapter's check of the tools a run offers, for a narrowed
+// run on an adapter that has one; nil otherwise.
+func (c *cliRun) checker() agents.ToolChecker {
+	if !c.ch.narrowed() {
+		return nil
+	}
+	tc, _ := c.ch.Adapter.(agents.ToolChecker)
+	return tc
+}
+
 // handle turns one event of the CLI's stream into steps, cost and limit
 // checks. It runs on the goroutine that reads the stream; once the run is
 // halted the rest of the stream is read and dropped.
+//
+// A narrowed run whose adapter checks its tools is checked closed: a turn,
+// a tool call, a tool's result or the run's result that arrives before a
+// tool list was seen and passed stops the run like a list with a tool it
+// should not have (an init event without the list, or none). That event is
+// dropped with the rest of the stream.
 func (c *cliRun) handle(e agents.Event) {
 	if c.halted != nil {
+		return
+	}
+	if e.Kind != agents.Note && !c.listed && c.checker() != nil {
+		err := &unverifiedToolsError{}
+		c.note(err.Error())
+		c.halt(err)
 		return
 	}
 	switch e.Kind {
@@ -995,15 +1023,14 @@ func (c *cliRun) handle(e agents.Event) {
 		if e.Model != "" {
 			c.model = e.Model
 		}
-		if len(e.Tools) > 0 && c.ch.narrowed() {
-			if tc, ok := c.ch.Adapter.(agents.ToolChecker); ok {
-				cfg := agents.Config{NoShell: c.ch.noShell, NoEdit: c.ch.noEdit, Web: c.ch.web}
-				if bad := tc.Unverified(cfg, e.Tools); len(bad) > 0 {
-					c.unverified = bad
-					c.halt(&unverifiedToolsError{tools: bad})
-					return
-				}
+		if tc := c.checker(); tc != nil && len(e.Tools) > 0 {
+			cfg := agents.Config{NoShell: c.ch.noShell, NoEdit: c.ch.noEdit, Web: c.ch.web}
+			if bad := tc.Unverified(cfg, e.Tools); len(bad) > 0 {
+				c.unverified = bad
+				c.halt(&unverifiedToolsError{tools: bad})
+				return
 			}
+			c.listed = true
 		}
 		if e.Text != "" {
 			c.note(e.Text)

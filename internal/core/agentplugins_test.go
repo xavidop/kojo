@@ -238,7 +238,10 @@ func TestSecondRunReusesPluginsWithFreshPipes(t *testing.T) {
 	x := newCLIFixture(t, cliSetup{recordings: changeThenLook, agents: &config.AgentSettings{
 		Skills: map[string]string{"change": "claude-code", "look": "claude-code"}, Engines: map[string]config.EngineConfig{"claude-code": engine}}})
 	srv := x.servePlugins(map[string]string{"https://github.com/acme/review-plugin.git": review})
-	x.runs(writeMean(meanRight, "Wrote lib/mean.sh."), writeMean(meanRight, "Kept lib/mean.sh."))
+	// The look skill's run is narrowed, so its first event lists its tools.
+	looking := writeMean(meanRight, "Kept lib/mean.sh.")
+	looking[0] = claudeInitLooking()
+	x.runs(writeMean(meanRight, "Wrote lib/mean.sh."), looking)
 	ses := x.submitToOrchestrator()
 	x.h.drain()
 

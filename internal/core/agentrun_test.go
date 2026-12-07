@@ -263,6 +263,14 @@ func claudeInit() op {
 	return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.332"})
 }
 
+// claudeInitLooking is the first event of a run of the look skill (the write
+// tools, no exec), as Claude Code writes it under `--tools`: a narrowed run
+// that does not say which tools it offers is stopped (unverified_tools).
+func claudeInitLooking() op {
+	return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+		"tools": []string{"Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write", "mcp__kojo__set_output"}})
+}
+
 // claudeTurn is an assistant message of Claude Code's stream-json, with
 // its usage and any tool calls.
 func claudeTurn(id, text string, in, out int, tools ...map[string]any) op {
@@ -790,6 +798,8 @@ func TestFallbacks(t *testing.T) {
 		tools   []string
 		noFail  bool // a request naming the engine still runs, on kōjō's agent
 		started bool // the CLI started before the run fell back
+		// unlisted: the run went to work without saying which tools it offers.
+		unlisted bool
 	}{
 		{name: "untrusted", skill: "peek", engine: "claude-code", setup: cliSetup{agents: on("peek", "claude-code", claudeEngine())},
 			actor: store.Actor{ID: "eve"}, reason: "untrusted request"},
@@ -825,6 +835,16 @@ func TestFallbacks(t *testing.T) {
 			script: []op{emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
 				"tools": []string{"Bash", "Edit", "Read", "Workflow", "Write", "mcp__kojo__set_output"}}),
 				op{"sleep": "30s"}}},
+		// The check fails closed. A narrowed run that goes to work without
+		// having said which tools it offers was not checked, so it is stopped
+		// as well: a first event without the list (a release that renames
+		// the field), or no first event at all.
+		{name: "claude no tool list", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", unlisted: true, started: true,
+			script: []op{claudeInit(), claudeTurn("m1", "I will look.", 100, 10), op{"sleep": "30s"}}},
+		{name: "claude no first event", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", unlisted: true, started: true,
+			script: []op{claudeTurn("m1", "", 100, 10, toolUse("t1", "Read", map[string]any{"file_path": "README.md"})), op{"sleep": "30s"}}},
 	}
 	for _, c := range cases {
 		for _, named := range []bool{false, true} {
@@ -904,6 +924,17 @@ func TestFallbacks(t *testing.T) {
 					out := outputOf(t, runs[0])
 					assert.Equal(t, "unverified_tools", out["outcome"])
 					assert.Equal(t, want, out["unverified_tools"])
+				} else if c.unlisted {
+					assert.NotContains(t, d, "tools", "it listed none")
+					runs := stepsUnder(x.h, id, store.StepAgent, "")
+					require.Len(t, runs, 1)
+					out := outputOf(t, runs[0])
+					assert.Equal(t, "unverified_tools", out["outcome"])
+					assert.NotContains(t, out, "unverified_tools")
+					assert.Contains(t, fmt.Sprint(out["notes"]), "did not say which tools it offers")
+					// What showed it is dropped with the rest of the stream.
+					assert.Empty(t, stepsUnder(x.h, id, store.StepModel, runs[0].ID))
+					assert.Empty(t, stepsUnder(x.h, id, store.StepTool, runs[0].ID))
 				} else {
 					assert.Empty(t, stepsUnder(x.h, id, store.StepAgent, ""), "no CLI ran")
 				}
@@ -919,8 +950,7 @@ func TestANarrowedRunOnClaudeCodeNamesItsTools(t *testing.T) {
 	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "claude-code"},
 		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}})
 	script := writeMean(meanRight, "Wrote lib/mean.sh.")
-	script[0] = emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
-		"tools": []string{"Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write", "mcp__kojo__set_output"}})
+	script[0] = claudeInitLooking()
 	x.runs(script)
 	id := x.submit(store.Request{Skill: "look"})
 	x.h.drain()

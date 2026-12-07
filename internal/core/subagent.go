@@ -321,7 +321,8 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			var offered []string
 			switch {
 			case errors.As(err, &ut):
-				// The CLI offers tools its narrowing was never tried on.
+				// The CLI offers tools the skill does not allow it, or went to
+				// work without listing any.
 				reason, offered = fallbackUnverified, ut.tools
 			case errors.As(err, &rc):
 				// The workspace now holds configuration the CLI would load.
