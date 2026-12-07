@@ -20,13 +20,17 @@ const NAME = /^[a-z0-9-]{1,20}$/;
 // connects to every server, which needs the admin role; without it the page
 // still works and the tool list is typed by hand.
 export async function load(scope) {
+  // A repository's servers are added to the organisation's: list those too.
+  const org = scope && scope !== 'org'
+    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content?.servers || {}).catch(() => ({}))
+    : {};
   try {
     const list = await api.get('/mcp/servers', { scope: scope || 'org' });
     const byName = new Map();
     for (const s of Array.isArray(list) ? list : []) if (s && typeof s.name === 'string') byName.set(s.name, s);
-    return { byName, error: '' };
+    return { byName, error: '', org };
   } catch (err) {
-    return { byName: new Map(), error: err?.message || 'The servers could not be read.' };
+    return { byName: new Map(), error: err?.message || 'The servers could not be read.', org };
   }
 }
 
@@ -68,9 +72,14 @@ function toolHint(t) {
     clip(t.description));
 }
 
-export function form(content, { readOnly, changed, extra }) {
+export function form(content, { readOnly, changed, extra, scope, inherited }) {
+  const inRepo = !!scope && scope !== 'org';
+  // A repository with no object of its own starts with no servers of its own:
+  // what it shows as content is the organisation's, listed below.
+  const own = (inRepo && inherited ? {} : content) || {};
+  const orgServers = (inRepo && extra?.org) || {};
   const state = {};
-  for (const [name, srv] of Object.entries((content && content.servers) || {})) {
+  for (const [name, srv] of Object.entries(own.servers || {})) {
     const s = { ...srv, tools: [...(srv.tools || [])] };
     if (s.url === undefined && !s.command) s.url = '';
     if (s.url === undefined) {
@@ -205,9 +214,13 @@ export function form(content, { readOnly, changed, extra }) {
         }), { hint: 'Bytes of one result, up to 1 MiB.' })));
   }
 
+  let drawOrg = () => {};
   function draw() {
     const names = Object.keys(state).sort();
-    set(box, ...names.map(serverBlock), names.length === 0 && h('p', { class: 'faint' }, 'No server is declared: skills have only kōjō’s own tools.'));
+    set(box, ...names.map(serverBlock), names.length === 0 && h('p', { class: 'faint' }, !inRepo ? 'No server is declared: skills have only kōjō’s own tools.'
+      : Object.keys(orgServers).length ? 'This repository declares none of its own: the organisation’s servers apply.'
+        : 'No server is declared here or in the organisation: skills have only kōjō’s own tools.'));
+    drawOrg();
   }
   draw();
 
@@ -233,8 +246,26 @@ export function form(content, { readOnly, changed, extra }) {
   const liveNote = extra?.error && banner('', 'Live tools are not available',
     h('p', null, extra.error), h('p', null, 'Tool names can be typed instead.'));
 
+  const orgHost = h('div');
+  const orgPanel = () => {
+    const names = Object.keys(orgServers).sort();
+    return panel('From the organisation', { meta: 'read only here; edit it under the organisation' },
+      names.length === 0 ? h('p', { class: 'faint' }, 'The organisation declares no server.')
+        : h('ul', null, names.map((n) => {
+          const o = orgServers[n] || {};
+          const t = Array.isArray(o.tools) ? o.tools : [];
+          return h('li', null, h('span', { class: 'mono' }, n), ' ', tag('the organisation’s', 'line'), ' ',
+            h('span', { class: 'faint' }, `${o.url ? 'a URL' : 'a command'}, ${t.includes('*') ? 'every tool' : `${t.length} tool${t.length === 1 ? '' : 's'}`}`),
+            state[n] ? [' ', tag('replaced here', 'warn')] : null);
+        })));
+  };
+
+  drawOrg = () => { if (inRepo) set(orgHost, orgPanel()); };
+  drawOrg();
+
   const node = h('div', { class: 'formgrid' },
     liveNote,
+    orgHost,
     panel('Servers', { meta: 'tool names are <server>__<tool>' }, box),
     !readOnly && h('div', { class: 'formgrid' },
       h('div', { class: 'listedit__row' }, nameInput,

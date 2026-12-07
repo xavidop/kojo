@@ -472,13 +472,16 @@ function preview(s) {
       mono = true;
       if (out.outcome) flags.push(tag(words(out.outcome), out.outcome === 'ok' ? 'ok' : 'fail'));
       if (typeof out.turns === 'number') flags.push(tag(`${out.turns} turn${out.turns === 1 ? '' : 's'}`, 'line'));
+      if (typeof out.cost_usd === 'number') flags.push(tag(money(out.cost_usd), 'line'));
+      if (out.reported_cost_usd > 0) flags.push(tag(`CLI reports ${money(out.reported_cost_usd)}`, 'line'));
       break;
     }
     case 'tool': {
       // A tool of an MCP server is named <server>__<tool>.
       text = compact(s.input);
       mono = true;
-      const m = /^([a-z0-9-]{1,20})__./.exec(String(s.name || ''));
+      // A CLI's own server comes as mcp__<server>__<tool>.
+      const m = /^(?:mcp__)?([a-z0-9-]{1,20})__./.exec(String(s.name || ''));
       if (m) flags.push(tag(`mcp ${m[1]}`, 'line'));
       break;
     }

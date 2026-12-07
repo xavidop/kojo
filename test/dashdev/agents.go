@@ -17,7 +17,7 @@ import (
 // servers in settings/mcp.
 func seedAgents(ctx context.Context, cfg *config.Manager) error {
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
-		Skills: map[string]string{"fix-bug": "claude-code", "build-feature": "codex"},
+		Skills: map[string]string{"fix-bug": "claude-code", "reproduce-bug": "claude-code", "build-feature": "codex"},
 		Engines: map[string]config.EngineConfig{
 			"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15},
 				Egress: []string{"registry.npmjs.org"}, Plugins: []config.AgentPlugin{{Name: "superpowers", Source: "github.com/obra/superpowers",
@@ -46,10 +46,10 @@ var liveTools = map[string][]map[string]any{
 		{"name": "save_issue", "description": "Create or update an issue. <img src=x onerror=alert(1)>", "destructive": true},
 		{"name": "delete_comment", "description": "Delete a comment for good.", "destructive": true},
 	},
-	"docs": {
-		{"name": "search", "description": "Search the documentation.", "read_only": true},
-	},
 }
+
+// cliVersions are the versions the demo's CLIs report.
+var cliVersions = map[string]string{"claude-code": "2.1.40", "codex": "0.58.0", "grok": "0.9.3", "agy": "1.4.2"}
 
 // fakeAgentAPI answers the two endpoints the server side builds elsewhere
 // (GET /api/v1/agents and GET /api/v1/mcp/servers) from the demo's
@@ -76,10 +76,10 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) http.Handler {
 			e := map[string]any{"engine": n, "skills": skills, "default": a.Default == n || (a.Default == "" && n == config.EngineKojo)}
 			doctor := map[string]string{"status": "ok", "detail": "kōjō's own agent loop"}
 			if n != config.EngineKojo {
-				e["model"], e["version"] = a.Engines[n].Model, "2.1.40"
-				doctor = map[string]string{"status": "ok", "detail": "credential " + a.Engines[n].Credential + " resolves; the CLI answers --version"}
+				e["model"], e["version"] = a.Engines[n].Model, cliVersions[n]
+				doctor = map[string]string{"status": "ok", "detail": "ready"}
 				if n == "codex" {
-					doctor = map[string]string{"status": "warn", "detail": "credential openai resolves, but the sandbox image has no Node.js 22"}
+					doctor = map[string]string{"status": "fail", "detail": "the key was refused (HTTP 401)"}
 				}
 			}
 			e["doctor"] = doctor
@@ -108,10 +108,13 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) http.Handler {
 			} else {
 				e["command"] = s.Command
 			}
-			if tools, ok := liveTools[n]; ok {
-				e["live"] = tools
-			} else {
-				e["error"] = "connection refused: nothing listens at the server's address"
+			// Only a url server is dialled: a command server runs in a sandbox.
+			if s.URL != "" {
+				if tools, ok := liveTools[n]; ok {
+					e["live"] = tools
+				} else {
+					e["error"] = "connection refused: nothing listens at the server's address"
+				}
 			}
 			out = append(out, e)
 		}
@@ -131,8 +134,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 // kōjō's own agent.
 func seedAgentRun(ctx context.Context, st store.Store, repo string, revisions map[string]string) error {
 	start := time.Now().Add(-2*time.Hour - 20*time.Minute)
-	ses, err := st.Enqueue(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: repo, Number: 438, Engine: "claude-code",
-		Title: "Deleting a user leaves their API keys", Text: "@kojo fix this, using claude-code",
+	ses, err := st.Enqueue(ctx, store.Request{Surface: "github", Kind: store.KindMention, Repo: repo, Number: 438,
+		Title: "Deleting a user leaves their API keys", Text: "@kojo fix this",
 		Actor: store.Actor{ID: "ana", Trusted: true}})
 	if err != nil {
 		return err
@@ -161,7 +164,7 @@ func seedAgentRun(ctx context.Context, st store.Store, repo string, revisions ma
 		map[string]any{"text": "Reproduce it, then fix it.", "tool_calls": []map[string]any{{"name": "delegate", "input": map[string]string{"skill": "reproduce-bug", "task": "Reproduce issue #438"}}}}, 0, 20*time.Second, 0.07)
 	rep := step("", store.StepSubagent, "reproduce-bug", map[string]any{"task": "Reproduce issue #438.", "layer": "builtin", "tier": "strong"},
 		map[string]any{"skill": "reproduce-bug", "passed": true, "attempts": 1, "summary": "TestDeleteUserRevokesKeys fails: the keys stay valid.",
-			"engine": "kojo", "fallback": "claude-code needs Node.js 20 or later, which this skill's sandbox image does not have"},
+			"engine": "kojo", "fallback": "Claude Code refuses to run as root"},
 		30*time.Second, 3*time.Minute, 0)
 	step(rep, store.StepModel, "subagent:reproduce-bug", map[string]any{"tier": "strong", "messages": 1},
 		map[string]any{"text": "", "tool_calls": []map[string]any{{"name": "write_file"}}}, 40*time.Second, 40*time.Second, 0.21)
@@ -174,10 +177,12 @@ func seedAgentRun(ctx context.Context, st store.Store, repo string, revisions ma
 		map[string]any{"outcome": "ok", "turns": 6, "cost_usd": 1.44, "reported_cost_usd": 1.38, "tokens_in": 280000, "tokens_out": 16100, "exit": 0,
 			"result": "Revoked the keys inside DeleteUser's transaction and added a test for a user with two keys.",
 			"notes":  []string{"the CLI asked for a tool that is not offered: WebSearch (refused)"}}, 4*time.Minute+10*time.Second, 7*time.Minute, 0)
-	step(run, store.StepModel, "subagent:fix-bug", map[string]any{"tier": "strong", "messages": 1},
+	step(run, store.StepModel, "subagent:fix-bug", map[string]any{"engine": "claude-code", "turn": 1},
 		map[string]any{"text": "I will read the issue first.", "tool_calls": []map[string]any{{"name": "linear__get_issue"}}}, 4*time.Minute+20*time.Second, 15*time.Second, 0.31)
 	step(run, store.StepTool, "linear__get_issue", map[string]string{"id": "ENG-438"},
 		map[string]any{"title": "Deleting a user leaves their API keys", "state": "In Progress"}, 4*time.Minute+40*time.Second, 2*time.Second, 0)
+	step(run, store.StepTool, "mcp__docs-plugin__search", map[string]string{"query": "api key revocation"},
+		map[string]any{"hits": 3}, 4*time.Minute+50*time.Second, time.Second, 0)
 	step(run, store.StepTool, "read_file", map[string]string{"path": "internal/users/delete.go"}, map[string]any{"lines": 64}, 5*time.Minute, time.Second, 0)
 	step(run, store.StepTool, "edit_file", map[string]string{"path": "internal/users/delete.go", "purpose": "revoke the keys in the transaction"},
 		map[string]any{"path": "internal/users/delete.go", "replaced": 1}, 6*time.Minute, time.Second, 0)
