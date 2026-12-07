@@ -7,11 +7,13 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,6 +29,14 @@ const (
 	defaultTimeout   = 60 * time.Second
 	defaultMaxResult = 65536
 	truncationMarker = "\n[result truncated]"
+	// maxBody bounds one HTTP answer of a url server, as maxLine bounds one
+	// line of a command server's: the SDK reads a JSON answer whole and
+	// decodes it before Call cuts its text to MaxResult.
+	maxBody = maxLine
+	// maxListing bounds a tool listing in all, across its pages: the bytes
+	// of the names, descriptions and schemas. A listing is kept for the
+	// run, and each skill's prompt carries the tools it may call.
+	maxListing = 4 << 20
 )
 
 // Tool is a tool a server offers.
@@ -124,6 +134,42 @@ func (e *RedirectError) Error() string {
 	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
 }
 
+// boundedTransport cuts every answer's body off at maxBody.
+type boundedTransport struct{ next http.RoundTripper }
+
+func (b boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := b.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, left: maxBody}
+	return resp, nil
+}
+
+var errBodyTooLarge = fmt.Errorf("the server's answer is over %d MiB", maxBody>>20)
+
+// boundedBody reads at most left bytes and fails when there are more.
+type boundedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		var one [1]byte
+		if n, err := b.ReadCloser.Read(one[:]); n == 0 {
+			return 0, err
+		}
+		return 0, errBodyTooLarge
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	return n, err
+}
+
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if h.header != "" && originOf(r.URL) == h.origin {
 		r = r.Clone(r.Context())
@@ -179,7 +225,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	tr := newTransport(o)
 	origin := originOf(u)
 	hc := &http.Client{
-		Transport: headerTransport{next: tr, header: o.Header, value: o.Value, origin: origin},
+		Transport: headerTransport{next: boundedTransport{tr}, header: o.Header, value: o.Value, origin: origin},
 		// A redirect stays on the configured origin; the target's query
 		// and userinfo are never reported.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -212,7 +258,15 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
 }
 
+// isObject reports whether raw is one JSON object and nothing else.
+func isObject(raw json.RawMessage) bool {
+	t := bytes.TrimLeft(raw, " \t\r\n")
+	return len(t) > 0 && t[0] == '{' && json.Valid(raw)
+}
+
 // Tools lists the server's tools. The list is cached after the first call.
+// A listing over maxListing is an error; pages past the hundredth are not
+// read.
 func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -222,7 +276,7 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	out := []Tool{}
-	cursor := ""
+	cursor, size := "", 0
 	for page := 0; page < 100; page++ {
 		res, err := c.session.ListTools(ctx, &sdk.ListToolsParams{Cursor: cursor})
 		if err != nil {
@@ -232,6 +286,9 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 			schema, err := json.Marshal(t.InputSchema)
 			if err != nil {
 				return nil, fmt.Errorf("mcp tool %s: schema: %w", t.Name, err)
+			}
+			if size += len(t.Name) + len(t.Description) + len(schema); size > maxListing {
+				return nil, fmt.Errorf("mcp list tools: the listing is over %d MiB", maxListing>>20)
 			}
 			tool := Tool{Name: t.Name, Description: t.Description, InputSchema: schema}
 			if a := t.Annotations; a != nil {
@@ -250,16 +307,18 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 	return append([]Tool(nil), out...), nil
 }
 
-// Call runs a tool. args is a JSON object (or empty). A tool that failed is
-// a Result with IsError, not an error.
+// Call runs a tool. args is a JSON object (or empty), and is sent as it was
+// written: it is checked, not decoded, since decoding a few MiB of nested
+// JSON into Go values costs many times its size and rounds a number past
+// 2^53. A tool that failed is a Result with IsError, not an error.
 func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (Result, error) {
 	var a any
-	if len(args) > 0 {
-		var m map[string]any
-		if err := json.Unmarshal(args, &m); err != nil {
-			return Result{}, fmt.Errorf("mcp call %s: arguments: %w", tool, err)
+	// null is what a caller with no arguments may write.
+	if len(args) > 0 && string(bytes.TrimSpace(args)) != "null" {
+		if !isObject(args) {
+			return Result{}, fmt.Errorf("mcp call %s: the arguments are not a JSON object", tool)
 		}
-		a = m
+		a = args
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
