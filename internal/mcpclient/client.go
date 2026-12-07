@@ -102,9 +102,6 @@ type Client struct {
 	// transport is a URL server's; pipe is a sandbox server's.
 	transport *http.Transport
 	pipe      *Pipe
-	// status is a URL server's: the status of a failed HTTP answer
-	// (boundedTransport), cleared before each call.
-	status    *atomic.Int32
 	timeout   time.Duration
 	maxResult int
 
@@ -138,8 +135,9 @@ func (e *RedirectError) Error() string {
 	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
 }
 
-// StatusError is a failure that came with an HTTP answer of a url server
-// whose status was 400 or above. The SDK's own error names the status in
+// StatusError is a failure whose own request a url server answered with a
+// status of 400 or above: the answer to the call's last POST (see noted),
+// never that of a request before it or of another call. The SDK's own error names the status in
 // words only ("Unauthorized"), so whoever reports the failure reads it
 // here instead of out of the error's text.
 type StatusError struct {
@@ -150,35 +148,74 @@ type StatusError struct {
 func (e *StatusError) Error() string { return e.Err.Error() }
 func (e *StatusError) Unwrap() error { return e.Err }
 
-// boundedTransport cuts every answer's body off at maxBody, and notes in
-// status the first answer with a status of 400 or above since status was
-// last cleared.
+// noted is what one call notes of the HTTP answers to its own requests:
+// the status of the last one, when that was 400 or above. Each call (the
+// connecting, a page of the tool list, a tool call) has its own, carried in
+// the context its requests are sent with, so calls that run at once note
+// nothing for each other.
+type noted struct{ status atomic.Int32 }
+
+type notedKey struct{}
+
+// noting gives ctx a new note for one call.
+func noting(ctx context.Context) (context.Context, *noted) {
+	a := &noted{}
+	return context.WithValue(ctx, notedKey{}, a), a
+}
+
+// sent is the request r follows when r follows a redirect, and r otherwise:
+// what the client's caller sent.
+func sent(r *http.Request) *http.Request {
+	for r.Response != nil && r.Response.Request != nil {
+		r = r.Response.Request
+	}
+	return r
+}
+
+// boundedTransport cuts every answer's body off at maxBody, and notes for
+// the call a request belongs to (noting) how that request was answered.
+// Only a POST counts, with the redirects it follows: a POST carries the
+// call's own message, and the session's DELETE, which the SDK sends after a
+// handshake that failed, is not what failed. Each POST replaces the note of
+// the one before it, so a request that was refused and given up on (the
+// discovery a connecting client falls back from) is not the status of a
+// later one that got no answer.
 type boundedTransport struct {
-	next   http.RoundTripper
-	status *atomic.Int32
+	next http.RoundTripper
 }
 
 func (b boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	a, _ := r.Context().Value(notedKey{}).(*noted)
+	if a != nil && sent(r).Method != http.MethodPost {
+		a = nil
+	}
 	resp, err := b.next.RoundTrip(r)
 	if err != nil {
+		if a != nil {
+			a.status.Store(0)
+		}
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
-		b.status.CompareAndSwap(0, int32(resp.StatusCode))
+	if a != nil {
+		code := 0
+		if resp.StatusCode >= 400 {
+			code = resp.StatusCode
+		}
+		a.status.Store(int32(code))
 	}
 	resp.Body = &boundedBody{ReadCloser: resp.Body, left: maxBody}
 	return resp, nil
 }
 
-// withStatus gives err the status of the failed answer noted since status
-// was cleared, if there was one. Calls of one client that run at once share
-// the note, so a failure without an answer of its own can get another
-// call's status; kōjō's callers run one call at a time per client.
-func withStatus(status *atomic.Int32, err error) error {
-	if err == nil || status == nil {
+// withStatus gives err the status its call noted, if its last request was
+// answered with one. A call that ran out of time or was cancelled has none:
+// the failure is not an answer's, and the cancellation the SDK then sends
+// for it is answered on its own.
+func withStatus(a *noted, err error) error {
+	if err == nil || a == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
-	if code := status.Load(); code != 0 {
+	if code := a.status.Load(); code != 0 {
 		return &StatusError{Code: int(code), Err: err}
 	}
 	return err
@@ -262,9 +299,8 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	o = o.withDefaults()
 	tr := newTransport(o)
 	origin := originOf(u)
-	status := new(atomic.Int32)
 	hc := &http.Client{
-		Transport: headerTransport{next: boundedTransport{next: tr, status: status}, header: o.Header, value: o.Value, origin: origin},
+		Transport: headerTransport{next: boundedTransport{next: tr}, header: o.Header, value: o.Value, origin: origin},
 		// A redirect stays on the configured origin; the target's query
 		// and userinfo are never reported.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -280,6 +316,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	c := sdk.NewClient(clientImplementation, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
+	ctx, note := noting(ctx)
 	cs, err := c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: rawURL, HTTPClient: hc, MaxRetries: -1,
 		// Nothing here needs server-initiated messages, and with retries
 		// off the session would end for good when that stream does.
@@ -292,15 +329,9 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		if errors.As(err, &re) {
 			return nil, fmt.Errorf("mcp connect: %w", re)
 		}
-		return nil, withStatus(status, fmt.Errorf("mcp connect: %w", err))
+		return nil, withStatus(note, fmt.Errorf("mcp connect: %w", err))
 	}
-	return &Client{session: cs, transport: tr, status: status, timeout: o.Timeout, maxResult: o.MaxResult}, nil
-}
-
-func (c *Client) clearStatus() {
-	if c.status != nil {
-		c.status.Store(0)
-	}
+	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
 }
 
 // isObject reports whether raw is one JSON object and nothing else.
@@ -323,10 +354,10 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 	out := []Tool{}
 	cursor, size := "", 0
 	for page := 0; page < 100; page++ {
-		c.clearStatus()
-		res, err := c.session.ListTools(ctx, &sdk.ListToolsParams{Cursor: cursor})
+		pctx, note := noting(ctx)
+		res, err := c.session.ListTools(pctx, &sdk.ListToolsParams{Cursor: cursor})
 		if err != nil {
-			return nil, withStatus(c.status, fmt.Errorf("mcp list tools: %w", err))
+			return nil, withStatus(note, fmt.Errorf("mcp list tools: %w", err))
 		}
 		for _, t := range res.Tools {
 			schema, err := json.Marshal(t.InputSchema)
@@ -368,10 +399,10 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	c.clearStatus()
+	ctx, note := noting(ctx)
 	res, err := c.session.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: a})
 	if err != nil {
-		return Result{}, withStatus(c.status, fmt.Errorf("mcp call %s: %w", tool, err))
+		return Result{}, withStatus(note, fmt.Errorf("mcp call %s: %w", tool, err))
 	}
 	var parts []string
 	for _, ct := range res.Content {
