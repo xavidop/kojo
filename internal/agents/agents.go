@@ -109,6 +109,7 @@ type Adapter interface {
 	VersionArgs() []string                     // e.g. ["--version"]
 	ParseVersion(out string) string            // the version out of VersionArgs' output
 	Env(c Config) map[string]string            // config home, telemetry and update switches; not the key
+	ConfigDir() string                         // its own configuration's directory, relative to c.Home: made again before each run
 	Files(c Config) (map[string][]byte, error) // relative to c.Home
 	Command(c Config) []string                 // argv; prompt and system read from the files
 	Parse(line []byte) ([]Event, error)        // one line of the event stream

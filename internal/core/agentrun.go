@@ -572,6 +572,10 @@ func (a *agent) applyRunPolicy(ctx context.Context, extra func(sandbox.Policy) s
 	return a.sb.ApplyPolicy(ctx, p)
 }
 
+// configResetScript makes the directory $1 again, empty and private to the
+// sandbox user.
+const configResetScript = `umask 077; rm -rf -- "$1" && mkdir -p -- "$1"`
+
 // fileScript writes its stdin to the file $1, private to the sandbox user.
 const fileScript = `umask 077; mkdir -p "$(dirname "$1")" && cat >"$1"`
 
@@ -846,6 +850,15 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	}
 	files["system.md"] = []byte(system)
 	files["prompt.md"] = []byte(prompt)
+	// The CLI's own configuration is made again for each run: an earlier
+	// run in this sandbox that could write files may have left the CLI
+	// user settings there (hooks, which run commands), and kōjō's files
+	// below replace only the ones it names.
+	if dir := ch.Adapter.ConfigDir(); dir != "" {
+		if _, err := r.agentScript(ctx, a.sb, configResetScript, "kojo-agent-config", path.Join(c.home, dir)); err != nil {
+			return "", nil, fmt.Errorf("make the configuration directory of %s again: %w", ch.Name, err)
+		}
+	}
 	if err := writeAgentFiles(ctx, a.sb, c.home, files); err != nil {
 		return "", nil, err
 	}

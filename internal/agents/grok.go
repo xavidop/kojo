@@ -66,6 +66,9 @@ func (grok) Env(c Config) map[string]string {
 	return env
 }
 
+// ConfigDir is GROK_HOME.
+func (grok) ConfigDir() string { return "config" }
+
 // Files checks the system text, which Command passes as one argv element
 // (`--rules <text>`): argv carries the bytes as they are, so the limit is on
 // them, and an argument cannot hold a NUL byte.

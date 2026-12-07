@@ -61,6 +61,9 @@ func (claude) Env(c Config) map[string]string {
 	return env
 }
 
+// ConfigDir is CLAUDE_CONFIG_DIR: the CLI's user settings, its hooks included, and its sessions.
+func (claude) ConfigDir() string { return "config" }
+
 func (claude) Files(c Config) (map[string][]byte, error) {
 	cmd := c.MCPCommand
 	if len(cmd) == 0 {

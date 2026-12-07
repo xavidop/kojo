@@ -59,7 +59,7 @@ claude -p --output-format stream-json --verbose --permission-mode bypassPermissi
 
 The prompt is on stdin. The skill's instructions go in the appended system prompt. The environment points `CLAUDE_CONFIG_DIR` at `config` in the agent's home, turns off telemetry, error reporting, updates, non-essential traffic and auto memory, and carries the key as `ANTHROPIC_API_KEY` set to a placeholder, which kojo-proxy replaces on the way out. kōjō also writes the CLI's onboarding state, so it does not ask for sign-in.
 
-`--strict-mcp-config` and `--setting-sources user` keep Claude Code from reading the repository's `.mcp.json` and project settings; the user settings are kōjō's own, in the agent's home. Its MCP configuration names one server, `kojo`: see [the bridge](/docs/agents/#the-bridge).
+`--strict-mcp-config` and `--setting-sources user` keep Claude Code from reading the repository's `.mcp.json` and project settings; the user settings are kōjō's own, in the agent's home, in a directory kōjō empties before each run. Its MCP configuration names one server, `kojo`: see [the bridge](/docs/agents/#the-bridge).
 
 ## Narrowed skills, web and the model
 

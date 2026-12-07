@@ -54,6 +54,9 @@ func (codex) Env(c Config) map[string]string {
 	return map[string]string{"CODEX_HOME": c.Home + "/config"}
 }
 
+// ConfigDir is CODEX_HOME.
+func (codex) ConfigDir() string { return "config" }
+
 func (codex) Files(c Config) (map[string][]byte, error) {
 	if len(c.System) > MaxSystem {
 		return nil, fmt.Errorf("the system text is %d bytes; Codex takes it in its command line, which is limited to %d bytes", len(c.System), MaxSystem)

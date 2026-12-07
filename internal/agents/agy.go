@@ -84,6 +84,9 @@ func (agy) Env(c Config) map[string]string {
 	return env
 }
 
+// ConfigDir is the settings, the MCP config and the plugins under the run's HOME.
+func (agy) ConfigDir() string { return ".gemini" }
+
 // Files writes, under the agent's HOME: settings.json (the Gemini API key
 // provider and, for an engine without web, one deny rule), the MCP config,
 // and the system text, which Command puts in front of the prompt because
