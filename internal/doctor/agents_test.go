@@ -499,3 +499,39 @@ func TestDoctorWarnsForAUsedCredentialWithoutHosts(t *testing.T) {
 	assert.Equal(t, "(missing)", status(r, "credential unused"), "nor has one nothing uses")
 	assert.Equal(t, doctor.OK, status(r, "agents codex"), detail(r, "agents codex"))
 }
+
+// A url MCP server's failure names the HTTP status the server answered
+// with, read from the answer and not out of the error's text: a refused
+// credential says so, and digits of an address or of a body are never
+// taken for a status.
+func TestDoctorMCPNamesTheStatusTheServerAnswered(t *testing.T) {
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	check := func(h http.HandlerFunc) string {
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+		assert.Equal(t, doctor.Fail, s)
+		assert.NotContains(t, d, testKey)
+		return d
+	}
+	assert.Equal(t, "cannot connect: the credential was refused (HTTP 401)",
+		check(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "bad Bearer "+testKey, http.StatusUnauthorized)
+		}))
+	assert.Equal(t, "cannot connect: the credential was refused (HTTP 403)",
+		check(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusForbidden) }))
+	assert.Equal(t, "cannot connect: answered HTTP 404",
+		check(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "error 500 from 10.0.0.200", http.StatusNotFound)
+		}))
+	// No answer at all: the error's text holds the server's address
+	// (127.0.0.1 and a port), which is not a status.
+	d := check(func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = c.Close()
+		}
+	})
+	assert.NotContains(t, d, "HTTP", "nothing answered, so there is no status")
+	assert.Equal(t, "cannot connect: protocol error", d)
+}

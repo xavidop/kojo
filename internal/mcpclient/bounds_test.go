@@ -3,11 +3,14 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -111,4 +114,43 @@ func TestAToolListingOverTheBoundIsAnError(t *testing.T) {
 	tools, err := c.Tools(context.Background())
 	require.NoError(t, err)
 	assert.Len(t, tools, 5, "a listing in pages under the bound is whole")
+}
+
+// A failure that came with an HTTP answer carries the answer's status as a
+// value: the SDK's error names it in words only.
+func TestAFailedAnswersStatusIsAValue(t *testing.T) {
+	var refuse atomic.Int32
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		code := int(refuse.Load())
+		if code == 0 {
+			return false
+		}
+		http.Error(w, "no: error 502 at 10.0.0.1", code)
+		return true
+	})
+	refuse.Store(http.StatusUnauthorized)
+	_, err := DialURL(context.Background(), srv.URL, opts(srv, Options{}))
+	require.Error(t, err)
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusUnauthorized, se.Code)
+	assert.Contains(t, err.Error(), "mcp connect: ", "the error reads as before")
+
+	refuse.Store(0)
+	c := dialTest(t, srv, Options{})
+	_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.NoError(t, err)
+	refuse.Store(http.StatusServiceUnavailable)
+	_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.Error(t, err)
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusServiceUnavailable, se.Code)
+
+	// A failure with no answer carries none, also right after one that had.
+	refuse.Store(0)
+	c2 := dialTest(t, srv, Options{Timeout: 200 * time.Millisecond})
+	c2.timeout = 100 * time.Millisecond
+	_, err = c2.Call(context.Background(), "slow", nil)
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &se), "a call that timed out got no answer: %v", err)
 }

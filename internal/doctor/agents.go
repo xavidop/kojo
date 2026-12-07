@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -278,13 +277,14 @@ func redact(s, secret string) string {
 	return strings.ReplaceAll(s, secret, "[redacted]")
 }
 
-var statusRE = regexp.MustCompile(`\b([1-5][0-9][0-9])\b`)
-
 // failureKind names a failed call in fixed words, chosen from the kind of
-// failure. Nothing of the error's own text is in it, except the three
-// digits of an HTTP status and, for a redirect, the clipped host.
+// failure. Nothing of the error's own text is in it, except, for a
+// redirect, the clipped host. An HTTP status is the one the server
+// answered with (mcpclient.StatusError), never digits found in the text,
+// which holds addresses and ports.
 func failureKind(err error) string {
 	var redirect *mcpclient.RedirectError
+	var status *mcpclient.StatusError
 	var cert *tls.CertificateVerificationError
 	var tlsErr tls.RecordHeaderError
 	var netErr net.Error
@@ -295,15 +295,16 @@ func failureKind(err error) string {
 		return "redirected to another host (" + clip(redirect.Host) + "): configure the server at its final address"
 	case errors.Is(err, mcpclient.ErrBlockedAddress):
 		return "refused: the host resolves to an address that is not public (a private host is named in kojo.yaml's private_hosts; link-local and metadata addresses are always refused)"
+	case errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):
+		return fmt.Sprintf("the credential was refused (HTTP %d)", status.Code)
+	case errors.As(err, &status):
+		return fmt.Sprintf("answered HTTP %d", status.Code)
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
 		return "timed out"
 	case errors.As(err, &cert) || errors.As(err, &tlsErr) || strings.Contains(msg, "tls:") || strings.Contains(msg, "x509:"):
 		return "TLS failure"
 	case errors.As(err, &opErr):
 		return "the connection was refused or could not be made"
-	}
-	if m := statusRE.FindStringSubmatch(msg); m != nil {
-		return "answered HTTP " + m[1]
 	}
 	return "protocol error"
 }
