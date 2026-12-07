@@ -693,7 +693,8 @@ type cliTool struct {
 // as its task, and returns the CLI's report. turns counts the turns of the
 // attempt, which the skill's max_steps bounds. A step or skill limit
 // returns errStepLimit or a *skillLimitError, any other spent budget wraps
-// errBudget, as kōjō's loop does; an *unverifiedToolsError asks runSkill to
+// errBudget, as kōjō's loop does; a run past its timeout returns a
+// *runTimeoutError, which ends the attempt as a step limit does; an *unverifiedToolsError asks runSkill to
 // run the attempt on kōjō's agent. The order is the design's: install,
 // bridge, files, policy, run, then the leftovers killed, the policy
 // restored and the bridge closed (docs/design.md §17.10, 3).
@@ -919,7 +920,9 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	case e.err != nil:
 		return "", res, fmt.Errorf("run %s: %w", ch.Name, e.err)
 	case res.TimedOut:
-		return c.last, res, permanent("the %s run took longer than its timeout of %s", ch.Name, timeout)
+		// Like kōjō's own loop at its step limit: what the run changed so
+		// far goes to the critic, with its last words as the report.
+		return c.last, res, &runTimeoutError{engine: ch.Name, timeout: timeout}
 	case c.result != nil && c.result.IsError:
 		// A CLI retries its own API calls: its failure is not retried.
 		return "", res, permanent("the %s run ended with an error: %s%s", ch.Name, clip(strings.TrimSpace(c.result.Text), agentStderrTail), stderrNote(res))
@@ -928,8 +931,25 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	case res.ExitCode != 0:
 		return "", res, permanent("%s exited with code %d before it reported a result%s", ch.Name, res.ExitCode, stderrNote(res))
 	}
-	// Exit 0 without a result event: its last words are the report.
+	// Exit 0 without a result event: its last words are the report. With
+	// none it reported nothing, which is not a report the critic can judge.
+	if strings.TrimSpace(c.last) == "" {
+		return "", res, permanent("%s exited without a result and without any text%s", ch.Name, stderrNote(res))
+	}
 	return c.last, res, nil
+}
+
+// runTimeoutError ends a CLI's run that took longer than its timeout. It is
+// to a CLI what errStepLimit is to kōjō's loop: runSkill sends the change
+// so far to the critic and fails the verdict with the reason, so the
+// result is a draft at most and the attempt is not made again.
+type runTimeoutError struct {
+	engine  string
+	timeout time.Duration
+}
+
+func (e *runTimeoutError) Error() string {
+	return fmt.Sprintf("the %s run took longer than its timeout of %s", e.engine, e.timeout)
 }
 
 // stderrNote quotes the end of a CLI's stderr for an error, which shows it

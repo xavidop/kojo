@@ -363,7 +363,10 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			}
 			return r.stopRun(ctx, a, stopped(res, sk, task, h, summary), baseline)
 		}
-		if err != nil && !errors.Is(err, errStepLimit) {
+		// A step limit, and a CLI's run past its timeout, end the attempt
+		// with the work so far: it goes to the critic, which fails it.
+		var late *runTimeoutError
+		if err != nil && !errors.Is(err, errStepLimit) && !errors.As(err, &late) {
 			return nil, err
 		}
 		// The critic's checks run the repository's code in the sandbox:
@@ -388,7 +391,10 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		if verr != nil {
 			return nil, verr
 		}
-		if err != nil {
+		switch {
+		case late != nil:
+			verdict.fail("%v without finishing", late)
+		case err != nil:
 			verdict.fail("the subagent used all its %d steps without finishing", sk.Steps())
 		}
 		res.Passed, res.Failures, res.Checks, res.Unverified = verdict.Passed, verdict.Failures, verdict.Checks, verdict.Unverified
