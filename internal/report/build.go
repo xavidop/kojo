@@ -35,6 +35,8 @@ var LeftOut = []string{
 	"The request's text and who asked when it came from anywhere but the repository's own forge (chat, the dashboard, the CLI, MCP, a schedule).",
 	"On GitLab, the output of the tools that read issues and comments (get_issue, list_issues, get_pr, get_review_comments): GitLab shows kōjō confidential issues and internal notes even of a public project.",
 	"Sandbox details: images, egress lists, kit setup commands and their output (kits name credentials and registries), and the arguments and output of tools this page does not know.",
+	"Of a coding-agent CLI's own tools, everything but the tool's name and the lines it wrote: its arguments, its output and its error come from the CLI, not from kōjō.",
+	"Calls of MCP servers' tools, kōjō's and a coding-agent CLI's own: the step is not listed, because its name is the server's, and what it was given and what it answered belong to that server.",
 	"The config the session ran with, the session's error detail, and error text of steps other than tool calls and checks: they can name credentials, hosts and internal services.",
 	"In what is shown, the user and password part of URLs (a sandbox's proxy token) and the names in credential placeholders. Credentials themselves never reach a sandbox.",
 }
@@ -73,6 +75,9 @@ type Report struct {
 
 	Steps        []Step
 	StepsLeftOut int
+	// MCPStepsLeftOut counts the calls of MCP servers' tools, which are
+	// not listed.
+	MCPStepsLeftOut int
 
 	Diff              []DiffFile
 	DiffCut           bool
@@ -142,6 +147,7 @@ const (
 	noteMessage = "A message a person sent was read here. Its text and its author are not shown."
 	noteKit     = "A kit's setup is not shown."
 	noteTool    = "The arguments and output of this tool are not shown."
+	noteCLITool = "A tool of the coding-agent CLI itself: only its name is shown."
 	noteGitLab  = "Its output is not shown: GitLab shows kōjō confidential issues and internal notes, even of a public project."
 )
 
@@ -165,6 +171,34 @@ var shownTools = map[string]bool{
 	skills.ToolSearch: true, skills.ToolExec: true, skills.ToolGitDiff: true, skills.ToolSetOutput: true,
 	skills.ToolGetIssue: true, skills.ToolListIssues: true, skills.ToolListPRs: true, skills.ToolGetPR: true,
 	skills.ToolGetPRDiff: true, skills.ToolComment: true, skills.ToolReviewComments: true, skills.ToolCheckRuns: true,
+}
+
+// kojoTools are kōjō's own tools by name (the catalog of skills.Tools).
+var kojoTools = func() map[string]bool {
+	m := map[string]bool{}
+	for _, t := range skills.Tools {
+		m[t.Name] = true
+	}
+	return m
+}()
+
+// mcpTool reports whether a tool step is a call of an MCP server's tool.
+// kōjō names an external server's tool <server>__<tool>, on its own agent
+// and for a CLI through the bridge, and a CLI names its own servers' tools
+// mcp__<server>__<tool>; no tool of kōjō's own, and no built-in tool of a
+// CLI kōjō runs, has "__" in its name. Such a step is left out of a report
+// whole: its name is the server's, which may be a private one.
+func mcpTool(st *store.Step) bool {
+	return (st.Kind == store.StepTool || st.Kind == store.StepExec) && strings.Contains(st.Name, "__")
+}
+
+// cliTool reports whether a tool step is a coding-agent CLI's own tool: a
+// tool or exec step under a CLI's run that is not one of kōjō's tools,
+// which a CLI calls through the bridge and which are shown as on kōjō's
+// agent. A report shows such a step's name and the lines it wrote, and
+// nothing the CLI said about it.
+func cliTool(st *store.Step, parent store.StepKind) bool {
+	return parent == store.StepAgent && (st.Kind == store.StepTool || st.Kind == store.StepExec) && !kojoTools[st.Name]
 }
 
 // forgeSurface reports whether a request came from the forge that hosts
@@ -245,18 +279,26 @@ func Build(ses *store.Session, steps []store.Step) *Report {
 		// it is public already as the pull request's title.
 		rep.Title = "Session " + ses.ID
 	}
-	rep.Steps, rep.StepsLeftOut = buildSteps(steps, linesByStep(ses.Result), strings.HasPrefix(ses.Repo, "gitlab/"))
+	rep.Steps, rep.StepsLeftOut, rep.MCPStepsLeftOut = buildSteps(steps, linesByStep(ses.Result), strings.HasPrefix(ses.Repo, "gitlab/"))
 	return rep
 }
 
 // buildSteps keeps, of each step, what a report may show, in replay order
-// with each step's depth in the tree.
-func buildSteps(steps []store.Step, lines map[string][]string, gitlab bool) ([]Step, int) {
-	sorted := append([]store.Step(nil), steps...)
+// with each step's depth in the tree. Calls of MCP servers' tools are not
+// kept at all; mcp counts them. more counts the steps past maxSteps.
+func buildSteps(steps []store.Step, lines map[string][]string, gitlab bool) (out []Step, more, mcp int) {
+	sorted := make([]store.Step, 0, len(steps))
+	for i := range steps {
+		if mcpTool(&steps[i]) {
+			mcp++
+			continue
+		}
+		sorted = append(sorted, steps[i])
+	}
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Seq < sorted[j].Seq })
-	parent := map[string]string{}
+	parent, kinds := map[string]string{}, map[string]store.StepKind{}
 	for _, st := range sorted {
-		parent[st.ID] = st.ParentID
+		parent[st.ID], kinds[st.ID] = st.ParentID, st.Kind
 	}
 	depth := func(id string) int {
 		d := 0
@@ -265,10 +307,9 @@ func buildSteps(steps []store.Step, lines map[string][]string, gitlab bool) ([]S
 		}
 		return d
 	}
-	var out []Step
 	for i := range sorted {
 		if len(out) == maxSteps {
-			return out, len(sorted) - maxSteps
+			return out, len(sorted) - maxSteps, mcp
 		}
 		st := &sorted[i]
 		s := Step{Seq: st.Seq, Depth: min(depth(st.ID), 6), Kind: string(st.Kind), Name: st.Name,
@@ -279,15 +320,17 @@ func buildSteps(steps []store.Step, lines map[string][]string, gitlab bool) ([]S
 		if st.CostUSD > 0 || st.Model != "" {
 			s.Model, s.TokensIn, s.TokensOut, s.CostUSD = st.Model, st.TokensIn, st.TokensOut, st.CostUSD
 		}
-		detail(&s, st, gitlab)
+		detail(&s, st, kinds[st.ParentID], gitlab)
 		s.Lines = lines[st.ID]
 		out = append(out, s)
 	}
-	return out, 0
+	return out, 0, mcp
 }
 
-// detail fills in what a step of each kind shows.
-func detail(s *Step, st *store.Step, gitlab bool) {
+// detail fills in what a step of each kind shows. parent is the kind of
+// the step it is under. It is an allow-list: a kind or a tool with no case
+// here shows its name and nothing of its input, output or error.
+func detail(s *Step, st *store.Step, parent store.StepKind, gitlab bool) {
 	in, out := object(st.Input), object(st.Output)
 	showError := false
 	switch st.Kind {
@@ -302,6 +345,11 @@ func detail(s *Step, st *store.Step, gitlab bool) {
 		}
 	case store.StepTool, store.StepExec:
 		switch {
+		case cliTool(st, parent):
+			// A coding-agent CLI's own tool: the name, and the lines it
+			// wrote (buildSteps). Its input is the CLI's, with whatever
+			// the model put there; so are its output and its error.
+			s.Note = noteCLITool
 		case st.Name == skills.ToolMemorySearch || st.Name == skills.ToolMemorySave:
 			s.Note = noteMemory
 		case st.Name == "kit setup":

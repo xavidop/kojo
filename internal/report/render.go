@@ -165,7 +165,7 @@ const pageHTML = `{{define "head"}}<!doctype html>
 </aside>
 </div>
 
-<section class="section" id="steps"><div class="section__head"><h2 class="section__title">Steps</h2><span class="section__meta">every step the session took, in order{{if .StepsLeftOut}}; {{.StepsLeftOut}} more after these are not listed{{end}}</span></div>
+<section class="section" id="steps"><div class="section__head"><h2 class="section__title">Steps</h2><span class="section__meta">every step the session took, in order{{if .StepsLeftOut}}; {{.StepsLeftOut}} more after these are not listed{{end}}{{if .MCPStepsLeftOut}}; {{.MCPStepsLeftOut}} call{{if ne .MCPStepsLeftOut 1}}s{{end}} of MCP servers' tools {{if ne .MCPStepsLeftOut 1}}are{{else}}is{{end}} not listed{{end}}</span></div>
 {{if .Steps}}<div class="steps">
 {{range .Steps}}<details class="step d{{.Depth}}{{if .Failed}} step--failed{{end}}{{if not (detail .)}} step--leaf{{end}}" id="step-{{.Seq}}">
 <summary><span class="step__seq">{{.Seq}}</span><span class="step__kind">{{.Kind}}</span><span class="step__name">{{.Name}}</span>{{if .Failed}}<span class="tag tag--fail">failed</span>{{end}}{{if .Running}}<span class="tag tag--warn">running</span>{{end}}{{if .Purpose}}<span class="step__purpose">{{.Purpose}}</span>{{end}}<span class="step__meta">{{if .Model}}{{.Model}} · {{tokens .TokensIn}}/{{tokens .TokensOut}} · {{money .CostUSD}} · {{end}}{{.Duration}}</span></summary>

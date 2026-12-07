@@ -175,7 +175,9 @@ func annotate(row *DiffRow, f *store.FileProvenance, prov *store.Provenance, rem
 			row.NoStep = true
 			return
 		}
-		if s, ok := prov.Steps[bl.Step]; ok {
+		// A call of an MCP server's tool is not on the page (mcpTool):
+		// a line it wrote links to no step and names no tool.
+		if s, ok := prov.Steps[bl.Step]; ok && !strings.Contains(s.Tool, "__") {
 			row.Step, row.StepTitle = s.Seq, scrub(stepTitle(s))
 		}
 		return
