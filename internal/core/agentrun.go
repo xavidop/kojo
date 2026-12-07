@@ -381,8 +381,10 @@ func agentProbe(ctx context.Context, sb sandbox.Sandbox, paths []string) (sandbo
 }
 
 // agentPath is the start of every script that runs a CLI: the directory
-// agy installs to, and in tests KOJO_TEST_AGENT_PATH, go first on PATH.
-const agentPath = `PATH="${KOJO_TEST_AGENT_PATH:+$KOJO_TEST_AGENT_PATH:}$KOJO_AGENT_BIN:$PATH"; export PATH
+// agy installs to goes first on PATH. The scripts read no other variable
+// to find the binary, so nothing in an environment chooses which program
+// gets the engine's key; KOJO_AGENT_BIN is written by agentEnv alone.
+const agentPath = `PATH="$KOJO_AGENT_BIN:$PATH"; export PATH
 `
 
 // versionScript prints the CLI's version, or exits 127 when it is missing.
@@ -450,9 +452,15 @@ func (r *run) agentTimeout(ch engineChoice) (time.Duration, error) {
 	return timeout, nil
 }
 
-// agentEnv is what every script about the CLI gets: where its binary may be.
+// agentEnv is what every script about the CLI gets: where its binary may
+// be. A test's stand-in directory (Engine.TestAgentPath, a field only code
+// sets) goes before it, here and not in the scripts.
 func (r *run) agentEnv(ch engineChoice) map[string]string {
-	return map[string]string{"KOJO_AGENT_BIN": path.Join(ch.home, ".local", "bin"), "KOJO_TEST_AGENT_PATH": r.e.TestAgentPath}
+	bin := path.Join(ch.home, ".local", "bin")
+	if r.e.TestAgentPath != "" {
+		bin = r.e.TestAgentPath + ":" + bin
+	}
+	return map[string]string{"KOJO_AGENT_BIN": bin}
 }
 
 // agentVersion runs the CLI's version command: the version, and whether

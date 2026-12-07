@@ -91,9 +91,10 @@ type Engine struct {
 	Workers int
 	// KeepSandboxes leaves sandboxes running after a session, for debugging.
 	KeepSandboxes bool
-	// TestAgentPath is a directory of the host put first on PATH for a
-	// coding-agent CLI's run (KOJO_TEST_AGENT_PATH), so tests can stand
-	// in for the CLIs with the fake local driver. Empty outside tests.
+	// TestAgentPath is a directory put first on PATH for a coding-agent
+	// CLI's run, so tests can stand in for the CLIs. Only tests set it,
+	// in code: nothing reads it from kojo.yaml, a flag or the
+	// environment, and the scripts that run a CLI read no variable for it.
 	TestAgentPath string
 	// Reap removes sandboxes whose TTL has passed, when the driver can.
 	Reap func(ctx context.Context) error
