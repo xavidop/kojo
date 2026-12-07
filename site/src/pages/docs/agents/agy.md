@@ -8,6 +8,12 @@ description: "Run a skill on agy, Google's Antigravity CLI: the credential, the 
 
 `agy` is Google's Antigravity CLI, which runs Gemini models. Set it up as the engine `agy` of the [`settings/agents`](/docs/manage/objects/#settingsagents) object. [Coding-agent CLIs](/docs/agents/) explains what a run does for every CLI; this page is what is specific to `agy`.
 
+<figure class="art">
+  <img class="only-light" src="/illustrations/agents-light.webp" alt="A rack on the wall holds four different tool heads. A sealed glass booth holds a bench with a robot arm; the one tool head mounted on the arm is orange, and one cable leaves the booth through a hatch." width="1584" height="672" />
+  <img class="only-dark" src="/illustrations/agents-dark.webp" alt="A rack on the wall holds four different tool heads. A sealed glass booth holds a bench with a robot arm; the one tool head mounted on the arm is orange, and one cable leaves the booth through a hatch." width="1584" height="672" />
+  <figcaption>One of four engines on the arm: the booth, the cable and the checks around it are kōjō's.</figcaption>
+</figure>
+
 ## Set it up
 
 The key is a Gemini API key as a named credential. kōjō sets it in `x-goog-api-key` on `generativelanguage.googleapis.com` (or on `base_url`'s host), where `agy` reads it as `GEMINI_API_KEY`. kōjō's settings for `agy` select the Gemini API as its model provider, so no sign-in is needed.
@@ -28,11 +34,11 @@ engines:
     credential: gemini
     model: gemini-3.8-flash-medium
     version: <the version the update manifest serves>
-    price: {input_per_mtok: 1, output_per_mtok: 4}
+    price: {input_per_mtok: 0.75, output_per_mtok: 3.75}   # gemini-3.8-flash, through 2026-12-31
     web: true
 ```
 
-`model` is a name `agy models` lists. `base_url` is passed as `GOOGLE_GEMINI_BASE_URL`, and is the address without `/v1beta`.
+Replace the `version` value with the one the update manifest serves now (the `version` field of its `linux_amd64.json` or `linux_arm64.json`); the placeholder is refused by validation. `version` may be left out when the image already holds `agy`, but `kojo doctor` then warns. `model` is a name `agy models` lists. `base_url` is passed as `GOOGLE_GEMINI_BASE_URL`, and is the address without `/v1beta`.
 
 ## Web must be on
 

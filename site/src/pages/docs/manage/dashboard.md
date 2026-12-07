@@ -291,11 +291,21 @@ On **Repositories**, an admin sees **Move to the repository** on a configured re
 
 ### Coding-agent engines and MCP servers
 
+<figure>
+  <img src="/screenshots/dashboard-settings-agents.webp" alt="Settings, Agents: a table of the engines in this scope with their model, version, the skills that run on them, the default and doctor's check of each, then the skills assigned to an engine and a form for each coding-agent CLI." width="2000" height="1265" loading="lazy" />
+  <figcaption>Settings, Agents, with demo data.</figcaption>
+</figure>
+
 **Agents** edits [`settings/agents`](/docs/manage/objects/#settingsagents). A table at the top lists the engines that apply in the scope with their model, version, the skills that run on them and doctor's check of each (the same list as `kojo agents`); below it are the default engine, the skills that run on another one, and a block for each [coding-agent CLI](/docs/agents/): its credential by name (never a key), model, version, timeout, `base_url`, whether it may search the web, the extra hosts and flags, and its plugins pinned to a commit. In a repository the page shows the org's entries read-only and edits the repository's own, with `repository_plugins`.
+
+<figure>
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: a form for each server with its URL or command, the credential by name, the tools offered, the skills that use it, a timeout and a result limit." width="2000" height="1265" loading="lazy" />
+  <figcaption>Settings, MCP servers, with demo data.</figcaption>
+</figure>
 
 **MCP servers** edits [`settings/mcp`](/docs/manage/objects/#settingsmcp). Each server shows its URL or command, credential, environment, hosts, the tools offered, the skills that use it, the timeout and the result limit. For a remote server the tools are a checklist of what the server offers now, with its read-only and destructive hints; for a local one, which only runs in a sandbox, tool names are typed. Both pages need the `admin` role to change and show the list of engines to the `operator` role.
 
-On a session's page, **Engine per skill** says where each skill's subagent ran, with the reason when a CLI was set but the skill ran on kōjō's agent, and **Request** shows the engine the request asked for. The replay shows a CLI's run as one step with its engine, version, model, turns, the cost by kōjō's price and the cost the CLI reported, and under it the CLI's tool calls and the calls it made through kōjō. The Run dialog and the evals dialog have an **Engine** field when an engine is configured, and the Skills screen shows each skill's engine and MCP servers.
+On a session's page, **Engine per skill** says where each skill's subagent ran, with the reason when a CLI was set but the skill ran on kōjō's agent, and **Request** shows the engine the request asked for. The replay shows a CLI's run as one step with its engine, version, model, turns, the cost by kōjō's price and the cost the CLI reported, and under it the CLI's tool calls and the calls it made through kōjō. The Run dialog has an **Engine** field that lists the CLI engines `settings/agents` sets up for the chosen repository ("Default" is what the settings say for each skill), the evals dialog has one for fixture runs, for the operator role, once a CLI is set up, and the Skills screen shows each skill's engine and MCP servers.
 
 **Export & apply** downloads the whole runtime config as YAML and applies a document, with a dry run first. It is the same as [`kojo config export` and `kojo config apply`](/docs/manage/cli/#config-as-code) and needs the `admin` role.
 

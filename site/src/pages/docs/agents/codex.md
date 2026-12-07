@@ -8,6 +8,12 @@ description: "Run a skill on OpenAI's Codex CLI: the credential, the engine entr
 
 [Codex](https://developers.openai.com/codex/) is OpenAI's coding agent. Set it up as the engine `codex` of the [`settings/agents`](/docs/manage/objects/#settingsagents) object. [Coding-agent CLIs](/docs/agents/) explains what a run does for every CLI; this page is what is specific to Codex.
 
+<figure class="art">
+  <img class="only-light" src="/illustrations/agents-light.webp" alt="A rack on the wall holds four different tool heads. A sealed glass booth holds a bench with a robot arm; the one tool head mounted on the arm is orange, and one cable leaves the booth through a hatch." width="1584" height="672" />
+  <img class="only-dark" src="/illustrations/agents-dark.webp" alt="A rack on the wall holds four different tool heads. A sealed glass booth holds a bench with a robot arm; the one tool head mounted on the arm is orange, and one cable leaves the booth through a hatch." width="1584" height="672" />
+  <figcaption>One of four engines on the arm: the booth, the cable and the checks around it are kōjō's.</figcaption>
+</figure>
+
 ## Set it up
 
 The key is a named credential. kōjō sets it in `Authorization: Bearer` on `api.openai.com` (or on `base_url`'s host), where Codex sends it as `CODEX_API_KEY`.
@@ -47,9 +53,9 @@ codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-che
   -c web_search="disabled" <args> -
 ```
 
-The prompt is on stdin (`-`). The skill's instructions travel in `developer_instructions` in the command line, so the system text is limited to 120 KiB; a larger one fails the run with that reason. `CODEX_HOME` points at the agent's home, whose `config.toml` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Codex's web search stays on under the bypass flag, so kōjō turns it off with `web_search="disabled"` unless the engine's `web` is on.
+The prompt is on stdin (`-`). The skill's instructions travel in `developer_instructions` in the command line, so the system text is limited to 120 KiB; a larger one fails the run with that reason. `CODEX_HOME` points at `config` in the agent's home, whose `config.toml` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Codex's web search stays on under the bypass flag, so kōjō turns it off with `web_search="disabled"` unless the engine's `web` is on.
 
-kōjō does not pass `--trust`, so Codex loads project configuration only for trusted projects, and the workspace is not trusted. The repository's `.codex` directory still counts as configuration: with `repository_plugins` off and `.codex` present, the skill runs on kōjō's agent. kōjō sets no repository configuration for Codex, so `repository_plugins` on Codex only lifts that fallback.
+kōjō passes no trust setting (no `--trust`). The repository's `.codex` directory still counts as configuration: with `repository_plugins` off and `.codex` present, the skill runs on kōjō's agent. kōjō sets no repository configuration for Codex, so `repository_plugins` on Codex only lifts that fallback.
 
 ## Skills Codex cannot run
 

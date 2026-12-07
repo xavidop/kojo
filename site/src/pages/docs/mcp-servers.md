@@ -62,7 +62,7 @@ Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 ch
 
 A `url` server uses Streamable HTTP. kōjō connects from its own process with the credential's header, so the secret never enters a sandbox. The credential's `header` and `format` apply here (default `Authorization: Bearer <value>`).
 
-- **https.** `http://` is accepted only in dev mode.
+- **https.** `http://` is accepted only in dev mode, and dev mode also lets a server resolve to a private address (except the always-refused ones below).
 - **Private addresses.** An address that is not public is refused unless its host is in `kojo.yaml`'s `mcp.private_hosts` (names only, no port). kōjō's network guard, shared with kojo-proxy, always refuses link-local and metadata addresses, whatever `private_hosts` or `allow_private` say.
 - **Redirects.** A redirect is followed only to the same scheme, host and port. Another redirect is an error, and the credential's header is sent only on requests to the configured address. Configure the server at its final address.
 - **Connection.** Connected when the run first lists or calls the server's tools, and kept until the subagent's run ends.
