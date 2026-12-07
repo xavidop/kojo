@@ -813,6 +813,14 @@ func TestFallbacks(t *testing.T) {
 			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
 				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file", "teleport"}}}),
 				op{"sleep": "30s"}}},
+		// A Claude Code that offers a narrowed run built-in tools outside the
+		// ones `--tools` named: a release that ignores the flag. The look
+		// skill has the write tools and no exec.
+		{name: "claude tools", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", tools: []string{"Bash", "Workflow"}, started: true,
+			script: []op{emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+				"tools": []string{"Bash", "Edit", "Read", "Workflow", "Write", "mcp__kojo__set_output"}}),
+				op{"sleep": "30s"}}},
 		// agy lists run_workflow in every version seen, and a workflow's
 		// script runs whatever the deny rules say (a live run of 1.5.25).
 		{name: "agy workflows", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
@@ -866,7 +874,8 @@ func TestFallbacks(t *testing.T) {
 				assert.Less(t, time.Since(start), 20*time.Second)
 				got := x.h.session(id)
 				if c.started {
-					assert.Contains(t, x.logText(), "run 1 agy", "the CLI started")
+					ad, _ := agents.Get(c.engine)
+					assert.Contains(t, x.logText(), "run 1 "+ad.Binary(), "the CLI started")
 				} else {
 					assert.Empty(t, x.logText(), "the CLI never started")
 				}
@@ -904,6 +913,30 @@ func TestFallbacks(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A skill without exec runs on Claude Code with its built-in tools named:
+// the run whose first event lists those tools and kōjō's own goes on, and
+// the CLI was started with the allow-list and the deny list.
+func TestANarrowedRunOnClaudeCodeNamesItsTools(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}})
+	script := writeMean(meanRight, "Wrote lib/mean.sh.")
+	script[0] = emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+		"tools": []string{"Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write", "mcp__kojo__set_output"}})
+	x.runs(script)
+	id := x.submit(store.Request{Skill: "look"})
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "look")
+	assert.True(t, res.Passed, "the critic accepted: %v", res.Failures)
+	assert.Equal(t, "claude-code", res.Engine)
+	assert.Empty(t, res.Fallback)
+	assert.Empty(t, auditOf(t, x.h, id, "agent.fallback"))
+	log := x.logText()
+	assert.Contains(t, log, `"--tools","Read,Glob,Grep,Edit,Write,MultiEdit,NotebookEdit"`)
+	assert.Contains(t, log, `"--disallowedTools","EnterWorktree,ExitWorktree,Bash,WebSearch,WebFetch"`)
 }
 
 // Instruction files carry text, not tools: a repository with only

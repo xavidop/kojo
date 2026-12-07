@@ -470,11 +470,11 @@ func TestAgyReportsTheToolsItOffers(t *testing.T) {
 	require.True(t, ok, "agy checks the tools a run offers")
 	// run_workflow is in every init list seen and runs a script whatever the
 	// deny rules say (TestAgyWorkflowsRunUnderTheDenyRules).
-	assert.Equal(t, []string{"run_workflow"}, c.Unverified(first.Tools), "every other tool 1.5.3 lists is verified")
-	assert.Equal(t, []string{"run_workflow", "new_writer"}, c.Unverified(append(slices.Clone(first.Tools), "new_writer")))
-	assert.Empty(t, c.Unverified([]string{"run_command", "view_file", "call_mcp_tool"}))
+	assert.Equal(t, []string{"run_workflow"}, c.Unverified(Config{}, first.Tools), "every other tool 1.5.3 lists is verified")
+	assert.Equal(t, []string{"run_workflow", "new_writer"}, c.Unverified(Config{}, append(slices.Clone(first.Tools), "new_writer")))
+	assert.Empty(t, c.Unverified(Config{}, []string{"run_command", "view_file", "call_mcp_tool"}))
 	for _, name := range Names() {
-		if name == "agy" {
+		if name == "agy" || name == "claude-code" {
 			continue
 		}
 		a, _ := Get(name)
@@ -527,7 +527,7 @@ func TestAgyNamesAnMCPCallByItsServerAndTool(t *testing.T) {
 	// 1.5.25's init event lists the tools 1.5.3's did.
 	require.Equal(t, Note, evs[0].Kind)
 	assert.Len(t, evs[0].Tools, 60)
-	assert.Equal(t, []string{"run_workflow"}, agyAdapter(t).(ToolChecker).Unverified(evs[0].Tools))
+	assert.Equal(t, []string{"run_workflow"}, agyAdapter(t).(ToolChecker).Unverified(Config{}, evs[0].Tools))
 }
 
 // The deny rules do not reach agy's run_workflow (workflow.jsonl: cut from a
@@ -564,7 +564,7 @@ func TestAgyWorkflowsRunUnderTheDenyRules(t *testing.T) {
 	assert.True(t, ran.Changes, "and counts as a change")
 
 	require.Equal(t, Note, evs[0].Kind)
-	assert.Contains(t, agyAdapter(t).(ToolChecker).Unverified(evs[0].Tools), "run_workflow",
+	assert.Contains(t, agyAdapter(t).(ToolChecker).Unverified(Config{}, evs[0].Tools), "run_workflow",
 		"a narrowed run that lists the tool is stopped as it starts")
 }
 

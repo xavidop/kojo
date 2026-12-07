@@ -44,7 +44,7 @@ func TestClaudeCommand(t *testing.T) {
 		"--permission-mode", "bypassPermissions", "--model", "claude-opus-5-5",
 		"--append-system-prompt-file", "/h/system.md", "--mcp-config", "/h/mcp.json",
 		"--strict-mcp-config", "--setting-sources", "user", "--disable-slash-commands",
-		"--max-turns", "30"}, a.Command(base))
+		"--max-turns", "30", "--disallowedTools", "EnterWorktree,ExitWorktree"}, a.Command(base))
 
 	all := base
 	all.Web = false
@@ -57,7 +57,8 @@ func TestClaudeCommand(t *testing.T) {
 		"--append-system-prompt-file", "/h/system.md", "--mcp-config", "/h/mcp.json",
 		"--strict-mcp-config", "--setting-sources", "user", "--disable-slash-commands",
 		"--max-turns", "30", "--max-budget-usd", "1.5",
-		"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,EnterWorktree,WebSearch,WebFetch",
+		"--tools", "Read,Glob,Grep",
+		"--disallowedTools", "EnterWorktree,ExitWorktree,Bash,Edit,Write,MultiEdit,NotebookEdit,WebSearch,WebFetch",
 		"--plugin-dir", "/h/plugins/p", "--plugin-dir", "/h/plugins/q",
 		"--effort", "high"}, a.Command(all))
 
@@ -69,8 +70,107 @@ func TestClaudeCommand(t *testing.T) {
 
 	web := base
 	web.NoShell = true
-	assert.Contains(t, a.Command(web), "Bash")
-	assert.NotContains(t, a.Command(web), "WebSearch,WebFetch")
+	assert.Contains(t, a.Command(web), "EnterWorktree,ExitWorktree,Bash")
+	assert.NotContains(t, strings.Join(a.Command(web), " "), "ExitWorktree,Bash,WebSearch")
+}
+
+// A skill whose tools lack exec or the write tools gets Claude Code's built-in
+// tools by name (`--tools`): what the skill's tools map to and nothing else.
+// The tools that start other agents or schedule work (Task, Workflow,
+// CronCreate, ScheduleWakeup, SendMessage) are never on the list, nor is
+// ToolSearch: 2.1.337 lists an MCP server's tools whatever `--tools` says.
+// A skill with all its tools keeps the CLI's default set. The deny list
+// stays beside the allow-list: on 2.1.337 a denied tool is off even when
+// `--tools` names it.
+func TestClaudeNarrowsWithAnAllowList(t *testing.T) {
+	a := claudeAdapter(t)
+	flag := func(c Config, name string) (string, bool) {
+		argv := a.Command(c)
+		for i, arg := range argv {
+			if arg == name {
+				return argv[i+1], true
+			}
+		}
+		return "", false
+	}
+	for _, c := range []struct {
+		name          string
+		cfg           Config
+		tools, denied string
+	}{
+		{name: "every tool", cfg: Config{Web: true}, denied: "EnterWorktree,ExitWorktree"},
+		{name: "every tool, no web", cfg: Config{}, denied: "EnterWorktree,ExitWorktree,WebSearch,WebFetch"},
+		{name: "no shell", cfg: Config{NoShell: true, Web: true},
+			tools: "Read,Glob,Grep,Edit,Write,MultiEdit,NotebookEdit,WebSearch,WebFetch", denied: "EnterWorktree,ExitWorktree,Bash"},
+		{name: "no editing", cfg: Config{NoEdit: true, Web: true},
+			tools: "Read,Glob,Grep,Bash,WebSearch,WebFetch", denied: "EnterWorktree,ExitWorktree,Edit,Write,MultiEdit,NotebookEdit"},
+		{name: "reading only", cfg: Config{NoShell: true, NoEdit: true, Web: true},
+			tools: "Read,Glob,Grep,WebSearch,WebFetch", denied: "EnterWorktree,ExitWorktree,Bash,Edit,Write,MultiEdit,NotebookEdit"},
+		{name: "reading only, no web", cfg: Config{NoShell: true, NoEdit: true},
+			tools: "Read,Glob,Grep", denied: "EnterWorktree,ExitWorktree,Bash,Edit,Write,MultiEdit,NotebookEdit,WebSearch,WebFetch"},
+	} {
+		c.cfg.Home, c.cfg.Model = "/h", "claude-haiku-5-5"
+		tools, has := flag(c.cfg, "--tools")
+		assert.Equal(t, c.tools != "", has, c.name)
+		assert.Equal(t, c.tools, tools, c.name)
+		denied, _ := flag(c.cfg, "--disallowedTools")
+		assert.Equal(t, c.denied, denied, c.name)
+		for _, never := range []string{"Task", "Workflow", "CronCreate", "ScheduleWakeup", "SendMessage", "ToolSearch", "Monitor"} {
+			assert.NotContains(t, strings.Split(tools, ","), never, c.name)
+		}
+	}
+}
+
+// The init event lists the tools a run offers. For a narrowed run, a built-in
+// tool outside the allow-list means the CLI did not do what `--tools` asks (a
+// release that ignores or renames the flag), and the core stops the run. An
+// MCP server's tools are kōjō's bridge's and are not Claude Code's to list.
+func TestClaudeChecksTheToolsANarrowedRunOffers(t *testing.T) {
+	a := claudeAdapter(t)
+	tc, ok := a.(ToolChecker)
+	require.True(t, ok, "Claude Code checks the tools a narrowed run offers")
+	init := func(tools string) []string {
+		evs, err := a.Parse([]byte(`{"type":"system","subtype":"init","model":"claude-haiku-5-5","claude_code_version":"2.1.337","tools":` + tools + `}`))
+		require.NoError(t, err)
+		require.Len(t, evs, 1)
+		require.Equal(t, Note, evs[0].Kind)
+		return evs[0].Tools
+	}
+	readOnly := Config{NoShell: true, NoEdit: true}
+	// What 2.1.337 lists with `--tools Read,Glob,Grep` and kōjō's server.
+	asked := init(`["Glob","Grep","Read","mcp__kojo__set_output"]`)
+	assert.Equal(t, []string{"Glob", "Grep", "Read", "mcp__kojo__set_output"}, asked)
+	assert.Empty(t, tc.Unverified(readOnly, asked))
+	// What it listed for the same skill with the deny list alone
+	// (background.jsonl, a live run before the allow-list).
+	first := readFile(t, a, "testdata/claude/background.jsonl")[0]
+	require.Contains(t, first.Tools, "Workflow")
+	assert.Equal(t, []string{"Task", "CronCreate", "CronDelete", "CronList", "EnterWorktree", "ExitWorktree", "ListAgents",
+		"ReportFindings", "ScheduleWakeup", "SendMessage", "TaskStop", "ToolSearch", "Workflow"}, tc.Unverified(readOnly, first.Tools))
+
+	// The list follows what was narrowed.
+	withShell := init(`["Bash","Glob","Grep","Read","mcp__kojo__set_output"]`)
+	assert.Equal(t, []string{"Bash"}, tc.Unverified(readOnly, withShell))
+	assert.Empty(t, tc.Unverified(Config{NoEdit: true}, withShell))
+	assert.Equal(t, []string{"Write"}, tc.Unverified(Config{NoEdit: true}, init(`["Bash","Read","Write"]`)))
+	assert.Empty(t, tc.Unverified(Config{NoShell: true}, init(`["Read","Edit","Write","NotebookEdit"]`)))
+	assert.Equal(t, []string{"WebFetch"}, tc.Unverified(readOnly, init(`["Read","WebFetch"]`)))
+	web := readOnly
+	web.Web = true
+	assert.Empty(t, tc.Unverified(web, init(`["Read","WebFetch","WebSearch"]`)))
+	// A run that is not narrowed has the CLI's own set: nothing to check.
+	assert.Empty(t, tc.Unverified(Config{Web: true}, first.Tools))
+
+	// agy has a check of its own; Codex cannot narrow and Grok was never
+	// run.
+	for _, name := range Names() {
+		if name == "claude-code" || name == "agy" {
+			continue
+		}
+		ad, _ := Get(name)
+		_, checks := ad.(ToolChecker)
+		assert.False(t, checks, name)
+	}
 }
 
 func TestClaudeEnvAndFiles(t *testing.T) {
@@ -392,14 +492,18 @@ func TestClaudeNoEditTurnsOffTheWorktreeTool(t *testing.T) {
 		}
 		return nil
 	}
+	// Off on every run: a skill with the write tools that entered a worktree
+	// would leave its edits on another branch, in a directory of the
+	// workspace.
 	base := Config{Home: "/h", Model: "claude-haiku-5-5", Web: true}
-	noEdit := base
-	noEdit.NoEdit = true
-	for tool := range wrote {
-		assert.Contains(t, off(noEdit), tool, "a skill without the write tools")
-		assert.NotContains(t, off(base), tool, "a skill with them keeps the CLI's tools")
+	noEdit, noShell := base, base
+	noEdit.NoEdit, noShell.NoShell = true, true
+	for _, c := range []Config{base, noEdit, noShell} {
+		assert.Contains(t, off(c), "EnterWorktree")
+		assert.Contains(t, off(c), "ExitWorktree")
 	}
-	noShell := base
-	noShell.NoShell = true
-	assert.Equal(t, []string{"Bash"}, off(noShell))
+	ch, ok := a.(interface{ Changes(string) bool })
+	require.True(t, ok)
+	assert.True(t, ch.Changes("EnterWorktree"))
+	assert.True(t, ch.Changes("ExitWorktree"))
 }

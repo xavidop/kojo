@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -123,28 +124,86 @@ func (claude) Command(c Config) []string {
 	if c.BudgetUSD > 0 {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(c.BudgetUSD, 'f', -1, 64))
 	}
-	var off []string
+	if c.NoShell || c.NoEdit {
+		args = append(args, "--tools", strings.Join(claudeAllowed(c), ","))
+	}
+	// The worktree tools are off on every run: EnterWorktree makes a
+	// directory and a branch in the repository and moves the session there
+	// (assumptions.go, Claude 9), so a skill's edits would land outside the
+	// workspace kōjō reads. The rest of the deny list repeats what a
+	// narrowed run's allow-list leaves out: a denied tool is off even when
+	// `--tools` names it.
+	off := []string{"EnterWorktree", "ExitWorktree"}
 	if c.NoShell {
-		off = append(off, "Bash")
+		off = append(off, claudeShellTools...)
 	}
 	if c.NoEdit {
-		// EnterWorktree makes a directory and a branch in the repository
-		// (assumptions.go, Claude 9).
-		off = append(off, "Edit", "Write", "MultiEdit", "NotebookEdit", "EnterWorktree")
+		off = append(off, claudeEditTools...)
 	}
 	if !c.Web {
-		off = append(off, "WebSearch", "WebFetch")
+		off = append(off, claudeWebTools...)
 	}
-	if len(off) > 0 {
-		args = append(args, "--disallowedTools", strings.Join(off, ","))
-	}
+	args = append(args, "--disallowedTools", strings.Join(off, ","))
 	for _, p := range c.PluginDirs {
 		args = append(args, "--plugin-dir", p.Dir)
 	}
 	return append(args, c.Args...)
 }
 
+// Claude Code's built-in tools, by what a skill's tools map to. MultiEdit is
+// from older versions; `--tools` ignores a name the CLI does not have.
+var (
+	claudeReadTools  = []string{"Read", "Glob", "Grep"}
+	claudeShellTools = []string{"Bash"}
+	claudeEditTools  = []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}
+	claudeWebTools   = []string{"WebSearch", "WebFetch"}
+)
+
+// claudeAllowed is the `--tools` list of a narrowed run: the reading tools,
+// the shell when the skill has exec, the editing tools when it has the write
+// tools, the web tools when the run may use them. Nothing else: not the
+// tools that start other agents or schedule work (Task, Workflow, CronCreate,
+// ScheduleWakeup, SendMessage, Monitor), whose agents a deny list has to be
+// trusted to reach, and not ToolSearch, which a run needs only to load tools
+// the CLI deferred; with `--tools` set, 2.1.337 offers an MCP server's tools
+// directly (assumptions.go, Claude 10).
+func claudeAllowed(c Config) []string {
+	out := slices.Clone(claudeReadTools)
+	if !c.NoShell {
+		out = append(out, claudeShellTools...)
+	}
+	if !c.NoEdit {
+		out = append(out, claudeEditTools...)
+	}
+	if c.Web {
+		out = append(out, claudeWebTools...)
+	}
+	return out
+}
+
+// Narrow: a narrowed run names its built-in tools (claudeAllowed) and the
+// core checks the run's first event against that list (Unverified).
 func (claude) Narrow(noShell, noEdit bool) bool { return true }
+
+// Unverified lists the built-in tools a narrowed run offers outside its
+// allow-list: a Claude Code that ignored `--tools`, or knows it by another
+// name. An MCP server's tools (`mcp__<server>__<tool>`) are not built in:
+// the only servers a narrowed run has are the ones kōjō's bridge serves
+// (ruling R10: no repository configuration). A run that is not narrowed has
+// the CLI's own set and nothing to check.
+func (claude) Unverified(c Config, tools []string) []string {
+	if !c.NoShell && !c.NoEdit {
+		return nil
+	}
+	allowed := claudeAllowed(c)
+	var out []string
+	for _, t := range tools {
+		if !strings.HasPrefix(t, "mcp__") && !slices.Contains(allowed, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
 
 // RepoPaths: .claude (settings, hooks, agents, commands, skills) and
 // .mcp.json. CLAUDE.md and CLAUDE.local.md are instructions only.
@@ -154,7 +213,7 @@ func (claude) RepoPaths() []string {
 
 func (claude) LoadPlugins(Config) []string { return nil }
 
-var changingTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "EnterWorktree": true, "Bash": true}
+var changingTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "EnterWorktree": true, "ExitWorktree": true, "Bash": true}
 
 type claudeLine struct {
 	Type    string `json:"type"`
@@ -181,6 +240,8 @@ type claudeLine struct {
 	Cost     float64 `json:"total_cost_usd"`
 	Model    string  `json:"model"`
 	Version  string  `json:"claude_code_version"`
+	// Tools, on the init line: the tools the run offers its model.
+	Tools []string `json:"tools"`
 }
 
 // claudeUsage is the API's usage object. The three input counts are
@@ -237,7 +298,7 @@ func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 		if l.Subtype == "init" && l.Model != "" {
 			text = "claude " + l.Version + " started with " + l.Model
 		}
-		return []Event{{Kind: Note, Text: text, Model: l.Model}}, nil
+		return []Event{{Kind: Note, Text: text, Model: l.Model, Tools: l.Tools}}, nil
 	case "assistant":
 		var blocks []claudeBlock
 		_ = json.Unmarshal(l.Message.Content, &blocks)

@@ -996,7 +996,8 @@ func (c *cliRun) handle(e agents.Event) {
 		}
 		if len(e.Tools) > 0 && c.ch.narrowed() {
 			if tc, ok := c.ch.Adapter.(agents.ToolChecker); ok {
-				if bad := tc.Unverified(e.Tools); len(bad) > 0 {
+				cfg := agents.Config{NoShell: c.ch.noShell, NoEdit: c.ch.noEdit, Web: c.ch.web}
+				if bad := tc.Unverified(cfg, e.Tools); len(bad) > 0 {
 					c.unverified = bad
 					c.halt(&unverifiedToolsError{tools: bad})
 					return

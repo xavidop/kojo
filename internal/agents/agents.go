@@ -162,13 +162,12 @@ type WebLimiter interface {
 	CanDisableWeb() bool
 }
 
-// ToolChecker is implemented by an adapter whose narrowing (Narrow) was
-// verified against the tools one version of its CLI offered. Its parser
-// reports the tools a run offers on a Note with Tools set; Unverified
-// returns those outside the verified set, in the order given. The core
-// stops a narrowed run that offers one, since a deny rule may not cover a
-// tool nobody tried, and runs the skill on kōjō's own agent instead
-// (ruling R12).
+// ToolChecker is implemented by an adapter that can tell, from the tools a
+// run offers, that its narrowing did not take. Its parser reports the tools
+// on a Note with Tools set; Unverified returns those a run with c's NoShell,
+// NoEdit and Web should not have, in the order given. The core stops a
+// narrowed run that offers one, before the model is asked anything, and
+// runs the skill on kōjō's own agent instead (fallback `unverified_tools`).
 type ToolChecker interface {
-	Unverified(tools []string) []string
+	Unverified(c Config, tools []string) []string
 }

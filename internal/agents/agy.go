@@ -199,7 +199,7 @@ func init() {
 }
 
 // Unverified lists the tools outside agyVerifiedTools.
-func (agy) Unverified(tools []string) []string {
+func (agy) Unverified(_ Config, tools []string) []string {
 	var out []string
 	for _, t := range tools {
 		if !agyVerifiedTools[t] {

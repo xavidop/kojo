@@ -961,8 +961,6 @@ func TestLiveAgents(t *testing.T) {
 			assert.Positive(t, ses.TokensIn+ses.TokensOut, "the run's tokens were counted")
 			assert.Positive(t, ses.CostUSD, "and priced")
 			assert.Less(t, ses.CostUSD, liveBudget, "one run costs under $%.2f", liveBudget)
-			// kōjō prices input and output tokens and nothing for the ones a
-			// provider read from its cache, so its count is below the bill.
 			// Claude Code says what the run cost: that is under the budget too.
 			if own, _ := out["reported_cost_usd"].(float64); own > 0 {
 				assert.Less(t, own, liveBudget, "by the CLI's own figure")

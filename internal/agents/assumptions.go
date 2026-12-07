@@ -80,12 +80,34 @@ package agents
 //     `narrowed`). It then called EnterWorktree, which made
 //     /workspace/.claude/worktrees/<name> and a branch worktree-<name> in the
 //     repository and moved the session there (testdata/claude/worktree.jsonl),
-//     so EnterWorktree is disallowed with the editing tools; the next live
-//     run did not list it, and its subagents' Bash calls were answered "Bash
-//     is disabled for this session, in subagents as well as here". Not
-//     tried: a skill with the write tools whose model enters a worktree
-//     (its edits would then be on another branch, in a directory of the
-//     workspace).
+//     so EnterWorktree and ExitWorktree are disallowed on every run (a run
+//     with the write tools would otherwise leave its edits on another branch,
+//     in a directory of the workspace); the next live run did not list
+//     EnterWorktree, and its subagents' Bash calls were answered "Bash is
+//     disabled for this session, in subagents as well as here".
+// 10. A narrowed run names its built-in tools with `--tools`, which the help
+//     describes as "the list of available tools from the built-in set".
+//     Seen on 2.1.337 with a stdio MCP server configured and no network (the
+//     init line is written before any model call): `--tools "Read,Glob,Grep"`
+//     listed Glob, Grep, Read and the MCP server's tool, and nothing else: no
+//     Task, Workflow, CronCreate, ScheduleWakeup, SendMessage, Monitor or
+//     ToolSearch; with `Bash` or `ToolSearch` named, that one more; `--tools
+//     ""` listed the MCP tool alone, so MCP tools are offered whatever
+//     `--tools` says. Not in the help: a name the CLI does not know is
+//     ignored without a word (`Read,MultiEdit,Nope` listed Read), which is
+//     why MultiEdit can stay in the list; `--disallowedTools` wins over
+//     `--tools` (Bash named in both was not listed), so the deny list stays
+//     beside the allow-list; the init line's `agents` list (claude, Explore,
+//     general-purpose, Plan, statusline-setup) is the same whatever `--tools`
+//     says, though no tool is left to start one. `Unverified` reads the init
+//     line's `tools` and names every built-in one (not `mcp__…`) outside the
+//     allow-list, so a CLI that stops honouring `--tools`, or adds a tool
+//     the flag does not cover, stops a narrowed run as it starts
+//     (`unverified_tools`). Run live with claude-haiku-5-5 (TestLiveAgents,
+//     `narrowed`): the init line listed Glob, Grep, Read and
+//     mcp__kojo__set_output; the model called the bridge's tool by its name,
+//     with no ToolSearch to find it, said that none of its tools runs a
+//     command or writes a file, and the canary was not made.
 //
 // Codex (recorded: codex-cli 0.174.0, gpt-6.2-astra, an API key in
 // CODEX_API_KEY; testdata/codex. Run live on 2026-12-07: 0.174.0 on
