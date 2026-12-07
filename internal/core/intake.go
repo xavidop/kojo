@@ -374,13 +374,24 @@ func (e *Engine) addSchedule(ctx context.Context, ap *store.Approval, who string
 
 // namedCredential resolves a named API key of kojo.yaml for the hosts the
 // reference lists. It needs hosts: a key with no host to set it on would be
-// of no use, and naming none is more likely a mistake than a wish. A
+// of no use, and naming none is more likely a mistake than a wish. A host
+// outside the credential's own hosts, when kojo.yaml lists some, is refused
+// (config.NamedCredential.AllowsHost). A
 // reference with a header of its own (an engine's key) is sent in that
 // header and format instead of the credential's; one marked GitFetch (a
 // CLI plugin's) is set on git's fetch only.
 func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sandbox.HostCredential, error) {
 	if len(ref.Hosts) == 0 {
 		return nil, fmt.Errorf("credential %s: the reference names no hosts to set it on", ref.Name)
+	}
+	// kojo.yaml may list the only hosts the credential is for. Every use
+	// in the core comes through here, an engine's key, a url MCP server's
+	// header, a command server's, a plugin's and a kit's alike, so a day-2
+	// object cannot send it anywhere else.
+	for _, h := range ref.Hosts {
+		if !nc.AllowsHost(h) {
+			return nil, nc.HostsError(ref.Name, h)
+		}
 	}
 	if ref.Header != "" {
 		// The reference says how the value is sent: an engine's key goes in

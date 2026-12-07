@@ -90,3 +90,43 @@ func TestMergeCredentialKeepsTheEnginesHeader(t *testing.T) {
 		})
 	}
 }
+
+// A credential that lists its hosts in kojo.yaml resolves for those hosts
+// only, however the reference came about: an engine's key (a header of its
+// own), a plugin's (git's fetch only), an MCP server's or a kit's.
+func TestNamedCredentialKeepsToItsHosts(t *testing.T) {
+	e := &Engine{NamedCredentials: map[string]config.NamedCredential{
+		"anthropic": {Value: "the-value", Hosts: []string{"api.anthropic.com", "*.acme.example", "llm.internal:8443"}},
+	}}
+	resolve := func(ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
+		ref.Name = "anthropic"
+		return e.Credentials().Resolve(context.Background(), "s1", ref)
+	}
+	for _, ref := range []sandbox.CredentialRef{
+		{Hosts: []string{"api.anthropic.com"}},
+		{Hosts: []string{"api.anthropic.com", "gw.acme.example", "llm.internal:8443"}},
+		{Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s"},
+		{Hosts: []string{"git.acme.example"}, GitFetch: true},
+	} {
+		got, err := resolve(ref)
+		require.NoError(t, err, "%v", ref.Hosts)
+		assert.Len(t, got, len(ref.Hosts))
+	}
+	for _, ref := range []sandbox.CredentialRef{
+		{Hosts: []string{"evil.example"}},
+		// One host outside is enough: nothing resolves.
+		{Hosts: []string{"api.anthropic.com", "evil.example"}},
+		// A port is part of an entry.
+		{Hosts: []string{"llm.internal"}},
+		{Hosts: []string{"api.anthropic.com:8443"}},
+		// A pattern wider than the credential's own.
+		{Hosts: []string{"*.example"}},
+		{Hosts: []string{"evil.example"}, Header: "x-api-key", Format: "%s"},
+		{Hosts: []string{"github.com"}, GitFetch: true},
+	} {
+		got, err := resolve(ref)
+		require.ErrorContains(t, err, "the credential anthropic may not be sent to", "%v", ref.Hosts)
+		assert.NotContains(t, err.Error(), "the-value")
+		assert.Empty(t, got)
+	}
+}

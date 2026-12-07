@@ -55,7 +55,7 @@ var liveTools = map[string][]map[string]any{
 
 // demoBoot holds the credentials the demo's engines name. The values are
 // made up; the stand-in for the providers refuses the one that says so.
-var demoBoot = &config.Boot{Credentials: map[string]config.NamedCredential{
+var demoBoot = &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
 	"anthropic": {Value: "demo-accepted"}, "openai": {Value: "demo-refused"},
 	"xai": {Value: "demo-accepted"}, "gemini": {Value: "demo-accepted"},
 }}

@@ -31,7 +31,7 @@ There is no `env` or `secrets` key. A kit never carries a secret, only the name 
 **Credentials.** A credential name must be on the scope's `allowed_credentials` list ([`settings/egress`](/docs/manage/objects/#settingsegress)), which only an admin edits. Two kinds of name resolve:
 
 - **A forge's name** (`github`, `gitlab`, `forgejo`, `bitbucket`) resolves only when it is the forge of the session's own repository, and then only to that repository's clone credentials.
-- **A name from `kojo.yaml`'s [`credentials`](/docs/config-reference/#credentials)** resolves to that API key. The entry needs `hosts`: kojo-proxy sets the key on requests to those hosts, in the credential's `header` and `format`, and the sandbox holds a placeholder. While a skill with that kit runs, any process in its sandbox can use the key on those hosts.
+- **A name from `kojo.yaml`'s [`credentials`](/docs/config-reference/#credentials)** resolves to that API key. The entry needs `hosts`: kojo-proxy sets the key on requests to those hosts, in the credential's `header` and `format`, and the sandbox holds a placeholder. When the credential lists `hosts` of its own in `kojo.yaml`, each of the kit's hosts must be covered by them, or setting up the sandbox fails; without that list the kit decides, among the hosts the scope's allowlist takes, where the key goes. While a skill with that kit runs, any process in its sandbox can use the key on those hosts.
 
 Any other name is an error when the sandbox is set up. A new install's `allowed_credentials` holds the forge names only, so no kit carries a `kojo.yaml` credential until an admin adds its name to the list; once it is there, every kit of the scope may name it, a repository's own `.factory/skills/` kits included.
 

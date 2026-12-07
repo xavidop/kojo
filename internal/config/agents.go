@@ -94,6 +94,21 @@ func (p *EnginePrice) Cost(tokensIn, tokensOut, tokensCached int64) float64 {
 	return (float64(tokensIn)*p.InputPerMTok + float64(tokensOut)*p.OutputPerMTok + float64(tokensCached)*p.CachedInputPerMTok) / 1e6
 }
 
+// CheckBaseURL refuses a base_url that is not https outside dev mode: the
+// CLI's requests to it carry the engine's key, which kojo-proxy sets on a
+// plain http request as on any other. The object's own validation cannot
+// see kojo.yaml's dev, so the API checks it when the object is written, the
+// core before a run, and doctor.
+func (e EngineConfig) CheckBaseURL(dev bool) error {
+	if e.BaseURL == "" || dev {
+		return nil
+	}
+	if u, err := url.Parse(e.BaseURL); err != nil || u.Scheme != "https" {
+		return errors.New("base_url must use https: requests to it carry the engine's key (http is accepted in dev mode only)")
+	}
+	return nil
+}
+
 // RunTimeout is the engine's timeout, or DefaultEngineTimeout. The core
 // caps it further at the sandbox's lifetime.
 func (e EngineConfig) RunTimeout() time.Duration {

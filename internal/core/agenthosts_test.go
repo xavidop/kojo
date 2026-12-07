@@ -1,0 +1,66 @@
+package core_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+// An engine whose key may not go where the CLI would send it does not run:
+// a credential whose hosts in kojo.yaml do not cover the engine's API host,
+// or a base_url that is plain http outside dev mode. The skill runs on
+// kōjō's agent and the fallback says why.
+func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
+	plain := claudeEngine()
+	plain.BaseURL = "http://gateway.acme.example"
+	gateway := claudeEngine()
+	gateway.BaseURL = "https://gateway.acme.example:8443"
+	on := func(cfg config.EngineConfig) *config.AgentSettings {
+		return &config.AgentSettings{Skills: map[string]string{"change": "claude-code"}, Engines: map[string]config.EngineConfig{"claude-code": cfg}}
+	}
+	for _, c := range []struct {
+		name   string
+		engine config.EngineConfig
+		hosts  []string
+		dev    bool
+		reason string
+	}{
+		{name: "no hosts", engine: claudeEngine()},
+		{name: "its host", engine: claudeEngine(), hosts: []string{"api.anthropic.com"}},
+		{name: "another host", engine: claudeEngine(), hosts: []string{"api.openai.com"}, reason: "credential anthropic does not resolve"},
+		{name: "base_url outside the hosts", engine: gateway, hosts: []string{"api.anthropic.com", "gateway.acme.example"},
+			reason: "credential anthropic does not resolve"},
+		{name: "base_url with its port", engine: gateway, hosts: []string{"gateway.acme.example:8443"}},
+		{name: "plain http", engine: plain, reason: "base_url is not https"},
+		{name: "plain http in dev mode", engine: plain, dev: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			x := newCLIFixture(t, cliSetup{agents: on(c.engine)})
+			x.h.engine.Dev = c.dev
+			x.h.engine.NamedCredentials = map[string]config.NamedCredential{"anthropic": {Value: cliSecret, Hosts: c.hosts}}
+			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
+			id := x.submit(store.Request{})
+			x.h.drain()
+			got := x.h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+			res := skillResultOf(t, x.h, id, "change")
+			fallbacks := auditOf(t, x.h, id, "agent.fallback")
+			if c.reason == "" {
+				assert.Equal(t, "claude-code", res.Engine)
+				assert.Empty(t, fallbacks)
+				assert.Len(t, stepsUnder(x.h, id, store.StepAgent, ""), 1, "the CLI ran")
+				return
+			}
+			assert.Equal(t, config.EngineKojo, res.Engine)
+			assert.Equal(t, c.reason, res.Fallback)
+			require.Len(t, fallbacks, 1)
+			assert.Equal(t, c.reason, detailOf(t, fallbacks[0])["reason"])
+			assert.Empty(t, x.logText(), "the CLI never started")
+		})
+	}
+}

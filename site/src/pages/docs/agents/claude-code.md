@@ -23,6 +23,7 @@ The key is a named credential in `kojo.yaml`. Its `header` and `format` are not 
 credentials:
   anthropic:
     value: ${ANTHROPIC_API_KEY}
+    hosts: [api.anthropic.com]
 ```
 
 ```yaml

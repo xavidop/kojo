@@ -211,3 +211,30 @@ func TestMCPServersListsLiveToolsAndFailuresApart(t *testing.T) {
 	assert.Equal(t, 400, e.call(adminTok, "GET", "/api/v1/mcp/servers?scope=nonsense", nil, nil))
 	assert.Equal(t, 400, e.call(adminTok, "GET", "/api/v1/mcp/servers?scope=repo:x", nil, nil))
 }
+
+// An engine's key goes to its base_url, so settings/agents is refused with
+// a plain http one outside dev mode, in any scope.
+func TestAgentsBaseURLNeedsHTTPSOutsideDev(t *testing.T) {
+	body := func(url string) map[string]any {
+		return map[string]any{"content": map[string]any{"engines": map[string]any{"claude-code": map[string]any{
+			"credential": "anthropic", "model": "claude-opus-5-5", "base_url": url,
+			"price": map[string]any{"input_per_mtok": 5, "output_per_mtok": 25, "cached_input_per_mtok": 0.5}}}}}
+	}
+	e := newEnv(t, func(b *config.Boot) {
+		b.Credentials = map[string]config.NamedCredential{"anthropic": {Value: agentsKey}}
+	})
+	for _, scope := range []string{"", "&scope=repo:forgejo/acme/api"} {
+		var refused map[string]any
+		assert.Equal(t, http.StatusBadRequest, e.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents"+scope,
+			body("http://gateway.acme.example/v1"), &refused), scope)
+		assert.Contains(t, refused["error"], "engines.claude-code: base_url must use https")
+		var ok map[string]any
+		assert.Equal(t, http.StatusOK, e.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents"+scope,
+			body("https://gateway.acme.example/v1"), &ok), "%s: %v", scope, ok)
+	}
+
+	dev := agentsEnv(t)
+	var ok map[string]any
+	assert.Equal(t, http.StatusOK, dev.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents",
+		body("http://gateway.acme.example/v1"), &ok), "dev mode takes http: %v", ok)
+}

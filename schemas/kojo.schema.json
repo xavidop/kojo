@@ -678,6 +678,13 @@
         "format": {
           "type": "string",
           "description": "Format is a printf format with one %s that turns the value into the\nheader's value. Default \"Bearer %s\"; \"%s\" sends the value as it is."
+        },
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Hosts are the only hosts the credential may be sent to, written as\negress entries: a hostname or \"*.domain\" for ports 443 and 80, or\neither with \":port\" for that port only. An engine, an MCP server, a\nplugin or a kit that names the credential for another host is\nrefused. Empty means any host the day-2 objects name."
         }
       },
       "additionalProperties": false,

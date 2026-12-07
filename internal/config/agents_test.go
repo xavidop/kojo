@@ -184,3 +184,21 @@ func TestEnginePrice(t *testing.T) {
 		"price":{"input_per_mtok":1,"output_per_mtok":2,"cached_input_per_mtok":0.1}}}}`))
 	assert.Error(t, err, "a tier's price has no cached rate")
 }
+
+// An engine's key goes to its base_url, so that is https outside dev mode.
+func TestEngineBaseURLNeedsHTTPSOutsideDev(t *testing.T) {
+	for url, want := range map[string]bool{
+		"":                           true,
+		"https://gateway.example/v1": true,
+		"http://gateway.example/v1":  false,
+		"HTTP://gateway.example":     false,
+	} {
+		err := config.EngineConfig{BaseURL: url}.CheckBaseURL(false)
+		if want {
+			assert.NoError(t, err, url)
+		} else {
+			assert.ErrorContains(t, err, "https", url)
+		}
+		assert.NoError(t, config.EngineConfig{BaseURL: url}.CheckBaseURL(true), "dev mode takes %q", url)
+	}
+}

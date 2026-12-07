@@ -23,6 +23,7 @@ The key is a named credential. kōjō sets it in `Authorization: Bearer` on `api
 credentials:
   xai:
     value: ${XAI_API_KEY}
+    hosts: [api.x.ai]
 ```
 
 ```yaml

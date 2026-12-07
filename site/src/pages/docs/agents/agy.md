@@ -23,6 +23,7 @@ The key is a Gemini API key as a named credential. kōjō sets it in `x-goog-api
 credentials:
   gemini:
     value: ${GEMINI_API_KEY}
+    hosts: [generativelanguage.googleapis.com]
 ```
 
 ```yaml

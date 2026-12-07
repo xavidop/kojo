@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,7 +52,7 @@ func TestDoctorAgentKeyRefused(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"invalid key ` + testKey + `"}`))
 	}))
 	defer prov.Close()
-	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"anthropic": {Value: testKey}}}
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"anthropic": {Value: testKey}}}
 	cfg := agentsConfig(t, map[string]config.EngineConfig{
 		"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}})
 
@@ -83,7 +84,7 @@ func TestDoctorAgentKeyAccepted(t *testing.T) {
 				_, _ = w.Write([]byte(`{"data":[]}`))
 			}))
 			defer prov.Close()
-			boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey, Header: "X-Other"}}}
+			boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey, Header: "X-Other"}}}
 			status, detail := doctor.CheckEngine(context.Background(), boot, name,
 				config.EngineConfig{Credential: "k", Model: models[name], BaseURL: prov.URL, Price: price,
 					Version: "1.0.0", Timeout: config.Duration(10 * time.Minute)})
@@ -101,7 +102,7 @@ func TestDoctorAgentNoCredentialAndRedirect(t *testing.T) {
 	defer other.Close()
 	prov := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
 	defer prov.Close()
-	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
 
 	s, d := doctor.CheckEngine(context.Background(), boot, "codex",
 		config.EngineConfig{Credential: "missing", Model: "gpt-6.2-sol", BaseURL: prov.URL})
@@ -124,7 +125,7 @@ func TestDoctorAgentHangingProvider(t *testing.T) {
 	}))
 	defer prov.Close()
 	defer close(release)
-	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -136,7 +137,7 @@ func TestDoctorAgentHangingProvider(t *testing.T) {
 func TestDoctorAgentWarnings(t *testing.T) {
 	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer prov.Close()
-	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
 	sha := strings.Repeat("a", 40)
 	cases := []struct {
 		engine string
@@ -304,4 +305,161 @@ func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
 	assert.Contains(t, d, "redirected to another host")
 	assert.NotContains(t, d, testKey)
 	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
+}
+
+// conns counts the connections a server accepted: a refused probe opens none.
+func conns(srv *httptest.Server) *atomic.Int32 {
+	var n atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			n.Add(1)
+		}
+	}
+	return &n
+}
+
+// The engine probe sends the key from kōjō's own host, so it goes through
+// the address guard the proxy and the MCP client use, and to https only
+// outside dev mode. A refused probe opens no connection.
+func TestDoctorAgentProbeIsGuarded(t *testing.T) {
+	prov := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	opened := conns(prov)
+	prov.StartTLS()
+	defer prov.Close()
+	plain := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	plainOpened := conns(plain)
+	plain.Start()
+	defer plain.Close()
+	creds := map[string]config.NamedCredential{"k": {Value: testKey}}
+	engine := func(url string) config.EngineConfig {
+		return config.EngineConfig{Credential: "k", Model: "claude-opus-5-5", BaseURL: url, Price: price, Version: "1.0.0"}
+	}
+	ctx := context.Background()
+
+	// Loopback is not public: refused, nothing sent.
+	s, d := doctor.CheckEngine(ctx, &config.Boot{Credentials: creds}, "claude-code", engine(prov.URL))
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "not public")
+	assert.Equal(t, int32(0), opened.Load(), "no connection to an address that is not public")
+
+	// sandbox.proxy.private_hosts names the host: the probe goes there, as
+	// the CLI's requests do through kojo-proxy. (The test server's
+	// certificate is its own, so the answer is a TLS failure.)
+	var named config.Boot
+	named.Credentials, named.Sandbox.Proxy.PrivateHosts = creds, []string{"127.0.0.1"}
+	s, d = doctor.CheckEngine(ctx, &named, "claude-code", engine(prov.URL))
+	assert.Equal(t, doctor.Fail, s)
+	assert.NotContains(t, d, "not public")
+	assert.Equal(t, int32(1), opened.Load(), "a private host kojo.yaml names is reached")
+
+	// allow_private opens them all.
+	var open config.Boot
+	open.Credentials, open.Sandbox.Proxy.AllowPrivate = creds, true
+	_, d = doctor.CheckEngine(ctx, &open, "claude-code", engine(prov.URL))
+	assert.NotContains(t, d, "not public")
+	assert.Equal(t, int32(2), opened.Load())
+
+	// Plain http outside dev mode: the key would travel in clear.
+	named.Sandbox.Proxy.PrivateHosts = []string{"127.0.0.1"}
+	s, d = doctor.CheckEngine(ctx, &named, "claude-code", engine(plain.URL))
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "base_url must use https")
+	assert.Equal(t, int32(0), plainOpened.Load(), "nothing is sent over plain http")
+
+	// Dev mode takes both.
+	s, d = doctor.CheckEngine(ctx, &config.Boot{Dev: true, Credentials: creds}, "claude-code", engine(plain.URL))
+	assert.Equal(t, doctor.OK, s, d)
+	assert.Equal(t, int32(1), plainOpened.Load())
+}
+
+// A credential that lists its hosts is not sent anywhere else, by doctor's
+// probes either: an engine's key, a url MCP server's header, a command
+// server's variable.
+func TestDoctorKeepsACredentialToItsHosts(t *testing.T) {
+	var hits atomic.Int32
+	prov := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer prov.Close()
+	host := strings.TrimPrefix(prov.URL, "http://")
+	ctx := context.Background()
+	engine := config.EngineConfig{Credential: "k", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price, Version: "1.0.0"}
+	boot := func(hosts ...string) *config.Boot {
+		return &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey, Hosts: hosts}}}
+	}
+
+	s, d := doctor.CheckEngine(ctx, boot("api.anthropic.com"), "claude-code", engine)
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "the credential k may not be sent to "+host)
+	assert.Contains(t, d, "credentials.k.hosts")
+	assert.Equal(t, int32(0), hits.Load(), "the key is not sent to a host it is not for")
+	assert.NotContains(t, d, testKey)
+
+	s, d = doctor.CheckEngine(ctx, boot("api.anthropic.com", host), "claude-code", engine)
+	assert.Equal(t, doctor.OK, s, d)
+	assert.Equal(t, int32(1), hits.Load())
+
+	// Without base_url the key goes to the adapter's own host.
+	engine.BaseURL = ""
+	s, d = doctor.CheckEngine(ctx, boot("api.openai.com"), "claude-code", engine)
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "may not be sent to api.anthropic.com")
+
+	// A url MCP server.
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	mcpHost := strings.TrimPrefix(srv.URL, "http://")
+	server := config.MCPServer{URL: srv.URL, Credential: "k", Tools: []string{"search"}}
+	s, d = doctor.CheckMCPServer(ctx, boot("docs.example.com"), "docs", server)
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "the credential k may not be sent to "+mcpHost)
+	assert.Nil(t, auth.Load(), "the server saw no request")
+	s, d = doctor.CheckMCPServer(ctx, boot(mcpHost), "docs", server)
+	assert.Equal(t, doctor.OK, s, d)
+
+	// A command server's variable names the hosts it is set on.
+	cmd := config.MCPServer{Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
+		Env: map[string]config.MCPEnv{"TOKEN": {Credential: "k", Hosts: []string{"api.example.com"}}}}
+	s, d = doctor.CheckMCPServer(ctx, boot("other.example.com"), "local", cmd)
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "may not be sent to api.example.com")
+	s, d = doctor.CheckMCPServer(ctx, boot("*.example.com"), "local", cmd)
+	assert.Equal(t, doctor.OK, s, d)
+}
+
+// A credential an engine or an MCP server uses and that lists no hosts is a
+// warning: the day-2 objects then decide where it goes.
+func TestDoctorWarnsForAUsedCredentialWithoutHosts(t *testing.T) {
+	prov := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer prov.Close()
+	host := strings.TrimPrefix(prov.URL, "http://")
+	sha := strings.Repeat("a", 40)
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
+		"anthropic": {Value: testKey},
+		"plugins":   {Value: testKey},
+		"docs":      {Value: testKey},
+		"env":       {Value: testKey},
+		"pinned":    {Value: testKey, Hosts: []string{host}},
+		"unused":    {Value: testKey},
+	}}
+	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{
+			"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price,
+				Plugins: []config.AgentPlugin{{Name: "p", Source: "github.com/acme/p", Ref: sha, Credential: "plugins"}}},
+			"codex": {Credential: "pinned", Model: "gpt-6.2-sol", BaseURL: prov.URL, Price: price, Timeout: config.Duration(time.Minute)},
+		}}, "test", "")
+		require.NoError(t, err)
+		_, err = cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+			"docs": {URL: "https://docs.example.com/mcp", Credential: "docs", Tools: []string{"*"}},
+			"local": {Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
+				Env: map[string]config.MCPEnv{"TOKEN": {Credential: "env", Hosts: []string{"api.example.com"}}}},
+		}}, "test", "")
+		require.NoError(t, err)
+	})
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	for _, name := range []string{"anthropic", "plugins", "docs", "env"} {
+		assert.Equal(t, doctor.Warn, status(r, "credential "+name), name)
+		assert.Contains(t, detail(r, "credential "+name), "credentials."+name+".hosts")
+	}
+	assert.Equal(t, "(missing)", status(r, "credential pinned"), "a credential with hosts has nothing to warn about")
+	assert.Equal(t, "(missing)", status(r, "credential unused"), "nor has one nothing uses")
+	assert.Equal(t, doctor.OK, status(r, "agents codex"), detail(r, "agents codex"))
 }

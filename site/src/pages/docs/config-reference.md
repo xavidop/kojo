@@ -618,8 +618,9 @@ alerts:
 | `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". **Required.** |
 | `header` | string | Header is the request header the value goes in. Default "Authorization". |
 | `format` | string | Format is a printf format with one %s that turns the value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
+| `hosts` | list of strings | Hosts are the only hosts the credential may be sent to, written as egress entries: a hostname or "*.domain" for ports 443 and 80, or either with ":port" for that port only. An engine, an MCP server, a plugin or a kit that names the credential for another host is refused. Empty means any host the day-2 objects name. |
 
-API keys by name. A kit or an agent engine names one, and kojo-proxy sets it on requests to the hosts that kit allows; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
+API keys by name. A kit, an agent engine or an MCP server names one, and kojo-proxy sets it on requests to the hosts that kit, engine or server names; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it the key goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
 
 ```yaml
 credentials:
@@ -627,8 +628,10 @@ credentials:
     value: "${ANTHROPIC_API_KEY}"
     header: x-api-key
     format: "%s"
+    hosts: [api.anthropic.com]
   openai:
     value: "${OPENAI_API_KEY}"          # sent as `Authorization: Bearer <key>`
+    hosts: [api.openai.com]
 ```
 
 ### `mcp`

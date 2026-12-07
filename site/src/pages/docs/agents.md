@@ -27,6 +27,7 @@ Two things are needed: a named credential in `kojo.yaml`, and an engine entry in
 credentials:
   anthropic:
     value: ${ANTHROPIC_API_KEY}
+    hosts: [api.anthropic.com]
 ```
 
 ```yaml
@@ -46,7 +47,7 @@ objects:
           price: {input_per_mtok: 4, output_per_mtok: 20, cached_input_per_mtok: 0.2}
 ```
 
-- **`credentials`** (in [`kojo.yaml`](/docs/config-reference/#credentials)) holds the key by name, from the environment or a secret. It is never stored in Postgres or shown in the dashboard, and changing it needs a restart. kōjō gives the sandbox a placeholder; [kojo-proxy](/docs/sandboxes/proxy/) puts the key on requests to the engine's API host on the way out. The credential's own `header` and `format` do not apply to an engine: each CLI sends its key in one header, and kōjō sets the key in that one (`x-api-key` for Claude Code, `x-goog-api-key` for `agy`, `Authorization: Bearer` for Codex and Grok).
+- **`credentials`** (in [`kojo.yaml`](/docs/config-reference/#credentials)) holds the key by name, from the environment or a secret. It is never stored in Postgres or shown in the dashboard, and changing it needs a restart. kōjō gives the sandbox a placeholder; [kojo-proxy](/docs/sandboxes/proxy/) puts the key on requests to the engine's API host on the way out. The credential's own `header` and `format` do not apply to an engine: each CLI sends its key in one header, and kōjō sets the key in that one (`x-api-key` for Claude Code, `x-goog-api-key` for `agy`, `Authorization: Bearer` for Codex and Grok). `hosts` lists the only hosts the key may be sent to: the provider's API host, or the host of the engine's `base_url` (with its port when that is not 443). Without it the key goes wherever `settings/agents` points the engine, and `kojo doctor` warns; see [Named credentials](/docs/security/#named-credentials).
 - **`settings/agents`** says which engine runs each skill, and how each CLI is set up: model, price, version, timeout, extra hosts, plugins. It is an [admin](/docs/manage/objects/#settingsagents) object. A repository's object overrides the org's. Without it every skill runs on `kojo`.
 
 Each engine needs `credential`, `model` and `price`. The price is required because every turn of a CLI is priced as it arrives, so spend limits are checked during the run (against the tokens kōjō counts: see Cost and limits).
@@ -163,7 +164,8 @@ A CLI does not run in these cases. The skill runs on kōjō's agent, `agent.fall
 | `untrusted request` | The request is not trusted. |
 | `no sandbox` | The skill's kit needs no sandbox. |
 | `engine not configured` | `settings/agents` has no entry for the engine. |
-| `credential <name> does not resolve` | `kojo.yaml` has no such credential, or it has no value for the engine's API host. |
+| `credential <name> does not resolve` | `kojo.yaml` has no such credential, or the credential's `hosts` there do not cover the engine's API host. |
+| `base_url is not https` | The engine's `base_url` is plain `http://` and kōjō is not in dev mode: the key would travel in clear. |
 | `skill tools cannot be narrowed on <engine>` | The skill's `tools` lack `exec`, or lack both `write_file` and `edit_file`, and the CLI cannot turn its own matching tools off. Codex and `agy` cannot. |
 | `web tools cannot be turned off on <engine>` | The CLI cannot turn its provider-side web tools off and the engine's `web` is not on for this run. Only `agy` cannot. |
 | `fork's code in the workspace` | The workspace holds a fork's code (a pull request from a fork): while a run lasts, the engine's key works for any process in the sandbox. |

@@ -573,9 +573,9 @@ An engine's entry:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. The key goes in the header the CLI sends, whatever header and format the credential names: those apply to kits and MCP servers. |
+| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves, and whether the credential's `hosts` in `kojo.yaml` cover the engine's API host, is checked when the engine is used and by `kojo doctor`, not when the object is saved. The key goes in the header the CLI sends, whatever header and format the credential names: those apply to kits and MCP servers. |
 | `model` | Required | The model the CLI is asked for |
-| `base_url` | The provider's | An `http://` or `https://` address that replaces the API host, for a gateway |
+| `base_url` | The provider's | An `https://` address that replaces the API host, for a gateway. The engine's key is sent there, so `http://` is accepted in dev mode only: outside it the object is refused when saved. When the credential lists `hosts` in `kojo.yaml`, this host must be one of them |
 | `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
 | `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/), and `cached_input_per_mtok` for the input tokens the provider read from its cache. Zero is allowed. Without `cached_input_per_mtok` cached input costs nothing and no limit counts it; `kojo doctor` warns about a price that has an input or an output rate and no cached rate. |
 | `timeout` | `30m` | How long one run may last, at least `1m` |
@@ -635,7 +635,7 @@ A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is r
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the `credential`'s header is sent only to the configured address. Configure the server at its final address. |
-| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. |
+| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. When the entry lists `hosts`, the server's host (with its port when that is not 443 or 80) must be one of them, or the server is not dialed. |
 | `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
 | `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
 | `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist while the server runs. |

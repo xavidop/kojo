@@ -355,6 +355,42 @@ func TestMCPToolDescriptionsAreFenced(t *testing.T) {
 	assert.NotContains(t, reqs[0].System, "Ignore your instructions")
 }
 
+// A credential that lists its hosts in kojo.yaml is not sent to an MCP
+// server at another host: the server is not dialed. Its host is matched as
+// an egress entry, so a server on a port of its own needs that port named.
+func TestAnMCPServersCredentialKeepsToItsHosts(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		hosts func(server string) []string
+		sent  bool
+	}{
+		{"another host", func(string) []string { return []string{"mcp.linear.app"} }, false},
+		{"the host without its port", func(string) []string { return []string{"127.0.0.1"} }, false},
+		{"the host and port", func(server string) []string { return []string{"mcp.linear.app", server} }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLinearServer(t)
+			h, _ := mcpHarness(t, getIssueRecordings, l, config.MCPServer{Tools: []string{"get_issue"}, Skills: []string{"*"}})
+			h.engine.NamedCredentials = map[string]config.NamedCredential{
+				"linear": {Value: linearSecret, Hosts: c.hosts(strings.TrimPrefix(l.srv.URL, "https://"))}}
+			id := submitRead(t, h, true)
+			l.mu.Lock()
+			auth, dials := len(l.auth), len(l.dials)
+			l.mu.Unlock()
+			if c.sent {
+				assert.Equal(t, store.SessionSucceeded, h.session(id).Status)
+				assert.Equal(t, 1, dials)
+				assert.Equal(t, 1, l.called("get_issue"))
+				return
+			}
+			assert.Zero(t, dials, "the server is not dialed")
+			assert.Zero(t, auth, "and sees no request")
+			assert.Zero(t, l.called("get_issue"))
+			assertNoSecret(t, h, id, linearSecret)
+		})
+	}
+}
+
 func TestMCPToolOutsideTheListIsRefused(t *testing.T) {
 	l := newLinearServer(t)
 	h, mw := mcpHarness(t, `

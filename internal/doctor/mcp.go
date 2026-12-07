@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 // mcpProbeTimeout bounds the dial and the tool listing of one server, so a
@@ -70,8 +72,14 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 	if srv.URL == "" {
 		for _, n := range sortedKeys(srv.Env) {
 			if c := srv.Env[n].Credential; c != "" {
-				if _, ok := lookupCredential(boot, c); !ok {
+				nc, ok := lookupCredential(boot, c)
+				if !ok {
 					return Fail, fmt.Sprintf("env %s names the credential %s, which kojo.yaml's credentials do not hold", clip(n), clip(c))
+				}
+				for _, h := range srv.Env[n].Hosts {
+					if !nc.AllowsHost(h) {
+						return Fail, fmt.Sprintf("env %s: %v", clip(n), nc.HostsError(clip(c), clip(h)))
+					}
 				}
 			}
 		}
@@ -117,6 +125,10 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 		nc, ok := lookupCredential(boot, srv.Credential)
 		if !ok {
 			return nil, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(srv.Credential))
+		}
+		// Nothing is sent to a host the credential is not for.
+		if u, err := url.Parse(srv.URL); err == nil && u.Hostname() != "" && !nc.AllowsHost(sandbox.EgressHost(u)) {
+			return nil, nc.HostsError(clip(srv.Credential), clip(sandbox.EgressHost(u))).Error()
 		}
 		o.Header, o.Value = nc.HeaderName(), nc.HeaderValue()
 		secret = nc.Value

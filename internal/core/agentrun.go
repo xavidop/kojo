@@ -36,6 +36,9 @@ const (
 	fallbackNoSandbox     = "no sandbox"
 	fallbackNotConfigured = "engine not configured"
 	fallbackRoot          = "Claude Code refuses to run as root"
+	// fallbackBaseURL is an engine whose base_url is plain http outside
+	// dev mode: the key would travel in clear (config.EngineConfig.CheckBaseURL).
+	fallbackBaseURL = "base_url is not https"
 	// fallbackUnverified is a narrowed run whose CLI offered a tool its
 	// adapter did not allow it (agents.ToolChecker), or went to work
 	// without saying which tools it offers: the run is stopped when that
@@ -179,8 +182,10 @@ func (r *run) engineName(sk *skills.Skill) (name string, named bool) {
 }
 
 // engineFor decides what a skill runs on. A CLI never runs for an untrusted
-// request, without a sandbox, for an engine settings/agents does not set up
-// or whose credential does not resolve, for a skill whose tools the CLI
+// request, without a sandbox, for an engine settings/agents does not set up,
+// whose base_url is plain http outside dev mode or whose credential does
+// not resolve (a name kojo.yaml does not hold, or one whose hosts there do
+// not cover the engine's API host), for a skill whose tools the CLI
 // cannot narrow, on an engine whose own web tools cannot be turned off when
 // web is not on for the run, on a fork's code, as root for Claude Code, or
 // on a workspace holding configuration the CLI would load and cannot skip
@@ -208,6 +213,9 @@ func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbo
 		return fall(fallbackNotConfigured)
 	}
 	ch.Cfg, ch.Adapter = cfg, ad
+	if cfg.CheckBaseURL(r.e.Dev) != nil {
+		return fall(fallbackBaseURL)
+	}
 	if !r.engineCredentialResolves(ctx, cfg, ad) {
 		return fall(fmt.Sprintf(fallbackCredential, cfg.Credential))
 	}

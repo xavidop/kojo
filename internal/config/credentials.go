@@ -20,6 +20,29 @@ type NamedCredential struct {
 	// Format is a printf format with one %s that turns the value into the
 	// header's value. Default "Bearer %s"; "%s" sends the value as it is.
 	Format string `yaml:"format,omitempty" json:"format,omitempty"`
+	// Hosts are the only hosts the credential may be sent to, written as
+	// egress entries: a hostname or "*.domain" for ports 443 and 80, or
+	// either with ":port" for that port only. An engine, an MCP server, a
+	// plugin or a kit that names the credential for another host is
+	// refused. Empty means any host the day-2 objects name.
+	Hosts []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+}
+
+// AllowsHost reports whether the credential may be sent to host, an egress
+// entry (a hostname, or host:port for a port other than 443 and 80; see
+// sandbox.EgressHost). A credential without Hosts may go to any host; one
+// with Hosts only to a host one of them covers, for the same port
+// (HostAllowed). It is the one check every use of a named credential makes:
+// the core where it resolves a name for a host (namedCredential) and
+// doctor's probes.
+func (c NamedCredential) AllowsHost(host string) bool {
+	return len(c.Hosts) == 0 || HostAllowed(c.Hosts, host)
+}
+
+// HostsError is the error for a use of the credential called name on host,
+// which its Hosts do not cover.
+func (c NamedCredential) HostsError(name, host string) error {
+	return fmt.Errorf("the credential %s may not be sent to %s: kojo.yaml lists the hosts it is for (credentials.%s.hosts)", name, host, name)
 }
 
 // MCPBoot is the `mcp` section of kojo.yaml: what the deployment allows
@@ -78,6 +101,11 @@ func (b *Boot) validateCredentials() []error {
 		}
 		if c.Format != "" && (strings.Count(c.Format, "%s") != 1 || strings.Count(c.Format, "%") != 1) {
 			bad("credentials.%s.format %q needs exactly one %%s and no other %%", name, c.Format)
+		}
+		for _, h := range c.Hosts {
+			if err := ValidHostPattern(h); err != nil {
+				bad("credentials.%s.hosts: %v", name, err)
+			}
 		}
 	}
 	for _, h := range b.MCP.PrivateHosts {

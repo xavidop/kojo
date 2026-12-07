@@ -23,6 +23,7 @@ The key is a named credential. kōjō sets it in `Authorization: Bearer` on `api
 credentials:
   openai:
     value: ${OPENAI_API_KEY}
+    hosts: [api.openai.com]
 ```
 
 ```yaml

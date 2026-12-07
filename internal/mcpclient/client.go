@@ -55,6 +55,10 @@ type Options struct {
 	PrivateHosts []string
 	// Dev allows http:// and non-public addresses.
 	Dev bool
+	// AllowPrivate lets every host resolve to a non-public address, as
+	// kojo-proxy's allow_private does. Only GuardedTransport's callers set
+	// it; an MCP server's host is named in PrivateHosts.
+	AllowPrivate bool
 	// Timeout bounds the connection and each call (default 60s).
 	Timeout time.Duration
 	// MaxResult bounds the text of a result in bytes (default 65536).
@@ -128,11 +132,18 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return h.next.RoundTrip(r)
 }
 
+// GuardedTransport is an HTTP transport whose every connection goes through
+// the address guard, as an MCP server's does: for a request kōjō sends with
+// a credential from its own host to an address a day-2 object names
+// (doctor's probe of an engine's API). Only Dev, AllowPrivate, PrivateHosts
+// and TLSConfig of o count. No proxy from the environment is used.
+func GuardedTransport(o Options) *http.Transport { return newTransport(o) }
+
 func newTransport(o Options) *http.Transport {
 	g := &guard{
 		resolve:      o.resolver,
 		dial:         o.dial,
-		dev:          o.Dev,
+		dev:          o.Dev || o.AllowPrivate,
 		privateHosts: o.PrivateHosts,
 		timeout:      10 * time.Second,
 	}

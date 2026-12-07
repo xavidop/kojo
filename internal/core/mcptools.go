@@ -689,7 +689,9 @@ func (m *mcpSet) urlCredential(ctx context.Context, srv config.NamedMCPServer) (
 	if err != nil || u.Hostname() == "" {
 		return sandbox.HostCredential{}, fmt.Errorf("the url of the MCP server %s has no host", srv.Name)
 	}
-	hcs, err := m.r.e.Credentials().Resolve(ctx, m.r.ses.ID, sandbox.CredentialRef{Name: srv.Credential, Hosts: []string{u.Hostname()}})
+	// The host as an egress entry, with its port when that is not 443 or
+	// 80: what the credential's own hosts in kojo.yaml are matched against.
+	hcs, err := m.r.e.Credentials().Resolve(ctx, m.r.ses.ID, sandbox.CredentialRef{Name: srv.Credential, Hosts: []string{sandbox.EgressHost(u)}})
 	if err != nil {
 		return sandbox.HostCredential{}, err
 	}

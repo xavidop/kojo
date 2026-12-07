@@ -164,7 +164,9 @@ func newAgentStack(t *testing.T, bin, image string, px proxy.Controller, creds m
 	require.NoError(t, err)
 
 	e := &core.Engine{Store: st, Config: cfg, Skills: resolver, Models: gw, NamedCredentials: creds,
-		Fixtures: eval.Fixture(changeRepo), DefaultImage: image, Log: log}
+		// Dev: the fake provider and plugin host are plain http on the
+		// Docker network, which an engine's base_url may be in dev mode only.
+		Fixtures: eval.Fixture(changeRepo), DefaultImage: image, Log: log, Dev: true}
 	network := conformance.NewDockerNetwork(t, bin, true)
 	d, err := docker.New(docker.Options{Binary: bin, Network: network, Proxy: px, Credentials: e.Credentials(), Logger: log})
 	require.NoError(t, err)

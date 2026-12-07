@@ -336,6 +336,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	// Coding-agent engines and external MCP servers.
 	checkAgents(ctx, d, add)
 	checkMCP(ctx, d, add)
+	checkCredentialHosts(d, add)
 
 	// Sign-in.
 	if d.Boot != nil {

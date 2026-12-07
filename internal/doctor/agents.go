@@ -82,9 +82,15 @@ func enabledRepos(d Deps) []string {
 
 // CheckEngine checks one engine and returns the worst status found with
 // what it found, joined by "; ":
-//   - the credential is one of kojo.yaml's credentials;
+//   - the credential is one of kojo.yaml's credentials, and its hosts, when
+//     kojo.yaml lists some, cover the engine's API host;
+//   - base_url is https outside dev mode;
 //   - the provider's model list answers 200 to the key, sent from this host
-//     in the header and format the engine's CLI sends it in;
+//     in the header and format the engine's CLI sends it in. The request
+//     goes through the address guard kojo-proxy and the MCP client use: an
+//     address that is not public is refused unless sandbox.proxy names the
+//     host (private_hosts) or opens them all (allow_private), and nothing
+//     is sent when the host or the scheme is refused;
 //   - each plugin's ref is a full 40-character commit SHA;
 //   - warnings: web is on; a price without a rate for cached input; agy has
 //     no version; codex has no timeout.
@@ -114,8 +120,17 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	default:
 		secret = nc.Value
 		key := ad.Key(cfg.BaseURL)
-		s, text := probeModels(ctx, name, cfg.BaseURL, key, secret)
-		note(s, text)
+		switch err := cfg.CheckBaseURL(boot != nil && boot.Dev); {
+		case err != nil:
+			// Nothing is sent: the key would travel in clear.
+			note(Fail, err.Error())
+		case !nc.AllowsHost(key.Host):
+			// Nothing is sent to a host the credential is not for.
+			note(Fail, nc.HostsError(clip(cfg.Credential), clip(key.Host)).Error())
+		default:
+			s, text := probeModels(ctx, boot, name, cfg.BaseURL, key, secret)
+			note(s, text)
+		}
 	}
 
 	for _, p := range cfg.Plugins {
@@ -165,8 +180,12 @@ func isFullSHA(s string) bool {
 // probeModels asks the provider's model list with the key. The key goes in
 // the adapter's header and format, as the CLI sends it (the named
 // credential's own header is for kits and MCP servers). Redirects are not
-// followed, so the key reaches the host that was configured and no other.
-func probeModels(ctx context.Context, engine, baseURL string, key agents.Key, secret string) (string, string) {
+// followed, so the key reaches the host that was configured and no other,
+// and every connection goes through the address guard
+// (mcpclient.GuardedTransport) with the proxy's private hosts, since the
+// CLI reaches the same address through kojo-proxy: a base_url cannot point
+// the key at the kōjō host's own network.
+func probeModels(ctx context.Context, boot *config.Boot, engine, baseURL string, key agents.Key, secret string) (string, string) {
 	origin := "https://" + key.Host
 	if baseURL != "" {
 		u, err := url.Parse(baseURL)
@@ -186,7 +205,14 @@ func probeModels(ctx context.Context, engine, baseURL string, key agents.Key, se
 		return Fail, "the model list request could not be built"
 	}
 	req.Header.Set(key.Header, fmt.Sprintf(key.Format, secret))
+	var guard mcpclient.Options
+	if boot != nil {
+		guard.Dev, guard.AllowPrivate, guard.PrivateHosts = boot.Dev, boot.Sandbox.Proxy.AllowPrivate, boot.Sandbox.Proxy.PrivateHosts
+	}
+	transport := mcpclient.GuardedTransport(guard)
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
+		Transport:     transport,
 		Timeout:       probeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -254,6 +280,8 @@ func failureKind(err error) string {
 	switch {
 	case errors.As(err, &redirect):
 		return "redirected to another host (" + clip(redirect.Host) + "): configure the server at its final address"
+	case errors.Is(err, mcpclient.ErrBlockedAddress):
+		return "refused: the host resolves to an address that is not public (a private host is named in kojo.yaml's private_hosts; link-local and metadata addresses are always refused)"
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
 		return "timed out"
 	case errors.As(err, &cert) || errors.As(err, &tlsErr) || strings.Contains(msg, "tls:") || strings.Contains(msg, "x509:"):
@@ -265,4 +293,34 @@ func failureKind(err error) string {
 		return "answered HTTP " + m[1]
 	}
 	return "protocol error"
+}
+
+// checkCredentialHosts warns for each of kojo.yaml's credentials that an
+// engine or an MCP server names and that lists no hosts: whoever may write
+// settings/agents or settings/mcp then decides where its value is sent.
+func checkCredentialHosts(d Deps, add func(name, status, format string, a ...any)) {
+	if d.Config == nil || d.Boot == nil {
+		return
+	}
+	used := map[string]bool{}
+	for _, id := range append([]string{""}, enabledRepos(d)...) {
+		snap := d.Config.Snapshot(id)
+		for _, e := range snap.Agents.Engines {
+			used[e.Credential] = true
+			for _, p := range e.Plugins {
+				used[p.Credential] = true
+			}
+		}
+		for _, srv := range snap.MCP.Servers {
+			used[srv.Credential] = true
+			for _, v := range srv.Env {
+				used[v.Credential] = true
+			}
+		}
+	}
+	for _, name := range sortedKeys(used) {
+		if nc, ok := lookupCredential(d.Boot, name); ok && len(nc.Hosts) == 0 {
+			add("credential "+name, Warn, "an engine or an MCP server uses it and kojo.yaml lists no hosts for it (credentials.%s.hosts): whoever may write settings/agents or settings/mcp decides which host its value is sent to", name)
+		}
+	}
 }
