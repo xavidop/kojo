@@ -340,7 +340,7 @@ func TestRepositoryPluginsOnlyWhenAllowed(t *testing.T) {
 // agy loads .agents/hooks.json, which runs commands, whatever it is told:
 // without repository_plugins a workspace that has one runs on kōjō's agent.
 func TestAgyFallsBackOnRepositoryConfig(t *testing.T) {
-	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true, Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true, Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
 	x := newCLIFixture(t, cliSetup{files: map[string]string{".agents/hooks.json": `{"hooks": {}}` + "\n"},
 		agents: &config.AgentSettings{Skills: map[string]string{"change": "agy"}, Engines: map[string]config.EngineConfig{"agy": agy}}})
 	x.runs([]op{{"exit": 3}})
@@ -378,7 +378,7 @@ func agyRun(content, report string) []op {
 // again. The copy is the commit the plugin pins.
 func TestAgyCopiesPluginsBeforeEveryRun(t *testing.T) {
 	review, ref := pluginRepo(t, map[string]string{"plugin/plugin.json": `{"name":"review"}` + "\n"})
-	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true, Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1},
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true, Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1},
 		Plugins: []config.AgentPlugin{{Name: "review", Source: "github.com/acme/review-plugin", Ref: ref, Path: "plugin"}}}
 	x := newCLIFixture(t, cliSetup{goals: strings.Replace(cliGoals, "max_attempts: 1", "max_attempts: 2", 1),
 		agents: &config.AgentSettings{Skills: map[string]string{"change": "agy"}, Engines: map[string]config.EngineConfig{"agy": agy}}})

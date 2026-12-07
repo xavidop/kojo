@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func TestAgentSettingsValidate(t *testing.T) {
 		"no model":                  `{"engines":{"codex":{"credential":"c","price":{}}}}`,
 		"no price":                  `{"engines":{"codex":{"credential":"c","model":"m"}}}`,
 		"a negative price":          `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":-1,"output_per_mtok":2}}}}`,
+		"a negative cached price":   `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":1,"output_per_mtok":2,"cached_input_per_mtok":-0.1}}}}`,
 		"a timeout under a minute":  engineJSON(`"timeout":"30s"`),
 		"a bad egress host":         engineJSON(`"egress":["*"]`),
 		"a short ref":               engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"abc123"}]`),
@@ -73,7 +75,7 @@ func TestAgentSettingsValidate(t *testing.T) {
 }
 
 func TestMergeAgents(t *testing.T) {
-	price := &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+	price := &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25}
 	org := config.AgentSettings{
 		Default: "codex",
 		Skills:  map[string]string{"fix-bug": "codex"},
@@ -130,7 +132,7 @@ func TestSnapshotPinsAgents(t *testing.T) {
 	m := config.NewManager(memory.New(), nil)
 	require.NoError(t, m.Load(ctx))
 	const repo = "github/acme/api"
-	price := &config.Price{InputPerMTok: 1, OutputPerMTok: 2}
+	price := &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 2}
 	put := func(scope string, a config.AgentSettings) {
 		_, err := m.Put(ctx, scope, config.ObjAgents, a, "admin", "")
 		require.NoError(t, err)
@@ -154,4 +156,31 @@ func TestSnapshotPinsAgents(t *testing.T) {
 	put(store.ScopeOrg, config.AgentSettings{Engines: map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "b", Price: price, RepositoryPlugins: true}}})
 	assert.False(t, m.Snapshot(repo).Agents.Engines["codex"].RepositoryPlugins, "the org's repository_plugins does not reach a repository")
 	assert.False(t, m.Snapshot("").Agents.Engines["codex"].RepositoryPlugins, "nor a session without one")
+}
+
+// An engine's price has a third rate, for tokens the provider read from its
+// cache. A model tier's price has none: nothing reads cached tokens there.
+func TestEnginePrice(t *testing.T) {
+	v, err := config.DecodeObject(config.ObjAgents, []byte(`{"engines":{"claude-code":{"credential":"anthropic","model":"claude-haiku-5-5",
+		"price":{"input_per_mtok":0.10,"output_per_mtok":0.50,"cached_input_per_mtok":0.01}}}}`))
+	require.NoError(t, err)
+	p := v.(config.AgentSettings).Engines["claude-code"].Price
+	require.NotNil(t, p)
+	assert.Equal(t, config.EnginePrice{InputPerMTok: 0.10, OutputPerMTok: 0.50, CachedInputPerMTok: 0.01}, *p)
+	// 1,000 in, 200 out, 30,000 read from the cache.
+	assert.InDelta(t, (1000*0.10+200*0.50+30000*0.01)/1e6, p.Cost(1000, 200, 30000), 1e-15)
+
+	// Unset, cached tokens cost nothing, as before the rate existed.
+	two := &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}
+	assert.InDelta(t, (1000*3.0+200*15.0)/1e6, two.Cost(1000, 200, 30000), 1e-15)
+	raw, err := json.Marshal(config.AgentSettings{Engines: map[string]config.EngineConfig{
+		"codex": {Credential: "openai", Model: "gpt-6-luna", Price: two}}})
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "cached_input_per_mtok", "an unset rate is not written")
+	var none *config.EnginePrice
+	assert.Zero(t, none.Cost(1, 1, 1))
+
+	_, err = config.DecodeObject(config.ObjModels, []byte(`{"tiers":{"fast":{"provider":"mock","model":"replay",
+		"price":{"input_per_mtok":1,"output_per_mtok":2,"cached_input_per_mtok":0.1}}}}`))
+	assert.Error(t, err, "a tier's price has no cached rate")
 }

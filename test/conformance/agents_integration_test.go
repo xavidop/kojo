@@ -514,7 +514,7 @@ func TestAgentRunInDocker(t *testing.T) {
 	}
 	s.put(config.ObjAgents, config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
 		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: base,
-			Price:   &config.Price{InputPerMTok: 3, OutputPerMTok: 15},
+			Price:   &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15},
 			Plugins: []config.AgentPlugin{{Name: "notes", Source: base + "/git/plugin.git", Ref: pinned, Credential: "plugins"}}}}})
 	s.put(config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"fake": {Command: []string{fakeDir + "/fakeagent", "mcp-server"}, Tools: []string{"echo"}, Skills: []string{"change"}}}})
@@ -809,16 +809,16 @@ const (
 func liveEngines(t *testing.T) map[string]liveEngine {
 	return map[string]liveEngine{
 		"claude-code": {key: "ANTHROPIC_API_KEY", credential: "anthropic", version: liveClaudeVersion,
-			cfg: config.EngineConfig{Model: "claude-haiku-5-5", Price: &config.Price{InputPerMTok: 0.10, OutputPerMTok: 0.50}}},
+			cfg: config.EngineConfig{Model: "claude-haiku-5-5", Price: &config.EnginePrice{InputPerMTok: 0.10, OutputPerMTok: 0.50, CachedInputPerMTok: 0.01}}},
 		"codex": {key: "OPENAI_API_KEY", credential: "openai", version: liveCodexVersion,
-			cfg: config.EngineConfig{Model: "gpt-6-luna", Price: &config.Price{InputPerMTok: 0.10, OutputPerMTok: 0.50}}},
+			cfg: config.EngineConfig{Model: "gpt-6-luna", Price: &config.EnginePrice{InputPerMTok: 0.10, OutputPerMTok: 0.50, CachedInputPerMTok: 0.01}}},
 		// agy's own web search cannot be turned off, so the core runs it
 		// only for an engine with web on. agy names a model with its effort
 		// and offers no flash-lite; on `-medium` the same task took 31 turns
 		// where `-low` took 9. The price is Gemini 3.8 Flash's until
 		// 2026-12-31 (1.50 and 7.50 after).
 		"agy": {key: "GEMINI_API_KEY", credential: "gemini", version: agyVersion(t),
-			cfg: config.EngineConfig{Model: "gemini-3.8-flash-low", Web: true, Price: &config.Price{InputPerMTok: 0.75, OutputPerMTok: 3.75}}},
+			cfg: config.EngineConfig{Model: "gemini-3.8-flash-low", Web: true, Price: &config.EnginePrice{InputPerMTok: 0.75, OutputPerMTok: 3.75, CachedInputPerMTok: 0.075}}},
 	}
 }
 

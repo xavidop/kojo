@@ -620,6 +620,7 @@ type cliRun struct {
 
 	model        string
 	in, out      int64
+	cached       int64 // tokens read from the provider's cache, not in `in`
 	cost         float64
 	reportedCost float64
 	last         string
@@ -721,7 +722,7 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	}
 
 	outcome := c.outcome(res, err)
-	out := map[string]any{"outcome": outcome, "turns": *turns, "cost_usd": c.cost, "tokens_in": c.in, "tokens_out": c.out}
+	out := map[string]any{"outcome": outcome, "turns": *turns, "cost_usd": c.cost, "tokens_in": c.in, "tokens_out": c.out, "tokens_cached": c.cached}
 	if c.result != nil {
 		out["result"] = clipStep(c.result.Text)
 		out["reported_cost_usd"] = c.reportedCost
@@ -1019,8 +1020,9 @@ func (c *cliRun) handle(e agents.Event) {
 }
 
 // turn records a model turn: a model step named after the skill, priced
-// with the engine's price and added to the session's totals as generate
-// does, then the limits. A message seen before adds its text to its step.
+// with the engine's price (input, output, and the input read from the
+// provider's cache) and added to the session's totals as generate does,
+// then the limits. A message seen before adds its text to its step.
 // A turn counts toward max_steps when it is a new message, or one without
 // an ID that says something; a turn with only tokens (Codex's usage at the
 // end) is priced but not counted.
@@ -1039,12 +1041,19 @@ func (c *cliRun) turn(e agents.Event) {
 		}
 	}
 	counts := e.MessageID != "" || text != ""
-	if !counts && e.TokensIn+e.TokensOut == 0 {
+	if !counts && e.TokensIn+e.TokensOut+e.TokensCached == 0 {
 		return
 	}
 	model := firstNonEmpty(e.Model, c.model)
-	cost := models.Cost(c.ch.Cfg.Price, e.TokensIn, e.TokensOut)
-	st, done := r.step(c.ctx, c.step, store.StepModel, c.purpose, map[string]any{"engine": c.ch.Name, "turn": *c.turns + 1})
+	// Tokens read from the provider's cache are not part of TokensIn in
+	// any adapter; they have a rate of their own (0 when the engine sets
+	// none). A step has no column for them, so its input names them.
+	cost := c.ch.Cfg.Price.Cost(e.TokensIn, e.TokensOut, e.TokensCached)
+	in := map[string]any{"engine": c.ch.Name, "turn": *c.turns + 1}
+	if e.TokensCached > 0 {
+		in["tokens_cached"] = e.TokensCached
+	}
+	st, done := r.step(c.ctx, c.step, store.StepModel, c.purpose, in)
 	st.Model, st.TokensIn, st.TokensOut, st.CostUSD = model, e.TokensIn, e.TokensOut, cost
 	done(map[string]any{"text": text}, nil)
 	if e.MessageID != "" {
@@ -1059,6 +1068,7 @@ func (c *cliRun) turn(e agents.Event) {
 	c.cost += cost
 	c.in += e.TokensIn
 	c.out += e.TokensOut
+	c.cached += e.TokensCached
 	r.e.Metrics.modelCall(c.ch.Name, &models.Response{Model: model, TokensIn: e.TokensIn, TokensOut: e.TokensOut, CostUSD: cost})
 	if counts {
 		if *c.turns >= c.steps {

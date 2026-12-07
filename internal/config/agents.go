@@ -56,7 +56,7 @@ type EngineConfig struct {
 	// Version pins the CLI; kōjō installs it when the image lacks it.
 	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 	// Price is what the model costs; every turn is priced with it.
-	Price *Price `json:"price,omitempty" yaml:"price,omitempty"`
+	Price *EnginePrice `json:"price,omitempty" yaml:"price,omitempty"`
 	// Timeout bounds one run (default 30m, at least 1m).
 	Timeout Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// Web lets the CLI use the provider's own web search and fetch tools.
@@ -70,6 +70,28 @@ type EngineConfig struct {
 	RepositoryPlugins bool `json:"repository_plugins,omitempty" yaml:"repository_plugins,omitempty"`
 	// Args are flags added to the CLI's command.
 	Args []string `json:"args,omitempty" yaml:"args,omitempty"`
+}
+
+// EnginePrice is what an engine's model costs, in USD per million tokens. It
+// has a rate a model tier's Price lacks: a CLI reports the tokens its
+// provider read from its cache apart from the rest of the input, and
+// providers charge less for them.
+type EnginePrice struct {
+	InputPerMTok  float64 `json:"input_per_mtok" yaml:"input_per_mtok"`
+	OutputPerMTok float64 `json:"output_per_mtok" yaml:"output_per_mtok"`
+	// CachedInputPerMTok prices the input tokens the provider read from its
+	// cache. Unset, they cost 0 and no limit counts them (kojo doctor warns).
+	CachedInputPerMTok float64 `json:"cached_input_per_mtok,omitempty" yaml:"cached_input_per_mtok,omitempty"`
+}
+
+// Cost prices one turn: its input and output tokens, and the input tokens
+// read from the provider's cache, which are not part of tokensIn. Without a
+// price it is 0.
+func (p *EnginePrice) Cost(tokensIn, tokensOut, tokensCached int64) float64 {
+	if p == nil {
+		return 0
+	}
+	return (float64(tokensIn)*p.InputPerMTok + float64(tokensOut)*p.OutputPerMTok + float64(tokensCached)*p.CachedInputPerMTok) / 1e6
 }
 
 // RunTimeout is the engine's timeout, or DefaultEngineTimeout. The core
@@ -157,7 +179,7 @@ func (e EngineConfig) validate() error {
 	}
 	if e.Price == nil {
 		errs = append(errs, errors.New("price is required: every turn is priced so limits hold during a run"))
-	} else if e.Price.InputPerMTok < 0 || e.Price.OutputPerMTok < 0 {
+	} else if e.Price.InputPerMTok < 0 || e.Price.OutputPerMTok < 0 || e.Price.CachedInputPerMTok < 0 {
 		errs = append(errs, errors.New("price cannot be negative"))
 	}
 	if e.Timeout != 0 && e.Timeout.D() < MinEngineTimeout {

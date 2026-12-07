@@ -159,7 +159,7 @@ type cliFixture struct {
 }
 
 func claudeEngine() config.EngineConfig {
-	return config.EngineConfig{Credential: "anthropic", Model: "claude-opus-5-5", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15}}
+	return config.EngineConfig{Credential: "anthropic", Model: "claude-opus-5-5", Price: &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}}
 }
 
 func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
@@ -459,6 +459,77 @@ func scriptName(req sandbox.ExecRequest) string {
 	return ""
 }
 
+// Tokens the provider read from its cache are priced at the engine's cached
+// rate, on top of the turn's input and output, in the step, the run and
+// the session; an engine without that rate counts them at nothing. They are
+// not part of a turn's input tokens (Claude Code's cache writes are).
+func TestCachedTokensArePricedAtTheirOwnRate(t *testing.T) {
+	output := map[string]any{"name": "TEST_CMD", "value": "sh test.sh"}
+	cachedTurn := func(id, text string, in, written, read, out int, tools ...map[string]any) op {
+		content := []any{}
+		if text != "" {
+			content = append(content, map[string]any{"type": "text", "text": text})
+		}
+		for _, tool := range tools {
+			content = append(content, tool)
+		}
+		return emit(map[string]any{"type": "assistant", "message": map[string]any{"id": id, "model": "claude-opus-5-5", "content": content,
+			"usage": map[string]any{"input_tokens": in, "cache_creation_input_tokens": written, "cache_read_input_tokens": read, "output_tokens": out}}})
+	}
+	script := []op{
+		claudeInit(),
+		cachedTurn("m1", "I will write the mean.", 1000, 500, 40000, 200,
+			toolUse("t1", "Write", map[string]any{"file_path": "lib/mean.sh", "content": meanRight}),
+			toolUse("t2", "mcp__kojo__set_output", output)),
+		writeOp("lib/mean.sh", meanRight),
+		claudeToolResult("t1", "File created successfully at: lib/mean.sh"),
+		callOp("set_output", output),
+		claudeToolResult("t2", `{"ok":true}`),
+		cachedTurn("m2", "Wrote lib/mean.sh.", 100, 0, 60000, 100),
+		claudeResult("Wrote lib/mean.sh.", 2, 0.5),
+	}
+	for name, c := range map[string]struct {
+		rate float64
+		want []float64 // each turn's cost
+	}{
+		"a cached rate": {rate: 0.3, want: []float64{(1500*3 + 200*15 + 40000*0.3) / 1e6, (100*3 + 100*15 + 60000*0.3) / 1e6}},
+		"none":          {rate: 0, want: []float64{(1500*3 + 200*15) / 1e6, (100*3 + 100*15) / 1e6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := claudeEngine()
+			cfg.Price = &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15, CachedInputPerMTok: c.rate}
+			x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+				Engines: map[string]config.EngineConfig{"claude-code": cfg}}})
+			x.runs(script)
+			id := x.submit(store.Request{})
+			x.h.drain()
+			got := x.h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+			sub := stepsUnder(x.h, id, store.StepSubagent, "")
+			require.Len(t, sub, 1)
+			runs := stepsUnder(x.h, id, store.StepAgent, sub[0].ID)
+			require.Len(t, runs, 1)
+			turns := stepsUnder(x.h, id, store.StepModel, runs[0].ID)
+			require.Len(t, turns, 2)
+			for i, cached := range []float64{40000, 60000} {
+				assert.InDelta(t, c.want[i], turns[i].CostUSD, 1e-12, "turn %d", i+1)
+				var in map[string]any
+				require.NoError(t, json.Unmarshal(turns[i].Input, &in))
+				assert.Equal(t, cached, in["tokens_cached"], "a step has no column for them: its input names them")
+			}
+			assert.Equal(t, int64(1500), turns[0].TokensIn, "cache writes are input, cache reads are not")
+			out := outputOf(t, runs[0])
+			assert.InDelta(t, c.want[0]+c.want[1], out["cost_usd"], 1e-12)
+			assert.EqualValues(t, 100000, out["tokens_cached"])
+			assert.EqualValues(t, 1600, out["tokens_in"])
+			assert.InDelta(t, c.want[0]+c.want[1], got.CostUSD, 1e-12, "the session's cost, which the limits read")
+			assert.Equal(t, int64(1600), got.TokensIn)
+		})
+	}
+}
+
 // A skill set to run on Claude Code runs there: the CLI's turns are model
 // steps priced with the engine's price and counted in the session's cost,
 // its tools are steps under the run's, kōjō's set_output reaches it through
@@ -576,7 +647,7 @@ func TestSkillRunsOnClaudeCode(t *testing.T) {
 func TestAgentRunStopsAtTheSkillLimit(t *testing.T) {
 	agents := config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
 		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5",
-			Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}}}
+			Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}}}
 	x := newCLIFixture(t, cliSetup{agents: &agents})
 	_, err := x.h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjLimits,
 		config.Limits{Skills: map[string]config.Limit{"change": {PerDayUSD: 0.001}}}, "test", "")
@@ -698,8 +769,8 @@ func TestAgentRunCancelled(t *testing.T) {
 // the reason instead, except for a skill that needs no sandbox, which no
 // CLI can run.
 func TestFallbacks(t *testing.T) {
-	codex := config.EngineConfig{Credential: "openai", Model: "gpt-6.2-sol", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
-	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	codex := config.EngineConfig{Credential: "openai", Model: "gpt-6.2-sol", Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
 	agyWeb := agy
 	agyWeb.Web = true
 	missing := claudeEngine()
@@ -973,7 +1044,7 @@ func TestEveryRunIsToldTheMessages(t *testing.T) {
 // restart interrupted.
 func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
 	agyWeb := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true,
-		Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+		Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
 	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "agy"},
 		Engines: map[string]config.EngineConfig{"agy": agyWeb}}})
 	gw := watch(x.h)

@@ -50,10 +50,12 @@ package agents
 //     Turn with what modelUsage says beyond the lines so far (`usage` when
 //     there is no modelUsage). A run cut off before a result line keeps the
 //     lower count. TokensIn is input_tokens plus cache_creation_input_tokens
-//     (the counts are disjoint); cache reads are TokensCached, which nothing
-//     prices: in a live run they were 88,154 of 110,992 prompt tokens, and
-//     kōjō's cost at the engine's input and output price was $0.0028 where
-//     the CLI said $0.0042.
+//     (the counts are disjoint), so a cache write costs the input rate where
+//     the provider charges 1.25 times that; cache reads are TokensCached,
+//     priced at the engine's cached_input_per_mtok and at 0 without one. In a
+//     live run they were 88,154 of 110,992 prompt tokens, and kōjō's cost at
+//     the engine's input and output price alone was $0.0028 where the CLI
+//     said $0.0042.
 //  5. A refused key is an assistant text "Invalid API key", then a `result`
 //     with is_error true, with exit code 1 (error.jsonl); the same Result
 //     shape holds for a 401 that comes later in a run.
@@ -101,7 +103,8 @@ package agents
 //     `cache_write_input_tokens` and `reasoning_output_tokens` are not read.
 //     Codex prints no cost. The live run reported 42,842 input tokens, 31,601
 //     of them cached (and 11,229 written to the cache, part of the other
-//     11,241): the cached ones are TokensCached, which nothing prices.
+//     11,241): the cached ones are TokensCached, priced at the engine's
+//     cached_input_per_mtok.
 //  2. `item.started` is ignored: `item.completed` has the whole call and its
 //     result (command_execution with `aggregated_output` and `exit_code`;
 //     file_change with `changes` of path and kind; mcp_tool_call with `server`,

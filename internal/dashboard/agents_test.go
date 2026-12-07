@@ -77,7 +77,7 @@ type agentRow struct {
 func TestAgentsListsEnginesAndCachesVerdicts(t *testing.T) {
 	e := agentsEnv(t)
 	prov, hits := provider(t)
-	price := &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+	price := &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25, CachedInputPerMTok: 0.5}
 	put(t, e, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
 		Default: "claude-code", Skills: map[string]string{"fix-bug": "claude-code", "triage": "kojo"},
 		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}}})
@@ -113,7 +113,7 @@ func TestAgentsListsEnginesAndCachesVerdicts(t *testing.T) {
 func TestAgentsRepositoryScopeAndRefusedKey(t *testing.T) {
 	e := agentsEnv(t)
 	prov, _ := provider(t)
-	price := &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+	price := &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25, CachedInputPerMTok: 0.5}
 	put(t, e, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
 		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}}})
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

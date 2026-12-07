@@ -86,7 +86,8 @@ func enabledRepos(d Deps) []string {
 //   - the provider's model list answers 200 to the key, sent from this host
 //     in the header and format the engine's CLI sends it in;
 //   - each plugin's ref is a full 40-character commit SHA;
-//   - warnings: web is on; agy has no version; codex has no timeout.
+//   - warnings: web is on; a price without a rate for cached input; agy has
+//     no version; codex has no timeout.
 //
 // No key value appears in the detail, and the provider's answer is never
 // shown: only its status.
@@ -124,6 +125,9 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	}
 	if cfg.Web {
 		note(Warn, "web is on: the CLI may use the provider's own web search and fetch tools, which run on the provider's servers outside the egress allowlist")
+	}
+	if p := cfg.Price; p != nil && p.CachedInputPerMTok == 0 && (p.InputPerMTok > 0 || p.OutputPerMTok > 0) {
+		note(Warn, "the price has no cached_input_per_mtok, so input tokens the provider reads from its cache cost $0 and no budget or limit counts them; set it to the provider's rate for cached input")
 	}
 	if name == "agy" && cfg.Version == "" {
 		note(Warn, "agy has no version: its installer cannot pin an older build, so the newest one the updater serves is installed")

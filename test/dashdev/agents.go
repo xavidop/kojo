@@ -23,10 +23,11 @@ func seedAgents(ctx context.Context, cfg *config.Manager) error {
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
 		Skills: map[string]string{"fix-bug": "claude-code", "reproduce-bug": "claude-code", "build-feature": "codex"},
 		Engines: map[string]config.EngineConfig{
-			"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", Version: "2.1.40", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15},
+			"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", Version: "2.1.40", Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 10, CachedInputPerMTok: 0.10},
 				Egress: []string{"registry.npmjs.org"}, Plugins: []config.AgentPlugin{{Name: "superpowers", Source: "github.com/obra/superpowers",
 					Ref: "0123456789abcdef0123456789abcdef01234567"}}},
-			"codex": {Credential: "openai", Model: "gpt-6.2-sol", Price: &config.Price{InputPerMTok: 5, OutputPerMTok: 25}, Web: true},
+			// No cached rate: doctor's warning shows on the Agents page.
+			"codex": {Credential: "openai", Model: "gpt-6.2-sol", Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 10}, Web: true},
 		},
 	}, "dev@localhost", "two coding-agent CLIs for the demo"); err != nil {
 		return err
