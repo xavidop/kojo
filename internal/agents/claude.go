@@ -320,7 +320,10 @@ func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 				}
 				p.seen[id] = true
 			}
-			p.in, p.out, p.cached = p.in+u.in(), p.out+u.Out, p.cached+u.Cached
+			// Counted as the core counts them (never below 0), so a line
+			// that lies about its usage does not come back as a turn of
+			// the difference at the result.
+			p.in, p.out, p.cached = p.in+max(u.in(), 0), p.out+max(u.Out, 0), p.cached+max(u.Cached, 0)
 		}
 		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: l.Message.ID, TokensIn: u.in(),
 			TokensOut: u.Out, TokensCached: u.Cached,

@@ -28,3 +28,13 @@ func PolicyFor(repoID, cloneURL string, sk *skills.Skill) sandbox.Policy {
 // SetHeartbeat makes e renew its sessions' locks, and look for their
 // cancellation, every d instead of every lease/4.
 func SetHeartbeat(e *Engine, d time.Duration) { e.heartbeat = d }
+
+// The bounds on what a coding-agent CLI's event stream may make of a run
+// (agentrun.go).
+const (
+	StepClip           = stepClip
+	AgentNameClip      = agentNameClip
+	AgentMaxUnverified = agentMaxUnverified
+	AgentEventsPerStep = agentEventsPerStep
+	AgentMaxTokens     = agentMaxTokens
+)

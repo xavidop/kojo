@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -71,6 +72,32 @@ const (
 	// kōjō's tools ended before the agent step says so: a CLI closes its
 	// MCP servers just before it exits.
 	agentBridgeGap = 5 * time.Second
+)
+
+// What a CLI's event stream may make of a run. The stream is the CLI's
+// stdout, which any process in the sandbox can write (a repository's test
+// through /proc/<pid>/fd/1, a binary put first on PATH), so the core
+// believes none of its numbers and sizes: the bridge's pipe is bounded
+// against the same far end (bridge.go).
+const (
+	// agentMaxTokens cuts a turn's token counts, which also never count
+	// below 0: no turn has this many, and the session's totals cannot wrap.
+	agentMaxTokens = 1 << 40
+	// agentNameClip bounds the model's name and a tool's, as a step's name.
+	agentNameClip = 128
+	// agentMaxUnverified bounds the tools recorded of a narrowed run that
+	// offered some it should not have.
+	agentMaxUnverified = 32
+	// agentReportClip bounds a run's report, its result or its last words:
+	// a pull request's description holds as much.
+	agentReportClip = 64 << 10
+	// agentEventsPerStep bounds the turns, tool calls, tool results and
+	// results one run's stream may carry: this many per step of the
+	// skill's max_steps. A turn with only tokens, the further lines of a
+	// message and a CLI's own tool calls do not count as steps of
+	// max_steps, so without it only the run's timeout bounded the steps a
+	// run records. Past the bound the run stops as at its step limit.
+	agentEventsPerStep = 50
 )
 
 // interruptedNote is said to the first attempt of a skill whose earlier
@@ -635,6 +662,7 @@ type cliRun struct {
 	halted       error
 	unverified   []string
 	listed       bool // a narrowed run's tool list was seen and passed
+	events       int  // the stream's events other than notes (agentEventsPerStep)
 	msgs         map[string]*cliTurn
 	tools        map[string]*cliTool
 	bridged      map[string]bool
@@ -645,6 +673,7 @@ type cliRun struct {
 type cliTurn struct {
 	done func(any, error)
 	text string
+	full bool // text was cut: the message's further lines add nothing
 }
 
 type cliTool struct {
@@ -712,7 +741,20 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	// run's step.
 	a.step = st.ID
 
-	final, res, err := c.execute(prompt, timeout)
+	final, res, err := func() (string, *sandbox.ExecResult, error) {
+		// A panic ends the run like any other exit: what is left of the CLI
+		// is killed, the engine's host and key leave the policy and the
+		// bridge closes, before the session fails on it (session.execute).
+		defer func() {
+			if p := recover(); p != nil {
+				r.log.Error("a CLI's run panicked", "skill", sk.Name, "engine", ch.Name, "panic", p, "stack", string(debug.Stack()))
+				_ = c.finish()
+				done(nil, fmt.Errorf("internal error: %v", p))
+				panic(p)
+			}
+		}()
+		return c.execute(prompt, timeout)
+	}()
 	if ferr := c.finish(); ferr != nil && ctx.Err() == nil {
 		// The CLI may still be running, or the engine's key still in the
 		// policy: the session ends (errCleanup), whether the request named
@@ -827,6 +869,9 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	defer cancel()
 	c.cancel = cancel
 	pr, pw := io.Pipe()
+	// Whatever ends the reading, a panic included, the Exec never waits on
+	// the pipe.
+	defer func() { _ = pr.Close() }()
 	type ended struct {
 		res sandbox.ExecResult
 		err error
@@ -838,10 +883,14 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 		_ = pw.Close()
 		exited <- ended{res, err}
 	}()
-	if err := agents.ReadEvents(pr, ch.Adapter, c.handle); err != nil {
+	// Once the run is halted nothing more of the stream is parsed.
+	if err := agents.ReadEventsWhile(pr, ch.Adapter, func(e agents.Event) bool {
+		c.handle(e)
+		return c.halted == nil
+	}); err != nil {
 		c.note("the event stream could not be read: " + err.Error())
 	}
-	// Whatever ReadEvents left, so the Exec never waits on the pipe.
+	// Whatever ReadEventsWhile left, so the Exec never waits on the pipe.
 	_, _ = io.Copy(io.Discard, pr)
 	e := <-exited
 	at := time.Now()
@@ -1012,11 +1061,21 @@ func (c *cliRun) handle(e agents.Event) {
 	if c.halted != nil {
 		return
 	}
+	e = boundEvent(e)
 	if e.Kind != agents.Note && !c.listed && c.checker() != nil {
 		err := &unverifiedToolsError{}
 		c.note(err.Error())
 		c.halt(err)
 		return
+	}
+	if e.Kind != agents.Note {
+		c.events++
+		if limit := agentEventsPerStep * c.steps; c.events > limit {
+			c.note(fmt.Sprintf("the run's stream carried more than %d turns, tool calls and results (%d for each of the skill's %d steps): the run was stopped",
+				limit, agentEventsPerStep, c.steps))
+			c.halt(fmt.Errorf("subagent %s on %s: %w", c.a.sk.Name, c.ch.Name, errStepLimit))
+			return
+		}
 	}
 	switch e.Kind {
 	case agents.Note:
@@ -1026,6 +1085,12 @@ func (c *cliRun) handle(e agents.Event) {
 		if tc := c.checker(); tc != nil && len(e.Tools) > 0 {
 			cfg := agents.Config{NoShell: c.ch.noShell, NoEdit: c.ch.noEdit, Web: c.ch.web}
 			if bad := tc.Unverified(cfg, e.Tools); len(bad) > 0 {
+				// Recorded in the run's step and the fallback's audit
+				// entry: the first of them, each at a name's length.
+				bad = slices.Clone(bad[:min(len(bad), agentMaxUnverified)])
+				for i, name := range bad {
+					bad[i] = clipBytes(name, agentNameClip)
+				}
 				c.unverified = bad
 				c.halt(&unverifiedToolsError{tools: bad})
 				return
@@ -1043,15 +1108,35 @@ func (c *cliRun) handle(e agents.Event) {
 		c.toolResult(e)
 	case agents.Result:
 		ev := e
+		ev.Text = clipBytes(strings.TrimSpace(e.Text), agentReportClip)
 		c.result = &ev
 		c.reportedCost = e.CostUSD
 	}
 }
 
+// boundEvent is e as the core believes it: token counts from 0 to
+// agentMaxTokens, a cost that is not below 0, and the model's and a tool's
+// name at a step name's length. A count below 0 would lower the session's
+// cost, which its budget reads, and stop the session on the metrics'
+// counters. IDs are bounded where the stream is read (agents.MaxID); a
+// turn's text, a tool's input and output and the report where they are
+// recorded.
+func boundEvent(e agents.Event) agents.Event {
+	e.TokensIn, e.TokensOut, e.TokensCached = boundTokens(e.TokensIn), boundTokens(e.TokensOut), boundTokens(e.TokensCached)
+	if !(e.CostUSD > 0) {
+		e.CostUSD = 0
+	}
+	e.Model, e.ToolName = clipBytes(e.Model, agentNameClip), clipBytes(e.ToolName, agentNameClip)
+	return e
+}
+
+func boundTokens(n int64) int64 { return min(max(n, 0), agentMaxTokens) }
+
 // turn records a model turn: a model step named after the skill, priced
 // with the engine's price (input, output, and the input read from the
 // provider's cache) and added to the session's totals as generate does,
-// then the limits. A message seen before adds its text to its step.
+// then the limits. A message seen before adds its text to its step, which
+// keeps a step's size of it (stepClip).
 // A turn counts toward max_steps when it is a new message, or one without
 // an ID that says something; a turn with only tokens (Codex's usage at the
 // end) is priced but not counted.
@@ -1060,11 +1145,15 @@ func (c *cliRun) turn(e agents.Event) {
 	text := strings.TrimSpace(e.Text)
 	if e.MessageID != "" {
 		if t := c.msgs[e.MessageID]; t != nil {
-			// ReadEvents counted its tokens with the first line.
+			// ReadEvents counted its tokens with the first line. The step
+			// keeps the message's text up to a step's size.
 			if text != "" {
-				t.text = strings.TrimSpace(t.text + "\n" + text)
-				t.done(map[string]any{"text": t.text}, nil)
-				c.last = text
+				if !t.full {
+					joined := t.text + "\n" + clipStep(text)
+					t.text, t.full = clipStep(joined), len(joined) > stepClip
+					t.done(map[string]any{"text": t.text}, nil)
+				}
+				c.last = clipBytes(text, agentReportClip)
 			}
 			return
 		}
@@ -1084,12 +1173,13 @@ func (c *cliRun) turn(e agents.Event) {
 	}
 	st, done := r.step(c.ctx, c.step, store.StepModel, c.purpose, in)
 	st.Model, st.TokensIn, st.TokensOut, st.CostUSD = model, e.TokensIn, e.TokensOut, cost
-	done(map[string]any{"text": text}, nil)
+	shown := clipStep(text)
+	done(map[string]any{"text": shown}, nil)
 	if e.MessageID != "" {
-		c.msgs[e.MessageID] = &cliTurn{done: done, text: text}
+		c.msgs[e.MessageID] = &cliTurn{done: done, text: shown, full: len(text) > stepClip}
 	}
 	if text != "" {
-		c.last = text
+		c.last = clipBytes(text, agentReportClip)
 	}
 	r.ses.CostUSD += cost
 	r.ses.TokensIn += e.TokensIn
@@ -1098,7 +1188,9 @@ func (c *cliRun) turn(e agents.Event) {
 	c.in += e.TokensIn
 	c.out += e.TokensOut
 	c.cached += e.TokensCached
-	r.e.Metrics.modelCall(c.ch.Name, &models.Response{Model: model, TokensIn: e.TokensIn, TokensOut: e.TokensOut, CostUSD: cost})
+	// The metrics name the model settings/agents names, not the stream's:
+	// a label's values are then the operator's to choose.
+	r.e.Metrics.modelCall(c.ch.Name, &models.Response{Model: firstNonEmpty(c.ch.Cfg.Model, model), TokensIn: e.TokensIn, TokensOut: e.TokensOut, CostUSD: cost})
 	if counts {
 		if *c.turns >= c.steps {
 			c.halt(fmt.Errorf("subagent %s on %s: %w", c.a.sk.Name, c.ch.Name, errStepLimit))
@@ -1134,7 +1226,7 @@ func (c *cliRun) toolCall(e agents.Event) {
 	if e.Shell {
 		kind = store.StepExec
 	}
-	st, done := c.r.step(c.ctx, c.step, kind, clipBytes(e.ToolName, 128), stepInput(e.Input))
+	st, done := c.r.step(c.ctx, c.step, kind, e.ToolName, stepInput(e.Input))
 	if old := c.tools[e.ToolID]; old != nil {
 		old.done(nil, errors.New("the CLI reused this call's ID"))
 	}
@@ -1160,7 +1252,7 @@ func (c *cliRun) toolResult(e agents.Event) {
 		if e.Shell {
 			kind = store.StepExec
 		}
-		st, done := c.r.step(c.ctx, c.step, kind, clipBytes(firstNonEmpty(e.ToolName, "tool"), 128), nil)
+		st, done := c.r.step(c.ctx, c.step, kind, firstNonEmpty(e.ToolName, "tool"), nil)
 		t = &cliTool{id: st.ID, done: done}
 	}
 	var err error
