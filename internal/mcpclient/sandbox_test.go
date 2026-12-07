@@ -799,19 +799,23 @@ func TestNotificationsBehindAnUnreadAnswerAreBounded(t *testing.T) {
 			send(t, out, tc.first)
 			const n = 4000
 			written := flood(out, progressLine(64<<10), n)
-			taken := stillAt(written, n)
-			peak := grew()
-			t.Logf("%d of %d notifications of 64 KiB taken; the heap grew by %d MiB at most", taken, n, peak>>20)
-			assert.Less(t, peak, uint64(128<<20), "the heap grew with the notifications")
 			// No handler waits on a write, so the session handles them while
-			// the answer waits.
-			assert.Equal(t, int64(n), taken, "the notifications waited for the unread answer")
+			// the answer waits, and the far end gets all of them written.
+			// That is waited for, not read off a count that stood still for
+			// a while: on a loaded machine the flood pauses for longer than
+			// any such while, and the test then read a count from the middle
+			// of it. Were the notifications held up behind the unread
+			// answer, the count would never get there.
+			require.Eventually(t, func() bool { return written.Load() == n }, 120*time.Second, 5*time.Millisecond,
+				"the notifications waited for the unread answer: %d of %d taken", written.Load(), n)
+			peak := grew()
+			t.Logf("%d notifications of 64 KiB taken; the heap grew by %d MiB at most", n, peak>>20)
+			assert.Less(t, peak, uint64(128<<20), "the heap grew with the notifications")
 
 			// Once in is read, the answer goes out and the session answers.
 			in := readIn(t, dir)
 			a := nextAnswer(t, in)
 			assert.Equal(t, tc.id, string(a.ID))
-			assert.Equal(t, int64(n), stillAt(written, n), "notifications were lost")
 			send(t, out, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
 			a = nextAnswer(t, in)
 			assert.Equal(t, "2", string(a.ID))
