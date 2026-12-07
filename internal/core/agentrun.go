@@ -1154,13 +1154,18 @@ func (c *cliRun) checker() agents.ToolChecker {
 // a tool call, a tool's result or the run's result that arrives before a
 // tool list was seen and passed stops the run like a list with a tool it
 // should not have (an init event without the list, or none). That event is
-// dropped with the rest of the stream.
+// dropped with the rest of the stream. One event passes before the list:
+// a result that is an error. A CLI that could not start (a refused key)
+// ends with one and nothing before it, having done no work; its words are
+// the run's failure, which the fallback for an unverified list would hide.
+// Anything after it is still stopped.
 func (c *cliRun) handle(e agents.Event) {
 	if c.halted != nil {
 		return
 	}
 	e = boundEvent(e)
-	if e.Kind != agents.Note && !c.listed && c.checker() != nil {
+	early := e.Kind == agents.Result && e.IsError && c.result == nil
+	if e.Kind != agents.Note && !c.listed && c.checker() != nil && !early {
 		err := &unverifiedToolsError{}
 		c.note(err.Error())
 		c.halt(err)
