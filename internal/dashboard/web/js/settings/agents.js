@@ -18,7 +18,7 @@ const CLI_ENGINES = ['claude-code', 'codex', 'grok', 'agy'];
 const ENGINES = ['kojo', ...CLI_ENGINES];
 
 // What the server knows about the engines of this scope: the model, the
-// installed version, the skills and doctor's verdict. The page works without
+// pinned version, the skills and doctor's verdict. The page works without
 // it, so a failure is kept as text.
 export async function load(scope) {
   const repo = scope && scope.startsWith('repo:') ? scope.slice(5) : '';

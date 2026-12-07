@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/doctor"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -19,7 +23,7 @@ func seedAgents(ctx context.Context, cfg *config.Manager) error {
 	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
 		Skills: map[string]string{"fix-bug": "claude-code", "reproduce-bug": "claude-code", "build-feature": "codex"},
 		Engines: map[string]config.EngineConfig{
-			"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15},
+			"claude-code": {Credential: "anthropic", Model: "claude-sonnet-5-5", Version: "2.1.40", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15},
 				Egress: []string{"registry.npmjs.org"}, Plugins: []config.AgentPlugin{{Name: "superpowers", Source: "github.com/obra/superpowers",
 					Ref: "0123456789abcdef0123456789abcdef01234567"}}},
 			"codex": {Credential: "openai", Model: "gpt-6.2-sol", Price: &config.Price{InputPerMTok: 5, OutputPerMTok: 25}, Web: true},
@@ -41,49 +45,96 @@ func seedAgents(ctx context.Context, cfg *config.Manager) error {
 // must show as text.
 var liveTools = map[string][]map[string]any{
 	"linear": {
-		{"name": "get_issue", "description": "Read one issue with its comments.", "read_only": true},
-		{"name": "list_issues", "description": "List issues of a team, newest first.", "read_only": true},
-		{"name": "save_issue", "description": "Create or update an issue. <img src=x onerror=alert(1)>", "destructive": true},
-		{"name": "delete_comment", "description": "Delete a comment for good.", "destructive": true},
+		{"name": "get_issue", "description": "Read one issue with its comments.", "read_only": true, "destructive": false},
+		{"name": "list_issues", "description": "List issues of a team, newest first.", "read_only": true, "destructive": false},
+		{"name": "save_issue", "description": "Create or update an issue. <img src=x onerror=alert(1)>", "read_only": false, "destructive": true},
+		{"name": "delete_comment", "description": "Delete a comment for good.", "read_only": false, "destructive": true},
 	},
 }
 
-// cliVersions are the versions the demo's CLIs report.
-var cliVersions = map[string]string{"claude-code": "2.1.40", "codex": "0.58.0", "grok": "0.9.3", "agy": "1.4.2"}
+// demoBoot holds the credentials the demo's engines name. The values are
+// made up; the stand-in for the providers refuses the one that says so.
+var demoBoot = &config.Boot{Credentials: map[string]config.NamedCredential{
+	"anthropic": {Value: "demo-accepted"}, "openai": {Value: "demo-refused"},
+	"xai": {Value: "demo-accepted"}, "gemini": {Value: "demo-accepted"},
+}}
 
-// fakeAgentAPI answers the two endpoints the server side builds elsewhere
-// (GET /api/v1/agents and GET /api/v1/mcp/servers) from the demo's
-// configuration, with live tools made up.
-func fakeAgentAPI(next http.Handler, cfg *config.Manager) http.Handler {
+// modelLists stands in for the providers' model lists: it answers 401 to the
+// key that says it is refused and 200 to any other, so the demo shows one
+// engine ready and one refused. It returns the stand-in's address.
+func modelLists() (string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range []string{"x-api-key", "Authorization", "x-goog-api-key"} {
+			if strings.Contains(r.Header.Get(h), "refused") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	return "http://" + ln.Addr().String(), nil
+}
+
+// engineVerdict is doctor's own check of an engine (doctor.CheckEngine), so
+// the demo's wording is the server's. Only the provider is a stand-in: the
+// check is pointed at it, and its address in the answer is written back as
+// the provider's.
+func engineVerdict(ctx context.Context, standIn, name string, cfg config.EngineConfig) map[string]string {
+	real := "https://unknown"
+	if ad, ok := agents.Get(name); ok {
+		real = "https://" + ad.Key(cfg.BaseURL).Host
+	}
+	if cfg.BaseURL != "" {
+		if u, err := url.Parse(cfg.BaseURL); err == nil && u.Host != "" {
+			real = u.Scheme + "://" + u.Host
+		}
+	}
+	cfg.BaseURL = standIn
+	status, detail := doctor.CheckEngine(ctx, demoBoot, name, cfg)
+	return map[string]string{"status": status, "detail": strings.ReplaceAll(detail, standIn, real)}
+}
+
+// fakeAgentAPI answers GET /api/v1/agents and GET /api/v1/mcp/servers in
+// the server's own shape (internal/dashboard/agents.go) from the demo's
+// configuration. The server's routes would ask the real providers and MCP
+// servers, which the demo has no keys for: here the providers are a
+// stand-in and the live tools are made up.
+func fakeAgentAPI(next http.Handler, cfg *config.Manager) (http.Handler, error) {
+	standIn, err := modelLists()
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/agents", func(w http.ResponseWriter, r *http.Request) {
-		repo := r.URL.Query().Get("repo")
-		a := cfg.Snapshot(repo).Agents
-		names := []string{config.EngineKojo}
+		a := cfg.Snapshot(r.URL.Query().Get("repo")).Agents
+		def := a.EngineFor("")
+		names := make([]string, 0, len(a.Engines))
 		for n := range a.Engines {
 			names = append(names, n)
 		}
-		sort.Strings(names[1:])
-		out := []map[string]any{}
-		for _, n := range names {
-			skills := []string{}
+		sort.Strings(names)
+		skillsOn := func(engine string) []string {
+			out := []string{}
 			for s, e := range a.Skills {
-				if e == n {
-					skills = append(skills, s)
+				if e == engine {
+					out = append(out, s)
 				}
 			}
-			sort.Strings(skills)
-			e := map[string]any{"engine": n, "skills": skills, "default": a.Default == n || (a.Default == "" && n == config.EngineKojo)}
-			doctor := map[string]string{"status": "ok", "detail": "kōjō's own agent loop"}
-			if n != config.EngineKojo {
-				e["model"], e["version"] = a.Engines[n].Model, cliVersions[n]
-				doctor = map[string]string{"status": "ok", "detail": "ready"}
-				if n == "codex" {
-					doctor = map[string]string{"status": "fail", "detail": "the key was refused (HTTP 401)"}
-				}
-			}
-			e["doctor"] = doctor
-			out = append(out, e)
+			sort.Strings(out)
+			return out
+		}
+		out := []map[string]any{{"engine": config.EngineKojo, "model": "", "version": "", "skills": skillsOn(config.EngineKojo),
+			"default": def == config.EngineKojo,
+			"doctor":  map[string]string{"status": doctor.OK, "detail": "kōjō's own agent: no coding-agent CLI"}}}
+		for _, n := range names {
+			e := a.Engines[n]
+			out = append(out, map[string]any{"engine": n, "model": e.Model, "version": e.Version, "skills": skillsOn(n),
+				"default": def == n, "doctor": engineVerdict(r.Context(), standIn, n, e)})
 		}
 		writeJSON(w, out)
 	})
@@ -102,26 +153,31 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) http.Handler {
 		out := []map[string]any{}
 		for _, n := range names {
 			s := servers[n]
-			e := map[string]any{"name": n, "tools_allowed": s.Tools, "skills": s.Skills, "live": nil, "error": ""}
-			if s.URL != "" {
-				e["url"] = s.URL
-			} else {
-				e["command"] = s.Command
-			}
+			e := map[string]any{"name": n, "tools_allowed": orEmpty(s.Tools), "skills": orEmpty(s.Skills), "live": nil}
 			// Only a url server is dialled: a command server runs in a sandbox.
 			if s.URL != "" {
+				e["url"] = s.URL
 				if tools, ok := liveTools[n]; ok {
 					e["live"] = tools
 				} else {
-					e["error"] = "connection refused: nothing listens at the server's address"
+					e["error"] = "cannot connect: the connection was refused or could not be made"
 				}
+			} else {
+				e["command"] = s.Command
 			}
 			out = append(out, e)
 		}
 		writeJSON(w, out)
 	})
 	mux.Handle("/", next)
-	return mux
+	return mux, nil
+}
+
+func orEmpty(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

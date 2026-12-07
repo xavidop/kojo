@@ -129,7 +129,11 @@ func run(listen string) error {
 		return err
 	}
 	log.Info("dashboard demo", "url", "http://"+listen)
-	srv := &http.Server{Addr: listen, Handler: fakeAgentAPI(dash.Handler(), cfg), ReadHeaderTimeout: 10 * time.Second}
+	handler, err := fakeAgentAPI(dash.Handler(), cfg)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	// Stop on Ctrl-C and on SIGTERM, so a script can stop it cleanly.
 	sigctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
