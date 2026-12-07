@@ -61,7 +61,8 @@ func TestATableHoldsItsSizeAndForgetsTheOldest(t *testing.T) {
 
 // A forgotten ID reads as one never seen, which a stream can name at any
 // time: a call named again is a call again, and a result whose call is
-// forgotten has no name and counts as a change.
+// forgotten has no name. On Grok, whose lines these are, it then counts as
+// a change; on Claude Code it does not.
 func TestAForgottenIDIsANewOne(t *testing.T) {
 	call := func(id, status string) string {
 		return `{"type":"tool_call","toolCallId":"` + id + `","toolName":"read_file","status":"` + status + `"}` + "\n"
