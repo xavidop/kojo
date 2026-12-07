@@ -191,6 +191,40 @@ func (r *run) engineName(sk *skills.Skill) (name string, named bool) {
 // on a workspace holding configuration the CLI would load and cannot skip
 // (docs/design.md §17.10, 2). Fallback names which.
 func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbox) engineChoice {
+	ch := r.engineBefore(ctx, sk, sb != nil, func() bool { return r.holdsForkCode(ctx) })
+	if !ch.cli() {
+		return ch
+	}
+	fall := func(reason string) engineChoice {
+		ch.Fallback = reason
+		return ch
+	}
+	probe, err := agentProbe(ctx, sb, ch.Adapter.RepoPaths())
+	if err != nil {
+		ch.err = err
+		return ch
+	}
+	ch.home, ch.cert = probe.home, probe.cert
+	if ch.Name == "claude-code" && probe.uid == "0" {
+		return fall(fallbackRoot)
+	}
+	// engineBefore fell back on a fork's code, so this is not one.
+	ch.repoConfig = repositoryConfig(ch.Cfg, r.ses.Request, r.ses.Repo, false, ch.narrowed())
+	if len(probe.paths) > 0 && !ch.repoConfig {
+		return fall(fmt.Sprintf(fallbackRepoConfig, probe.paths[0]))
+	}
+	return ch
+}
+
+// engineBefore makes the decisions of engineFor that do not look inside the
+// sandbox, in engineFor's order: it is the whole decision but for the
+// sandbox's user and the repository configuration found there. Both
+// engineFor and engineCredentials go through it, so a sandbox is created
+// with the engine's key route exactly when nothing known by then keeps the
+// CLI from running. hasSandbox says whether the skill's run has one (or
+// will: engineCredentials runs before it exists); fork is asked last, and
+// only when the answer depends on it.
+func (r *run) engineBefore(ctx context.Context, sk *skills.Skill, hasSandbox bool, fork func() bool) engineChoice {
 	name, named := r.engineName(sk)
 	if name == "" || name == config.EngineKojo {
 		return engineChoice{Name: config.EngineKojo, named: named}
@@ -200,12 +234,14 @@ func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbo
 		ch.Fallback = reason
 		return ch
 	}
-	req := r.ses.Request
-	if !req.Actor.Trusted {
+	if !r.ses.Request.Actor.Trusted {
 		return fall(fallbackUntrusted)
 	}
-	if !sk.NeedsSandbox() || sb == nil {
+	if !sk.NeedsSandbox() || !hasSandbox {
 		return fall(fallbackNoSandbox)
+	}
+	if r.snap == nil {
+		return fall(fallbackNotConfigured)
 	}
 	cfg, configured := r.snap.Agents.Engine(name)
 	ad, known := agents.Get(name)
@@ -233,22 +269,8 @@ func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbo
 	}
 	// While the run lasts the engine's key works for any process in the
 	// sandbox, a fork's code included.
-	fork := r.holdsForkCode(ctx)
-	if fork {
+	if fork() {
 		return fall(fallbackFork)
-	}
-	probe, err := agentProbe(ctx, sb, ad.RepoPaths())
-	if err != nil {
-		ch.err = err
-		return ch
-	}
-	ch.home, ch.cert = probe.home, probe.cert
-	if name == "claude-code" && probe.uid == "0" {
-		return fall(fallbackRoot)
-	}
-	ch.repoConfig = repositoryConfig(cfg, req, r.ses.Repo, fork, ch.narrowed())
-	if len(probe.paths) > 0 && !ch.repoConfig {
-		return fall(fmt.Sprintf(fallbackRepoConfig, probe.paths[0]))
 	}
 	return ch
 }
@@ -292,26 +314,18 @@ func engineCredential(cfg config.EngineConfig, ad agents.Adapter) sandbox.Creden
 }
 
 // engineCredentials is the engine's credential on its API host, for a
-// skill that would run on a CLI: what credentialsFor gives a sandbox when
-// it is created, since sbx fixes credential routes then. fork is asked last,
-// and only when there is a credential.
-func (r *run) engineCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
-	name, _ := r.engineName(sk)
-	if name == config.EngineKojo || r.snap == nil || !r.ses.Request.Actor.Trusted || !sk.NeedsSandbox() {
+// skill that will run on a CLI as far as can be known before its sandbox
+// exists (engineBefore): what credentialsFor gives a sandbox when it is
+// created, since sbx fixes credential routes then. A skill that falls back
+// to kōjō's agent gets none. The sandbox's own reasons to fall back (root,
+// repository configuration) are found only once it exists, and its route
+// is then there unused.
+func (r *run) engineCredentials(ctx context.Context, sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
+	ch := r.engineBefore(ctx, sk, true, fork)
+	if !ch.cli() {
 		return nil
 	}
-	cfg, ok := r.snap.Agents.Engine(name)
-	ad, known := agents.Get(name)
-	if !ok || !known || cfg.Credential == "" {
-		return nil
-	}
-	if _, named := r.e.NamedCredentials[cfg.Credential]; !named {
-		return nil
-	}
-	if fork() {
-		return nil
-	}
-	return []sandbox.CredentialRef{engineCredential(cfg, ad)}
+	return []sandbox.CredentialRef{engineCredential(ch.Cfg, ch.Adapter)}
 }
 
 // probeScript prints the sandbox user's ID, $HOME and SSL_CERT_FILE, and

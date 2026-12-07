@@ -207,7 +207,7 @@ A CLI never runs, and the skill runs on kōjō's own agent instead (or fails, wh
 ### The engine's key
 
 - The key is named in `kojo.yaml`, never stored in Postgres or shown in the dashboard. The sandbox sees a placeholder and kojo-proxy puts the key on requests to the engine's API host only, in the header the CLI sends.
-- The key is in the sandbox's policy only while a run lasts. On `sbx`, whose credential routes are fixed when a sandbox is created, the route lasts as long as the sandbox.
+- The key is in the sandbox's policy only while a run lasts. On `sbx`, whose credential routes are fixed when a sandbox is created, the route lasts as long as the sandbox. kōjō creates it only for a skill that will run on the CLI as far as it can tell before the sandbox exists: a skill that falls back for its tools, the engine's web tools, its `base_url`, its credential or a fork's code gets none.
 - **While a run lasts, any process in the sandbox can use the key at the provider's API**: the repository's tests, a plugin's hooks, a local MCP server. kōjō counts spend only through the CLI's own stream, so a key's use by another process is not counted. Set a spending limit on the key at the provider.
 - A request that is not trusted never gets the key, and neither does a run on a fork's code.
 - With `base_url` the key goes to that address instead of the provider's. It must be `https://` outside dev mode: the object is refused when it is saved with another scheme, and an engine that has one anyway does not run. When the credential lists `hosts` in `kojo.yaml`, the engine's API host (the provider's, or `base_url`'s with its port) must be one of them.

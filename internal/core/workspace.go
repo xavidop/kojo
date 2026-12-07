@@ -287,7 +287,7 @@ func (r *run) credentialsFor(ctx context.Context, image string, base []sandbox.C
 		if img != image {
 			continue
 		}
-		for _, c := range r.skillCredentials(sk, fork) {
+		for _, c := range r.skillCredentials(ctx, sk, fork) {
 			out = mergeCredential(out, c)
 		}
 	}
@@ -300,9 +300,9 @@ func (r *run) credentialsFor(ctx context.Context, image string, base []sandbox.C
 // coding-agent CLI it runs on (agentrun.go). fork says whether the
 // workspace holds a fork's code (holdsForkCode); it is asked only when a
 // credential depends on it.
-func (r *run) skillCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
+func (r *run) skillCredentials(ctx context.Context, sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
 	out := append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk, fork)...)
-	return append(out, r.engineCredentials(sk, fork)...)
+	return append(out, r.engineCredentials(ctx, sk, fork)...)
 }
 
 // mergeCredential adds c to refs: a new name is appended, a known one gets
