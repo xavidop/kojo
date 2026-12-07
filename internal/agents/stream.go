@@ -29,8 +29,10 @@ const MaxLine = 16 << 20
 //     result, as the core records a report (kept): as it came up to MaxText
 //     bytes, and past that without the white space around it, cut as the
 //     core cuts (the head, on a character boundary, then "…");
-//   - tableSize IDs per table, each until as many newer ones have come, and
-//     the text of openTexts unfinished responses at once.
+//   - tableSize IDs per table, the newest of those it was given, and the
+//     text of openTexts unfinished responses at once: when one more begins,
+//     the one that began first of those still unfinished is dropped. A
+//     response that ended has left its place.
 //
 // A forgotten ID reads as one never seen: its next line is a new message or
 // a new call, and a result finds no call. Such a result has no name and, on
@@ -165,23 +167,29 @@ func (g *gathered) String() string {
 func (g *gathered) reset() { *g = gathered{} }
 
 // table maps IDs to values and holds at most size of them (tableSize when
-// size is 0): an ID is kept until size newer ones have come, or until it is
-// deleted. Its keys are bounded IDs (boundID).
+// size is 0). A new ID, when the table is full, takes the place of the one
+// that came first of those it still holds; a deleted ID's place is free at
+// once, so an ID that stays is not pushed out by ones that came and went.
+// Its keys are bounded IDs (boundID).
 type table[V any] struct {
 	size int
-	m    map[string]tableEntry[V]
-	ring []string
-	next int
+	m    map[string]*tableEntry[V]
+	// The IDs held, in the order they came: first is the oldest.
+	first, last *tableEntry[V]
 }
 
 type tableEntry[V any] struct {
-	v    V
-	slot int
+	id         string
+	v          V
+	prev, next *tableEntry[V]
 }
 
 func (t *table[V]) get(id string) (V, bool) {
-	e, ok := t.m[id]
-	return e.v, ok
+	if e, ok := t.m[id]; ok {
+		return e.v, true
+	}
+	var none V
+	return none, false
 }
 
 func (t *table[V]) has(id string) bool {
@@ -189,12 +197,14 @@ func (t *table[V]) has(id string) bool {
 	return ok
 }
 
-// set keeps v for id. A new id takes the place of the one that came size
-// IDs before it.
+func (t *table[V]) len() int { return len(t.m) }
+
+// set keeps v for id. An ID the table holds keeps its place, whatever is
+// set on it; a new one comes last, and the oldest goes when the table is
+// full.
 func (t *table[V]) set(id string, v V) {
 	if e, ok := t.m[id]; ok {
 		e.v = v
-		t.m[id] = e
 		return
 	}
 	size := t.size
@@ -202,25 +212,38 @@ func (t *table[V]) set(id string, v V) {
 		size = tableSize
 	}
 	if t.m == nil {
-		t.m = map[string]tableEntry[V]{}
+		t.m = map[string]*tableEntry[V]{}
 	}
-	if len(t.ring) < size {
-		t.ring = append(t.ring, id)
-		t.m[id] = tableEntry[V]{v: v, slot: len(t.ring) - 1}
-		return
+	if len(t.m) >= size {
+		t.del(t.first.id)
 	}
-	// The slot's ID may have been deleted and set again since, in a later
-	// slot: only the entry that still names this slot goes.
-	old := t.ring[t.next]
-	if e, ok := t.m[old]; ok && e.slot == t.next {
-		delete(t.m, old)
+	e := &tableEntry[V]{id: id, v: v, prev: t.last}
+	if t.last != nil {
+		t.last.next = e
+	} else {
+		t.first = e
 	}
-	t.ring[t.next] = id
-	t.m[id] = tableEntry[V]{v: v, slot: t.next}
-	t.next = (t.next + 1) % size
+	t.last = e
+	t.m[id] = e
 }
 
-func (t *table[V]) del(id string) { delete(t.m, id) }
+func (t *table[V]) del(id string) {
+	e, ok := t.m[id]
+	if !ok {
+		return
+	}
+	delete(t.m, id)
+	if e.prev != nil {
+		e.prev.next = e.next
+	} else {
+		t.first = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else {
+		t.last = e.prev
+	}
+}
 
 // ReadEvents reads a CLI's stdout line by line and emits the events the
 // adapter finds. A line longer than MaxLine is skipped with a Note and the

@@ -15,48 +15,51 @@ func TestATableHoldsItsSizeAndForgetsTheOldest(t *testing.T) {
 		tb.set(id, i)
 	}
 	tb.set("a", 10)
-	assert.Len(t, tb.m, 3, "setting a known ID takes no place")
+	assert.Equal(t, 3, tb.len(), "setting a known ID takes no place")
 	tb.set("d", 3)
 	assert.False(t, tb.has("a"), "the oldest goes, whatever was set on it since")
 	v, ok := tb.get("b")
 	assert.True(t, ok)
 	assert.Equal(t, 1, v)
 
-	// A deleted ID set again is in a later slot: the slot it left does not
+	// A deleted ID set again is the newest: the place it left does not
 	// take it out.
 	tb.del("b")
-	tb.set("b", 20) // takes b's own old slot, the oldest
+	tb.set("b", 20) // the place b left was free
 	tb.set("e", 4)  // takes c's
 	tb.set("f", 5)  // takes d's
 	assert.True(t, tb.has("b"))
 	assert.False(t, tb.has("c"))
 	assert.False(t, tb.has("d"))
-	assert.Len(t, tb.m, 3)
-	assert.Len(t, tb.ring, 3)
+	assert.Equal(t, 3, tb.len())
 
-	// An ID deleted and set again in a later place is not taken out when
-	// the place it left comes round.
 	tb = table[int]{size: 3}
 	for i, id := range []string{"a", "b", "c"} {
 		tb.set(id, i)
 	}
 	tb.del("c")
-	tb.set("d", 3) // a's place
-	tb.set("c", 4) // b's place
-	tb.set("e", 5) // the place c left
+	tb.set("d", 3) // the place c left
+	tb.set("c", 4) // takes a's
+	tb.set("e", 5) // takes b's
 	assert.True(t, tb.has("c"))
 	assert.True(t, tb.has("d"))
 	assert.True(t, tb.has("e"))
-	assert.Len(t, tb.m, 3)
+	assert.Equal(t, 3, tb.len())
 
 	var big table[struct{}]
 	for i := range 3 * tableSize {
 		big.set(fmt.Sprint(i), struct{}{})
 	}
-	assert.Len(t, big.m, tableSize)
-	assert.Len(t, big.ring, tableSize)
+	assert.Equal(t, tableSize, big.len())
 	assert.True(t, big.has(fmt.Sprint(3*tableSize-1)))
+	assert.False(t, big.has(fmt.Sprint(2*tableSize-1)))
+	assert.True(t, big.has(fmt.Sprint(2*tableSize)), "the newest tableSize are held")
 	assert.False(t, big.has("0"))
+	n := 0
+	for e := big.first; e != nil; e = e.next {
+		n++
+	}
+	assert.Equal(t, tableSize, n, "the order holds what the map holds")
 }
 
 // A forgotten ID reads as one never seen, which a stream can name at any
@@ -138,4 +141,70 @@ func TestAResultWithNoKnownCallCountsAsAChange(t *testing.T) {
 	require.Len(t, evs, 2)
 	assert.Equal(t, "read_file", evs[1].ToolName)
 	assert.False(t, evs[1].Changes)
+}
+
+// Re-review of the residual round, Minor 3: a table forgets by what it
+// still holds, not by arrival. A deleted ID's place is free at once, so an
+// ID that stays is not pushed out by later ones that came and went.
+func TestADeletedIDLeavesItsPlace(t *testing.T) {
+	tb := table[int]{size: 3}
+	tb.set("stays", 0)
+	for i := range 20 {
+		id := fmt.Sprint("x", i)
+		tb.set(id, i)
+		tb.del(id)
+	}
+	v, ok := tb.get("stays")
+	assert.True(t, ok, "only two were ever held at once")
+	assert.Equal(t, 0, v)
+	assert.Equal(t, 1, tb.len())
+
+	// The bound on what is held stays: the oldest still held goes.
+	tb.set("b", 1)
+	tb.set("c", 2)
+	tb.set("d", 3)
+	assert.False(t, tb.has("stays"))
+	assert.Equal(t, 3, tb.len())
+	tb.del("c")
+	tb.del("c")
+	assert.Equal(t, 2, tb.len(), "deleting twice frees one place")
+	tb.set("e", 4)
+	assert.True(t, tb.has("b"))
+	tb.set("f", 5)
+	assert.False(t, tb.has("b"), "b is the oldest of those held")
+	assert.True(t, tb.has("d") && tb.has("e") && tb.has("f"))
+}
+
+// agy's response that is still unfinished is not dropped because many later
+// ones opened and finished: its text is whole when its DONE line comes. Only
+// openTexts unfinished at once are held.
+func TestAgyKeepsAnUnfinishedResponseWhileOthersOpenAndFinish(t *testing.T) {
+	delta := func(conv, state, s string) string {
+		return `{"event":"step_update","step_update":{"conversation_id":"` + conv + `","step_index":1,"state":"` + state + `","step_type":"agent_response","text_delta":"` + s + `"}}` + "\n"
+	}
+	var in strings.Builder
+	in.WriteString(delta("open", "ACTIVE", "Hello, "))
+	for i := range 4 * openTexts {
+		id := fmt.Sprint("later", i)
+		in.WriteString(delta(id, "ACTIVE", "a"))
+		in.WriteString(delta(id, "DONE", "b"))
+	}
+	in.WriteString(delta("open", "DONE", "world"))
+	evs := readAll(t, "agy", in.String())
+	require.Len(t, evs, 4*openTexts+1)
+	assert.Equal(t, "ab", evs[0].Text)
+	assert.Equal(t, "Hello, world", evs[4*openTexts].Text, "the response that stayed open keeps its beginning")
+
+	// More unfinished at once than are held: the oldest loses its
+	// beginning, the newest openTexts keep theirs.
+	in.Reset()
+	for i := range openTexts + 1 {
+		in.WriteString(delta(fmt.Sprint("o", i), "ACTIVE", "begin "))
+	}
+	in.WriteString(delta("o0", "DONE", "end"))
+	in.WriteString(delta("o1", "DONE", "end"))
+	evs = readAll(t, "agy", in.String())
+	require.Len(t, evs, 2)
+	assert.Equal(t, "end", evs[0].Text)
+	assert.Equal(t, "begin end", evs[1].Text)
 }
