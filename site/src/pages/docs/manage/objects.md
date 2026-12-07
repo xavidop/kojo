@@ -577,7 +577,7 @@ An engine's entry:
 | `model` | Required | The model the CLI is asked for |
 | `base_url` | The provider's | An `http://` or `https://` address that replaces the API host, for a gateway |
 | `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
-| `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/). Zero is allowed. |
+| `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/), and `cached_input_per_mtok` for the input tokens the provider read from its cache. Zero is allowed. Without `cached_input_per_mtok` cached input costs nothing and no limit counts it, and `kojo doctor` warns. |
 | `timeout` | `30m` | How long one run may last, at least `1m` |
 | `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
 | `egress` | None | Hosts a run may reach beyond the kit's, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
@@ -606,7 +606,7 @@ objects:
           credential: anthropic
           model: claude-opus-5-5
           version: 2.1.332
-          price: {input_per_mtok: 4, output_per_mtok: 20}
+          price: {input_per_mtok: 4, output_per_mtok: 20, cached_input_per_mtok: 0.2}
           timeout: 30m
           egress: []
           plugins:
@@ -618,7 +618,7 @@ objects:
         codex:
           credential: openai
           model: gpt-6.2-sol
-          price: {input_per_mtok: 2, output_per_mtok: 10}
+          price: {input_per_mtok: 2, output_per_mtok: 10, cached_input_per_mtok: 0.1}
   - scope: repo:github/acme/api
     object: settings/agents
     content:

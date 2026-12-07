@@ -34,7 +34,7 @@ engines:
     credential: openai
     model: gpt-6.2-sol
     version: 0.174.0
-    price: {input_per_mtok: 2, output_per_mtok: 10}
+    price: {input_per_mtok: 2, output_per_mtok: 10, cached_input_per_mtok: 0.1}
     timeout: 30m
 ```
 
@@ -63,14 +63,16 @@ Codex has no switch that turns off its shell or its editing tools in a container
 
 ## Cost
 
-Codex reports token usage once, when a run ends, as the sum for the run. kōjō prices it then, with the engine's `price`, and Codex reports no cost. Two consequences:
+Codex reports token usage once, when a run ends, as the sum for the run. kōjō prices it then, with the engine's `price`, and Codex reports no cost. Codex's `input_tokens` include the tokens OpenAI read from its cache (`cached_input_tokens`): kōjō takes those out of the input and prices them at `cached_input_per_mtok`. Without that rate they cost nothing in kōjō's count, and most of a run's input is read from the cache, so set it.
+
+Two consequences of usage arriving at the end:
 
 - A spend limit (the session's budget, the daily budget, a skill's or a repository's limit) stops a Codex run only after it has ended. The engine's `timeout` is the bound during the run.
 - `kojo doctor` warns about a Codex engine with no `timeout`.
 
 ## Plugins
 
-Plugins are fetched at their pinned commit; `path` is the marketplace's root. Before every run kōjō runs `codex plugin marketplace add <dir>` and `codex plugin add <name>` for each.
+Plugins are fetched at their pinned commit; `path` is the marketplace's root. Before every run kōjō runs, for each plugin, `codex plugin marketplace add --json <dir>` and then `codex plugin add <name> --marketplace <marketplace>`, with the marketplace's name taken from the first command's answer (it is the name in the marketplace's own manifest). Both commands can be repeated on a sandbox that already has the plugin.
 
 ## See also
 

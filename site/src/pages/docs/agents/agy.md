@@ -34,7 +34,7 @@ engines:
     credential: gemini
     model: gemini-3.8-flash-medium
     version: <the version the update manifest serves>
-    price: {input_per_mtok: 0.75, output_per_mtok: 3.75}   # gemini-3.8-flash, through 2026-12-31
+    price: {input_per_mtok: 1.5, output_per_mtok: 7.5, cached_input_per_mtok: 0.15}
     web: true
 ```
 
@@ -57,15 +57,18 @@ agy -p "<system text and prompt>" --output-format stream-json \
   --dangerously-skip-permissions --model <model> <args>
 ```
 
-The prompt is one command-line element, so the system text and the prompt together are limited to 120 KiB; a larger one fails the attempt with that reason. `HOME` is pointed at the agent's home, since `agy` has no configuration variable; its settings (`.gemini/antigravity-cli/settings.json`) hold `modelProvider: gemini` and the deny rules, and `.gemini/config/mcp_config.json` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Updates are turned off.
+The prompt is one command-line element, so the system text and the prompt together are limited to 120 KiB; a larger one fails the attempt with that reason. `HOME` is pointed at the agent's home, since `agy` has no configuration variable; its settings (`.gemini/antigravity-cli/settings.json`) hold `modelProvider: gemini`, and `.gemini/config/mcp_config.json` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Updates are turned off.
 
-- **Narrowed skills.** Without `exec` the rule `command(*)` is denied; without both editing tools, `write_file(*)`.
-- **Tools kōjō has not verified.** A narrowed run is checked against a list of the tools `agy` 1.5.3 offers. If its first event lists a tool outside that list, the run is cancelled, audited as `unverified_tools`, and the attempt runs on kōjō's agent, because the deny rules might not cover the new tool.
 - **No turn or budget flag.** `agy` has none, so `max_steps` and the budgets are enforced by kōjō alone, after each step.
+- **MCP calls.** `agy` calls a server's tool through a tool of its own, `call_mcp_tool`, which names the server and the tool. kōjō reads them from the call, so a call to the `kojo` server is the bridge's one step, as on the other CLIs.
+
+## Skills agy cannot run
+
+`agy` has deny rules for commands and for writing files, and they do not cover every tool it has: on `agy` 1.5.25 a workflow's script ran a command with both rules set. So a skill whose `tools` lack `exec`, or lack both `write_file` and `edit_file`, does not run on `agy` (reason `skill tools cannot be narrowed on agy`): it runs on kōjō's agent, or fails when the request named `agy`. kōjō writes neither rule.
 
 ## Cost
 
-`agy` reports token usage with each step and no cost. kōjō prices each step with the engine's `price`.
+`agy` reports token usage with each step and no cost. kōjō prices each step with the engine's `price`. `agy` reports the tokens Google read from its cache apart from the input tokens; kōjō prices them at `cached_input_per_mtok`, and at nothing without that rate.
 
 ## Plugins and repository configuration
 
