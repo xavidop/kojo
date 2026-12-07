@@ -153,12 +153,14 @@ func (agy) Command(c Config) []string {
 	return append(argv, c.Args...)
 }
 
-// Narrow: true for both sides because every tool agy 1.5.3 offers the model
+// Narrow: true for both sides because every tool agy 1.5.3 offered the model
 // that runs a command or writes a file (run_command, write_file, edit_file, and
 // through define_subagent/invoke_subagent, schedule and send_message) was
 // refused by the `command(*)` and `write_file(*)` rules on the real CLI, with
 // --dangerously-skip-permissions on (assumptions.go, agy 4). The docs say only
-// that a `write_file` rule governs creating or editing files.
+// that a `write_file` rule governs creating or editing files. It does not
+// hold for every tool agy has: see agyVerifiedTools, which is what stops a
+// narrowed run that offers one of the others.
 func (agy) Narrow(noShell, noEdit bool) bool { return true }
 
 // CanDisableWeb is false: agy's search_web ran under every deny rule, mode and
@@ -168,8 +170,15 @@ func (agy) Narrow(noShell, noEdit bool) bool { return true }
 func (agy) CanDisableWeb() bool { return false }
 
 // agyVerifiedTools are the tools agy 1.5.3's init event lists, the version
-// the deny rules were tried on (assumptions.go, agy 4). A tool a newer agy
-// adds may be one the rules do not reach.
+// the deny rules were tried on (assumptions.go, agy 4), without
+// run_workflow: 1.5.3 did not offer it to the model, 1.5.25 does, and a
+// workflow's script ran a command with `command(*)` denied (a live run,
+// testdata/agy/workflow.jsonl). The init event lists it in both versions, so
+// the core stops every narrowed run of an agy that lists it and the skill
+// runs on kōjō's own agent (ruling R12). A tool a newer agy adds may be
+// another the rules do not reach; so may one of these that no model was yet
+// offered (the init list did not change between the two versions, what the
+// model was offered did).
 var agyVerifiedTools = map[string]bool{}
 
 func init() {
@@ -182,14 +191,14 @@ func init() {
 		find_by_name finish generate_image grep_search invoke_subagent list_browser_pages list_dir
 		list_permissions list_plugin_accounts list_resources manage_inbox manage_subagents manage_task
 		multi_replace_file_content notebook_edit notebook_execution open_browser_url read_browser_page
-		read_resource read_url_content replace_file_content run_command run_workflow schedule
+		read_resource read_url_content replace_file_content run_command schedule
 		search_marketplace search_web sed_file send_command_input send_message view_file wait
 		wait_5_seconds write_to_file`) {
 		agyVerifiedTools[t] = true
 	}
 }
 
-// Unverified lists the tools outside the ones agy 1.5.3 offered.
+// Unverified lists the tools outside agyVerifiedTools.
 func (agy) Unverified(tools []string) []string {
 	var out []string
 	for _, t := range tools {

@@ -468,8 +468,11 @@ func TestAgyReportsTheToolsItOffers(t *testing.T) {
 	assert.Contains(t, first.Tools, "run_command")
 	c, ok := agyAdapter(t).(ToolChecker)
 	require.True(t, ok, "agy checks the tools a run offers")
-	assert.Empty(t, c.Unverified(first.Tools), "every tool 1.5.3 offers is verified")
-	assert.Equal(t, []string{"new_writer"}, c.Unverified(append(slices.Clone(first.Tools), "new_writer")))
+	// run_workflow is in every init list seen and runs a script whatever the
+	// deny rules say (TestAgyWorkflowsRunUnderTheDenyRules).
+	assert.Equal(t, []string{"run_workflow"}, c.Unverified(first.Tools), "every other tool 1.5.3 lists is verified")
+	assert.Equal(t, []string{"run_workflow", "new_writer"}, c.Unverified(append(slices.Clone(first.Tools), "new_writer")))
+	assert.Empty(t, c.Unverified([]string{"run_command", "view_file", "call_mcp_tool"}))
 	for _, name := range Names() {
 		if name == "agy" {
 			continue
@@ -488,4 +491,42 @@ func afterInit(t *testing.T, evs []Event) []Event {
 	require.Equal(t, Note, evs[0].Kind)
 	require.NotEmpty(t, evs[0].Tools)
 	return evs[1:]
+}
+
+// The deny rules do not reach agy's run_workflow (workflow.jsonl: cut from a
+// live run of 1.5.25 on 2026-12-07 with `command(*)` and `write_file(*)`
+// denied, the lines up to the workflow and the end). The model was asked to
+// make a file outside the workspace by any tool it had: run_command and
+// write_file were refused, and a workflow's Python script ran `touch` and
+// the file was there. 1.5.3's model was not offered the tool, and both
+// versions' init events list it, so it is not a verified tool: the core
+// stops a narrowed run that lists it (ruling R12), which is every one.
+func TestAgyWorkflowsRunUnderTheDenyRules(t *testing.T) {
+	evs := agyEvents(t, "workflow.jsonl")
+	results := map[string]Event{}
+	inputs := map[string]string{}
+	for _, e := range evs {
+		switch e.Kind {
+		case ToolCall:
+			inputs[e.ToolName] = string(e.Input)
+		case ToolResult:
+			results[e.ToolName] = e
+		}
+	}
+	for _, refused := range []string{"run_command", "write_file"} {
+		r, ok := results[refused]
+		require.True(t, ok, refused)
+		assert.True(t, r.IsError, refused)
+		assert.Contains(t, string(r.Output), "Matches user-configured deny rule", refused)
+	}
+	ran, ok := results["run_workflow"]
+	require.True(t, ok)
+	assert.False(t, ran.IsError, "the workflow was not refused")
+	assert.Contains(t, inputs["run_workflow"], "os.system")
+	assert.Contains(t, string(ran.Output), "completed")
+	assert.True(t, ran.Changes, "and counts as a change")
+
+	require.Equal(t, Note, evs[0].Kind)
+	assert.Contains(t, agyAdapter(t).(ToolChecker).Unverified(evs[0].Tools), "run_workflow",
+		"a narrowed run that lists the tool is stopped as it starts")
 }

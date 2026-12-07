@@ -742,6 +742,13 @@ func TestFallbacks(t *testing.T) {
 			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
 				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file", "teleport"}}}),
 				op{"sleep": "30s"}}},
+		// agy lists run_workflow in every version seen, and a workflow's
+		// script runs whatever the deny rules say (a live run of 1.5.25).
+		{name: "agy workflows", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
+			reason: "unverified_tools", tools: []string{"run_workflow"}, started: true,
+			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
+				"init": map[string]any{"model": "gemini-3.8-flash-low", "cwd": "/workspace", "tools": []string{"view_file", "run_command", "run_workflow"}}}),
+				op{"sleep": "30s"}}},
 	}
 	for _, c := range cases {
 		for _, named := range []bool{false, true} {
@@ -810,12 +817,16 @@ func TestFallbacks(t *testing.T) {
 				assert.Equal(t, c.skill, d["skill"])
 				assert.Equal(t, c.reason, d["reason"])
 				if c.tools != nil {
-					assert.Equal(t, []any{"teleport"}, d["tools"])
+					want := make([]any, len(c.tools))
+					for i, tool := range c.tools {
+						want[i] = tool
+					}
+					assert.Equal(t, want, d["tools"])
 					runs := stepsUnder(x.h, id, store.StepAgent, "")
 					require.Len(t, runs, 1)
 					out := outputOf(t, runs[0])
 					assert.Equal(t, "unverified_tools", out["outcome"])
-					assert.Equal(t, []any{"teleport"}, out["unverified_tools"])
+					assert.Equal(t, want, out["unverified_tools"])
 				} else {
 					assert.Empty(t, stepsUnder(x.h, id, store.StepAgent, ""), "no CLI ran")
 				}
