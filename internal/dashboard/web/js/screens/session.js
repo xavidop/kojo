@@ -24,6 +24,7 @@ const OBJECT_PAGE = {
   'settings/models': 'models', 'settings/merge_policy': 'merge-policy', 'settings/egress': 'egress',
   'settings/activation': 'activation', 'settings/skills_source': 'skills-source', repos: 'repos', rbac: 'access',
   'settings/memory': 'memory', 'settings/improvement': 'self-improvement', 'settings/plan': 'plan',
+  'settings/agents': 'agents', 'settings/mcp': 'mcp',
 };
 
 // The production alert a session came from (request.alert): its issue in
@@ -171,6 +172,7 @@ function summary(ses, steps, active, refresh) {
     res.report && panel('Critic report', { meta: res.passed ? 'accepted' : 'not accepted' }, markdown(res.report)),
     pullRequests(res.pull_requests),
     followUps(ses),
+    skillEngines(ses, steps),
     panel('Request', null, kv([
       // An alert's text is an error report with its stack trace, a red
       // branch's the output of its failed checks: folded.
@@ -194,6 +196,7 @@ function summary(ses, steps, active, refresh) {
           res.round ? `, round ${res.round}` : ''))],
       ['Campaign', req.campaign && h('a', { class: 'mono', href: `/campaigns/${encodeURIComponent(req.campaign)}` }, req.campaign)],
       ['Skill asked for', req.skill && h('span', { class: 'mono' }, req.skill)],
+      ['Engine asked for', req.engine && h('span', { class: 'mono' }, req.engine)],
       ['Mode', req.dry_run ? 'Dry run: nothing is pushed or posted' : null],
       ['Approval in chat', APPROVAL[res.approval] || res.approval || null],
       ['Draft', req.draft_id && h('a', { class: 'mono', href: `/skills/drafts/${encodeURIComponent(req.draft_id)}` }, req.draft_id)],
@@ -211,6 +214,21 @@ function summary(ses, steps, active, refresh) {
   return h('div', null,
     h('div', { class: 'page__head' }, h('div', { class: 'page__titles' }, facts), links),
     h('div', { class: 'session-grid' }, main, aside));
+}
+
+// Which engine ran each skill of the session, from its subagent steps: a
+// coding-agent CLI, or kōjō's own agent with the reason a CLI did not run it.
+// Shown only when a skill was meant for a CLI (the step records an engine).
+function skillEngines(ses, steps) {
+  const runs = (steps || []).filter((s) => s.kind === 'subagent' && s.output && typeof s.output === 'object' && (s.output.engine || s.output.fallback));
+  if (runs.length === 0) return null;
+  return panel('Engine per skill', { meta: 'where each skill’s subagent ran' },
+    h('ul', { class: 'vlist' }, runs.map((s) => h('li', null,
+      h('span', { 'aria-hidden': 'true' }, '–'),
+      h('span', null,
+        h('a', { class: 'mono', href: `/sessions/${encodeURIComponent(ses.id)}?step=${encodeURIComponent(s.id)}` }, String(s.name || 'skill')), ' on ',
+        h('span', { class: 'mono' }, String(s.output.engine || 'kojo')),
+        s.output.fallback && [' ', tag('fell back to kojo', 'warn'), ' ', String(s.output.fallback)])))));
 }
 
 // The pull requests of a change across linked repositories, one per

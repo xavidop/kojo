@@ -28,6 +28,8 @@ const PAGES = {
   'self-improvement': () => import('../settings/improvement.js'),
   plan: () => import('../settings/plan.js'),
   reports: () => import('../settings/reports.js'),
+  agents: () => import('../settings/agents.js'),
+  mcp: () => import('../settings/mcp.js'),
 };
 
 export default function settings({ params, query }) {
