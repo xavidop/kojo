@@ -162,7 +162,8 @@ func (codex) Changes(tool string) bool { return tool == codexShell || tool == co
 // Result. ReadEvents uses NewParser, which does.
 func (c codex) Parse(line []byte) ([]Event, error) { return (&codexParser{}).Parse(line) }
 
-// NewParser returns a parser that remembers the last agent message.
+// NewParser returns a parser that remembers the last agent message, up to a
+// report's size (MaxText).
 func (codex) NewParser() Adapter { return &codexParser{} }
 
 type codexParser struct {
@@ -211,7 +212,7 @@ func (p *codexParser) Parse(line []byte) ([]Event, error) {
 	case "item.completed":
 		switch it.Type {
 		case "agent_message":
-			p.last = it.Text
+			p.last = clip(it.Text, MaxText)
 			return []Event{{Kind: Turn, Text: it.Text}}, nil
 		case "command_execution":
 			p.calls++

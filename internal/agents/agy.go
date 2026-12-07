@@ -212,19 +212,21 @@ func agyChanges(tool string) bool {
 
 // Parse reads one line without state: text is not carried to the turn.
 // ReadEvents uses NewParser, which does.
-func (a agy) Parse(line []byte) ([]Event, error) { return (&agyParser{}).Parse(line) }
+func (a agy) Parse(line []byte) ([]Event, error) { return newAgyParser().Parse(line) }
 
 // NewParser returns a parser that joins a response step's `text_delta`s until
-// its DONE line and remembers which tool steps it has reported.
-func (agy) NewParser() Adapter { return &agyParser{} }
+// its DONE line and remembers which tool steps it has reported. What it
+// keeps is bounded (see MaxID).
+func (agy) NewParser() Adapter { return newAgyParser() }
+
+func newAgyParser() *agyParser { return &agyParser{text: table[*gathered]{size: openTexts}} }
 
 type agyParser struct {
 	agy
 	model     string
-	text      map[string]*strings.Builder
-	names     map[string]string
-	started   map[string]bool
-	resulted  map[string]bool
+	text      table[*gathered] // of the responses whose DONE line has not come
+	calls     table[string]    // a tool step's name by its ID
+	resulted  table[struct{}]
 	last      string
 	sawUsage  bool
 	responses int
@@ -264,7 +266,7 @@ func (p *agyParser) Parse(line []byte) ([]Event, error) {
 	}
 	switch l.Event {
 	case "init":
-		p.model = l.Init.Model
+		p.model = clip(l.Init.Model, MaxName)
 		return []Event{{Kind: Note, Model: l.Init.Model, Text: "agy started with " + l.Init.Model, Tools: l.Init.Tools}}, nil
 	case "step_update":
 		return p.step(&l.Step), nil
@@ -336,23 +338,22 @@ type agyToolInfo struct {
 }
 
 func (p *agyParser) step(s *agyStep) []Event {
-	id := s.Conv + ":" + strconv.Itoa(s.Index)
+	id := boundID(s.Conv + ":" + strconv.Itoa(s.Index))
 	switch {
 	case s.Type == "agent_response":
-		if p.text == nil {
-			p.text = map[string]*strings.Builder{}
+		b, open := p.text.get(id)
+		if !open {
+			b = &gathered{}
 		}
-		b := p.text[id]
-		if b == nil {
-			b = &strings.Builder{}
-			p.text[id] = b
-		}
-		b.WriteString(s.TextDelta)
+		b.add(s.TextDelta)
 		if s.State != "DONE" {
+			if !open {
+				p.text.set(id, b)
+			}
 			return nil
 		}
 		e := Event{Kind: Turn, Model: p.model, MessageID: id, Text: b.String()}
-		delete(p.text, id)
+		p.text.del(id)
 		p.responses++
 		if s.Usage != nil {
 			p.sawUsage = true
@@ -364,9 +365,6 @@ func (p *agyParser) step(s *agyStep) []Event {
 		}
 		return []Event{e}
 	case s.Type == "tool" || s.Tool != "":
-		if p.names == nil {
-			p.names, p.started, p.resulted = map[string]string{}, map[string]bool{}, map[string]bool{}
-		}
 		name := s.Tool
 		var input json.RawMessage
 		if s.Info != nil {
@@ -378,19 +376,19 @@ func (p *agyParser) step(s *agyStep) []Event {
 		if server, tool, args, ok := agyMCPCall(s.Tool, input); ok {
 			name, input = "mcp__"+server+"__"+tool, args
 		}
+		name = clip(name, MaxName)
 		var evs []Event
-		if !p.started[id] {
-			p.started[id] = true
-			p.names[id] = name
+		if !p.calls.has(id) {
+			p.calls.set(id, name)
 			evs = append(evs, Event{Kind: ToolCall, ToolID: id, ToolName: name, Input: input, Shell: name == "run_command"})
 		}
 		// The name the call went out under, should a later line of the step
 		// leave its parameters out.
-		name = p.names[id]
-		if s.State != "DONE" && s.State != "ERROR" || p.resulted[id] {
+		name, _ = p.calls.get(id)
+		if s.State != "DONE" && s.State != "ERROR" || p.resulted.has(id) {
 			return evs
 		}
-		p.resulted[id] = true
+		p.resulted.set(id, struct{}{})
 		r := Event{Kind: ToolResult, ToolID: id, ToolName: name, IsError: s.State == "ERROR"}
 		if s.Info != nil {
 			switch {

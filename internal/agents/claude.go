@@ -276,7 +276,8 @@ type claudeBlock struct {
 func (c claude) Parse(line []byte) ([]Event, error) { return (&claudeParser{}).Parse(line) }
 
 // NewParser returns a parser that remembers the tokens it reported, so the
-// result line's usage can make up the difference.
+// result line's usage can make up the difference. What it keeps is bounded
+// (see MaxID).
 func (claude) NewParser() Adapter { return &claudeParser{} }
 
 // claudeParser sums the usage of the messages it has reported, once per
@@ -286,7 +287,7 @@ func (claude) NewParser() Adapter { return &claudeParser{} }
 // the session used so far, and a run may have several.
 type claudeParser struct {
 	claude
-	seen            map[string]bool
+	seen            table[struct{}] // message IDs whose usage is in the sums
 	in, out, cached int64
 	model           string // of the last message, for the turn the result adds
 }
@@ -314,21 +315,19 @@ func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 		}
 		u := l.Message.Usage
 		if l.Message.Model != "" {
-			p.model = l.Message.Model
+			p.model = clip(l.Message.Model, MaxName)
 		}
-		if id := l.Message.ID; id == "" || !p.seen[id] {
+		id := boundID(l.Message.ID)
+		if id == "" || !p.seen.has(id) {
 			if id != "" {
-				if p.seen == nil {
-					p.seen = map[string]bool{}
-				}
-				p.seen[id] = true
+				p.seen.set(id, struct{}{})
 			}
 			// Counted as the core counts them (never below 0), so a line
 			// that lies about its usage does not come back as a turn of
 			// the difference at the result.
 			p.in, p.out, p.cached = p.in+max(u.in(), 0), p.out+max(u.Out, 0), p.cached+max(u.Cached, 0)
 		}
-		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: l.Message.ID, TokensIn: u.in(),
+		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: id, TokensIn: u.in(),
 			TokensOut: u.Out, TokensCached: u.Cached,
 			Text: strings.Join(text, "\n")}}
 		for _, b := range blocks {

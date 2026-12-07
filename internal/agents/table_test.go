@@ -1,0 +1,99 @@
+package agents
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestATableHoldsItsSizeAndForgetsTheOldest(t *testing.T) {
+	tb := table[int]{size: 3}
+	for i, id := range []string{"a", "b", "c"} {
+		tb.set(id, i)
+	}
+	tb.set("a", 10)
+	assert.Len(t, tb.m, 3, "setting a known ID takes no place")
+	tb.set("d", 3)
+	assert.False(t, tb.has("a"), "the oldest goes, whatever was set on it since")
+	v, ok := tb.get("b")
+	assert.True(t, ok)
+	assert.Equal(t, 1, v)
+
+	// A deleted ID set again is in a later slot: the slot it left does not
+	// take it out.
+	tb.del("b")
+	tb.set("b", 20) // takes b's own old slot, the oldest
+	tb.set("e", 4)  // takes c's
+	tb.set("f", 5)  // takes d's
+	assert.True(t, tb.has("b"))
+	assert.False(t, tb.has("c"))
+	assert.False(t, tb.has("d"))
+	assert.Len(t, tb.m, 3)
+	assert.Len(t, tb.ring, 3)
+
+	// An ID deleted and set again in a later place is not taken out when
+	// the place it left comes round.
+	tb = table[int]{size: 3}
+	for i, id := range []string{"a", "b", "c"} {
+		tb.set(id, i)
+	}
+	tb.del("c")
+	tb.set("d", 3) // a's place
+	tb.set("c", 4) // b's place
+	tb.set("e", 5) // the place c left
+	assert.True(t, tb.has("c"))
+	assert.True(t, tb.has("d"))
+	assert.True(t, tb.has("e"))
+	assert.Len(t, tb.m, 3)
+
+	var big table[struct{}]
+	for i := range 3 * tableSize {
+		big.set(fmt.Sprint(i), struct{}{})
+	}
+	assert.Len(t, big.m, tableSize)
+	assert.Len(t, big.ring, tableSize)
+	assert.True(t, big.has(fmt.Sprint(3*tableSize-1)))
+	assert.False(t, big.has("0"))
+}
+
+// A forgotten ID reads as one never seen, which a stream can name at any
+// time: a call named again is a call again, and a result whose call is
+// forgotten has no name and counts as a change.
+func TestAForgottenIDIsANewOne(t *testing.T) {
+	call := func(id, status string) string {
+		return `{"type":"tool_call","toolCallId":"` + id + `","toolName":"read_file","status":"` + status + `"}` + "\n"
+	}
+	var in strings.Builder
+	in.WriteString(call("first", "pending"))
+	for i := range tableSize {
+		in.WriteString(call(fmt.Sprint("c", i), "pending"))
+	}
+	in.WriteString(`{"type":"tool_call_update","toolCallId":"first","status":"completed","rawOutput":"ok"}` + "\n")
+	in.WriteString(`{"type":"tool_call_update","toolCallId":"c5","status":"completed","rawOutput":"ok"}` + "\n")
+	evs := readAll(t, "grok", in.String())
+	require.Len(t, evs, tableSize+3)
+	forgotten, known := evs[tableSize+1], evs[tableSize+2]
+	assert.Equal(t, ToolResult, forgotten.Kind)
+	assert.Empty(t, forgotten.ToolName)
+	assert.True(t, forgotten.Changes, "a result with no known call may have changed files")
+	assert.Equal(t, "read_file", known.ToolName)
+	assert.False(t, known.Changes)
+
+	// A response that ends on its first line takes no place among the open
+	// ones, so it does not push an open one out.
+	delta := func(conv, state, s string) string {
+		return `{"event":"step_update","step_update":{"conversation_id":"` + conv + `","step_index":1,"state":"` + state + `","step_type":"agent_response","text_delta":"` + s + `"}}` + "\n"
+	}
+	in.Reset()
+	in.WriteString(delta("open", "ACTIVE", "Hello, "))
+	for i := range 4 * openTexts {
+		in.WriteString(delta(fmt.Sprint("one", i), "DONE", "x"))
+	}
+	in.WriteString(delta("open", "DONE", "world"))
+	evs = readAll(t, "agy", in.String())
+	require.Len(t, evs, 4*openTexts+1)
+	assert.Equal(t, "Hello, world", evs[4*openTexts].Text)
+}

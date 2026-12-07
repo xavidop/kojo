@@ -178,16 +178,16 @@ func (grok) Changes(tool string) bool {
 func (g grok) Parse(line []byte) ([]Event, error) { return (&grokParser{}).Parse(line) }
 
 // NewParser returns a parser that accumulates `text` until the response's
-// `usage` line, and remembers each tool call's kind.
+// `usage` line, and remembers each tool call's kind. What it keeps is
+// bounded (see MaxID).
 func (grok) NewParser() Adapter { return &grokParser{} }
 
 type grokParser struct {
 	grok
-	text      strings.Builder
+	text      gathered
 	last      string
-	names     map[string]string
-	started   map[string]bool
-	resulted  map[string]bool
+	calls     table[string] // a call's name by its ID
+	resulted  table[struct{}]
 	sawUsage  bool
 	responses int
 }
@@ -225,9 +225,10 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 	if err := json.Unmarshal(line, &l); err != nil {
 		return nil, err
 	}
+	id := boundID(l.ID)
 	switch l.Type {
 	case "text":
-		p.text.WriteString(l.Data)
+		p.text.add(l.Data)
 		return nil, nil
 	case "usage":
 		p.sawUsage = true
@@ -238,24 +239,21 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 			e.TokensIn, e.TokensOut, e.TokensCached = t.TokensIn, t.TokensOut, t.TokensCached
 		}
 		p.last = e.Text
-		p.text.Reset()
+		p.text.reset()
 		return []Event{e}, nil
 	case "tool_call":
-		if p.names == nil {
-			p.names, p.started, p.resulted = map[string]string{}, map[string]bool{}, map[string]bool{}
-		}
 		var evs []Event
-		if !p.started[l.ID] {
-			p.started[l.ID] = true
+		if !p.calls.has(id) {
 			name := l.ToolName
 			if name == "" {
 				name = l.Title
 			}
-			p.names[l.ID] = name
-			evs = append(evs, Event{Kind: ToolCall, ToolID: l.ID, ToolName: name, Input: l.RawInput, Shell: l.Kind == "execute"})
+			name = clip(name, MaxName)
+			p.calls.set(id, name)
+			evs = append(evs, Event{Kind: ToolCall, ToolID: id, ToolName: name, Input: l.RawInput, Shell: l.Kind == "execute"})
 		}
 		if grokFinal(l.Status) {
-			if r := p.result(l.ID, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
+			if r := p.result(id, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
 				evs = append(evs, r)
 			}
 		}
@@ -264,7 +262,7 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 		if !grokFinal(l.Status) {
 			return nil, nil
 		}
-		if r := p.result(l.ID, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
+		if r := p.result(id, l.Status, l.RawOutput, l.Content); r.Kind != 0 {
 			return []Event{r}, nil
 		}
 		return nil, nil
@@ -297,11 +295,11 @@ func (p *grokParser) Parse(line []byte) ([]Event, error) {
 func grokFinal(status string) bool { return status == "completed" || status == "failed" }
 
 func (p *grokParser) result(id, status string, raw, content json.RawMessage) Event {
-	if p.resulted[id] {
+	if p.resulted.has(id) {
 		return Event{}
 	}
-	p.resulted[id] = true
-	name := p.names[id]
+	p.resulted.set(id, struct{}{})
+	name, _ := p.calls.get(id)
 	out := raw
 	if len(out) == 0 || string(out) == "null" {
 		out = content
