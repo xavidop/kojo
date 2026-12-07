@@ -188,6 +188,18 @@ Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a 
 
 `kojo config validate` checks the boot config, `kojo.yaml`, and nothing else: it expands `${VAR}` references, applies defaults and reports every problem. It does not contact a server. To check a runtime config document, use `kojo config apply --dry-run`.
 
+## Engines and MCP servers
+
+```sh
+kojo agents
+kojo agents --repo github/acme/api
+kojo mcp servers --scope repo:github/acme/api
+```
+
+`kojo agents` lists the coding-agent engines that apply: `kojo` (kōjō's own agent) and each CLI in `settings/agents`, with the model, the skills that run on it, whether it is the default, and doctor's verdict. It needs the `operator` role and exits 0 whatever doctor says of an engine. `--repo` adds the repository's own settings to the org's. A verdict is kept for 60 seconds on the server. `--json` prints the server's answer as it came.
+
+`kojo mcp servers` lists the servers of `settings/mcp` that apply in `--scope` (`org` by default, or `repo:<forge>/<owner>/<name>`), with the tools each `url` server offers now. It needs the `admin` role. A server that cannot be reached shows an error and no tools. The table drops control characters from names and descriptions that servers supply; `--json` prints them as they came. `kojo mcp` without a subcommand serves MCP on stdio.
+
 ## Check the deployment
 
 ```sh

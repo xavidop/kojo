@@ -174,6 +174,8 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_repos` | none | Lists the configured repositories and the ones the forges can reach. | `viewer` |
 | `kojo_repo_factory` | `repo` (required) | Opens one pull request that creates the repository's `.factory/factory.yaml` and `.factory/schedules.yaml` from its settings. | `admin` |
 | `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
+| `kojo_agents` | `repo` (optional) | Lists the coding-agent engines that apply to the org, or to the repository: `kojo` and each configured CLI, with its skills, whether it is the default, and doctor's verdict. A verdict is kept for 60 seconds. | `operator` |
+| `kojo_mcp_servers` | `scope` (optional: `org` or `repo:forge/owner/name`) | Lists the external MCP servers that apply in the scope, with the tools each `url` server offers now. A server that cannot be reached has no tools and an error. Credentials are not shown. | `admin` |
 | `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
 
 ## What it looks like in use

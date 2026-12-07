@@ -73,6 +73,8 @@ type Server struct {
 	mux     *http.ServeMux
 	table   []Route
 	reports *report.Service
+	// verdicts keeps doctor's verdict of each engine entry for a minute.
+	verdicts verdictCache
 }
 
 // Route is a pattern the dashboard serves and the role it needs. Role is
@@ -131,6 +133,8 @@ func (s *Server) routes() {
 	api("GET", "/me", viewer, s.me)
 	api("GET", "/stats", viewer, s.stats)
 	api("GET", "/limits", viewer, s.limits)
+	api("GET", "/agents", operator, s.agents)
+	api("GET", "/mcp/servers", admin, s.mcpServers)
 
 	api("GET", "/sessions", viewer, s.listSessions)
 	api("POST", "/sessions", operator, s.createSession)

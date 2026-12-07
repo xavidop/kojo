@@ -1,0 +1,298 @@
+package doctor_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/doctor"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
+)
+
+const testKey = "sk-test-secret-0123456789"
+
+func configWith(t *testing.T, put func(ctx context.Context, cfg *config.Manager)) *config.Manager {
+	t.Helper()
+	ctx := context.Background()
+	cfg := config.NewManager(memory.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, cfg.Load(ctx))
+	put(ctx, cfg)
+	return cfg
+}
+
+func agentsConfig(t *testing.T, engines map[string]config.EngineConfig) *config.Manager {
+	return configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{Engines: engines}, "test", "")
+		require.NoError(t, err)
+	})
+}
+
+var price = &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+
+func TestDoctorAgentKeyRefused(t *testing.T) {
+	var got http.Header
+	var path string
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, path = r.Header.Clone(), r.URL.Path
+		w.WriteHeader(http.StatusUnauthorized)
+		// A provider may echo the key: it must not reach the report.
+		_, _ = w.Write([]byte(`{"error":"invalid key ` + testKey + `"}`))
+	}))
+	defer prov.Close()
+	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"anthropic": {Value: testKey}}}
+	cfg := agentsConfig(t, map[string]config.EngineConfig{
+		"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}})
+
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	assert.Equal(t, doctor.Fail, status(r, "agents claude-code"))
+	assert.False(t, r.OK)
+	d := detail(r, "agents claude-code")
+	assert.Contains(t, d, "refused")
+	assert.NotContains(t, d, testKey)
+	// The key is sent as Claude Code sends it, not as the credential's own
+	// header would.
+	assert.Equal(t, testKey, got.Get("x-api-key"))
+	assert.Empty(t, got.Get("Authorization"))
+	assert.Equal(t, "/v1/models", path)
+}
+
+func TestDoctorAgentKeyAccepted(t *testing.T) {
+	cases := map[string]struct{ header, value, path string }{
+		"codex": {"Authorization", "Bearer " + testKey, "/v1/models"},
+		"agy":   {"x-goog-api-key", testKey, "/v1beta/models"},
+		"grok":  {"Authorization", "Bearer " + testKey, "/v1/models"},
+	}
+	models := map[string]string{"codex": "gpt-6.2-sol", "agy": "gemini-3.8-flash-medium", "grok": "grok-4.6"}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			var value, path string
+			prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				value, path = r.Header.Get(c.header), r.URL.Path
+				_, _ = w.Write([]byte(`{"data":[]}`))
+			}))
+			defer prov.Close()
+			boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey, Header: "X-Other"}}}
+			status, detail := doctor.CheckEngine(context.Background(), boot, name,
+				config.EngineConfig{Credential: "k", Model: models[name], BaseURL: prov.URL, Price: price,
+					Version: "1.0.0", Timeout: config.Duration(10 * time.Minute)})
+			assert.Equal(t, doctor.OK, status, detail)
+			assert.Equal(t, c.value, value)
+			assert.Equal(t, c.path, path)
+			assert.NotContains(t, detail, testKey)
+		})
+	}
+}
+
+func TestDoctorAgentNoCredentialAndRedirect(t *testing.T) {
+	var elsewhere atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Store(true) }))
+	defer other.Close()
+	prov := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer prov.Close()
+	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+
+	s, d := doctor.CheckEngine(context.Background(), boot, "codex",
+		config.EngineConfig{Credential: "missing", Model: "gpt-6.2-sol", BaseURL: prov.URL})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "not one of kojo.yaml's credentials")
+
+	s, d = doctor.CheckEngine(context.Background(), boot, "codex",
+		config.EngineConfig{Credential: "k", Model: "gpt-6.2-sol", BaseURL: prov.URL})
+	assert.Equal(t, doctor.Fail, s, d)
+	assert.False(t, elsewhere.Load(), "the key is not sent to a redirect's target")
+}
+
+func TestDoctorAgentHangingProvider(t *testing.T) {
+	release := make(chan struct{})
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer prov.Close()
+	defer close(release)
+	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	s, _ := doctor.CheckEngine(ctx, boot, "claude-code", config.EngineConfig{Credential: "k", Model: "claude-opus-5-5", BaseURL: prov.URL})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestDoctorAgentWarnings(t *testing.T) {
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer prov.Close()
+	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	sha := strings.Repeat("a", 40)
+	cases := []struct {
+		engine string
+		cfg    config.EngineConfig
+		want   doctor.Check
+		in     string
+	}{
+		{"claude-code", config.EngineConfig{Web: true, Version: "1.0.0"}, doctor.Check{Status: doctor.Warn}, "web is on"},
+		{"agy", config.EngineConfig{}, doctor.Check{Status: doctor.Warn}, "agy has no version"},
+		{"codex", config.EngineConfig{}, doctor.Check{Status: doctor.Warn}, "reports usage only when a run ends"},
+		{"codex", config.EngineConfig{Timeout: config.Duration(5 * time.Minute)}, doctor.Check{Status: doctor.OK}, ""},
+		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: "main"}}}, doctor.Check{Status: doctor.Fail}, "40-character"},
+		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: sha}}}, doctor.Check{Status: doctor.OK}, ""},
+	}
+	for _, c := range cases {
+		c.cfg.Credential, c.cfg.BaseURL, c.cfg.Model = "k", prov.URL, "m"
+		s, d := doctor.CheckEngine(context.Background(), boot, c.engine, c.cfg)
+		assert.Equal(t, c.want.Status, s, "%s: %s", c.engine, d)
+		assert.Contains(t, d, c.in)
+	}
+}
+
+func TestDoctorMCPMissingTool(t *testing.T) {
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search", "fetch")
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+			"good": {URL: srv.URL, Credential: "docs", Tools: []string{"search", "fetch"}},
+			"all":  {URL: srv.URL, Tools: []string{"*"}},
+			"gone": {URL: srv.URL, Credential: "docs", Tools: []string{"search", "delete"}},
+		}}, "test", "")
+		require.NoError(t, err)
+	})
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	assert.Equal(t, doctor.OK, status(r, "mcp good"), detail(r, "mcp good"))
+	assert.Equal(t, doctor.OK, status(r, "mcp all"))
+	assert.Equal(t, doctor.Fail, status(r, "mcp gone"))
+	assert.Contains(t, detail(r, "mcp gone"), "delete")
+	assert.NotContains(t, detail(r, "mcp gone"), "search,")
+	assert.Equal(t, "Bearer "+testKey, auth.Load(), "the credential's header is sent")
+	for _, c := range r.Checks {
+		assert.NotContains(t, c.Detail, testKey)
+	}
+}
+
+func TestDoctorMCPUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad Bearer "+testKey, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.NotContains(t, d, testKey)
+	// Outside dev, http is refused.
+	s, _ = doctor.CheckMCPServer(context.Background(), &config.Boot{}, "x", config.MCPServer{URL: srv.URL, Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+}
+
+func TestDoctorMCPCommandServer(t *testing.T) {
+	boot := &config.Boot{Credentials: map[string]config.NamedCredential{"gh": {Value: testKey}}}
+	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+			"local": {Command: []string{"mcp-server"}, Tools: []string{"*"}},
+			"keyed": {Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
+				Env: map[string]config.MCPEnv{"TOKEN": {Credential: "nope", Hosts: []string{"api.example.com"}}}},
+		}}, "test", "")
+		require.NoError(t, err)
+	})
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	assert.Equal(t, doctor.OK, status(r, "mcp local"))
+	assert.Contains(t, detail(r, "mcp local"), "checked at first use")
+	assert.Equal(t, doctor.Fail, status(r, "mcp keyed"))
+}
+
+// mcpServer is an in-process MCP server offering the named tools; it records
+// the Authorization header of its requests.
+func mcpServer(t *testing.T, auth *atomic.Value, tools ...string) *httptest.Server {
+	t.Helper()
+	s := sdk.NewServer(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	type none struct{}
+	for _, n := range tools {
+		sdk.AddTool(s, &sdk.Tool{Name: n}, func(context.Context, *sdk.CallToolRequest, none) (*sdk.CallToolResult, any, error) {
+			return &sdk.CallToolResult{}, nil, nil
+		})
+	}
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := r.Header.Get("Authorization"); a != "" {
+			auth.Store(a)
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDoctorRepositoryEngineAndServer(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != testKey {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer ok.Close()
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
+		"good": {Value: testKey}, "bad": {Value: "sk-wrong-0000"}}}
+	orgEngine := config.EngineConfig{Credential: "good", Model: "claude-opus-5-5", BaseURL: ok.URL, Price: price}
+	repoEngine := orgEngine
+	repoEngine.Credential = "bad"
+	orgSrv := config.MCPServer{URL: srv.URL, Tools: []string{"search"}}
+	repoSrv := config.MCPServer{URL: srv.URL, Tools: []string{"search", "gone"}}
+	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
+		put := func(scope, obj string, v any) {
+			_, err := cfg.Put(ctx, scope, obj, v, "test", "")
+			require.NoError(t, err)
+		}
+		put(store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{
+			"forgejo/acme/api": {Enabled: true}, "forgejo/acme/same": {Enabled: true}, "forgejo/acme/off": {Enabled: false}}})
+		put(store.ScopeOrg, config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": orgEngine}})
+		put(store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{"docs": orgSrv}})
+		put(store.RepoScope("forgejo/acme/api"), config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": repoEngine}})
+		put(store.RepoScope("forgejo/acme/api"), config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{"docs": repoSrv}})
+		put(store.RepoScope("forgejo/acme/off"), config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": repoEngine}})
+	})
+	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
+	assert.Equal(t, doctor.OK, status(r, "agents claude-code"))
+	assert.Equal(t, doctor.Fail, status(r, "agents claude-code forgejo/acme/api"))
+	assert.Equal(t, doctor.OK, status(r, "mcp docs"))
+	assert.Equal(t, doctor.Fail, status(r, "mcp docs forgejo/acme/api"))
+	for _, c := range r.Checks {
+		if !strings.HasPrefix(c.Name, "agents ") && !strings.HasPrefix(c.Name, "mcp ") {
+			continue
+		}
+		assert.NotContains(t, c.Name, "forgejo/acme/same", "an entry equal to the org's is not checked again")
+		assert.NotContains(t, c.Name, "forgejo/acme/off", "a disabled repository is not checked")
+		assert.NotContains(t, c.Detail, "sk-wrong-0000")
+	}
+}
+
+func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
+	var gotAuth atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth.Store(r.Header.Get("Authorization"))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/x?k="+testKey, http.StatusFound)
+	}))
+	defer srv.Close()
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "redirected to another host")
+	assert.NotContains(t, d, testKey)
+	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
+}

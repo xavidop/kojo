@@ -447,6 +447,28 @@ func (c *Client) Limits(ctx context.Context) (json.RawMessage, error) {
 	return b, c.do(ctx, http.MethodGet, "/limits", nil, &b)
 }
 
+// Agents returns GET /agents as it came: the engines that apply, with
+// doctor's verdicts. repo is empty for the org.
+func (c *Client) Agents(ctx context.Context, repo string) (json.RawMessage, error) {
+	path := "/agents"
+	if repo != "" {
+		path += "?" + url.Values{"repo": {repo}}.Encode()
+	}
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, path, nil, &b)
+}
+
+// MCPServers returns GET /mcp/servers as it came: the servers that apply
+// in a scope ("org" or "repo:<id>"), with their live tools.
+func (c *Client) MCPServers(ctx context.Context, scope string) (json.RawMessage, error) {
+	path := "/mcp/servers"
+	if scope != "" {
+		path += "?" + url.Values{"scope": {scope}}.Encode()
+	}
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, path, nil, &b)
+}
+
 // ConfigObject returns the active revision of a day-2 object of a scope
 // ("org" or "repo:<id>").
 func (c *Client) ConfigObject(ctx context.Context, scope, object string) (*store.Revision, error) {

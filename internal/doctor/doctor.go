@@ -333,6 +333,9 @@ func Run(ctx context.Context, d Deps) *Report {
 	checkTrackers(ctx, d, add)
 	// Sources of production alerts.
 	checkAlerts(ctx, d, add)
+	// Coding-agent engines and external MCP servers.
+	checkAgents(ctx, d, add)
+	checkMCP(ctx, d, add)
 
 	// Sign-in.
 	if d.Boot != nil {

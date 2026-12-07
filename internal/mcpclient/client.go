@@ -97,10 +97,31 @@ type Client struct {
 type headerTransport struct {
 	next          http.RoundTripper
 	header, value string
+	// origin is the configured URL's scheme and host:port; the header goes
+	// only on requests to it.
+	origin string
+}
+
+// originOf is the scheme and host:port of u, lowercase, with the scheme's
+// default port written out.
+func originOf(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[strings.ToLower(u.Scheme)]
+	}
+	return strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// RedirectError is a redirect to another origin, which DialURL refuses: the
+// credential must not follow it. Host is where the server sent the client.
+type RedirectError struct{ Host string }
+
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
 }
 
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if h.header != "" {
+	if h.header != "" && originOf(r.URL) == h.origin {
 		r = r.Clone(r.Context())
 		r.Header.Set(h.header, h.value)
 	}
@@ -145,7 +166,21 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	}
 	o = o.withDefaults()
 	tr := newTransport(o)
-	hc := &http.Client{Transport: headerTransport{next: tr, header: o.Header, value: o.Value}}
+	origin := originOf(u)
+	hc := &http.Client{
+		Transport: headerTransport{next: tr, header: o.Header, value: o.Value, origin: origin},
+		// A redirect stays on the configured origin; the target's query
+		// and userinfo are never reported.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if originOf(req.URL) != origin {
+				return &RedirectError{Host: req.URL.Host}
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
+	}
 	c := sdk.NewClient(clientImplementation, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -155,6 +190,12 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		DisableStandaloneSSE: true}, nil)
 	if err != nil {
 		tr.CloseIdleConnections()
+		// The transport's error repeats the redirect's URL, query and
+		// userinfo included; report the redirect alone.
+		var re *RedirectError
+		if errors.As(err, &re) {
+			return nil, fmt.Errorf("mcp connect: %w", re)
+		}
 		return nil, fmt.Errorf("mcp connect: %w", err)
 	}
 	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
