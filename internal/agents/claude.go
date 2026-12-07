@@ -161,12 +161,18 @@ type claudeLine struct {
 		ID      string          `json:"id"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
-		Usage   struct {
-			In     int64 `json:"input_tokens"`
-			Out    int64 `json:"output_tokens"`
-			Cached int64 `json:"cache_read_input_tokens"`
-		} `json:"usage"`
+		Usage   claudeUsage     `json:"usage"`
 	} `json:"message"`
+	// On a result line. Usage is the main conversation's since the last
+	// result; ModelUsage is the session's so far by model, the agents it
+	// started included, and what total_cost_usd is made of.
+	Usage      claudeUsage `json:"usage"`
+	ModelUsage map[string]struct {
+		In      int64 `json:"inputTokens"`
+		Written int64 `json:"cacheCreationInputTokens"`
+		Out     int64 `json:"outputTokens"`
+		Cached  int64 `json:"cacheReadInputTokens"`
+	} `json:"modelUsage"`
 	IsError  bool    `json:"is_error"`
 	Result   string  `json:"result"`
 	NumTurns int     `json:"num_turns"`
@@ -174,6 +180,18 @@ type claudeLine struct {
 	Model    string  `json:"model"`
 	Version  string  `json:"claude_code_version"`
 }
+
+// claudeUsage is the API's usage object. The three input counts are
+// disjoint: tokens written to the prompt cache are input the provider
+// charges for, so they count as input; tokens read from it are the cached.
+type claudeUsage struct {
+	In      int64 `json:"input_tokens"`
+	Written int64 `json:"cache_creation_input_tokens"`
+	Out     int64 `json:"output_tokens"`
+	Cached  int64 `json:"cache_read_input_tokens"`
+}
+
+func (u claudeUsage) in() int64 { return u.In + u.Written }
 
 type claudeBlock struct {
 	Type      string          `json:"type"`
@@ -186,7 +204,27 @@ type claudeBlock struct {
 	IsError   bool            `json:"is_error"`
 }
 
-func (claude) Parse(line []byte) ([]Event, error) {
+// Parse reads one line without state: a result adds nothing for the tokens
+// the messages' lines left out. ReadEvents uses NewParser, which does.
+func (c claude) Parse(line []byte) ([]Event, error) { return (&claudeParser{}).Parse(line) }
+
+// NewParser returns a parser that remembers the tokens it reported, so the
+// result line's usage can make up the difference.
+func (claude) NewParser() Adapter { return &claudeParser{} }
+
+// claudeParser sums the usage of the messages it has reported, once per
+// message ID as ReadEvents counts them. An `assistant` line carries the usage
+// its message started with (see assumptions.go): the output tokens are the
+// first chunk's, and some calls have no line at all. A result line says what
+// the session used so far, and a run may have several.
+type claudeParser struct {
+	claude
+	seen            map[string]bool
+	in, out, cached int64
+	model           string // of the last message, for the turn the result adds
+}
+
+func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 	var l claudeLine
 	if err := json.Unmarshal(line, &l); err != nil {
 		return nil, err
@@ -207,8 +245,21 @@ func (claude) Parse(line []byte) ([]Event, error) {
 				text = append(text, b.Text)
 			}
 		}
-		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: l.Message.ID, TokensIn: l.Message.Usage.In,
-			TokensOut: l.Message.Usage.Out, TokensCached: l.Message.Usage.Cached,
+		u := l.Message.Usage
+		if l.Message.Model != "" {
+			p.model = l.Message.Model
+		}
+		if id := l.Message.ID; id == "" || !p.seen[id] {
+			if id != "" {
+				if p.seen == nil {
+					p.seen = map[string]bool{}
+				}
+				p.seen[id] = true
+			}
+			p.in, p.out, p.cached = p.in+u.in(), p.out+u.Out, p.cached+u.Cached
+		}
+		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: l.Message.ID, TokensIn: u.in(),
+			TokensOut: u.Out, TokensCached: u.Cached,
 			Text: strings.Join(text, "\n")}}
 		for _, b := range blocks {
 			if b.Type == "tool_use" {
@@ -233,7 +284,25 @@ func (claude) Parse(line []byte) ([]Event, error) {
 		}
 		return evs, nil
 	case "result":
-		return []Event{{Kind: Result, Text: l.Result, IsError: l.IsError, Turns: l.NumTurns, CostUSD: l.Cost}}, nil
+		res := Event{Kind: Result, Text: l.Result, IsError: l.IsError, Turns: l.NumTurns, CostUSD: l.Cost}
+		// What the run used beyond the messages' lines: a turn with tokens
+		// only, which is priced and is no step of its own.
+		in, out, cached := l.Usage.in(), l.Usage.Out, l.Usage.Cached
+		if len(l.ModelUsage) > 0 {
+			in, out, cached = 0, 0, 0
+			for _, u := range l.ModelUsage {
+				in, out, cached = in+u.In+u.Written, out+u.Out, cached+u.Cached
+			}
+		}
+		rest := Event{Kind: Turn, Model: p.model,
+			TokensIn:     max(in-p.in, 0),
+			TokensOut:    max(out-p.out, 0),
+			TokensCached: max(cached-p.cached, 0)}
+		p.in, p.out, p.cached = p.in+rest.TokensIn, p.out+rest.TokensOut, p.cached+rest.TokensCached
+		if rest.TokensIn+rest.TokensOut+rest.TokensCached == 0 {
+			return []Event{res}, nil
+		}
+		return []Event{rest, res}, nil
 	}
 	return nil, nil
 }
