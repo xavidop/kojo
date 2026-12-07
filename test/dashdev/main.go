@@ -129,7 +129,7 @@ func run(listen string) error {
 		return err
 	}
 	log.Info("dashboard demo", "url", "http://"+listen)
-	srv := &http.Server{Addr: listen, Handler: dash.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: listen, Handler: fakeAgentAPI(dash.Handler(), cfg), ReadHeaderTimeout: 10 * time.Second}
 	// Stop on Ctrl-C and on SIGTERM, so a script can stop it cleanly.
 	sigctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -337,6 +337,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	}
 	// A session a Sentry alert started (alerts.go), and one a Datadog
 	// monitor started (datadog.go).
+	if err := seedAgentRun(ctx, st, repo, snap.Revisions); err != nil {
+		return err
+	}
 	if err := seedAlert(ctx, st, repo, snap.Revisions); err != nil {
 		return err
 	}

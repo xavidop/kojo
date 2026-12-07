@@ -11,6 +11,7 @@ import { confirmDialog, openDialog } from '../components/dialog.js';
 import { toast, toastError } from '../components/toast.js';
 import { markdown } from '../components/markdown.js';
 import { isOpenProposal, proposalHref, proposalStatusTag, proposedByKojo } from '../components/proposals.js';
+import { engineOf, mcpOf } from '../engines.js';
 import { percent, relative, shortId } from '../format.js';
 
 const LAYER_HELP = {
@@ -187,14 +188,16 @@ async function loadDetail(name, repo, row) {
   set(cell, loadingState());
   try {
     const sk = await api.get(`/skills/${encodeURIComponent(name)}`, { repo });
+    // Neither lookup may keep the detail from showing.
+    const [engine, mcp] = await Promise.all([engineOf(name, repo), mcpOf(name, sk.mcp, repo).catch(() => [])]);
     row.dataset.loaded = '1';
-    set(cell, skillDetail(sk));
+    set(cell, skillDetail(sk, { engine, mcp }));
   } catch (err) {
     set(cell, errorState(err, () => loadDetail(name, repo, row)));
   }
 }
 
-function skillDetail(sk) {
+function skillDetail(sk, { engine, mcp } = {}) {
   const goals = sk.goals || {};
   const kit = sk.kit || {};
   const con = goals.constraints || {};
@@ -218,7 +221,16 @@ function skillDetail(sk) {
           kit.needs_docker && h('li', null, 'Needs Docker'),
           h('li', null, `${(kit.egress?.allow || []).length} egress hosts allowed`),
           h('li', null, 'Credentials: ', (kit.credentials || []).length ? (kit.credentials || []).map((c) => c.name).join(', ') : 'none'))),
-      (sk.outputs || []).length > 0 && h('div', null, h('h4', null, 'Outputs'), list(sk.outputs))),
+      (sk.outputs || []).length > 0 && h('div', null, h('h4', null, 'Outputs'), list(sk.outputs)),
+      engine && h('div', null, h('h4', null, 'Engine'),
+        h('p', null, h('span', { class: 'mono' }, engine.engine), ' ', tag(engine.named ? 'set for this skill' : 'the default', 'line'),
+          engine.doctor && [' ', tag(String(engine.doctor.status || '?'), { ok: 'ok', warn: 'warn', fail: 'fail' }[engine.doctor.status])]),
+        engine.doctor?.detail && h('p', { class: 'faint' }, String(engine.doctor.detail)),
+        h('a', { href: '/settings/agents' }, 'Settings, Agents')),
+      mcp && mcp.length > 0 && h('div', null, h('h4', null, 'MCP servers'),
+        h('ul', null, mcp.map((m) => h('li', null, h('span', { class: 'mono' }, m.name), ' ', tag(m.via, 'line'),
+          m.offered && h('span', { class: 'faint' }, ` ${m.offered.includes('*') ? 'every tool' : `${m.offered.length} tool${m.offered.length === 1 ? '' : 's'}`}`)))),
+        h('a', { href: '/settings/mcp' }, 'Settings, MCP servers'))),
     h('details', null, h('summary', null, 'Instructions'), markdown(sk.instructions || '')));
 }
 

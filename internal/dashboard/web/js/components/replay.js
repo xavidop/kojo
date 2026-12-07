@@ -9,16 +9,17 @@ import { cssToken, tag } from './bits.js';
 import { jsonView, compact } from './json.js';
 import { markdown } from './markdown.js';
 import { lineCounts, provenanceView } from './provenance.js';
-import { duration, money, offset, time, tokens, dateTime } from '../format.js';
+import { duration, money, offset, time, tokens, dateTime, words } from '../format.js';
 
 const KIND_LABEL = {
   orchestrator: 'orch', subagent: 'agent', model: 'model', tool: 'tool', exec: 'exec',
-  critic: 'critic', merge: 'merge', surface: 'surface', sandbox: 'sandbox', message: 'message', plan: 'plan',
+  critic: 'critic', merge: 'merge', surface: 'surface', sandbox: 'sandbox', message: 'message', plan: 'plan', agent: 'cli',
 };
 const KIND_NAME = {
   orchestrator: 'Orchestrator turns', subagent: 'Subagents', model: 'Model turns', tool: 'Tool calls', exec: 'Sandbox commands',
   critic: 'Critic verdicts', merge: 'Merge decisions', surface: 'Surface actions', sandbox: 'Sandbox lifecycle',
   message: 'Messages people sent', plan: 'Plans written before code changed',
+  agent: 'Runs on a coding-agent CLI',
 };
 // Above this many steps a fresh trace opens with passing subagents folded.
 const FOLD_ABOVE = 250;
@@ -30,6 +31,7 @@ function stepFailed(s) {
   if (s.status === 'failed') return true;
   const out = obj(s.output);
   if (s.kind === 'critic' || s.kind === 'subagent') return out.passed === false;
+  if (s.kind === 'agent') return typeof out.outcome === 'string' && out.outcome !== 'ok';
   if (s.kind === 'exec' && typeof out.passed === 'boolean') return !out.passed && !out.skipped;
   return false;
 }
@@ -427,6 +429,8 @@ function preview(s) {
       text = firstLine(out.summary || inp.task);
       if (typeof out.attempts === 'number') flags.push(tag(`${out.attempts} attempt${out.attempts === 1 ? '' : 's'}`, 'line'));
       if (typeof out.passed === 'boolean') flags.push(tag(out.passed ? 'passed' : 'not accepted', out.passed ? 'ok' : 'fail'));
+      if (out.engine) flags.push(tag(`on ${out.engine}`, 'line'));
+      if (out.fallback) flags.push(tag('fell back to kojo', 'warn'));
       break;
     case 'exec':
       text = firstLine(inp.command ?? inp.cmd ?? compact(s.input));
@@ -461,6 +465,23 @@ function preview(s) {
     case 'surface':
       text = out.url || compact(s.input);
       break;
+    case 'agent': {
+      // A skill's subagent run on a coding-agent CLI (agentrun.go): its own
+      // model turns and tool calls are the children.
+      text = [inp.engine, inp.version, inp.model].filter(Boolean).join(' · ');
+      mono = true;
+      if (out.outcome) flags.push(tag(words(out.outcome), out.outcome === 'ok' ? 'ok' : 'fail'));
+      if (typeof out.turns === 'number') flags.push(tag(`${out.turns} turn${out.turns === 1 ? '' : 's'}`, 'line'));
+      break;
+    }
+    case 'tool': {
+      // A tool of an MCP server is named <server>__<tool>.
+      text = compact(s.input);
+      mono = true;
+      const m = /^([a-z0-9-]{1,20})__./.exec(String(s.name || ''));
+      if (m) flags.push(tag(`mcp ${m[1]}`, 'line'));
+      break;
+    }
     case 'plan':
       // The plan written before a skill that changes code (plan.go).
       text = firstLine(out.approach || inp.why);
@@ -512,6 +533,7 @@ function detail(n, t0, prov) {
     case 'orchestrator':
     case 'model': parts.push(modelTurn(out)); break;
     case 'subagent': parts.push(subagent(inp, out)); break;
+    case 'agent': parts.push(cliRun(inp, out)); break;
     case 'merge': parts.push(mergeDecision(inp, out)); break;
     default: structured = false;
   }
@@ -530,6 +552,29 @@ function detail(n, t0, prov) {
     parts.push(io);
   }
   return h('div', { class: 'trace__detail' }, parts);
+}
+
+// A run on a coding-agent CLI: what ran, how it ended, and what it cost by
+// kōjō's price and by the CLI's own report. Every value is text.
+function cliRun(inp, out) {
+  const fact = (label, value) => (value == null || value === '' ? null : h('span', null, `${label} `, h('b', null, String(value))));
+  return h('div', { class: 'cli' },
+    h('div', { class: 'trace__meta' },
+      fact('Engine', inp.engine),
+      fact('Version', inp.version),
+      fact('Model', inp.model),
+      out.outcome && h('span', null, 'Outcome ', tag(words(out.outcome), out.outcome === 'ok' ? 'ok' : 'fail')),
+      typeof out.turns === 'number' && fact('Turns', out.turns),
+      typeof out.exit === 'number' && fact('Exit code', out.exit),
+      typeof out.cost_usd === 'number' && h('span', null, 'Cost by price ', h('b', { title: 'turns priced with the engine’s price in settings/agents' }, money(out.cost_usd))),
+      typeof out.reported_cost_usd === 'number' && out.reported_cost_usd > 0 && h('span', null, 'Reported by the CLI ', h('b', { title: 'what the CLI says it cost; kōjō does not use it' }, money(out.reported_cost_usd))),
+      (out.tokens_in || out.tokens_out) ? h('span', null, 'Tokens ', h('b', null, `${tokens(out.tokens_in || 0)} in, ${tokens(out.tokens_out || 0)} out`)) : null),
+    out.result && h('div', null, h('h4', null, 'What the CLI said last'), h('pre', { class: 'code code--plain' }, String(out.result))),
+    Array.isArray(out.notes) && out.notes.length > 0 && h('div', null, h('h4', null, 'Notes'),
+      h('ul', null, out.notes.map((n) => h('li', null, String(n))))),
+    Array.isArray(out.unverified_tools) && out.unverified_tools.length > 0 && h('div', null, h('h4', null, 'Tools kōjō could not verify'),
+      h('p', { class: 'mono' }, out.unverified_tools.map(String).join(', '))),
+    out.stderr && h('div', null, h('h4', null, 'Its error output (tail)'), h('pre', { class: 'code code--plain' }, String(out.stderr))));
 }
 
 function terminal(inp, out, status) {
@@ -602,6 +647,8 @@ function subagent(inp, out) {
   const checks = Array.isArray(out.checks) ? out.checks : [];
   const failures = Array.isArray(out.failures) ? out.failures : [];
   return h('div', { class: 'formgrid' },
+    out.engine && h('p', null, 'Ran on ', h('span', { class: 'mono' }, String(out.engine)), '.'),
+    out.fallback && h('p', null, tag('fell back to kojo', 'warn'), ' ', String(out.fallback)),
     (inp.task || out.task) && h('div', null, h('h4', null, 'Task'), h('p', null, String(inp.task || out.task))),
     out.summary && h('div', null, h('h4', null, 'Its own report'), markdown(out.summary)),
     failures.length > 0 && failureList(failures),

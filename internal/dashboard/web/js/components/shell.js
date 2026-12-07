@@ -17,6 +17,8 @@ const SETTINGS_PAGES = [
   ['self-improvement', 'Self-improvement'],
   ['plan', 'Plan first'],
   ['reports', 'Reports'],
+  ['agents', 'Agents'],
+  ['mcp', 'MCP servers'],
   ['config', 'Export & apply'],
 ];
 

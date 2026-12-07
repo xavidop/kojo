@@ -9,6 +9,7 @@ import { emptyState, loader } from '../components/states.js';
 import { checkbox, field, numberInput, selectInput, textArea } from '../components/form.js';
 import { openDialog } from '../components/dialog.js';
 import { sessionsTable } from '../components/sessiontable.js';
+import { configuredEngines, latest } from '../engines.js';
 
 const PAGE = 50;
 const SURFACES = ['github', 'gitlab', 'forgejo', 'bitbucket', 'slack', 'dashboard', 'cli', 'mcp', 'schedule'];
@@ -95,15 +96,6 @@ function hrefFor(params) {
   return `/sessions${s ? `?${s}` : ''}`;
 }
 
-// The engines settings/agents configures for a scope: the org's, and the
-// repository's on top of them (a repository's object adds to the org's).
-async function configuredEngines(repo) {
-  const read = (scope) => api.get('/config/object', { scope, object: 'settings/agents' })
-    .then((r) => Object.keys(r.revision?.content?.engines || {})).catch(() => []);
-  const scopes = repo ? ['org', `repo:${repo}`] : ['org'];
-  return [...new Set((await Promise.all(scopes.map(read))).flat())].sort();
-}
-
 async function runDialog() {
   const [repoIds, skills] = await Promise.all([enabledRepoIds().catch(() => []), orgSkills().catch(() => [])]);
   const form = { repo: repoIds[0] || '', skill: '', text: '', number: undefined, is_pr: false, dry_run: false, engine: '' };
@@ -117,10 +109,18 @@ async function runDialog() {
     }), { hint: 'Run every skill of this session on one coding-agent CLI. Default is what Settings, Agents says for each skill.' }));
   };
   drawEngine(engines);
+  const newest = latest();
 
   const body = h('div', null,
     field('Repository', selectInput([...repoIds, { value: '', label: 'No repository' }], form.repo, {
-      onChange: async (v) => { form.repo = v; drawEngine(await configuredEngines(v)); },
+      // The list belongs to the repository selected now: an answer for an
+      // earlier choice that arrives late is dropped.
+      onChange: async (v) => {
+        form.repo = v;
+        const current = newest();
+        const list = await configuredEngines(v);
+        if (current()) drawEngine(list);
+      },
     }),
       { hint: repoIds.length === 0 ? 'No repository is enabled yet. Enable one under Settings, Repositories.' : 'Only enabled repositories are listed.' }),
     field('Skill', selectInput([{ value: '', label: 'Let the orchestrator choose' }, ...skills.map((s) => s.name)], form.skill, {
