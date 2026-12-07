@@ -189,6 +189,37 @@ With the `e2b` driver the sandboxes run at an E2B-compatible service, which is s
 
 The `docker` driver needs `dev: true` in `kojo.yaml`. A container shares the host's kernel, so this driver is not a boundary for code you do not trust. It keeps the rest of the model so that a development setup behaves like a real one: credentials stay outside, egress goes through kojo-proxy on an internal network on which the host has no address, and containers run with `no-new-privileges`, without `NET_RAW` and with a PID limit. Sandboxes on the same network can open connections to each other.
 
+## Coding-agent CLIs and MCP servers
+
+A [coding-agent CLI](/docs/agents/) runs inside the sandbox with its own tools, and an [MCP server](/docs/mcp-servers/) gives a subagent tools kōjō does not ship. Both widen what a session can reach, so each has rules of its own. Whether they hold on your deployment depends on the sandbox driver: see [Sandbox isolation per driver](#sandbox-isolation-per-driver).
+
+### Where a CLI never runs
+
+A CLI never runs, and the skill runs on kōjō's own agent instead (or fails, when the request named the engine), for an untrusted request; on a workspace that holds a fork's code; for a skill whose kit needs no sandbox; and where it would load repository configuration kōjō cannot turn off. An untrusted request that names an engine is refused at intake (`request.reject`, `engine_untrusted`). The full list of reasons is in [Coding-agent CLIs](/docs/agents/#when-a-skill-runs-on-kōjōs-agent-instead).
+
+### The engine's key
+
+- The key is named in `kojo.yaml`, never stored in Postgres or shown in the dashboard. The sandbox sees a placeholder and kojo-proxy puts the key on requests to the engine's API host only, in the header the CLI sends.
+- The key is in the sandbox's policy only while a run lasts. On `sbx`, whose credential routes are fixed when a sandbox is created, the route lasts as long as the sandbox.
+- **While a run lasts, any process in the sandbox can use the key at the provider's API**: the repository's tests, a plugin's hooks, a local MCP server. kōjō counts spend only through the CLI's own stream, so a key's use by another process is not counted. Set a spending limit on the key at the provider.
+- A request that is not trusted never gets the key, and neither does a run on a fork's code.
+
+### Repository configuration and instruction files
+
+A CLI does not load the repository's hooks, plugins or MCP servers unless an admin turns on `repository_plugins` in that repository's own object, and then only for a trusted request on the repository's own code (never a fork's, never a person's pull request, never a skill whose tools are narrowed). Before every run kōjō looks for what the CLI would load and falls back when it finds some. Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and their variants) are not configuration: a CLI reads them as instructions, outside the fence kōjō puts around outside text, as `AGENTS.md` is read for kōjō's own agent. Whoever can change them can change what the CLI is told, so protect them as you protect the code.
+
+### Plugins
+
+A plugin is pinned to a full commit SHA, fetched once per sandbox and engine under a policy that holds that host alone, with the plugin's credential, when it names one, set on git's fetch only, in the credential's own `header` and `format` (by default `Authorization: Bearer <value>`; set them in `kojo.yaml` for a host that wants another scheme). A plugin's hooks and servers run in the sandbox under the run's egress and with the key usable. A plugin directory that is already fetched is not checked again in the same sandbox: an earlier skill with a shell could have written there. On `sbx` a plugin that names a credential fails at its fetch, because credential routes are fixed when the sandbox is created.
+
+### MCP servers
+
+- **Remote servers** are reached from kōjō's process, so their credentials never enter a sandbox. kōjō refuses addresses that are not public unless the host is in `mcp.private_hosts`, and always refuses link-local and metadata addresses. A redirect to another origin is an error and the credential's header is sent only to the configured address, so configure each server at its final address.
+- **Local servers** run in the sandbox. Their credentials are placeholders that kojo-proxy swaps on the hosts the server names, and while the server runs any process in the sandbox, including the subagent's own `exec`, can use them there. A local server whose environment names a credential does not start on a fork's code (`mcp.skip`). The server runs in a directory of its own, and a server orphaned by a restart of kōjō lives until its sandbox ends.
+- **Trust.** An untrusted request gets no MCP tools. Alert and red-CI sessions do, and their text comes from outside, so list tools with care for a repository that maps alerts. What a server says about its tools, and what its tools return, reaches a model as data: descriptions inside a fence, schemas by structure only, results as tool results.
+- **A call's arguments** are model output. They go to a server as JSON and never become shell syntax.
+- While a CLI runs, any process in the sandbox can call the tools kōjō offers the skill through the bridge's pipes, and use the engine's key.
+
 ## Prompt injection
 
 Issue text, pull request text, comments, chat messages, file contents and command output can all contain instructions aimed at the model. kōjō does not try to detect them. It limits what a session can do whatever the model was told.
@@ -382,6 +413,10 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `model gateway` | | Recorded responses are replayed: no real model is called |
 | `model provider <name>` | A provider that a tier, a fallback or the embedder uses is not set up, its credentials do not resolve, or its first model does not answer within 60 seconds | A provider that `kojo.yaml` configures and nothing uses has credentials that do not resolve |
 | `model tier <name>` | The tier's model does not answer within 60 seconds | |
+| `agents <engine>` | The engine has no credential, the credential is not one of `kojo.yaml`'s, a plugin's `ref` is not a full commit SHA, `base_url` is not an http(s) address, or the provider refuses the key or cannot be reached (a model-list request from the kōjō host, so it needs egress to the provider) | `web` is on; an `agy` engine has no `version`; a Codex engine has no `timeout` |
+| `agents <engine> <repo>` | The same, for an enabled repository's own entry that differs from the org's | |
+| `mcp <server>` | A remote server cannot be reached (in fixed words: timed out, TLS failure, refused, an HTTP status, a redirect to another host), does not offer a tool the object lists, a remote server's credential is not one of `kojo.yaml`'s credentials, or a local server's environment names a credential `kojo.yaml` does not hold. A local server is "checked at first use": it only runs in a sandbox | |
+| `mcp <server> <repo>` | The same, for an enabled repository's own server that differs from the org's | |
 | `chat <name>` | The chat tokens do not work | |
 | `dashboard sign-in` | Neither OIDC nor an API token is configured | OIDC is not configured; or `server.auth.session_secret` is not set |
 | `session reports` | | `server.auth.session_secret` is not set, so no link to a [shareable report](/docs/observability/reports/) is made |
@@ -438,6 +473,15 @@ These are the places where the build is weaker than the model above reads.
 - API tokens are static and do not expire. Rotating one means editing `kojo.yaml` and restarting.
 - A [shareable report](/docs/observability/reports/) link is a bearer link: it is tied to no person, so whoever has it, a forwarded copy included, can read the report until it expires or an admin revokes the session's links.
 - `/healthz` and `/readyz` are served without authentication on the main port. `/metrics` is served without authentication on a port of its own (`server.metrics_listen`, loopback by default), so keep that port off public networks. The Helm chart serves it on `:9090`; with `networkPolicy.enabled` only the peers in `networkPolicy.metricsFrom` reach it, and with none named, no pod does.
+
+### Limits of coding-agent CLIs and MCP servers
+
+- The engine's key is usable by any process in the sandbox for as long as a run lasts, and its use by anything but the CLI is not counted by kōjō.
+- While a CLI runs, any process in the sandbox can call the kōjō and MCP tools the skill is offered, through the bridge's pipes. A CLI that starts the bridge a second time shares or hangs the pipes, and the bridge ends with the first relay, so a CLI that restarts its MCP server loses kōjō's tools for the rest of the run.
+- While a local MCP server runs, the subagent's own `exec` can use the server's credential on its hosts.
+- A plugin directory that is already fetched is not checked again; an earlier skill with a shell can write there. On `sbx` a plugin that names a credential fails at its fetch.
+- A skill's limit stops a Codex run only after it. During a run the engine's `timeout` is the bound.
+- Provenance within a CLI's run is best effort.
 
 ### Limits of the audit log and budgets
 

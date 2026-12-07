@@ -193,6 +193,7 @@ evals/fixtures/
 | `inputs` | map of string to string | no | Values handed to the skill as an earlier skill would have recorded them. Names starting with `KOJO_` are reserved. |
 | `number` | integer | no | The issue or pull request the request is about. `forge` must seed it. The request is about a pull request when it is seeded as one. |
 | `forge` | object | no | The issues and pull requests the skill reads. See [Issues and pull requests](#issues-and-pull-requests). |
+| `mcp` | map | no | Canned answers for the tools of [MCP servers](/docs/mcp-servers/): `mcp: {linear: {get_issue: {text: "…"}}}`. An eval never reaches a real server; a call with no canned answer says it is not available in a dry run. |
 
 This is the case of the `fix-bug` fixture:
 

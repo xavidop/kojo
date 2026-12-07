@@ -573,10 +573,10 @@ An engine's entry:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. |
+| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. The key goes in the header the CLI sends, whatever header and format the credential names: those apply to kits and MCP servers. |
 | `model` | Required | The model the CLI is asked for |
 | `base_url` | The provider's | An `http://` or `https://` address that replaces the API host, for a gateway |
-| `version` | The image's | The CLI version kōjō installs when the image lacks it |
+| `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
 | `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/). Zero is allowed. |
 | `timeout` | `30m` | How long one run may last, at least `1m` |
 | `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
@@ -585,9 +585,11 @@ An engine's entry:
 | `repository_plugins` | `false` | In a repository's object only: lets the CLI load the repository's own plugin configuration. It is accepted in the org's object and ignored there. |
 | `args` | None | Flags added to the CLI's command, none of them empty |
 
+A plugin's `credential` names a credential of `kojo.yaml`. kōjō sets it on git's fetch to the plugin's host in that credential's own `header` and `format`, by default `Authorization: Bearer <value>`; for a host that wants another scheme, set `header` and `format` on the credential.
+
 Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`; `credential`, `model` and `price` are given, and a price is not negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
 
-In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
+See [Coding-agent CLIs](/docs/agents/) for what a run does, and one page per CLI. In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
 
 ```yaml
 version: 1
@@ -604,7 +606,7 @@ objects:
           credential: anthropic
           model: claude-opus-5-5
           version: 2.1.332
-          price: {input_per_mtok: 5, output_per_mtok: 25}
+          price: {input_per_mtok: 4, output_per_mtok: 20}
           timeout: 30m
           egress: []
           plugins:
@@ -616,7 +618,7 @@ objects:
         codex:
           credential: openai
           model: gpt-6.2-sol
-          price: {input_per_mtok: 1.25, output_per_mtok: 10}
+          price: {input_per_mtok: 2, output_per_mtok: 10}
   - scope: repo:github/acme/api
     object: settings/agents
     content:
@@ -632,7 +634,7 @@ A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. |
+| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the `credential`'s header is sent only to the configured address. Configure the server at its final address. |
 | `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. |
 | `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
 | `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
@@ -648,7 +650,7 @@ A local server whose `env` names a credential does not start in a session on a f
 
 A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
 
-In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
+See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
 
 ```yaml
 version: 1
