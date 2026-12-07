@@ -38,3 +38,6 @@ const (
 	AgentEventsPerStep = agentEventsPerStep
 	AgentMaxTokens     = agentMaxTokens
 )
+
+// CLITools are the tools the bridge never offers a CLI (bridge.go).
+var CLITools = cliTools

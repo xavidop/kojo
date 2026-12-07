@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,11 +174,21 @@ var shownTools = map[string]bool{
 	skills.ToolGetPRDiff: true, skills.ToolComment: true, skills.ToolReviewComments: true, skills.ToolCheckRuns: true,
 }
 
-// kojoTools are kōjō's own tools by name (the catalog of skills.Tools).
-var kojoTools = func() map[string]bool {
+// cliOwn are the tools of kōjō's catalog that a coding-agent CLI's own tools
+// replace: the bridge never offers them to a CLI (cliTools in
+// internal/core; a test there keeps the two lists the same).
+var cliOwn = []string{skills.ToolReadFile, skills.ToolListFiles, skills.ToolSearch,
+	skills.ToolWriteFile, skills.ToolEditFile, skills.ToolExec, skills.ToolGitDiff}
+
+// CLIOwnTools are the names of kōjō's tools the bridge never offers a CLI.
+func CLIOwnTools() []string { return slices.Clone(cliOwn) }
+
+// bridgedTools are kōjō's own tools a CLI can call through the bridge: the
+// catalog of skills.Tools without cliOwn.
+var bridgedTools = func() map[string]bool {
 	m := map[string]bool{}
 	for _, t := range skills.Tools {
-		m[t.Name] = true
+		m[t.Name] = !slices.Contains(cliOwn, t.Name)
 	}
 	return m
 }()
@@ -193,12 +204,15 @@ func mcpTool(st *store.Step) bool {
 }
 
 // cliTool reports whether a tool step is a coding-agent CLI's own tool: a
-// tool or exec step under a CLI's run that is not one of kōjō's tools,
-// which a CLI calls through the bridge and which are shown as on kōjō's
-// agent. A report shows such a step's name and the lines it wrote, and
-// nothing the CLI said about it.
+// tool or exec step under a CLI's run that is not a tool the bridge offers.
+// Under a run step only those are kōjō's, called through the bridge and
+// shown as on kōjō's agent. A step named read_file, write_file, edit_file,
+// list_files, search, exec or git_diff there is the CLI's own tool of that
+// name (Grok and agy have some), which is not kept to the workspace as
+// kōjō's is: it can read the run's prompt. A report shows such a step's
+// name and the lines it wrote, and nothing the CLI said about it.
 func cliTool(st *store.Step, parent store.StepKind) bool {
-	return parent == store.StepAgent && (st.Kind == store.StepTool || st.Kind == store.StepExec) && !kojoTools[st.Name]
+	return parent == store.StepAgent && (st.Kind == store.StepTool || st.Kind == store.StepExec) && !bridgedTools[st.Name]
 }
 
 // forgeSurface reports whether a request came from the forge that hosts
