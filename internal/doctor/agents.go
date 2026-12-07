@@ -2,11 +2,16 @@ package doctor
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +19,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
 )
 
 // probeTimeout bounds a provider's model list, so a hanging provider cannot
@@ -182,7 +188,8 @@ func probeModels(ctx context.Context, engine, baseURL string, key agents.Key, se
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return Fail, "the model list " + redact(clip(origin+path), secret) + " is unreachable: " + redact(clip(unwrap(err)), secret)
+		slog.Warn("doctor: model list request failed", "engine", engine, "error", redact(clip(unwrap(err)), secret))
+		return Fail, "the model list " + redact(clip(origin+path), secret) + " is unreachable: " + failureKind(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// The body may echo the key; it is read away and never shown.
@@ -226,4 +233,32 @@ func redact(s, secret string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, secret, "[redacted]")
+}
+
+var statusRE = regexp.MustCompile(`\b([1-5][0-9][0-9])\b`)
+
+// failureKind names a failed call in fixed words, chosen from the kind of
+// failure. Nothing of the error's own text is in it, except the three
+// digits of an HTTP status and, for a redirect, the clipped host.
+func failureKind(err error) string {
+	var redirect *mcpclient.RedirectError
+	var cert *tls.CertificateVerificationError
+	var tlsErr tls.RecordHeaderError
+	var netErr net.Error
+	var opErr *net.OpError
+	msg := err.Error()
+	switch {
+	case errors.As(err, &redirect):
+		return "redirected to another host (" + clip(redirect.Host) + "): configure the server at its final address"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return "timed out"
+	case errors.As(err, &cert) || errors.As(err, &tlsErr) || strings.Contains(msg, "tls:") || strings.Contains(msg, "x509:"):
+		return "TLS failure"
+	case errors.As(err, &opErr):
+		return "the connection was refused or could not be made"
+	}
+	if m := statusRE.FindStringSubmatch(msg); m != nil {
+		return "answered HTTP " + m[1]
+	}
+	return "protocol error"
 }

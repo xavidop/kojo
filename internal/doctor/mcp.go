@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -95,17 +96,24 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		s = redact(s, o.Value)
 		return redact(clip(s), secret)
 	}
+	// The detail says what kind of failure it was, in fixed words: the
+	// server's own text may quote its answer or the key. The raw error goes
+	// to the log, with the key taken out.
+	fail := func(what string, err error) (string, string) {
+		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", scrub(err.Error()))
+		return Fail, what + ": " + failureKind(err)
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, mcpProbeTimeout)
 	defer cancel()
 	cl, err := mcpclient.DialURL(ctx, srv.URL, o)
 	if err != nil {
-		return Fail, "cannot connect: " + scrub(err.Error())
+		return fail("cannot connect", err)
 	}
 	defer func() { _ = cl.Close() }()
 	tools, err := cl.Tools(ctx)
 	if err != nil {
-		return Fail, "cannot list its tools: " + scrub(err.Error())
+		return fail("cannot list its tools", err)
 	}
 	have := make([]string, 0, len(tools))
 	for _, t := range tools {

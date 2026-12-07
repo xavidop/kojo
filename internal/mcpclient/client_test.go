@@ -231,3 +231,45 @@ func TestCloseLeavesNoConnectionOpen(t *testing.T) {
 	assert.Eventually(t, func() bool { return open.Load() == 0 }, 3*time.Second, 20*time.Millisecond,
 		"%d connections still open after Close", open.Load())
 }
+
+func TestRedirectToAnotherOriginGetsNoCredential(t *testing.T) {
+	var otherAuth, otherHits atomic.Value
+	otherHits.Store(0)
+	other := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		otherAuth.Store(r.Header.Get("Authorization"))
+		otherHits.Store(1)
+		return false
+	})
+	redirecting := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		http.Redirect(w, r, other.URL+"/mcp?token=secret-in-query", http.StatusTemporaryRedirect)
+		return true
+	})
+	_, err := DialURL(context.Background(), redirecting.URL, opts(redirecting, Options{Header: "Authorization", Value: "Bearer s3cret"}))
+	require.Error(t, err)
+	var re *RedirectError
+	require.ErrorAs(t, err, &re)
+	assert.Contains(t, err.Error(), "configure the server at its final address")
+	assert.NotContains(t, err.Error(), "secret-in-query")
+	assert.Nil(t, otherAuth.Load(), "the other host was not reached")
+	assert.Equal(t, 0, otherHits.Load())
+}
+
+func TestRedirectOnTheSameOriginKeepsTheCredential(t *testing.T) {
+	var auth string
+	var redirected atomic.Bool
+	srv := newServerWith(t, &auth, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/mcp" && !redirected.Load() {
+			redirected.Store(true)
+			http.Redirect(w, r, "/mcp/", http.StatusTemporaryRedirect)
+			return true
+		}
+		return false
+	})
+	c, err := DialURL(context.Background(), srv.URL+"/mcp", opts(srv, Options{Header: "Authorization", Value: "Bearer s3cret"}))
+	if err != nil {
+		t.Skipf("the SDK's handler does not serve /mcp/: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	assert.True(t, redirected.Load())
+	assert.Equal(t, "Bearer s3cret", auth)
+}

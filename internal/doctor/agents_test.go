@@ -278,3 +278,21 @@ func TestDoctorRepositoryEngineAndServer(t *testing.T) {
 		assert.NotContains(t, c.Detail, "sk-wrong-0000")
 	}
 }
+
+func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
+	var gotAuth atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth.Store(r.Header.Get("Authorization"))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/x?k="+testKey, http.StatusFound)
+	}))
+	defer srv.Close()
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Contains(t, d, "redirected to another host")
+	assert.NotContains(t, d, testKey)
+	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
+}
