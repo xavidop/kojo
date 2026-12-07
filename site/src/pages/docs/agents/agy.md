@@ -1,0 +1,70 @@
+---
+layout: ../../../layouts/DocsLayout.astro
+title: agy
+description: "Run a skill on agy, Google's Antigravity CLI: the credential, the engine entry, the commands kōjō uses, why web must be on, the install and its pinning limit, plugins, and how its cost is counted."
+---
+
+# agy
+
+`agy` is Google's Antigravity CLI, which runs Gemini models. Set it up as the engine `agy` of the [`settings/agents`](/docs/manage/objects/#settingsagents) object. [Coding-agent CLIs](/docs/agents/) explains what a run does for every CLI; this page is what is specific to `agy`.
+
+## Set it up
+
+The key is a Gemini API key as a named credential. kōjō sets it in `x-goog-api-key` on `generativelanguage.googleapis.com` (or on `base_url`'s host), where `agy` reads it as `GEMINI_API_KEY`. kōjō's settings for `agy` select the Gemini API as its model provider, so no sign-in is needed.
+
+```yaml
+# kojo.yaml
+credentials:
+  gemini:
+    value: ${GEMINI_API_KEY}
+```
+
+```yaml
+# settings/agents
+skills:
+  triage: agy
+engines:
+  agy:
+    credential: gemini
+    model: gemini-3.8-flash-medium
+    version: <the version the update manifest serves>
+    price: {input_per_mtok: 1, output_per_mtok: 4}
+    web: true
+```
+
+`model` is a name `agy models` lists. `base_url` is passed as `GOOGLE_GEMINI_BASE_URL`, and is the address without `/v1beta`.
+
+## Web must be on
+
+`agy`'s `search_web` tool cannot be turned off by any setting kōjō found, and it is not under the sandbox's egress allowlist. So `agy` runs a skill only when the engine has `web: true` and the run may use it; otherwise the skill runs on kōjō's agent (reason `web tools cannot be turned off on agy`), or fails when the request named `agy`. `web` never applies to a history eval or a confidential skill, so those never run on `agy`.
+
+## Install
+
+kōjō reads `agy`'s update manifest for the platform (`linux_amd64.json` or `linux_arm64.json`), checks that the manifest's version is the pinned one and its download is on `storage.googleapis.com`, downloads over https, checks the sha512, and installs the binary as `$HOME/.local/bin/agy`. The step is called `agent install`, and the update manifest's host and `storage.googleapis.com` are allowed for it. The manifest names the newest build only, so pinning an older version fails with "the updater serves another version than the one pinned". The checksum comes from the same host as the tarball: it catches a corrupt download, not a compromised manifest. Without a `version` and without the CLI in the image, the skill fails; `kojo doctor` warns about an `agy` engine with no `version`.
+
+## How kōjō runs it
+
+`agy` has no system-prompt option, so kōjō writes the system text to a file and runs a short shell command that joins it and the prompt file into the one argument `-p` takes:
+
+```sh
+agy -p "<system text and prompt>" --output-format stream-json \
+  --dangerously-skip-permissions --model <model> <args>
+```
+
+The prompt is one command-line element, so the system text and the prompt together are limited to 120 KiB; a larger one fails the attempt with that reason. `HOME` is pointed at the agent's home, since `agy` has no configuration variable; its settings (`.gemini/antigravity-cli/settings.json`) hold `modelProvider: gemini` and the deny rules, and `.gemini/config/mcp_config.json` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Updates are turned off.
+
+- **Narrowed skills.** Without `exec` the rule `command(*)` is denied; without both editing tools, `write_file(*)`.
+- **Tools kōjō has not verified.** A narrowed run is checked against a list of the tools `agy` 1.5.3 offers. If its first event lists a tool outside that list, the run is cancelled, audited as `unverified_tools`, and the attempt runs on kōjō's agent, because the deny rules might not cover the new tool.
+- **No turn or budget flag.** `agy` has none, so `max_steps` and the budgets are enforced by kōjō alone, after each step.
+
+## Cost
+
+`agy` reports token usage with each step and no cost. kōjō prices each step with the engine's `price`.
+
+## Plugins and repository configuration
+
+Plugins are fetched at their pinned commit and copied into `.gemini/config/plugins/<name>/` in the agent's home. `agy` reads `.agents/` (`mcp_config.json`, `hooks.json`, `plugins/`, rules and skills) and `.agent/` from the workspace and its parents up to the repository root, and has no switch to turn that off. With `repository_plugins` off and one of those present, the skill runs on kōjō's agent (reason `repository agent configuration: <path>`). A root `AGENTS.md` or `GEMINI.md` is an instruction file and does not count.
+
+## See also
+
+[Coding-agent CLIs](/docs/agents/), [External MCP servers](/docs/mcp-servers/), [Security](/docs/security/#coding-agent-clis-and-mcp-servers).

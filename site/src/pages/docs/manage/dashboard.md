@@ -289,6 +289,14 @@ A repository's merge policy kept in its `.factory/factory.yaml` is edited throug
 
 On **Repositories**, an admin sees **Move to the repository** on a configured repository that keeps its merge policy and schedules in kōjō. It opens one pull request that creates the repository's `.factory/factory.yaml` and `.factory/schedules.yaml` from them ([Moving from the dashboard](/docs/manage/git/#moving-from-the-dashboard)).
 
+### Coding-agent engines and MCP servers
+
+**Agents** edits [`settings/agents`](/docs/manage/objects/#settingsagents). A table at the top lists the engines that apply in the scope with their model, version, the skills that run on them and doctor's check of each (the same list as `kojo agents`); below it are the default engine, the skills that run on another one, and a block for each [coding-agent CLI](/docs/agents/): its credential by name (never a key), model, version, timeout, `base_url`, whether it may search the web, the extra hosts and flags, and its plugins pinned to a commit. In a repository the page shows the org's entries read-only and edits the repository's own, with `repository_plugins`.
+
+**MCP servers** edits [`settings/mcp`](/docs/manage/objects/#settingsmcp). Each server shows its URL or command, credential, environment, hosts, the tools offered, the skills that use it, the timeout and the result limit. For a remote server the tools are a checklist of what the server offers now, with its read-only and destructive hints; for a local one, which only runs in a sandbox, tool names are typed. Both pages need the `admin` role to change and show the list of engines to the `operator` role.
+
+On a session's page, **Engine per skill** says where each skill's subagent ran, with the reason when a CLI was set but the skill ran on kōjō's agent, and **Request** shows the engine the request asked for. The replay shows a CLI's run as one step with its engine, version, model, turns, the cost by kōjō's price and the cost the CLI reported, and under it the CLI's tool calls and the calls it made through kōjō. The Run dialog and the evals dialog have an **Engine** field when an engine is configured, and the Skills screen shows each skill's engine and MCP servers.
+
 **Export & apply** downloads the whole runtime config as YAML and applies a document, with a dry run first. It is the same as [`kojo config export` and `kojo config apply`](/docs/manage/cli/#config-as-code) and needs the `admin` role.
 
 <figure>
@@ -331,6 +339,8 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
 | `/settings/repos` | Repositories |
 | `/settings/models` | Models and budgets |
+| `/settings/agents` | Which engine runs each skill, and how each coding-agent CLI is set up, for the org or one repository |
+| `/settings/mcp` | The external MCP servers skills may use, with the tools each remote server offers now, for the org or one repository |
 | `/settings/limits` | Spend limits per team, repository, skill and person, and caps on running sessions per team, repository, person and trigger |
 | `/settings/merge-policy` | Merge policy, for the org or one repository |
 | `/settings/egress` | Egress and credential limits, for the org or one repository |

@@ -22,6 +22,7 @@ description: The front matter and instructions of a skill, the tool catalog, ski
 | `outputs` | list of strings | none | `UPPER_SNAKE_CASE` names the skill must record. Requires `set_output` in `tools`. |
 | `max_steps` | integer | 40 | 1 to 200. Model turns the subagent may take in each attempt. The count starts again when the critic sends the work back. |
 | `confidential` | boolean | false | Keeps the session's final report off public places. See below. |
+| `mcp` | list of strings | none | Names of [MCP servers](/docs/mcp-servers/) of `settings/mcp` the skill may use, besides the ones whose `skills` list names it. Each is 1 to 20 lowercase letters, digits and dashes, and none is listed twice. A name no `settings/mcp` object declares offers nothing. |
 
 Unknown fields are rejected.
 

@@ -573,10 +573,10 @@ An engine's entry:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. |
+| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves is checked when the engine is used and by `kojo doctor`, not when the object is saved. The key goes in the header the CLI sends, whatever header and format the credential names: those apply to kits and MCP servers. |
 | `model` | Required | The model the CLI is asked for |
 | `base_url` | The provider's | An `http://` or `https://` address that replaces the API host, for a gateway |
-| `version` | The image's | The CLI version kōjō installs when the image lacks it |
+| `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
 | `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/). Zero is allowed. |
 | `timeout` | `30m` | How long one run may last, at least `1m` |
 | `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
@@ -587,7 +587,7 @@ An engine's entry:
 
 Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`; `credential`, `model` and `price` are given, and a price is not negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
 
-In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
+See [Coding-agent CLIs](/docs/agents/) for what a run does, and one page per CLI. In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
 
 ```yaml
 version: 1
@@ -616,7 +616,7 @@ objects:
         codex:
           credential: openai
           model: gpt-6.2-sol
-          price: {input_per_mtok: 1.25, output_per_mtok: 10}
+          price: {input_per_mtok: 2, output_per_mtok: 10}
   - scope: repo:github/acme/api
     object: settings/agents
     content:
@@ -648,7 +648,7 @@ A local server whose `env` names a credential does not start in a session on a f
 
 A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
 
-In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
+See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
 
 ```yaml
 version: 1

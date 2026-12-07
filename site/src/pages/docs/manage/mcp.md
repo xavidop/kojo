@@ -69,7 +69,7 @@ A tool the role does not cover answers with the API's `403` and changes nothing.
 
 | Tool | Input | Does | Role |
 |---|---|---|---|
-| `kojo_run` | `text` (required), `repo`, `skill`, `number`, `is_pr`, `dry_run`, `plan`, `wait`, `inputs` | Starts a session. With `wait` it blocks until the session finishes or waits for a person, for up to 10 minutes, and returns the result. `plan` asks for a [plan](/docs/plan-first/) and the go-ahead before code changes. `inputs` takes `reference.<name>` for a [reference repository](/docs/skills/reference-repositories/) and `linked.<name>` for a [linked repository](/docs/multi-repo/) the session may also change (`"linked.web": "github/acme/web"`). | `operator` |
+| `kojo_run` | `text` (required), `repo`, `skill`, `number`, `is_pr`, `dry_run`, `plan`, `engine`, `wait`, `inputs` | Starts a session. With `wait` it blocks until the session finishes or waits for a person, for up to 10 minutes, and returns the result. `plan` asks for a [plan](/docs/plan-first/) and the go-ahead before code changes. `engine` runs every skill of the session on that [engine](/docs/agents/) (`kojo`, `claude-code`, `codex`, `grok` or `agy`) instead of the one `settings/agents` names. `inputs` takes `reference.<name>` for a [reference repository](/docs/skills/reference-repositories/) and `linked.<name>` for a [linked repository](/docs/multi-repo/) the session may also change (`"linked.web": "github/acme/web"`). | `operator` |
 | `kojo_session` | `id` | Returns a session: status, cost and result (summary, goal critic report, pull request link and, for a change across repositories, every pull request under `pull_requests`, diff of a dry run). | `viewer` |
 | `kojo_sessions` | `status`, `repo`, `limit` (default 20, at most 100) | Lists recent sessions, newest first. Diffs are left out. | `viewer` |
 | `kojo_session_steps` | `id` | Returns the session's trace: each orchestrator turn, subagent, tool call, sandbox command and critic verdict, in order. | `viewer` |
@@ -155,8 +155,8 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_schedule_propose` | `text` | Turns a schedule described in words into a schedule entry. It stores nothing. | `operator` |
 | `kojo_evals` | `skill`, `limit` | Lists eval runs with their pass rates. | `viewer` |
 | `kojo_eval` | `id` | Returns one eval run with its cases. | `viewer` |
-| `kojo_eval_start` | `skill` | Runs a skill against its eval fixtures in the background. | `skill:edit` |
-| `kojo_eval_history` | `skill`, `repo`, `test_cmd`, `limit` (required), `since` | Starts an [eval from the repository's history](/docs/evals/#evals-from-your-own-history): mines merged pull requests and checks each case in a sandbox. No model runs; the run stops `validated` with its cost bound. | `operator` |
+| `kojo_eval_start` | `skill`, `engine` | Runs a skill against its eval fixtures in the background. | `skill:edit` |
+| `kojo_eval_history` | `skill`, `repo`, `test_cmd`, `limit` (required), `since`, `engine` | Starts an [eval from the repository's history](/docs/evals/#evals-from-your-own-history): mines merged pull requests and checks each case in a sandbox. No model runs; the run stops `validated` with its cost bound. | `operator` |
 | `kojo_eval_confirm` | `id`, `max_cost_usd` | Runs the valid cases of a validated history eval on live models. `max_cost_usd` is the bound the run reported; nothing starts if the bound is now higher. | `operator` |
 | `kojo_memory` | `query`, `repo`, `scope` (`team`, `mine`, `all`), `person`, `skill`, `source`, `limit` | Searches or lists [memory](/docs/memory/): the team's by default, your own with `scope: mine`. `source: "review:"` lists the lessons learned from reviews. | `viewer`; `admin` for another person's |
 | `kojo_memory_add` | `topic`, `content` (required), `repo`, `scope` (`team`, `personal`) | Saves a memory, for the team or for yourself. | `operator` for the team; any role for your own |
