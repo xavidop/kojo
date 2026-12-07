@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"runtime"
@@ -307,4 +308,83 @@ func TestKeptNamesAndIDsAreBounded(t *testing.T) {
 		same(t, cut(longName, nameSize), evs[2].ToolName, "")
 		same(t, cut(longName, nameSize), evs[3].Model, "the model kept for the usage the result carries")
 	})
+}
+
+// Re-review of the residual round, Minor 2: the core records a text as
+// TrimSpace, then the cut. A text over the size is kept by the parsers so
+// that the core still records exactly that, whatever white space it begins
+// or ends with; a text under the size comes as it was written.
+func TestATextOverTheSizeIsTrimmedThenCut(t *testing.T) {
+	const reportSize = 64 << 10 // the core's agentReportClip
+	// recorded is what the core keeps of a text: agentrun.go's handle and turn.
+	recorded := func(s string) string { return cut(strings.TrimSpace(s), reportSize) }
+	body := strings.Repeat("é", 40<<10) // 80 KiB
+	cases := []struct {
+		name string
+		// text is the response as the CLI wrote it, in the chunks it came in.
+		chunks []string
+	}{
+		{"white space, then a text over the size", []string{"\n\n  \t", body}},
+		{"white space over the size, then a word", []string{strings.Repeat(" ", reportSize), strings.Repeat("\n", reportSize), "word"}},
+		{"a text under the size, then white space past it", []string{strings.Repeat("x", reportSize-10), strings.Repeat(" ", 100), "\n"}},
+		{"a text of the size exactly between white space", []string{" ", strings.Repeat("x", reportSize), " "}},
+		{"a text one byte over the size after white space", []string{"  ", strings.Repeat("x", reportSize+1)}},
+		{"white space, a text, white space, a text", []string{" ", strings.Repeat("y", reportSize-2), "   ", "z"}},
+		{"a wide space across the size", []string{" ", strings.Repeat("x", reportSize-1), "  ", " "}},
+		{"a wide space across the size, then a word", []string{" ", strings.Repeat("x", reportSize-1), "  ", "w"}},
+		{"only white space, over the size", []string{strings.Repeat(" ", reportSize), strings.Repeat("\n", reportSize)}},
+		{"under the size", []string{"  Hello, ", "world \n"}},
+	}
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
+	for _, c := range cases {
+		full := strings.Join(c.chunks, "")
+		want := recorded(full)
+		t.Run(c.name, func(t *testing.T) {
+			check := func(what, got string) {
+				t.Helper()
+				same(t, want, recorded(got), what+": what the core records")
+				if len(full) <= reportSize {
+					same(t, full, got, what+": a text under the size comes as written")
+				} else {
+					assert.LessOrEqual(t, len(got), reportSize+utf8.UTFMax, what+": what the parser keeps")
+				}
+			}
+
+			var in strings.Builder
+			for _, s := range c.chunks {
+				in.WriteString(`{"type":"text","data":` + quote(s) + `}` + "\n")
+			}
+			evs := readAll(t, "grok", in.String()+`{"type":"usage","messageId":"m1","usage":{"input_tokens":3,"output_tokens":2}}`+"\n")
+			require.Len(t, evs, 1)
+			check("grok's turn", evs[0].Text)
+			evs = readAll(t, "grok", in.String()+`{"type":"end","stopReason":"end_turn"}`+"\n")
+			require.Len(t, evs, 1)
+			check("grok's result", evs[0].Text)
+
+			in.Reset()
+			for i, s := range c.chunks {
+				state := "ACTIVE"
+				if i == len(c.chunks)-1 {
+					state = "DONE"
+				}
+				in.WriteString(`{"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"` + state +
+					`","step_type":"agent_response","text_delta":` + quote(s) + `}}` + "\n")
+			}
+			evs = readAll(t, "agy", in.String()+`{"event":"result","result":{"status":"SUCCESS"}}`+"\n")
+			require.Len(t, evs, 2)
+			check("agy's turn", evs[0].Text)
+			if strings.TrimSpace(full) != "" {
+				check("agy's result", evs[1].Text)
+			}
+
+			evs = readAll(t, "codex", `{"type":"item.completed","item":{"type":"agent_message","text":`+quote(full)+`}}`+"\n"+
+				`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}`+"\n")
+			require.Len(t, evs, 3)
+			check("codex's result", evs[2].Text)
+		})
+	}
 }

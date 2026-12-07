@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -25,8 +26,9 @@ const MaxLine = 16 << 20
 //     so the lines that name it still match;
 //   - a model's and a tool's name up to MaxName bytes;
 //   - a response's text, while its lines come and as the last one for the
-//     result, up to MaxText bytes, cut as the core cuts a report (the head,
-//     on a character boundary, then "…");
+//     result, as the core records a report (kept): as it came up to MaxText
+//     bytes, and past that without the white space around it, cut as the
+//     core cuts (the head, on a character boundary, then "…");
 //   - tableSize IDs per table, each until as many newer ones have come, and
 //     the text of openTexts unfinished responses at once.
 //
@@ -73,20 +75,94 @@ func clip(s string, n int) string {
 	return s[:cut] + mark
 }
 
-// gathered is a response's text as its lines come: the first MaxText bytes.
-type gathered struct{ b strings.Builder }
+// kept is a text as the core records a report: s when it is MaxText bytes
+// or less, and past that s without the white space around it, cut. The
+// core trims a text before it cuts it, so a cut made here before the trim
+// would record a text that begins with white space shorter than one that
+// does not.
+func kept(s string) string {
+	if len(s) <= MaxText {
+		return s
+	}
+	return clip(strings.TrimSpace(s), MaxText)
+}
 
-// add keeps what of s still fits. One byte past MaxText is kept, so String
-// knows that something was cut.
+func notSpace(r rune) bool { return !unicode.IsSpace(r) }
+
+// whole is the shortest head of s of n bytes or more that ends on a
+// character boundary, or s when it is shorter.
+func whole(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n < len(s) && !utf8.RuneStart(s[n]) {
+		n++
+	}
+	return s[:n]
+}
+
+// gathered is a response's text as its lines come. It keeps enough of it
+// for String to be kept of the whole text, and no more than twice MaxText:
+// the white space the text begins with and the text after it, each up to
+// MaxText bytes and one character, and whether anything but white space
+// came after what it kept.
+type gathered struct {
+	b     strings.Builder // the white space the text begins with, then the text
+	lead  int             // how much of b is that white space
+	total int             // the text's length, counted up to MaxText+1
+	begun bool            // something that is no white space has come
+	more  bool            // and some of it came after b was full
+}
+
 func (g *gathered) add(s string) {
-	if room := MaxText + 1 - g.b.Len(); room > 0 {
-		g.b.WriteString(s[:min(len(s), room)])
+	g.total = min(g.total+len(s), MaxText+1)
+	if !g.begun {
+		i := strings.IndexFunc(s, notSpace)
+		space := s
+		if i >= 0 {
+			space = s[:i]
+		}
+		g.b.WriteString(whole(space, MaxText+1-g.b.Len()))
+		g.lead = g.b.Len()
+		if i < 0 {
+			return
+		}
+		g.begun, s = true, s[i:]
+	}
+	head := whole(s, MaxText+1-(g.b.Len()-g.lead))
+	g.b.WriteString(head)
+	if !g.more && strings.IndexFunc(s[len(head):], notSpace) >= 0 {
+		g.more = true
 	}
 }
 
-func (g *gathered) String() string { return clip(g.b.String(), MaxText) }
+// String is kept of everything added.
+func (g *gathered) String() string {
+	s := g.b.String()
+	if g.total <= MaxText {
+		return s
+	}
+	text := s[g.lead:]
+	if !g.more {
+		// All that was not kept is white space: the text ends in b.
+		text = strings.TrimRightFunc(text, unicode.IsSpace)
+	}
+	if text == "" {
+		// White space alone, which the core records as nothing. Its head
+		// is given, so that a parser still reads it as a text that came.
+		cut := MaxText
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	return clip(text, MaxText)
+}
 
-func (g *gathered) reset() { g.b.Reset() }
+func (g *gathered) reset() { *g = gathered{} }
 
 // table maps IDs to values and holds at most size of them (tableSize when
 // size is 0): an ID is kept until size newer ones have come, or until it is

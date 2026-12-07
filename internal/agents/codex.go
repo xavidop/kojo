@@ -212,7 +212,7 @@ func (p *codexParser) Parse(line []byte) ([]Event, error) {
 	case "item.completed":
 		switch it.Type {
 		case "agent_message":
-			p.last = clip(it.Text, MaxText)
+			p.last = kept(it.Text)
 			return []Event{{Kind: Turn, Text: it.Text}}, nil
 		case "command_execution":
 			p.calls++
