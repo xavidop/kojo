@@ -108,6 +108,67 @@ runs:
 	assert.Contains(t, l, "run 3 claude\n")
 }
 
+// The log holds a key variable's value only when it is a placeholder. A
+// test helper that forgets to empty the variables, or a developer's own
+// environment, must not put a key into a file that a failed assertion
+// prints: so this sets every key variable after script() emptied them, and
+// puts the same values where a broken caller might (the arguments, the
+// prompt, a tool's arguments echoed back). Nothing here prints the log.
+func TestCLINeverLogsAKeyThatIsNotAPlaceholder(t *testing.T) {
+	bin, err := os.Executable()
+	require.NoError(t, err)
+	log := script(t, `
+- call: { tool: echo, args: { text: "raw-value-of-ANTHROPIC_API_KEY" } }
+- stderr: done
+`)
+	secrets := map[string]string{}
+	for _, k := range keyVars {
+		secrets[k] = "raw-value-of-" + k
+		t.Setenv(k, secrets[k])
+	}
+	t.Setenv("XAI_API_KEY", "kojo-placeholder-xai")
+	delete(secrets, "XAI_API_KEY")
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "mcp.json")
+	mcpJSON, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"kojo": map[string]any{
+		"command": bin, "args": []string{"mcp-server"}}}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(conf, mcpJSON, 0o600))
+	t.Setenv("FAKEAGENT_AS_MAIN", "1")
+	code, _, stderr := runCLIIn(t, dir, "a prompt quoting "+secrets["GEMINI_API_KEY"],
+		"--format", "claude", "--mcp-config", conf, "--api-key", secrets["CODEX_API_KEY"])
+	require.Equal(t, 0, code)
+	require.Equal(t, "done\n", stderr)
+
+	l := readLog(t, log)
+	for k, v := range secrets {
+		// Compared, never printed: the value could be a key.
+		assert.False(t, strings.Contains(l, v), "the log holds the value of %s", k)
+		assert.True(t, strings.Contains(l, "key "+k+" is set and is not a placeholder\n"), "the log says %s is not a placeholder", k)
+	}
+	assert.True(t, strings.Contains(l, "key XAI_API_KEY=kojo-placeholder-xai\n"), "a placeholder is logged as it is")
+	assert.True(t, strings.Contains(l, "[CODEX_API_KEY]"), "the value in the arguments is replaced by the variable's name")
+	assert.True(t, strings.Contains(l, "a prompt quoting [GEMINI_API_KEY]\n"), "and the one in the prompt")
+	assert.True(t, strings.Contains(l, "call echo (error false): [ANTHROPIC_API_KEY]\n"), "and the one in a tool's answer")
+	assert.True(t, placeholder.MatchString("kojo-placeholder-anthropic"))
+	for _, v := range []string{"kojo-placeholder-", "kojo-placeholder-a b", "x-kojo-placeholder-a", "kojo-placeholder-a\nb"} {
+		assert.False(t, placeholder.MatchString(v), "%q is not a placeholder", v)
+	}
+}
+
+// A child is started and waited for, and the log has its process ID while
+// it runs, which is how a test finds it in a container.
+func TestCLIStartsAChildAndWaitsForIt(t *testing.T) {
+	log := script(t, "- child: [sh, -c, \"exit 3\"]\n- child: [no-such-command-of-fakeagent]\n- emit: never\n")
+	code, stdout, stderr := runCLIIn(t, t.TempDir(), "", "--format", "claude")
+	assert.Equal(t, 1, code, "a child that cannot be started fails the run")
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "no-such-command-of-fakeagent")
+	l := readLog(t, log)
+	assert.Regexp(t, `child \d+ started: sh -c exit 3\n`, l)
+	assert.Regexp(t, `child \d+ ended: exit status 3\n`, l)
+}
+
 func TestCLIReadsThePromptWhereEachCLIDoes(t *testing.T) {
 	log := script(t, "- emit: x\n")
 	dir := t.TempDir()

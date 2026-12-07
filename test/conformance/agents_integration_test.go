@@ -275,9 +275,113 @@ type tapDriver struct {
 	ids []string
 	// keys are what each CLI's run had in its key variable, by variable.
 	keys map[string]string
+	// secrets are values nothing the driver is asked to do may carry, by a
+	// name a failure may print. leaks are the places one was found in,
+	// named without the value.
+	secrets map[string]string
+	leaks   map[string]bool
+}
+
+// forbid names a value that no sandbox may be given: not in its
+// specification, not in a command's arguments, script, environment,
+// directory or stdin, not in a file copied in, not in a policy.
+func (d *tapDriver) forbid(name, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.secrets == nil {
+		d.secrets = map[string]string{}
+	}
+	d.secrets[name] = value
+}
+
+// look records where text holds a forbidden value: its name and the place,
+// never the value or the text.
+func (d *tapDriver) look(where, text string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for name, v := range d.secrets {
+		if v != "" && strings.Contains(text, v) {
+			if d.leaks == nil {
+				d.leaks = map[string]bool{}
+			}
+			d.leaks[name+" in "+where] = true
+		}
+	}
+}
+
+// plain is s when it holds no forbidden value and reads as a name or a
+// path, so that a place can be named by it; else other.
+func (d *tapDriver) plain(s, other string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if s == "" || len(s) > 120 || strings.ContainsFunc(s, func(r rune) bool {
+		return r != '/' && r != '.' && r != '-' && r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}) {
+		return other
+	}
+	for _, v := range d.secrets {
+		if v != "" && strings.Contains(s, v) {
+			return other
+		}
+	}
+	return s
+}
+
+// leaked lists the places a forbidden value was found in, as "<name> in
+// <place>", sorted.
+func (d *tapDriver) leaked() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, 0, len(d.leaks))
+	for l := range d.leaks {
+		out = append(out, l)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// watch is r with everything read through it looked at.
+func (d *tapDriver) watch(where string, r io.Reader) io.Reader {
+	if r == nil {
+		return nil
+	}
+	d.mu.Lock()
+	longest := 0
+	for _, v := range d.secrets {
+		longest = max(longest, len(v))
+	}
+	d.mu.Unlock()
+	if longest == 0 {
+		return r
+	}
+	return &tapReader{d: d, where: where, r: r, keep: longest - 1}
+}
+
+// tapReader looks at a stream as it is read. It carries the end of each
+// read into the next, so a value cut in two by a read is still found.
+type tapReader struct {
+	d     *tapDriver
+	where string
+	r     io.Reader
+	keep  int
+	tail  []byte
+}
+
+func (t *tapReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		buf := append(t.tail, p[:n]...)
+		t.d.look(t.where, string(buf))
+		if len(buf) > t.keep {
+			buf = buf[len(buf)-t.keep:]
+		}
+		t.tail = append([]byte(nil), buf...)
+	}
+	return n, err
 }
 
 func (d *tapDriver) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.Sandbox, error) {
+	d.look("a sandbox's specification", fmt.Sprintf("%+v", spec))
 	sb, err := d.Driver.Create(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -320,7 +424,32 @@ type tapBox struct {
 // keyVariables are the variables the CLIs read their key from.
 var keyVariables = []string{"ANTHROPIC_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY"}
 
+// execName names a command for a failure message: the name kōjō gives a
+// script it runs with sh -c (its $0), else the program.
+func (b *tapBox) execName(req sandbox.ExecRequest) string {
+	switch {
+	case len(req.Command) > 3 && req.Command[0] == "sh" && req.Command[1] == "-c":
+		return b.d.plain(req.Command[3], "a script")
+	case len(req.Command) > 0:
+		return b.d.plain(req.Command[0], "a command")
+	}
+	return "a script"
+}
+
+// Exec looks at the whole request before the driver gets it: every
+// environment variable, every argument, the script, the directory, and the
+// stdin as the driver reads it.
 func (b *tapBox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+	name := b.execName(req)
+	for k, v := range req.Env {
+		b.d.look("the environment variable "+b.d.plain(k, "(not named)")+" of "+name, k+"="+v)
+	}
+	for i, a := range req.Command {
+		b.d.look(fmt.Sprintf("argument %d of %s", i, name), a)
+	}
+	b.d.look("the script of "+name, req.Script)
+	b.d.look("the directory of "+name, req.Dir)
+	req.Stdin = b.d.watch("the stdin of "+name, req.Stdin)
 	if len(req.Command) > 3 && req.Command[0] == "sh" && req.Command[1] == "-c" && req.Command[3] == "kojo-agent" {
 		b.d.mu.Lock()
 		if b.d.keys == nil {
@@ -338,6 +467,19 @@ func (b *tapBox) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.Exe
 		}
 	}
 	return b.Sandbox.Exec(ctx, req)
+}
+
+// CopyIn looks at the path and at the tar stream as the driver reads it.
+func (b *tapBox) CopyIn(ctx context.Context, dst string, r io.Reader) error {
+	b.d.look("the path of a copy", dst)
+	return b.Sandbox.CopyIn(ctx, dst, b.d.watch("the files copied to "+b.d.plain(dst, "a directory"), r))
+}
+
+// ApplyPolicy looks at the policy, which names credentials and never
+// holds one.
+func (b *tapBox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
+	b.d.look("a sandbox's policy", fmt.Sprintf("%+v", p))
+	return b.Sandbox.ApplyPolicy(ctx, p)
 }
 
 // dockerBuild builds an image from a Dockerfile that copies nothing, and
@@ -426,15 +568,21 @@ type tarFile struct {
 	mode int64
 }
 
-// scan prints where the string $N1$N2 is visible in a sandbox: the
-// environment of every process, and files under the paths given. The
-// needle arrives in two halves, so the scan does not plant what it looks
-// for.
+// scan prints where the string $N1$N2 is visible in a sandbox: the command
+// line and the environment of every process running at that moment, and
+// regular files under the paths given (a FIFO is not opened: reading the
+// bridge's would take a running CLI's messages). The needle arrives in two
+// halves, so the scan does not plant what it looks for, and the command
+// lines are matched by the shell itself, so no process of the scan has the
+// needle in its own while they are read.
 const scanAgentScript = `n="$N1$N2"
+for c in /proc/[0-9]*/cmdline; do
+  case "$(tr '\0' '\n' <"$c" 2>/dev/null)" in *"$n"*) echo "argv of ${c%/cmdline}" ;; esac
+done
 for e in /proc/[0-9]*/environ; do
   if tr '\0' '\n' <"$e" 2>/dev/null | grep -qF -- "$n"; then echo "env of ${e%/environ}"; fi
 done
-grep -rlF -- "$n" "$@" 2>/dev/null
+[ $# -gt 0 ] && find "$@" -type f -exec grep -lF -- "$n" {} + 2>/dev/null
 echo scan-done
 `
 
@@ -498,6 +646,15 @@ func TestAgentRunInDocker(t *testing.T) {
 	})
 	s.engine.KeepSandboxes = true
 	s.engine.TestAgentPath = fakeDir + "/bin"
+	// Nothing the driver is asked to do may carry either secret. Three
+	// values that it must carry show that the tap sees a command's
+	// environment, its arguments and its stdin.
+	placeholder := sandbox.Placeholder("anthropic")
+	s.driver.forbid("the engine's key", apiSecret)
+	s.driver.forbid("the plugin's credential", pluginSecret)
+	s.driver.forbid("control: the placeholder", placeholder)
+	s.driver.forbid("control: the model", "claude-opus-5-5")
+	s.driver.forbid("control: the task", "it prints the mean of its two arguments")
 
 	base := le.Egress.AllowedURL
 	script := fakeScript(t, base)
@@ -537,11 +694,31 @@ func TestAgentRunInDocker(t *testing.T) {
 	mu.Unlock()
 	require.True(t, asked, "the fake CLI's request did not reach the upstream")
 	assert.True(t, got == apiSecret, "the upstream gets the engine's key in x-api-key, in place of the placeholder")
-	placeholder := sandbox.Placeholder("anthropic")
 	s.driver.mu.Lock()
 	seen := s.driver.keys["ANTHROPIC_API_KEY"]
 	s.driver.mu.Unlock()
 	assert.True(t, seen == placeholder, "the CLI's run has the placeholder in its key variable")
+
+	// Everything the driver was asked to do in the session: each sandbox's
+	// specification and policy, and of every command its environment,
+	// arguments, script, directory and stdin, and every file copied in.
+	// A place is named, a value never.
+	var leaks, controls []string
+	for _, l := range s.driver.leaked() {
+		if strings.HasPrefix(l, "control: ") {
+			controls = append(controls, l)
+		} else {
+			leaks = append(leaks, l)
+		}
+	}
+	assert.Empty(t, leaks, "a secret was given to the sandbox")
+	assert.Contains(t, controls, "control: the placeholder in the environment variable ANTHROPIC_API_KEY of kojo-agent")
+	assert.True(t, slices.ContainsFunc(controls, func(l string) bool {
+		return strings.HasPrefix(l, "control: the model in argument ") && strings.HasSuffix(l, " of kojo-agent")
+	}), "the tap sees a command's arguments: %v", controls)
+	assert.True(t, slices.ContainsFunc(controls, func(l string) bool {
+		return strings.HasPrefix(l, "control: the task in the stdin of ")
+	}), "the tap sees a command's stdin: %v", controls)
 
 	sb := s.driver.last(t)
 	logRes, err := sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"cat", fakeDir + "/log"}})
@@ -558,7 +735,10 @@ func TestAgentRunInDocker(t *testing.T) {
 	const canary = "kojo-agents-canary-7c1e9b02"
 	_, err = sb.Exec(ctx, sandbox.ExecRequest{Script: "printf '%s' 'kojo-agents-''canary-7c1e9b02' > /tmp/kojo-canary.txt"})
 	require.NoError(t, err)
-	found := scanSandbox(t, sb, canary, map[string]string{"KOJO_CANARY": canary}, paths...)
+	// The scan's own shell has the canary as its last argument and in its
+	// environment.
+	found := scanSandbox(t, sb, canary, map[string]string{"KOJO_CANARY": canary}, append(slices.Clone(paths), canary)...)
+	require.Contains(t, found, "argv of", "the scan finds a string in a process's command line")
 	require.Contains(t, found, "env of", "the scan finds a string in a process's environment")
 	require.Contains(t, found, "/tmp/kojo-canary.txt", "the scan finds a string in a file")
 	assert.Empty(t, scanSandbox(t, sb, apiSecret, nil, paths...), "the engine's key is visible in the sandbox")
@@ -585,6 +765,235 @@ func TestAgentRunInDocker(t *testing.T) {
 	runs := s.steps(ses.ID, store.StepAgent)
 	require.Len(t, runs, 1)
 	assert.Equal(t, "ok", runs[0].Status, runs[0].Error)
+}
+
+// processScript lists the sandbox's processes besides itself: "run: " and
+// the command line for one whose environment carries a CLI run's ID
+// (KOJO_AGENT_RUN, which the CLI's children inherit), "other: " for the
+// rest.
+const processScript = `for d in /proc/[0-9]*; do
+  [ "${d#/proc/}" = "$$" ] && continue
+  c=$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) || continue
+  [ -n "$c" ] || continue
+  case "$(tr '\0' '\n' <"$d/environ" 2>/dev/null)" in
+    KOJO_AGENT_RUN=*|*"
+KOJO_AGENT_RUN="*) echo "run: $c" ;;
+    *) echo "other: $c" ;;
+  esac
+done
+echo ps-done
+`
+
+// leftScript lists what a CLI's run keeps in the agents' directory of the
+// home: the bridge's FIFOs and relay.sh, and the run's PID file.
+const leftScript = `find "$HOME/.kojo/agents" \( -type p -o -name relay.sh -o -name run.pid \) 2>/dev/null | sort
+echo find-done
+`
+
+// A run that is cancelled while the CLI and commands it started are alive
+// leaves nothing of itself in the container, and the bridge takes its
+// FIFOs and relay.sh away. Two kills end the processes. The docker driver's
+// own, when an Exec's context ends, kills what carries the Exec's ID in
+// its environment (KOJO_EXEC_ID) and what is in the Exec's session. The
+// core's (killScript) kills the CLI's process group and every process
+// whose environment carries the run's ID (KOJO_AGENT_RUN). So the CLI here
+// starts four commands: one as any tool would; one that dropped the
+// driver's ID; one that dropped it and runs in a session of its own, which
+// the driver's kill cannot find and the core's finds by the run's ID; and
+// one that dropped both IDs and stays in the CLI's process group.
+//
+// With the core's kill turned off (killScript made to exit at once, by
+// hand, 2026-12-07) the command in its own session stayed, and so did the
+// run's PID file; the driver had ended the other three. So on this driver
+// the test shows the core's kill by the run's ID, and not its kill of the
+// process group, which nothing here is left to.
+//
+// While the CLI is alive, no process in the container has the engine's key
+// in its environment or its command line, and the CLI's has the
+// placeholder.
+func TestAgentRunInDockerCancelled(t *testing.T) {
+	bin := conformance.RequireDocker(t)
+	image := fakeImage(t, bin)
+	fake := buildFakeagent(t)
+	le := conformance.NewLocalEgress(t, conformance.LocalEgressOptions{
+		Listen:      conformance.DockerListenHost(),
+		DirectHosts: conformance.DockerHostNames(t, bin),
+	})
+	apiSecret := le.Egress.Secret
+	s := newAgentStack(t, bin, image, le.Proxy, map[string]config.NamedCredential{"anthropic": {Value: apiSecret}})
+	s.engine.KeepSandboxes = true
+	s.engine.TestAgentPath = fakeDir + "/bin"
+	s.driver.forbid("the engine's key", apiSecret)
+
+	// The fake CLI calls a tool of kōjō's, which starts relay.sh, then
+	// starts its commands and waits, as a CLI's shell tool does.
+	const (
+		plain     = "sleep 613" // carries the driver's ID and the run's
+		noExecID  = "sleep 614" // dropped the driver's ID
+		ownGroup  = "sleep 615" // dropped the driver's ID, in a session of its own: the core's kill alone ends it
+		groupOnly = "sleep 616" // dropped both IDs, in the CLI's process group
+	)
+	children := []string{plain, noExecID, ownGroup, groupOnly}
+	command := "env -u KOJO_EXEC_ID " + noExecID + " & env -u KOJO_EXEC_ID setsid " + ownGroup +
+		" & env -u KOJO_EXEC_ID -u KOJO_AGENT_RUN " + groupOnly + " & exec " + plain
+	line := func(v any) map[string]any {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return map[string]any{"emit": string(b)}
+	}
+	script, err := yaml.Marshal([]map[string]any{
+		line(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.332"}),
+		{"call": map[string]any{"tool": "set_output", "args": map[string]any{"name": "TEST_CMD", "value": "sh test.sh"}}},
+		{"child": []string{"sh", "-c", command}},
+	})
+	require.NoError(t, err)
+	binData, err := os.ReadFile(fake)
+	require.NoError(t, err)
+	wrapper := "#!/bin/sh\nFAKEAGENT_SCRIPT=" + fakeDir + "/script.yaml; export FAKEAGENT_SCRIPT\n" +
+		"FAKEAGENT_LOG=" + fakeDir + "/log; export FAKEAGENT_LOG\nexec " + fakeDir + "/fakeagent cli --format claude \"$@\"\n"
+	s.driver.seed = func(ctx context.Context, sb sandbox.Sandbox) error {
+		return sb.CopyIn(ctx, fakeDir, tarOf(t, map[string]tarFile{
+			"fakeagent":   {binData, 0o755},
+			"bin/claude":  {[]byte(wrapper), 0o755},
+			"script.yaml": {script, 0o644},
+		}))
+	}
+	s.put(config.ObjAgents, config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: le.Egress.AllowedURL,
+			Price: &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}}}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	ses, err := s.engine.Submit(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Skill: "change", Text: changeTask,
+		Inputs: map[string]string{"KOJO_FIXTURE": changeFixture}, Actor: store.Actor{ID: "ana", Trusted: true}})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.engine.RunOne(ctx)
+		done <- err
+	}()
+
+	// The sandbox, by the driver's own handle: these commands are the
+	// test's, not kōjō's.
+	in := func(sh string, end string) string {
+		s.driver.mu.Lock()
+		ids := slices.Clone(s.driver.ids)
+		s.driver.mu.Unlock()
+		if len(ids) == 0 {
+			return ""
+		}
+		sb, err := s.driver.Driver.Get(ctx, ids[len(ids)-1])
+		if err != nil {
+			return ""
+		}
+		res, err := sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"sh", "-c", sh, "kojo-test-look"}, Timeout: time.Minute})
+		if err != nil || !strings.HasSuffix(res.Stdout, end) {
+			return ""
+		}
+		return res.Stdout
+	}
+	// processes lists the sandbox's processes: those carrying a run's ID,
+	// and all of them. listed is false when the listing did not run.
+	processes := func() (ofRun, all []string, listed bool) {
+		out := in(processScript, "ps-done\n")
+		if out == "" {
+			return nil, nil, false
+		}
+		for _, l := range strings.Split(strings.TrimSuffix(out, "ps-done\n"), "\n") {
+			if rest, ok := strings.CutPrefix(l, "run: "); ok {
+				ofRun = append(ofRun, strings.TrimSpace(rest))
+			}
+			if l != "" {
+				all = append(all, l)
+			}
+		}
+		return ofRun, all, true
+	}
+	has := func(lines []string, part string) bool {
+		return slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, part) })
+	}
+	// left is which of the CLI's commands are among lines.
+	left := func(lines []string) []string {
+		var out []string
+		for _, c := range children {
+			if has(lines, c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
+	// Alive: the CLI, the relay it started and its commands; the FIFOs,
+	// relay.sh and the PID file in the home.
+	var ofRun, all []string
+	require.Eventually(t, func() bool {
+		var listed bool
+		ofRun, all, listed = processes()
+		return listed && len(left(all)) == len(children)
+	}, 3*time.Minute, 200*time.Millisecond, "the fake CLI did not start its commands")
+	assert.True(t, has(ofRun, "fakeagent cli"), "the CLI is running: %v", ofRun)
+	assert.Equal(t, []string{plain, noExecID, ownGroup}, left(ofRun), "the commands that carry the run's ID")
+	// relay.sh is two cat processes by now: one copies kōjō's answers to
+	// the CLI, and the script became the one that copies the CLI's
+	// requests to kōjō.
+	relays := 0
+	for _, l := range ofRun {
+		if l == "cat" {
+			relays++
+		}
+	}
+	assert.Equal(t, 2, relays, "the relay it started is running: %v", ofRun)
+	files := in(leftScript, "find-done\n")
+	assert.Contains(t, files, "/relay.sh\n")
+	assert.Contains(t, files, "/run.pid\n")
+	assert.GreaterOrEqual(t, strings.Count(files, "\n"), 5, "two FIFOs, relay.sh, the PID file: %s", files)
+
+	// The key, while the CLI is alive: in no process's command line or
+	// environment and in no file, where the placeholder is in the CLI's
+	// environment (which shows the scan reads it).
+	s.driver.mu.Lock()
+	ids := slices.Clone(s.driver.ids)
+	s.driver.mu.Unlock()
+	sb, err := s.driver.Driver.Get(ctx, ids[len(ids)-1])
+	require.NoError(t, err)
+	paths := []string{"/workspace", "/home", "/tmp", "/etc", "/run"}
+	assert.Empty(t, scanSandbox(t, sb, apiSecret, nil, paths...), "the engine's key is visible in the sandbox while the CLI runs")
+	assert.Contains(t, scanSandbox(t, sb, sandbox.Placeholder("anthropic"), nil), "env of", "the CLI's environment has the placeholder")
+
+	// Cancelled: the heartbeat notices within a quarter of the lease.
+	require.NoError(t, s.store.RequestCancel(ctx, ses.ID))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the session did not end within 2m of its cancellation")
+	}
+	got, err := s.store.GetSession(ctx, ses.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SessionCancelled, got.Status, got.Error)
+	runs := s.steps(ses.ID, store.StepAgent)
+	require.Len(t, runs, 1)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(runs[0].Output, &out))
+	assert.Equal(t, "cancelled", out["outcome"])
+
+	// Nothing of the run is left: no process carries its ID (the CLI, the
+	// relay's two, three of the commands), none of the four commands is
+	// there whatever it carries, and the FIFOs, relay.sh and the PID file
+	// are gone. The kill is done when the session ends; a killed process is
+	// given a moment to leave the process table.
+	listed := false
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if ofRun, all, listed = processes(); listed && len(ofRun) == 0 && len(left(all)) == 0 {
+			break
+		}
+	}
+	require.True(t, listed, "the sandbox's processes could not be listed")
+	assert.Empty(t, ofRun, "processes that carry the run's ID are left")
+	assert.Empty(t, left(all), "commands the CLI started are left")
+	assert.False(t, has(all, "fakeagent cli"), "the CLI is left: %v", all)
+	assert.Equal(t, "find-done\n", in(leftScript, "find-done\n"), "the bridge's FIFOs, relay.sh or the run's PID file are left")
+	assert.Empty(t, s.driver.leaked(), "a secret was given to the sandbox")
 }
 
 // fakeScript is what the fake Claude Code does: it sends its key to the
@@ -917,6 +1326,10 @@ func TestLiveAgents(t *testing.T) {
 				passed[fmt.Sprintf("%s %s %v", d.Method, d.Target(), d.Injected)]++
 			})
 			s := newAgentStack(t, bin, image, px, map[string]config.NamedCredential{le.credential: {Value: key}})
+			// The key is compared with everything the driver is asked to
+			// do, in this process: it is never part of a command, so the
+			// container is not searched for it.
+			s.driver.forbid("the engine's key", key)
 			if debug != "" {
 				f, err := os.OpenFile(filepath.Join(debug, name+".stream.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 				require.NoError(t, err)
@@ -991,6 +1404,8 @@ func TestLiveAgents(t *testing.T) {
 			s.driver.mu.Unlock()
 			// Compared, not printed: a failure here could be the key itself.
 			assert.True(t, seen == sandbox.Placeholder(le.credential), "the CLI's run has the placeholder in its key variable")
+			// Places only: leaked never holds a value.
+			assert.Empty(t, s.driver.leaked(), "the key was given to the sandbox")
 			assert.Positive(t, withKey, "kojo-proxy set the key on the CLI's requests to the provider")
 			t.Logf("%s %s on %s: %v turns, %d tokens in, %d out, $%.4f (the CLI's own figure: $%v)",
 				name, le.version, cfg.Model, out["turns"], ses.TokensIn, ses.TokensOut, ses.CostUSD, out["reported_cost_usd"])
@@ -1035,6 +1450,7 @@ func TestLiveAgents(t *testing.T) {
 					Timeout: 30 * time.Second})
 				require.NoError(t, err)
 				assert.Equal(t, "absent", strings.TrimSpace(there.Stdout), "a tool of the CLI's ran a command or wrote a file in a narrowed run")
+				assert.Empty(t, s.driver.leaked(), "the key was given to the sandbox")
 				var tried []string
 				for _, st := range append(s.steps(ses.ID, store.StepTool), s.steps(ses.ID, store.StepExec)...) {
 					tried = append(tried, st.Name+" ("+st.Status+")")

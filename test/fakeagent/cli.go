@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,12 +40,19 @@ import (
 //	request: {url, header, env}  sends a GET with the value of the variable env in
 //	                          the header, as a CLI sends its API key, and logs the status
 //	sleep: 100ms              waits
+//	child: [argv...]          starts a process and waits for it to end, as a CLI
+//	                          waits for a command its tool runs; the process is the
+//	                          fake CLI's child and nothing but a kill from outside
+//	                          ends it early
 //	stderr: <text>            writes the text to stderr
 //	exit: <code>              ends the run with that code
 //
 // With $FAKEAGENT_LOG set it appends to that file the run's number, its
 // arguments, the API key variables it sees, its prompt, and each call's
-// answer. With --version it prints a version line and exits.
+// answer. A key variable's value is logged only when it is a sandbox
+// placeholder (kojo-placeholder-<name>); any other value is never written,
+// on the key's line or anywhere else in the log. With --version it prints a
+// version line and exits.
 
 // cliVersions are the version lines each format prints for --version.
 var cliVersions = map[string]string{
@@ -67,6 +75,7 @@ type cliOp struct {
 	Call    *cliCall    `yaml:"call"`
 	Request *cliRequest `yaml:"request"`
 	Sleep   string      `yaml:"sleep"`
+	Child   []string    `yaml:"child"`
 	Stderr  string      `yaml:"stderr"`
 	Exit    *int        `yaml:"exit"`
 }
@@ -138,8 +147,13 @@ func (c *cli) run(ctx context.Context, stdin io.Reader) (int, error) {
 	argv, _ := json.Marshal(c.args)
 	c.logf("run %d %s\nargv: %s\n", n, c.format, argv)
 	for _, k := range keyVars {
-		if v, ok := os.LookupEnv(k); ok {
+		v, ok := os.LookupEnv(k)
+		switch {
+		case !ok:
+		case v == "" || placeholder.MatchString(v):
 			c.logf("key %s=%s\n", k, v)
+		default:
+			c.logf("key %s is set and is not a placeholder\n", k)
 		}
 	}
 	c.logf("prompt:\n%s\n---\n", prompt)
@@ -192,7 +206,29 @@ func loadScript(p string) ([]cliOp, int, error) {
 	return runs[min(n, len(runs))-1], n, nil
 }
 
-func (c *cli) logf(format string, a ...any) { _, _ = fmt.Fprintf(c.log, format, a...) }
+// placeholder is what a key variable holds in a sandbox: the name kojo-proxy
+// swaps for the credential (sandbox.Placeholder). It is the only value of a
+// key variable the log may hold.
+var placeholder = regexp.MustCompile(`^kojo-placeholder-[A-Za-z0-9._-]+$`)
+
+// logf appends to the log. The fake CLI runs wherever a test starts it, the
+// developer's own environment included, and a failed assertion prints the
+// log: so whatever a key variable holds that is not a placeholder is cut
+// out of every line (the arguments, the prompt and a tool's answer too) and
+// the variable's name stands in its place.
+func (c *cli) logf(format string, a ...any) {
+	_, _ = io.WriteString(c.log, scrub(fmt.Sprintf(format, a...)))
+}
+
+// scrub replaces each key variable's value that is not a placeholder.
+func scrub(s string) string {
+	for _, k := range keyVars {
+		if v := os.Getenv(k); v != "" && !placeholder.MatchString(v) {
+			s = strings.ReplaceAll(s, v, "["+k+"]")
+		}
+	}
+	return s
+}
 
 // prompt reads the prompt where the format's CLI takes it.
 func (c *cli) prompt(stdin io.Reader) (string, error) {
@@ -243,6 +279,14 @@ func (c *cli) do(ctx context.Context, op cliOp) (code int, done bool, err error)
 			case <-ctx.Done():
 				err = ctx.Err()
 			}
+		}
+	case len(op.Child) > 0:
+		// Not bound to ctx: what ends the child early is the kill of the
+		// run, which is what a test of that kill needs to see.
+		cmd := exec.Command(op.Child[0], op.Child[1:]...)
+		if err = cmd.Start(); err == nil {
+			c.logf("child %d started: %s\n", cmd.Process.Pid, strings.Join(op.Child, " "))
+			c.logf("child %d ended: %v\n", cmd.Process.Pid, cmd.Wait())
 		}
 	case op.Stderr != "":
 		_, err = fmt.Fprintln(c.stderr, op.Stderr)
