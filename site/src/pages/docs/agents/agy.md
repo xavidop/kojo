@@ -28,7 +28,7 @@ credentials:
 ```yaml
 # settings/agents
 skills:
-  triage: agy
+  fix-bug: agy
 engines:
   agy:
     credential: gemini

@@ -226,7 +226,7 @@ The outer limit of what any skill may reach. A skill whose kit asks for more is 
 | Key | Default | Meaning |
 |---|---|---|
 | `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. An entry without a port is for 443 and 80; `host:port` is for that port. |
-| `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo`, `bitbucket` |
+| `allowed_credentials` | The configured forges | Credential names a kit may use. A configured forge's name (`github`, `gitlab`, `forgejo`, `bitbucket`) gives the clone credential of the session's own repository. A name from `kojo.yaml`'s [`credentials`](/docs/config-reference/#credentials) gives that API key on the hosts the kit lists for it: adding one lets every kit of the scope carry it, a repository's own skills included. |
 
 The seeded `allowed_hosts` are `proxy.golang.org`, `sum.golang.org`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `repo.maven.apache.org`, `rubygems.org`, `vuln.go.dev` and `api.osv.dev`, plus the hosts of the configured forges. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the list.
 
