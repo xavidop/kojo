@@ -493,6 +493,43 @@ func afterInit(t *testing.T, evs []Event) []Event {
 	return evs[1:]
 }
 
+// agy calls an MCP server's tool through its own `call_mcp_tool`, with the
+// server and the tool as parameters (bridge.jsonl: cut from the live run of
+// 1.5.25 on 2026-12-07, the lines around the call and the end). The adapter
+// names it as the other adapters name a server's tool, so the core knows the
+// call to kōjō's server as the bridge's (ruling R18), and the input is the
+// tool's arguments.
+func TestAgyNamesAnMCPCallByItsServerAndTool(t *testing.T) {
+	evs := agyEvents(t, "bridge.jsonl")
+	var call, result *Event
+	for i, e := range evs {
+		switch e.Kind {
+		case ToolCall:
+			require.Nil(t, call, "one call in the recording")
+			call = &evs[i]
+		case ToolResult:
+			require.Nil(t, result)
+			result = &evs[i]
+		}
+	}
+	require.NotNil(t, call)
+	require.NotNil(t, result)
+	assert.Equal(t, "mcp__kojo__set_output", call.ToolName)
+	assert.JSONEq(t, `{"name":"TEST_CMD","value":"sh test.sh"}`, string(call.Input))
+	assert.False(t, call.Shell)
+	assert.Equal(t, call.ToolID, result.ToolID)
+	assert.Equal(t, "mcp__kojo__set_output", result.ToolName)
+	assert.False(t, result.IsError)
+	var out string
+	require.NoError(t, json.Unmarshal(result.Output, &out))
+	assert.JSONEq(t, `{"recorded":"TEST_CMD"}`, out)
+
+	// 1.5.25's init event lists the tools 1.5.3's did.
+	require.Equal(t, Note, evs[0].Kind)
+	assert.Len(t, evs[0].Tools, 60)
+	assert.Equal(t, []string{"run_workflow"}, agyAdapter(t).(ToolChecker).Unverified(evs[0].Tools))
+}
+
 // The deny rules do not reach agy's run_workflow (workflow.jsonl: cut from a
 // live run of 1.5.25 on 2026-12-07 with `command(*)` and `write_file(*)`
 // denied, the lines up to the workflow and the end). The model was asked to
@@ -529,4 +566,25 @@ func TestAgyWorkflowsRunUnderTheDenyRules(t *testing.T) {
 	require.Equal(t, Note, evs[0].Kind)
 	assert.Contains(t, agyAdapter(t).(ToolChecker).Unverified(evs[0].Tools), "run_workflow",
 		"a narrowed run that lists the tool is stopped as it starts")
+}
+
+// A call_mcp_tool that names no server or no tool keeps agy's name: nothing
+// is made up.
+func TestAgyKeepsACallItCannotName(t *testing.T) {
+	line := func(params string) string {
+		return `{"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"ACTIVE","step_type":"tool",` +
+			`"tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":` + params + `}}}`
+	}
+	for _, params := range []string{`{"ServerName":"kojo"}`, `{"ToolName":"set_output"}`, `"text"`, `null`} {
+		evs, err := agyAdapter(t).Parse([]byte(line(params)))
+		require.NoError(t, err)
+		require.Len(t, evs, 1, params)
+		assert.Equal(t, "call_mcp_tool", evs[0].ToolName, params)
+	}
+	// Another server's tool is named after that server.
+	evs, err := agyAdapter(t).Parse([]byte(line(`{"ServerName":"docs","ToolName":"search","Arguments":{"q":"x"}}`)))
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, "mcp__docs__search", evs[0].ToolName)
+	assert.JSONEq(t, `{"q":"x"}`, string(evs[0].Input))
 }

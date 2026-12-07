@@ -334,6 +334,31 @@ func (p *agyParser) Parse(line []byte) ([]Event, error) {
 	return nil, nil
 }
 
+// agyMCPTool is the one tool through which agy calls every MCP server.
+const agyMCPTool = "call_mcp_tool"
+
+// agyMCPCall reads a call_mcp_tool step: the server, the tool and the tool's
+// arguments. The adapter names such a call `mcp__<server>__<tool>`, as
+// Claude Code names it and the Codex adapter does, so the core knows a call
+// to kōjō's server by its name (assumptions.go, agy 10).
+func agyMCPCall(tool string, params json.RawMessage) (server, name string, args json.RawMessage, ok bool) {
+	if tool != agyMCPTool {
+		return "", "", nil, false
+	}
+	var p struct {
+		Server string          `json:"ServerName"`
+		Tool   string          `json:"ToolName"`
+		Args   json.RawMessage `json:"Arguments"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.Server == "" || p.Tool == "" {
+		return "", "", nil, false
+	}
+	if len(p.Args) == 0 {
+		p.Args = json.RawMessage(`{}`)
+	}
+	return p.Server, p.Tool, p.Args, true
+}
+
 // agyStep is one `step_update`.
 type agyStep struct {
 	Conv      string          `json:"conversation_id"`
@@ -393,12 +418,18 @@ func (p *agyParser) step(s *agyStep) []Event {
 		if len(input) == 0 {
 			input = s.Subagents
 		}
+		if server, tool, args, ok := agyMCPCall(s.Tool, input); ok {
+			name, input = "mcp__"+server+"__"+tool, args
+		}
 		var evs []Event
 		if !p.started[id] {
 			p.started[id] = true
 			p.names[id] = name
 			evs = append(evs, Event{Kind: ToolCall, ToolID: id, ToolName: name, Input: input, Shell: name == "run_command"})
 		}
+		// The name the call went out under, should a later line of the step
+		// leave its parameters out.
+		name = p.names[id]
 		if s.State != "DONE" && s.State != "ERROR" || p.resulted[id] {
 			return evs
 		}
