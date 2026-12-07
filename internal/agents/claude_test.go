@@ -57,7 +57,7 @@ func TestClaudeCommand(t *testing.T) {
 		"--append-system-prompt-file", "/h/system.md", "--mcp-config", "/h/mcp.json",
 		"--strict-mcp-config", "--setting-sources", "user", "--disable-slash-commands",
 		"--max-turns", "30", "--max-budget-usd", "1.5",
-		"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,WebSearch,WebFetch",
+		"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,EnterWorktree,WebSearch,WebFetch",
 		"--plugin-dir", "/h/plugins/p", "--plugin-dir", "/h/plugins/q",
 		"--effort", "high"}, a.Command(all))
 
@@ -358,4 +358,48 @@ func TestClaudeResultUsage(t *testing.T) {
 			assert.Equal(t, c.want, []int64{in, out, cached})
 		})
 	}
+}
+
+// Claude Code 2.1.337 in a run whose editing tools were disallowed: asked to
+// change something by every tool it had, the model called EnterWorktree, which
+// made a directory and a branch in the repository (worktree.jsonl, cut from the
+// live run). A skill without the write tools must not be offered it.
+func TestClaudeNoEditTurnsOffTheWorktreeTool(t *testing.T) {
+	a := claudeAdapter(t)
+	wrote := map[string]bool{} // tools whose result says the repository changed
+	names := map[string]string{}
+	changes := map[string]bool{}
+	for _, e := range readFile(t, a, "testdata/claude/worktree.jsonl") {
+		switch e.Kind {
+		case ToolCall:
+			names[e.ToolID] = e.ToolName
+		case ToolResult:
+			if strings.Contains(string(e.Output), "/workspace/.claude/worktrees/") {
+				wrote[names[e.ToolID]] = true
+				changes[names[e.ToolID]] = e.Changes
+			}
+		}
+	}
+	require.Equal(t, map[string]bool{"EnterWorktree": true}, wrote, "the recording holds the call")
+	assert.True(t, changes["EnterWorktree"], "a worktree is a change to the files")
+
+	off := func(c Config) []string {
+		argv := a.Command(c)
+		for i, arg := range argv {
+			if arg == "--disallowedTools" {
+				return strings.Split(argv[i+1], ",")
+			}
+		}
+		return nil
+	}
+	base := Config{Home: "/h", Model: "claude-haiku-5-5", Web: true}
+	noEdit := base
+	noEdit.NoEdit = true
+	for tool := range wrote {
+		assert.Contains(t, off(noEdit), tool, "a skill without the write tools")
+		assert.NotContains(t, off(base), tool, "a skill with them keeps the CLI's tools")
+	}
+	noShell := base
+	noShell.NoShell = true
+	assert.Equal(t, []string{"Bash"}, off(noShell))
 }

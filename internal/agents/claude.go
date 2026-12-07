@@ -128,7 +128,9 @@ func (claude) Command(c Config) []string {
 		off = append(off, "Bash")
 	}
 	if c.NoEdit {
-		off = append(off, "Edit", "Write", "MultiEdit", "NotebookEdit")
+		// EnterWorktree makes a directory and a branch in the repository
+		// (assumptions.go, Claude 9).
+		off = append(off, "Edit", "Write", "MultiEdit", "NotebookEdit", "EnterWorktree")
 	}
 	if !c.Web {
 		off = append(off, "WebSearch", "WebFetch")
@@ -152,7 +154,7 @@ func (claude) RepoPaths() []string {
 
 func (claude) LoadPlugins(Config) []string { return nil }
 
-var changingTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "Bash": true}
+var changingTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "EnterWorktree": true, "Bash": true}
 
 type claudeLine struct {
 	Type    string `json:"type"`
