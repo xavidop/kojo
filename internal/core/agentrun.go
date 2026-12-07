@@ -893,15 +893,18 @@ func (r *run) budgetLeft() float64 {
 func (c *cliRun) enginePolicy() func(sandbox.Policy) sandbox.Policy {
 	cfg := c.ch.Cfg
 	ref := engineCredential(cfg, c.ch.Adapter)
+	hosts, refs := c.r.offForge(append(slices.Clone(ref.Hosts), cfg.Egress...), ref)
 	return func(p sandbox.Policy) sandbox.Policy {
 		p.EgressAllow = slices.Clone(p.EgressAllow)
 		p.Credentials = slices.Clone(p.Credentials)
-		for _, h := range append(slices.Clone(ref.Hosts), cfg.Egress...) {
+		for _, h := range hosts {
 			if !contains(p.EgressAllow, h) {
 				p.EgressAllow = append(p.EgressAllow, h)
 			}
 		}
-		p.Credentials = mergeCredential(p.Credentials, ref)
+		for _, x := range refs {
+			p.Credentials = mergeCredential(p.Credentials, x)
+		}
 		return p
 	}
 }

@@ -714,7 +714,7 @@ func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
 	}
 	p := m.base()
 	for _, w := range append(slices.Clone(m.widened), srv) {
-		p = withServer(p, w)
+		p = m.r.withServer(p, w)
 	}
 	if err := m.a.sb.ApplyPolicy(ctx, p); err != nil {
 		return fmt.Errorf("apply the sandbox policy: %w", err)
@@ -727,15 +727,16 @@ func (m *mcpSet) widen(ctx context.Context, srv config.NamedMCPServer) error {
 // credential its env names, set on the hosts that entry names (which
 // settings/mcp's validation keeps inside egress): not on every egress host,
 // where a package registry would get it too.
-func withServer(p sandbox.Policy, srv config.NamedMCPServer) sandbox.Policy {
+func (r *run) withServer(p sandbox.Policy, srv config.NamedMCPServer) sandbox.Policy {
 	p.EgressAllow = slices.Clone(p.EgressAllow)
 	p.Credentials = slices.Clone(p.Credentials)
-	for _, h := range srv.Egress {
+	hosts, creds := r.offForge(srv.Egress, serverCredentials(srv)...)
+	for _, h := range hosts {
 		if !contains(p.EgressAllow, h) {
 			p.EgressAllow = append(p.EgressAllow, h)
 		}
 	}
-	for _, c := range serverCredentials(srv) {
+	for _, c := range creds {
 		p.Credentials = mergeCredential(p.Credentials, c)
 	}
 	return p
@@ -872,7 +873,7 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 	m.extra = extra
 	p := m.base()
 	for _, w := range m.widened {
-		p = withServer(p, w)
+		p = m.r.withServer(p, w)
 	}
 	if err := m.a.sb.ApplyPolicy(ctx, p); err != nil {
 		m.extra, m.unsure = nil, true

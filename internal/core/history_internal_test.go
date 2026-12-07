@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/agents"
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
@@ -120,4 +122,43 @@ func TestFrozenForgeKnowsNoLabelAdder(t *testing.T) {
 	by, err := f.LabelAddedBy(context.Background(), repo, n, "kojo:commit")
 	require.NoError(t, err)
 	assert.Empty(t, by)
+}
+
+// An engine's egress and a command MCP server's egress and credentials are
+// added to a policy during a run; in a history session they are kept off the
+// forge like the kit's, and a credential left with no host goes. Another
+// session keeps them whole.
+func TestHistorySessionKeepsTheForgeOutOfEngineAndMCPEgress(t *testing.T) {
+	const clone = "https://github.com/acme/api.git"
+	newRun := func(history bool) *run {
+		r := &run{ses: &store.Session{Repo: "github/acme/api"}, st: &state{CloneURL: clone}}
+		if history {
+			r.ses.Request.History = &store.HistoryRequest{}
+		}
+		return r
+	}
+	engine := func(r *run) sandbox.Policy {
+		ad, ok := agents.Get("claude-code")
+		require.True(t, ok)
+		c := &cliRun{r: r, ch: engineChoice{Name: "claude-code", Adapter: ad, Cfg: config.EngineConfig{Egress: []string{"github.com", "tools.example.com"}}}}
+		return c.enginePolicy()(sandbox.Policy{})
+	}
+	srv := config.NamedMCPServer{Name: "gh", MCPServer: config.MCPServer{
+		Egress: []string{"api.github.com", "tools.example.com"},
+		Env:    map[string]config.MCPEnv{"GH_TOKEN": {Credential: "ghtok", Hosts: []string{"api.github.com"}}},
+	}}
+
+	got := engine(newRun(true))
+	assert.Contains(t, got.EgressAllow, "tools.example.com")
+	assert.NotContains(t, got.EgressAllow, "github.com")
+	got = engine(newRun(false))
+	assert.Contains(t, got.EgressAllow, "github.com")
+
+	got = newRun(true).withServer(sandbox.Policy{}, srv)
+	assert.Equal(t, []string{"tools.example.com"}, got.EgressAllow)
+	assert.Empty(t, got.Credentials, "the credential was on the forge's host only")
+	got = newRun(false).withServer(sandbox.Policy{}, srv)
+	assert.Equal(t, []string{"api.github.com", "tools.example.com"}, got.EgressAllow)
+	require.Len(t, got.Credentials, 1)
+	assert.Equal(t, []string{"api.github.com"}, got.Credentials[0].Hosts)
 }
