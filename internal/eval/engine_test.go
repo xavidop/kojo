@@ -3,6 +3,7 @@ package eval_test
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/skills"
+	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
 	builtin "github.com/xavidop/kojo/skills"
 )
@@ -56,6 +58,33 @@ func TestRunOnPutsTheEngineOnEverySession(t *testing.T) {
 			ses, err := st.GetSession(ctx, c.SessionID)
 			require.NoError(t, err)
 			assert.Equal(t, want, ses.Request.Engine, c.Name)
+		}
+	}
+
+	// An eval of a draft is what the activation gate and a proposal run.
+	// Its sessions name the draft and no repository, and for a draft of a
+	// repository's scope they read that repository's settings/agents
+	// (core's load), so the draft is measured on the engine its sessions
+	// will use.
+	const repo = "github/acme/api"
+	_, err = cfg.Put(ctx, store.RepoScope(repo), config.ObjAgents, config.AgentSettings{Skills: map[string]string{"fix-bug": config.EngineKojo}}, "test", "")
+	require.NoError(t, err)
+	set, err := resolver.Resolve(ctx, "", cfg.Snapshot(""))
+	require.NoError(t, err)
+	agentsKey := config.RevisionKey(store.RepoScope(repo), config.ObjAgents)
+	for scope, reads := range map[string]bool{store.RepoScope(repo): true, store.ScopeOrg: false} {
+		d := &store.SkillDraft{Scope: scope, Name: "fix-bug", Author: "test", Files: maps.Clone(set.Skills["fix-bug"].Files)}
+		require.NoError(t, st.PutDraft(ctx, d))
+		run, err := runner.RunOn(ctx, "fix-bug", d.ID, "test", "")
+		require.NoError(t, err)
+		require.NotEmpty(t, run.Cases)
+		for _, c := range run.Cases {
+			ses, err := st.GetSession(ctx, c.SessionID)
+			require.NoError(t, err)
+			assert.Equal(t, d.ID, ses.Request.DraftID, c.Name)
+			assert.Empty(t, ses.Request.Repo, c.Name)
+			assert.Empty(t, ses.Request.Engine, "%s: the engine is the mapping's, not one the request names", c.Name)
+			assert.Equal(t, reads, ses.Revisions[agentsKey] != "", "%s: a draft of %s", c.Name, scope)
 		}
 	}
 	cancel()

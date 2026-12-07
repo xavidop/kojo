@@ -65,6 +65,8 @@ A request that names an engine fails the skill, with the reason, when that engin
 
 An untrusted request cannot name an engine: it is refused at intake (`request.reject`, reason `engine_untrusted`).
 
+An [eval](/docs/evals/) on fixtures has no repository, so steps 2 and 3 read the org's object alone. The eval of a draft of a repository's scope reads the repository's object too, engine entries included, so the [activation gate](/docs/evals/#which-engine-runs-a-case) measures a draft on the engine that will run it.
+
 ## What a run does
 
 For each attempt of a skill on a CLI, kōjō:

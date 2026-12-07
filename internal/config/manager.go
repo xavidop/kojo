@@ -665,3 +665,33 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 	}
 	return s
 }
+
+// AgentsFor puts into s the settings/agents a session of repo reads: the
+// repository's object laid over the org's, whatever repository s is of. It
+// is for a session that has no repository and still runs a skill as that
+// repository's sessions would: the eval of a draft of its scope. pinned
+// holds the revisions an earlier call recorded in s.Revisions, which a
+// session in flight keeps; nil reads the active ones. A pinned revision
+// that is gone gives way to the active one, as in SnapshotAt.
+func (m *Manager) AgentsFor(ctx context.Context, s *Snapshot, repo string, pinned map[string]string) {
+	var revs map[string]string
+	s.Agents, revs = m.agentsAt(repo, func(scope string) (AgentSettings, string) {
+		var v AgentSettings
+		active, _ := m.get(scope, ObjAgents, &v)
+		id := pinned[key(scope, ObjAgents)]
+		if id == "" || id == active {
+			return v, active
+		}
+		rev, err := m.st.GetRevision(ctx, id)
+		var old AgentSettings
+		if err == nil {
+			err = json.Unmarshal(rev.Content, &old)
+		}
+		if err != nil {
+			m.log.Warn("a session's config revision is gone, using the active one", "object", key(scope, ObjAgents), "revision", id, "err", err)
+			return v, active
+		}
+		return old, id
+	})
+	maps.Copy(s.Revisions, revs)
+}

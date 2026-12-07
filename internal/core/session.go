@@ -393,6 +393,19 @@ func (r *run) load(ctx context.Context) error {
 		}
 		sk.Layer, sk.Revision = "draft", d.ID
 		r.set.Skills[sk.Name] = sk
+		// A draft of a repository's scope that is tried without the
+		// repository (an eval: the activation gate's, a proposal's and its
+		// baseline's, each on a fixture) runs on the engine its sessions
+		// will: settings/agents is read with that repository's object laid
+		// over the org's, as a mapping, so every fallback applies. Nothing
+		// else of the repository's is read, and nothing is cloned.
+		if repo := scopeRepo(d.Scope); repo != "" && req.Repo == "" {
+			var pinned map[string]string
+			if !first {
+				pinned = r.ses.Revisions
+			}
+			r.e.Config.AgentsFor(ctx, r.snap, repo, pinned)
+		}
 	}
 	if first {
 		r.ses.SkillSHAs = map[string]string{}

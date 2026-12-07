@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,61 @@ func TestSnapshotPinsAgents(t *testing.T) {
 	put(store.ScopeOrg, config.AgentSettings{Engines: map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "b", Price: price, RepositoryPlugins: true}}})
 	assert.False(t, m.Snapshot(repo).Agents.Engines["codex"].RepositoryPlugins, "the org's repository_plugins does not reach a repository")
 	assert.False(t, m.Snapshot("").Agents.Engines["codex"].RepositoryPlugins, "nor a session without one")
+}
+
+// A session that has no repository can still read settings/agents as one
+// repository's sessions do (the eval of a draft of that repository's
+// scope), and keeps the revisions it started with.
+func TestAgentsForReadsARepositorysAgentsIntoAnotherSnapshot(t *testing.T) {
+	ctx := context.Background()
+	m := config.NewManager(memory.New(), nil)
+	require.NoError(t, m.Load(ctx))
+	const repo = "github/acme/api"
+	price := &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 2}
+	put := func(scope string, a config.AgentSettings) {
+		_, err := m.Put(ctx, scope, config.ObjAgents, a, "admin", "")
+		require.NoError(t, err)
+	}
+	put(store.ScopeOrg, config.AgentSettings{Default: "codex", Engines: map[string]config.EngineConfig{
+		"codex": {Credential: "openai", Model: "a", Price: price, RepositoryPlugins: true}}})
+	put(store.RepoScope(repo), config.AgentSettings{Skills: map[string]string{"fix-bug": "grok"},
+		Engines: map[string]config.EngineConfig{"grok": {Credential: "xai", Model: "g", Price: price}}})
+
+	started := m.Snapshot("")
+	assert.Equal(t, "codex", started.Agents.EngineFor("fix-bug"), "a session without a repository reads the org's")
+	orgOnly := maps.Clone(started.Revisions)
+	m.AgentsFor(ctx, started, repo, nil)
+	assert.Equal(t, m.Snapshot(repo).Agents, started.Agents, "exactly what a session of the repository reads")
+	assert.Equal(t, "grok", started.Agents.EngineFor("fix-bug"))
+	assert.Equal(t, "codex", started.Agents.EngineFor("other"))
+	assert.False(t, started.Agents.Engines["codex"].RepositoryPlugins)
+	assert.Empty(t, started.Repo, "it is still a snapshot of no repository")
+	repoKey := config.RevisionKey(store.RepoScope(repo), config.ObjAgents)
+	assert.NotEmpty(t, started.Revisions[repoKey], "the repository's revision is recorded with the session's")
+	for k, id := range orgOnly {
+		assert.Equal(t, id, started.Revisions[k], k)
+	}
+	assert.Len(t, started.Revisions, len(orgOnly)+1, "no other object of the repository is read")
+
+	put(store.ScopeOrg, config.AgentSettings{Default: "kojo"})
+	put(store.RepoScope(repo), config.AgentSettings{Skills: map[string]string{"fix-bug": "codex"}})
+
+	// The session comes back after a restart: SnapshotAt, then AgentsFor
+	// with the revisions it recorded.
+	again := m.SnapshotAt(ctx, "", started.Revisions)
+	m.AgentsFor(ctx, again, repo, started.Revisions)
+	assert.Equal(t, started.Agents, again.Agents, "a session in flight keeps its revisions")
+	assert.Equal(t, started.Revisions[repoKey], again.Revisions[repoKey])
+
+	fresh := m.Snapshot("")
+	m.AgentsFor(ctx, fresh, repo, nil)
+	assert.Equal(t, "codex", fresh.Agents.EngineFor("fix-bug"), "a new session reads the active ones")
+	assert.Equal(t, "kojo", fresh.Agents.EngineFor("other"))
+
+	// A pinned revision that is gone gives way to the active one.
+	gone := m.Snapshot("")
+	m.AgentsFor(ctx, gone, repo, map[string]string{repoKey: "rev_gone"})
+	assert.Equal(t, fresh.Agents, gone.Agents)
 }
 
 // An engine's price has a third rate, for tokens the provider read from its
