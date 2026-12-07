@@ -62,8 +62,9 @@ type MCPServer struct {
 	Egress []string `json:"egress,omitempty" yaml:"egress,omitempty"`
 	// Tools lists the tool names offered, or "*". Required.
 	Tools []string `json:"tools" yaml:"tools"`
-	// Skills names the skills that use the server, or "*". A skill's own
-	// front matter can name the server too.
+	// Skills names the skills that may use the server, or "*", and no
+	// other skill may. Without it, the server goes to the skills whose own
+	// front matter names it.
 	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
 	// Timeout bounds one call (default 60s, at most 10m).
 	Timeout Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
@@ -298,17 +299,37 @@ func MergeMCP(org, repo MCPSettings) MCPSettings {
 	return out
 }
 
-// ForSkill lists the servers a skill may use, sorted by name: those whose
-// Skills holds the skill or "*", and those the skill's front matter names.
+// ForSkill lists the servers a skill may use, sorted by name. A server's
+// Skills list is a limit: a server with one goes to the skills it names, or
+// to every skill with "*", and to no other, whatever a skill's front matter
+// says. A server without one goes to the skills whose front matter names
+// it (named).
 func (s MCPSettings) ForSkill(skill string, named []string) []NamedMCPServer {
 	var out []NamedMCPServer
 	for _, name := range s.sortedServerNames() {
 		srv := s.Servers[name]
-		if slices.Contains(srv.Skills, skill) || slices.Contains(srv.Skills, "*") || slices.Contains(named, name) {
+		if srv.lists(skill) || len(srv.Skills) == 0 && slices.Contains(named, name) {
 			out = append(out, NamedMCPServer{Name: name, MCPServer: srv})
 		}
 	}
 	return out
+}
+
+// Refused lists, sorted, the servers a skill's front matter names (named)
+// that it does not get: those whose Skills list does not name it.
+func (s MCPSettings) Refused(skill string, named []string) []string {
+	var out []string
+	for _, name := range s.sortedServerNames() {
+		if srv := s.Servers[name]; len(srv.Skills) > 0 && !srv.lists(skill) && slices.Contains(named, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// lists reports whether the server's Skills names the skill, or every skill.
+func (s MCPServer) lists(skill string) bool {
+	return slices.Contains(s.Skills, skill) || slices.Contains(s.Skills, "*")
 }
 
 // TimeoutOrDefault is the bound of one call.

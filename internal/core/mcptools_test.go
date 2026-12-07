@@ -1002,3 +1002,147 @@ func TestCredentialedCommandServerStartsOnASameRepositoryPullRequest(t *testing.
 	assert.Equal(t, 1, startedWithCredential(x.h))
 	assert.Empty(t, auditOf(t, x.h, id, "mcp.skip"))
 }
+
+// namesLinearSkill is read-linear with the server in its own front matter.
+const namesLinearSkill = `---
+name: read-linear
+description: Read a Linear issue.
+tools: [set_output]
+mcp: [linear]
+---
+
+Read the issue with linear__get_issue and say what it is about.
+`
+
+// notListed is what the mcp tools step says of a server whose skills list
+// does not name the skill that names it.
+const notListed = "linear: not available: its skills list in settings/mcp does not name read-linear"
+
+// assertNotOffered checks a run that named linear__get_issue without having
+// the server: the tool is not offered, the call made anyway is refused, and
+// the server is never reached.
+func assertNotOffered(t *testing.T, h *harness, mw *watchedModels, l *linearServer, id string) {
+	t.Helper()
+	reqs := mw.requests("subagent:read-linear")
+	require.NotEmpty(t, reqs)
+	for _, req := range reqs {
+		for _, name := range toolNames(req) {
+			assert.NotContains(t, name, "__", "no MCP tool is offered")
+		}
+	}
+	steps := toolSteps(h, id, "linear__get_issue")
+	require.Len(t, steps, 1)
+	assert.Equal(t, "failed", steps[0].Status, "a call made anyway is refused")
+	assert.Zero(t, l.requests.Load(), "the server is never reached")
+	assert.Empty(t, mcpAudit(t, h, id))
+	assertNoSecret(t, h, id, linearSecret)
+}
+
+// A server's skills list is a limit: with one, the server goes to the
+// skills it names (or to all, with "*") and to no other, whatever a
+// skill's own front matter says. Front matter takes a server that has no
+// list. Before, front matter took any server, so whoever could write a
+// SKILL.md got every server of the scope with its credential.
+func TestAServersSkillsListIsALimit(t *testing.T) {
+	cases := []struct {
+		name    string
+		skills  []string // the server's list
+		named   bool     // the skill's front matter names the server
+		offered bool
+		note    bool // the mcp tools step says why it is not
+	}{
+		{"a listed skill gets the server", []string{"triage", "read-linear"}, false, true, false},
+		{"a listed skill that names it too", []string{"read-linear"}, true, true, false},
+		{"a star is every skill", []string{"*"}, false, true, false},
+		{"a star and a skill that names it", []string{"*"}, true, true, false},
+		{"an unlisted skill that names it does not", []string{"triage"}, true, false, true},
+		{"an unlisted skill that does not name it", []string{"triage"}, false, false, false},
+		{"no list and a skill that names it", nil, true, true, false},
+		{"no list and a skill that does not", nil, false, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLinearServer(t)
+			h, mw := mcpHarness(t, getIssueRecordings, l, config.MCPServer{Tools: []string{"get_issue"}, Skills: c.skills})
+			if c.named {
+				h.putSkill("read-linear", map[string]string{"SKILL.md": namesLinearSkill, "goals.yaml": "max_attempts: 1\n"})
+			}
+			id := submitRead(t, h, true)
+			got := h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+			list := toolSteps(h, id, "mcp tools")
+			if c.offered {
+				reqs := mw.requests("subagent:read-linear")
+				require.Len(t, reqs, 2)
+				assert.Contains(t, toolNames(reqs[0]), "linear__get_issue")
+				assert.Equal(t, 1, l.called("get_issue"))
+				require.Len(t, list, 1)
+				assert.NotContains(t, string(list[0].Output), "not available")
+				return
+			}
+			assertNotOffered(t, h, mw, l, id)
+			if !c.note {
+				assert.Empty(t, list, "a skill that names no server has no listing")
+				return
+			}
+			require.Len(t, list, 1, "the listing is a step, as for a server that could not be reached")
+			var out struct {
+				Offered []string `json:"offered"`
+				Notes   []string `json:"notes"`
+			}
+			require.NoError(t, json.Unmarshal(list[0].Output, &out))
+			assert.Empty(t, out.Offered)
+			assert.Equal(t, []string{notListed}, out.Notes)
+			reqs := mw.requests("subagent:read-linear")
+			require.Len(t, reqs, 2)
+			assert.Contains(t, toolResult(reqs[1], "linear__get_issue"), "skills list", "the call made anyway is answered with the reason")
+		})
+	}
+}
+
+// The limit holds for a skill a repository brings in .factory/skills/:
+// whoever can push there writes its front matter, and naming an org server
+// kept to other skills gets them nothing.
+func TestARepositorysSkillDoesNotGetAServerKeptToOtherSkills(t *testing.T) {
+	l := newLinearServer(t)
+	f, _ := newForgeWith(t, map[string]string{
+		"README.md":                              "The adder.\n",
+		".factory/skills/read-linear/SKILL.md":   namesLinearSkill,
+		".factory/skills/read-linear/goals.yaml": "max_attempts: 1\n",
+	})
+	h := newHarness(t, getIssueRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	mw := watch(h)
+	enableRepo(t, h, config.RepoEntry{})
+	h.engine.NamedCredentials = map[string]config.NamedCredential{"linear": {Value: linearSecret}}
+	h.engine.MCPDial = l.dial
+	put := func(skills []string) {
+		_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+			"linear": {URL: l.srv.URL, Credential: "linear", Tools: []string{"get_issue"}, Skills: skills}}}, "test", "")
+		require.NoError(t, err)
+	}
+	submit := func() string {
+		ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: repoID,
+			Skill: "read-linear", Text: "What is issue 7 about?", Actor: store.Actor{ID: "ana", Trusted: true}})
+		require.NoError(t, err)
+		h.drain()
+		got := h.session(ses.ID)
+		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+		return ses.ID
+	}
+
+	put([]string{"triage"})
+	id := submit()
+	assertNotOffered(t, h, mw, l, id)
+	list := toolSteps(h, id, "mcp tools")
+	require.Len(t, list, 1)
+	assert.Contains(t, string(list[0].Output), notListed)
+
+	// The admin lists the repository's skill, and it has the server.
+	put([]string{"triage", "read-linear"})
+	id = submit()
+	assert.Equal(t, 1, l.called("get_issue"))
+	list = toolSteps(h, id, "mcp tools")
+	require.Len(t, list, 1)
+	assert.NotContains(t, string(list[0].Output), "not available")
+}

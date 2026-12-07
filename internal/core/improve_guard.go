@@ -51,8 +51,9 @@ func CompareSkills(cur, next *skills.Skill) SkillChange {
 			widen("the tool %s is added", t)
 		}
 	}
-	// A server named in mcp: gives the skill that server's tools, and with
-	// them what the server's credential reaches (settings/mcp).
+	// A server named in mcp: gives the skill that server's tools when the
+	// server has no skills list, and with them what the server's credential
+	// reaches (settings/mcp).
 	for _, name := range next.MCP {
 		if !slices.Contains(cur.MCP, name) {
 			widen("the MCP server %s is added", name)

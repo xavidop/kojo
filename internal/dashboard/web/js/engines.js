@@ -37,18 +37,30 @@ export async function engineOf(skill, repo) {
   }
 }
 
-// The MCP servers a skill may use: the ones its own front matter names, and
-// the ones settings/mcp lists it (or every skill) for, the repository's
-// servers replacing the org's of the same name. Empty when unreadable.
+// The MCP servers a skill has, by the core's rule (config.MCPSettings.ForSkill),
+// the repository's servers replacing the org's of the same name. A server
+// with a skills list goes to the skills it lists (or every skill, with '*')
+// and to no other; one without a list goes to the skills whose own front
+// matter names it. A server the front matter names without being listed is
+// in the answer too, marked refused, and so is a name no scope declares.
+// Empty when unreadable.
 export async function mcpOf(skill, own, repo) {
   const read = (scope) => api.get('/config/object', { scope, object: 'settings/mcp' })
     .then((r) => r.revision?.content?.servers || {}).catch(() => ({}));
   const [org, rep] = await Promise.all([read('org'), repo ? read(`repo:${repo}`) : {}]);
   const servers = { ...org, ...rep };
+  const listOf = (name) => (Array.isArray(servers[name]?.skills) ? servers[name].skills : []);
+  const listed = (name) => listOf(name).includes('*') || listOf(name).includes(skill);
   const out = new Map();
-  for (const name of own || []) out.set(name, 'named by the skill');
-  for (const [name, s] of Object.entries(servers)) {
-    if (Array.isArray(s?.skills) && (s.skills.includes('*') || s.skills.includes(skill)) && !out.has(name)) out.set(name, 'settings');
+  for (const name of own || []) {
+    if (listed(name)) out.set(name, 'settings');
+    else out.set(name, listOf(name).length > 0 ? 'not listed for this skill' : 'named by the skill');
   }
-  return [...out].map(([name, via]) => ({ name, via, offered: Array.isArray(servers[name]?.tools) ? servers[name].tools : null }));
+  for (const name of Object.keys(servers)) {
+    if (listed(name) && !out.has(name)) out.set(name, 'settings');
+  }
+  return [...out].map(([name, via]) => {
+    const refused = via === 'not listed for this skill';
+    return { name, via, refused, offered: !refused && Array.isArray(servers[name]?.tools) ? servers[name].tools : null };
+  });
 }

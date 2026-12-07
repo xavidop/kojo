@@ -169,8 +169,17 @@ func TestForSkill(t *testing.T) {
 		return out
 	}
 	assert.Equal(t, []string{"alpha", "zeta"}, names(s.ForSkill("triage", nil)), "by the server's skills and *, sorted")
-	assert.Equal(t, []string{"alpha", "mid", "zeta"}, names(s.ForSkill("triage", []string{"mid", "nope"})), "by front matter")
+	assert.Equal(t, []string{"alpha", "mid", "zeta"}, names(s.ForSkill("triage", []string{"mid", "nope"})),
+		"a server with no skills list goes to the skill whose front matter names it")
 	assert.Equal(t, []string{"alpha"}, names(s.ForSkill("review-pr", nil)))
+	assert.Equal(t, []string{"alpha"}, names(s.ForSkill("review-pr", []string{"other", "zeta", "alpha"})),
+		"a server with a skills list goes to the skills it names only, whatever a skill's front matter says")
+	assert.Equal(t, []string{"alpha", "other"}, names(s.ForSkill("fix-bug", []string{"other"})), "listed and named")
+
+	assert.Equal(t, []string{"other", "zeta"}, s.Refused("review-pr", []string{"zeta", "other", "alpha", "mid", "nope"}),
+		"named and not listed: the servers with a list that leaves the skill out, sorted")
+	assert.Empty(t, s.Refused("review-pr", nil), "a server the skill does not name is not refused, it is not asked for")
+	assert.Empty(t, s.Refused("triage", []string{"zeta", "alpha", "mid"}))
 	got := s.ForSkill("triage", nil)
 	assert.Equal(t, "https://a.example.com", got[0].URL, "the server is embedded")
 }

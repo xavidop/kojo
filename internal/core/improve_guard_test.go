@@ -141,8 +141,8 @@ func TestCompareSkillsRefusesWhatWidensASkill(t *testing.T) {
 }
 
 // A skill's front matter can name MCP servers (mcp:), which gives the skill
-// their tools and, through them, the servers' credentials. A proposal may
-// drop one and may not add one.
+// the tools of those that list no skills and, through them, the servers'
+// credentials. A proposal may drop one and may not add one.
 func TestCompareSkillsRefusesANewMCPServer(t *testing.T) {
 	with := func(list string) *skills.Skill {
 		return parse(t, strings.Replace(guardSkill, "max_steps: 30\n", "max_steps: 30\nmcp: "+list+"\n", 1), guardGoals, guardKit)

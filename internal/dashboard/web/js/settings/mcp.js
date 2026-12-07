@@ -11,7 +11,7 @@ export const meta = {
   object: 'settings/mcp',
   title: 'MCP servers',
   scoped: true,
-  intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that use the server. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
+  intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that may use the server. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
 };
 
 const NAME = /^[a-z0-9-]{1,20}$/;
@@ -200,9 +200,9 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
             onChange: (v) => { s.egress = v; changed(); },
           })),
       toolsEditor(name, s),
-      listEditor('Skills that use it', s.skills || [], {
+      listEditor('Skills that may use it', s.skills || [], {
         placeholder: '* for every skill', disabled: readOnly, addLabel: 'Add skill',
-        hint: 'A skill’s own front matter can name the server too.',
+        hint: 'Only these skills get the server. With none listed, it goes to the skills whose own front matter names it.',
         onChange: (v) => { s.skills = v; changed(); },
       }),
       h('div', { class: 'fields fields--tight' },

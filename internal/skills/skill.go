@@ -146,8 +146,9 @@ type Meta struct {
 	// chat thread the request came from (that is the team's own space), and
 	// a confidential skill should not list the comment tool.
 	Confidential bool `yaml:"confidential,omitempty" json:"confidential,omitempty"`
-	// MCP names the MCP servers of settings/mcp the skill may use, besides
-	// the ones whose own skills list names it.
+	// MCP names the MCP servers of settings/mcp the skill uses, besides
+	// the ones whose own skills list names it. Naming a server gets it only
+	// when the server has no skills list: a list is a limit.
 	MCP []string `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 }
 

@@ -74,6 +74,10 @@ type mcpSet struct {
 	a       *agent
 	servers []config.NamedMCPServer
 	byName  map[string]config.NamedMCPServer
+	// refused are the servers the skill's front matter names and does not
+	// get, because their skills list leaves the skill out. They are never
+	// dialed; the listing and a call say why.
+	refused []string
 	// dry is a dry run's set: it never dials, and answers from the eval
 	// fixture's canned answers (FixtureMCP).
 	dry bool
@@ -113,14 +117,15 @@ type mcpConn struct {
 }
 
 // mcpFor returns the MCP servers a's skill may use, not yet connected. It is
-// nil when there are none, and for an untrusted request, which gets no MCP
-// tools at all: a tool may do whatever it does.
+// nil when the skill has none and names none it is refused, and for an
+// untrusted request, which gets no MCP tools at all: a tool may do whatever
+// it does.
 func (r *run) mcpFor(a *agent) *mcpSet {
-	servers := r.mcpServers(a.sk)
-	if len(servers) == 0 {
+	servers, refused := r.mcpServers(a.sk), r.mcpNotListed(a.sk)
+	if len(servers) == 0 && len(refused) == 0 {
 		return nil
 	}
-	m := &mcpSet{r: r, a: a, servers: servers, byName: map[string]config.NamedMCPServer{},
+	m := &mcpSet{r: r, a: a, servers: servers, byName: map[string]config.NamedMCPServer{}, refused: refused,
 		dry: r.ses.Request.DryRun, conns: map[string]*mcpConn{}}
 	for _, s := range servers {
 		m.byName[s.Name] = s
@@ -136,6 +141,24 @@ func (r *run) mcpServers(sk *skills.Skill) []config.NamedMCPServer {
 	}
 	return r.snap.MCP.ForSkill(sk.Name, sk.MCP)
 }
+
+// mcpNotListed are the servers sk's front matter names that it does not
+// get (config.MCPSettings.Refused).
+func (r *run) mcpNotListed(sk *skills.Skill) []string {
+	if r.snap == nil || !r.ses.Request.Actor.Trusted {
+		return nil
+	}
+	return r.snap.MCP.Refused(sk.Name, sk.MCP)
+}
+
+// notListed is why a skill does not get a server its front matter names.
+func (m *mcpSet) notListed() string {
+	return "its skills list in settings/mcp does not name " + m.a.sk.Name
+}
+
+// offers reports whether the run has a server at all: a set may hold
+// refused ones only.
+func (m *mcpSet) offers() bool { return m != nil && len(m.servers) > 0 }
 
 // mcpCredentials are the credentials the command servers sk may use name
 // in their env, each on the hosts its entries give. A dry run starts no
@@ -252,6 +275,9 @@ func (m *mcpSet) defs(ctx context.Context) ([]models.ToolDef, []string) {
 func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 	var defs []models.ToolDef
 	var notes []string
+	for _, name := range m.refused {
+		notes = append(notes, fmt.Sprintf("%s: not available: %s", name, m.notListed()))
+	}
 	for _, srv := range m.servers {
 		var tools []mcpclient.Tool
 		if m.dry {
@@ -480,6 +506,8 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		err     error
 	)
 	switch {
+	case !known && slices.Contains(m.refused, server):
+		err = fmt.Errorf("tool %s is not available to the %s skill: the MCP server %s is not, %s", name, m.a.sk.Name, server, m.notListed())
 	case !known || tool == "":
 		err = fmt.Errorf("tool %s is not available to the %s skill", name, m.a.sk.Name)
 	case !srv.Allows(tool):

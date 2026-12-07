@@ -6,7 +6,7 @@ description: "Give a skill's subagent the tools of MCP servers kōjō does not s
 
 # External MCP servers
 
-kōjō serves MCP itself ([Manage with MCP](/docs/manage/mcp/)), and a skill's subagent can also call the tools of MCP servers that kōjō does not ship: Linear, Sentry, Notion, an internal API. An admin declares the servers once in the `settings/mcp` object. A skill may use a server when the server lists it, or when its own front matter does. The tools are offered to kōjō's own agent and to a [coding-agent CLI](/docs/agents/) running the skill, so a skill has the same tools on every engine.
+kōjō serves MCP itself ([Manage with MCP](/docs/manage/mcp/)), and a skill's subagent can also call the tools of MCP servers that kōjō does not ship: Linear, Sentry, Notion, an internal API. An admin declares the servers once in the `settings/mcp` object. A server that lists skills goes to those skills and no other; a server that lists none goes to the skills whose own front matter names it. The tools are offered to kōjō's own agent and to a [coding-agent CLI](/docs/agents/) running the skill, so a skill has the same tools on every engine.
 
 <figure class="art">
   <img class="only-light" src="/illustrations/mcp-servers-light.webp" alt="A workshop switchboard with a row of sockets stands by a work table. Cables run from it to four separate outbuildings, passing one checkpoint gate on the way. One cable is plugged in, and its plug is orange." width="1584" height="672" />
@@ -56,9 +56,12 @@ objects:
 
 The keys are in [`settings/mcp`](/docs/manage/objects/#settingsmcp). A server's name is 1 to 20 lowercase letters, digits and dashes; `kojo` is reserved, because it is the name of kōjō's own server in a CLI's configuration. A repository's object adds servers to the org's, and a server with the same name replaces the org's.
 
-A skill may use a server when the server's `skills` names it or is `"*"`, or the skill's `SKILL.md` front matter has `mcp: [linear]` ([SKILL.md](/docs/skills/skill-md/)).
+Which skills may use a server depends on whether the server has a `skills` list:
 
-**`skills` adds, it does not restrict.** A server with `skills: [triage]` is offered to `triage` and to every other skill whose own front matter names the server. That holds for any skill of the scope, a repository's `.factory/skills/` skill included: whoever can change a skill's `SKILL.md` there can give that skill the server's listed tools, which the server answers with its credential. To keep a server to one repository, define it in that repository's `settings/mcp` object and not in the org's: a session only sees the org's servers and those of its own repository, so no skill of another repository can name it.
+- **With a `skills` list**, the server goes to the skills the list names, or to every skill when it is `["*"]`, and to no other.
+- **Without one**, the server goes to the skills whose `SKILL.md` front matter names it, with `mcp: [linear]` ([SKILL.md](/docs/skills/skill-md/)).
+
+**`skills` is a limit.** A server with `skills: [triage]` is offered to `triage` only. A skill that names the server in its own front matter without being on the list does not get it: none of the server's tools is offered, a call made anyway is refused, the server is never contacted, and the subagent's `mcp tools` step says `linear: not available: its skills list in settings/mcp does not name <skill>`. That holds for any skill of the scope, a repository's `.factory/skills/` skill included, so whoever can change a `SKILL.md` there cannot give the skill a server an admin kept to other skills. A server without a `skills` list has no such limit: every skill that names it gets its listed tools, which the server answers with its credential. Give a server a list unless that is what you want. A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
 
 `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 

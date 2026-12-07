@@ -46,7 +46,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "MCP names the MCP servers of settings/mcp the skill may use, besides\nthe ones whose own skills list names it."
+          "description": "MCP names the MCP servers of settings/mcp the skill uses, besides\nthe ones whose own skills list names it. Naming a server gets it only\nwhen the server has no skills list: a list is a limit."
         }
       },
       "additionalProperties": false,

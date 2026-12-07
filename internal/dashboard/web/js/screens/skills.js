@@ -228,7 +228,7 @@ function skillDetail(sk, { engine, mcp } = {}) {
         engine.doctor?.detail && h('p', { class: 'faint' }, String(engine.doctor.detail)),
         h('a', { href: '/settings/agents' }, 'Settings, Agents')),
       mcp && mcp.length > 0 && h('div', null, h('h4', null, 'MCP servers'),
-        h('ul', null, mcp.map((m) => h('li', null, h('span', { class: 'mono' }, m.name), ' ', tag(m.via, 'line'),
+        h('ul', null, mcp.map((m) => h('li', null, h('span', { class: 'mono' }, m.name), ' ', tag(m.via, m.refused ? 'warn' : 'line'),
           m.offered && h('span', { class: 'faint' }, ` ${m.offered.includes('*') ? 'every tool' : `${m.offered.length} tool${m.offered.length === 1 ? '' : 's'}`}`)))),
         h('a', { href: '/settings/mcp' }, 'Settings, MCP servers'))),
     h('details', null, h('summary', null, 'Instructions'), markdown(sk.instructions || '')));

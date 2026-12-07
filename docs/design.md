@@ -1938,7 +1938,7 @@ External MCP servers (Linear, Sentry, Notion, an internal API) give an agent too
        url: https://mcp.linear.app/mcp
        credential: linear             # header from the named credential
        tools: [list_issues, get_issue, create_issue]
-       skills: [triage, fix-bug]      # or ["*"]; a skill's front matter can also name it
+       skills: [triage, fix-bug]      # or ["*"]; a limit. Without it, a skill's front matter names the server
      github-tools:                    # a local server; it runs in the session's sandbox
        command: [npx, -y, "@acme/github-mcp@1.4.2"]
        env:
@@ -1947,7 +1947,7 @@ External MCP servers (Linear, Sentry, Notion, an internal API) give an agent too
        tools: ["*"]
    ```
 
-   - **Which skills.** A skill may use a server when the server's `skills` names it (or `"*"`), or the skill's front matter names it in the new `mcp: [linear]`.
+   - **Which skills.** A server's `skills` is a limit (the owner's decision on the final review's F3; the first build offered a server to any skill whose front matter named it). A server with a `skills` list goes to the skills it names (or to every skill, with `"*"`) and to no other. A server without one goes to the skills whose front matter names it in the new `mcp: [linear]`. A skill that names a server whose list leaves it out does not get it, and its `mcp tools` step says so, as for a server that could not be reached.
    - **Which tools.** `tools` is required. It lists tool names or `"*"`, and nothing outside it is offered or callable. kōjō does not read annotations such as `readOnlyHint` to decide anything; the dashboard shows them.
    - **`url` servers** use Streamable HTTP, https only outside dev.
      - kōjō connects from its own process with the `go-sdk` client, adding the credential's header, so the secret never enters a sandbox.
