@@ -6,6 +6,7 @@
 
 import { h, externalLink, uid, set } from '../dom.js';
 import { cssToken, tag } from './bits.js';
+import { OPEN_ALL_LIMIT, collapseAll, expandAll } from './fold.js';
 import { jsonView, compact } from './json.js';
 import { markdown } from './markdown.js';
 import { lineCounts, provenanceView } from './provenance.js';
@@ -105,13 +106,25 @@ export function replay() {
 
   const bar = h('div', { class: 'replay__bar' },
     h('div', { class: 'replay__group' },
-      h('button', { class: 'btn btn--small', type: 'button', on: { click: () => { state.collapsed.clear(); draw(); } } }, 'Expand all'),
       h('button', {
         class: 'btn btn--small', type: 'button',
+        title: `Unfold every step and show its input and output (above ${OPEN_ALL_LIMIT} steps, unfold only)`,
         on: {
           click: () => {
-            state.collapsed = new Set(state.tree.order.filter((n) => n.children.length).map((n) => n.step.id));
-            state.open.clear();
+            // The steps on screen once nothing is folded: with a filter on,
+            // the ones that match, not the dimmed steps they sit inside.
+            state.collapsed.clear();
+            expandAll(state, visibleRows().filter((r) => !r.dim).map((r) => r.n.step.id));
+            draw();
+          },
+        },
+      }, 'Expand all'),
+      h('button', {
+        class: 'btn btn--small', type: 'button',
+        title: 'Fold every step and hide every input and output',
+        on: {
+          click: () => {
+            collapseAll(state, state.tree.order.filter((n) => n.children.length).map((n) => n.step.id));
             draw();
           },
         },
