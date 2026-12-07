@@ -605,7 +605,7 @@ func cliToolsNote(tools []string) string {
 	}
 	names := make([]string, len(tools))
 	for i, t := range tools {
-		names[i] = "mcp__kojo__" + t
+		names[i] = bridgePrefix + t
 	}
 	return "\n---\nkōjō's tools:\n" +
 		"- Besides your own tools you have kōjō's, from the MCP server named kojo. They are listed as " + strings.Join(names, ", ") +
@@ -1276,16 +1276,25 @@ func (c *cliRun) turn(e agents.Event) {
 	}
 }
 
+// bridgePrefix is how a CLI names a tool of its MCP server kojo, the bridge.
+const bridgePrefix = "mcp__kojo__"
+
 // bridgedTool reports whether a tool the CLI names is one of kōjō's, through
 // the bridge: the bridge's call is that call's step (bridge.go), so the
-// stream's event makes none.
-func bridgedTool(name string) bool { return strings.HasPrefix(name, "mcp__kojo__") }
+// stream's event makes none. Only a tool the bridge offers this run is: a
+// CLI's own server named kojo__x has tools that start the same way, and a
+// call of a tool the bridge does not have never reaches it, so either would
+// be left with no step at all.
+func (c *cliRun) bridgedTool(name string) bool {
+	tool, ok := strings.CutPrefix(name, bridgePrefix)
+	return ok && c.bridge != nil && slices.Contains(c.bridge.tools, tool)
+}
 
 // toolCall opens the step of one of the CLI's own tool calls: an exec step
 // for its shell tool, a tool step otherwise. A call after the last turn the
 // skill's max_steps allows stops the run: its answer would need another.
 func (c *cliRun) toolCall(e agents.Event) {
-	if bridgedTool(e.ToolName) {
+	if c.bridgedTool(e.ToolName) {
 		c.bridged[e.ToolID] = true
 		return
 	}
@@ -1316,7 +1325,7 @@ func (c *cliRun) toolResult(e agents.Event) {
 	delete(c.tools, e.ToolID)
 	if t == nil {
 		// A result whose call the stream did not show.
-		if bridgedTool(e.ToolName) {
+		if c.bridgedTool(e.ToolName) {
 			return
 		}
 		kind := store.StepTool
