@@ -217,9 +217,12 @@ func probeModels(ctx context.Context, boot *config.Boot, engine, baseURL string,
 		return Fail, "the model list request could not be built"
 	}
 	req.Header.Set(key.Header, fmt.Sprintf(key.Format, secret))
+	// Dev mode is not passed on: it lets plain http through (checked by
+	// the caller), and kojo-proxy opens no private address for it. Only
+	// allow_private and private_hosts do, here as there.
 	var guard mcpclient.Options
 	if boot != nil {
-		guard.Dev, guard.AllowPrivate, guard.PrivateHosts = boot.Dev, boot.Sandbox.Proxy.AllowPrivate, boot.Sandbox.Proxy.PrivateHosts
+		guard.AllowPrivate, guard.PrivateHosts = boot.Sandbox.Proxy.AllowPrivate, boot.Sandbox.Proxy.PrivateHosts
 	}
 	transport := mcpclient.GuardedTransport(guard)
 	defer transport.CloseIdleConnections()

@@ -52,6 +52,9 @@ func agentsEnv(t *testing.T) *env {
 	t.Helper()
 	return newEnv(t, func(b *config.Boot) {
 		b.Dev = true
+		// The test providers listen on loopback, which dev mode alone
+		// does not open for doctor's probe.
+		b.Sandbox.Proxy.PrivateHosts = []string{"127.0.0.1"}
 		b.Credentials = map[string]config.NamedCredential{"anthropic": {Value: agentsKey}, "docs": {Value: "docs-secret-9876543210"}}
 	})
 }

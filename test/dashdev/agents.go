@@ -55,10 +55,17 @@ var liveTools = map[string][]map[string]any{
 
 // demoBoot holds the credentials the demo's engines name. The values are
 // made up; the stand-in for the providers refuses the one that says so.
-var demoBoot = &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
-	"anthropic": {Value: "demo-accepted"}, "openai": {Value: "demo-refused"},
-	"xai": {Value: "demo-accepted"}, "gemini": {Value: "demo-accepted"},
-}}
+var demoBoot = func() *config.Boot {
+	b := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{
+		"anthropic": {Value: "demo-accepted"}, "openai": {Value: "demo-refused"},
+		"xai": {Value: "demo-accepted"}, "gemini": {Value: "demo-accepted"},
+	}}
+	// The stand-in for the providers listens on loopback, which dev mode
+	// alone does not open: the proxy's private hosts do, for doctor as for
+	// kojo-proxy.
+	b.Sandbox.Proxy.PrivateHosts = []string{"127.0.0.1"}
+	return b
+}()
 
 // modelLists stands in for the providers' model lists: it answers 401 to the
 // key that says it is refused and 200 to any other, so the demo shows one
