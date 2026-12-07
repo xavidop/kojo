@@ -127,10 +127,18 @@ func (codex) Narrow(noShell, noEdit bool) bool { return !noShell && !noEdit }
 // settings). AGENTS.md is instructions only.
 func (codex) RepoPaths() []string { return []string{".codex"} }
 
+// LoadPlugins adds each plugin's directory as a marketplace and installs
+// the plugin from it. `codex plugin add` wants the marketplace's name, which
+// is the one in the marketplace's own manifest: `marketplace add --json`
+// prints it, and it goes on as a quoted variable, never as shell text. Both
+// commands change nothing the second time (see assumptions.go).
 func (codex) LoadPlugins(c Config) []string {
 	var out []string
 	for _, p := range c.PluginDirs {
-		out = append(out, "codex plugin marketplace add "+shQuote(p.Dir), "codex plugin add "+shQuote(p.Name))
+		out = append(out, "m=$(codex plugin marketplace add --json "+shQuote(p.Dir)+") || exit\n"+
+			`m=$(printf '%s\n' "$m" | sed -n 's/^ *"marketplaceName": *"\(.*\)",\{0,1\} *$/\1/p' | head -n 1)`+"\n"+
+			`[ -n "$m" ] || { echo "codex did not name the marketplace it added" >&2; exit 1; }`+"\n"+
+			"codex plugin add "+shQuote(p.Name)+` --marketplace "$m"`)
 	}
 	return out
 }
