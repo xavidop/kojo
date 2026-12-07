@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -233,6 +234,13 @@ func (r *run) fetchPlugin(ctx context.Context, parent string, a *agent, ch engin
 		pol.Credentials = []sandbox.CredentialRef{{Name: p.Credential, Hosts: []string{f.host}, Scope: "contents:read", GitFetch: true}}
 	}
 	if err := a.sb.ApplyPolicy(ctx, pol); err != nil {
+		if errors.Is(err, sandbox.ErrCredentialFixed) {
+			// The driver gives a sandbox its credentials when it creates
+			// it, and a plugin's credential is not one of them: it is for
+			// the fetch alone. A new sandbox would refuse it too.
+			return permanent("plugin %s of %s names the credential %s, which the %s driver cannot give a sandbox after it is created: fetch the plugin from a source that needs no credential, or use another sandbox driver",
+				p.Name, ch.Name, p.Credential, r.e.Driver.Name())
+		}
 		return fmt.Errorf("apply the sandbox policy for fetching plugin %s: %w", p.Name, err)
 	}
 	env := maps.Clone(gitEnv)

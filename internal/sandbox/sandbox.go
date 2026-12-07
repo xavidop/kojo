@@ -42,6 +42,13 @@ var ErrNotFound = errors.New("sandbox: not found")
 // host (no sbx binary, no hardware virtualization, no cluster access).
 var ErrUnavailable = errors.New("sandbox: driver unavailable")
 
+// ErrCredentialFixed is returned by ApplyPolicy on a driver that gives a
+// sandbox its credentials only when it creates it (sbx), for a policy with
+// a credential the sandbox was not created with, or with another header.
+// No other sandbox of that driver would take it later either, so whoever
+// asked must not try again.
+var ErrCredentialFixed = errors.New("sandbox: the driver sets a sandbox's credentials only when it creates it")
+
 // Driver creates and finds sandboxes on one backend.
 type Driver interface {
 	// Name is the driver's key in kojo.yaml: sbx, k8s, e2b, docker or fake.

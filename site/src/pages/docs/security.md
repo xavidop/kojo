@@ -489,7 +489,7 @@ These are the places where the build is weaker than the model above reads.
 - The engine's key is usable by any process in the sandbox for as long as a run lasts, and its use by anything but the CLI is not counted by kōjō.
 - While a CLI runs, any process in the sandbox can call the kōjō and MCP tools the skill is offered, through the bridge's pipes. A CLI that starts the bridge a second time shares or hangs the pipes, and the bridge ends with the first relay, so a CLI that restarts its MCP server loses kōjō's tools for the rest of the run.
 - While a local MCP server runs, the subagent's own `exec` can use the server's credential on its hosts.
-- A plugin directory that is already fetched is not checked again; an earlier skill with a shell can write there. On `sbx` a plugin that names a credential fails at its fetch.
+- A plugin directory that is already fetched is not checked again; an earlier skill with a shell can write there. On `sbx` a plugin that names a credential fails at its fetch: the session fails with that reason and is not tried again, since sbx cannot give a sandbox a credential after it is created. Fetch the plugin from a source that needs no credential there.
 - A skill's limit stops a Codex run only after it. During a run the engine's `timeout` is the bound.
 - Provenance within a CLI's run is best effort.
 
