@@ -231,10 +231,10 @@ func seedAgentRun(ctx context.Context, st store.Store, repo string, revisions ma
 		map[string]any{"skill": "fix-bug", "passed": true, "attempts": 1, "summary": "Delete revokes the user's keys in the same transaction.", "engine": "claude-code"},
 		4*time.Minute, 8*time.Minute, 0)
 	run := step(fix, store.StepAgent, "claude-code run", map[string]any{"engine": "claude-code", "version": "2.1.40", "model": "claude-sonnet-5-5"},
-		map[string]any{"outcome": "ok", "turns": 6, "cost_usd": 1.44, "reported_cost_usd": 1.38, "tokens_in": 280000, "tokens_out": 16100, "exit": 0,
+		map[string]any{"outcome": "ok", "turns": 6, "cost_usd": 1.44, "reported_cost_usd": 1.38, "tokens_in": 280000, "tokens_out": 16100, "tokens_cached": 1210000, "exit": 0,
 			"result": "Revoked the keys inside DeleteUser's transaction and added a test for a user with two keys.",
 			"notes":  []string{"the CLI asked for a tool that is not offered: WebSearch (refused)"}}, 4*time.Minute+10*time.Second, 7*time.Minute, 0)
-	step(run, store.StepModel, "subagent:fix-bug", map[string]any{"engine": "claude-code", "turn": 1},
+	step(run, store.StepModel, "subagent:fix-bug", map[string]any{"engine": "claude-code", "turn": 1, "tokens_cached": 96000},
 		map[string]any{"text": "I will read the issue first.", "tool_calls": []map[string]any{{"name": "linear__get_issue"}}}, 4*time.Minute+20*time.Second, 15*time.Second, 0.31)
 	step(run, store.StepTool, "linear__get_issue", map[string]string{"id": "ENG-438"},
 		map[string]any{"title": "Deleting a user leaves their API keys", "state": "In Progress"}, 4*time.Minute+40*time.Second, 2*time.Second, 0)

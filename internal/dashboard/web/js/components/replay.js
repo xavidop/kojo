@@ -9,7 +9,7 @@ import { cssToken, tag } from './bits.js';
 import { jsonView, compact } from './json.js';
 import { markdown } from './markdown.js';
 import { lineCounts, provenanceView } from './provenance.js';
-import { duration, money, offset, time, tokens, dateTime, words } from '../format.js';
+import { duration, money, offset, time, tokenCounts, dateTime, words } from '../format.js';
 
 const KIND_LABEL = {
   orchestrator: 'orch', subagent: 'agent', model: 'model', tool: 'tool', exec: 'exec',
@@ -522,7 +522,7 @@ function detail(n, t0, prov) {
     start && end && h('span', null, 'Took ', h('b', null, duration(end - start))),
     s.model && h('span', null, 'Model ', h('b', null, s.model)),
     inp.tier && h('span', null, 'Tier ', h('b', null, String(inp.tier))),
-    (s.tokens_in || s.tokens_out) ? h('span', null, 'Tokens ', h('b', null, `${tokens(s.tokens_in || 0)} in, ${tokens(s.tokens_out || 0)} out`)) : null,
+    (s.tokens_in || s.tokens_out || inp.tokens_cached > 0) ? h('span', null, 'Tokens ', h('b', null, tokenCounts(s.tokens_in, s.tokens_out, inp.tokens_cached))) : null,
     s.cost_usd ? h('span', null, 'Cost ', h('b', null, money(s.cost_usd))) : null,
     h('span', null, 'Step ', h('b', null, `#${s.seq} ${s.id}`))));
 
@@ -571,7 +571,7 @@ function cliRun(inp, out) {
       typeof out.exit === 'number' && fact('Exit code', out.exit),
       typeof out.cost_usd === 'number' && h('span', null, 'Cost by price ', h('b', { title: 'turns priced with the engine’s price in settings/agents' }, money(out.cost_usd))),
       typeof out.reported_cost_usd === 'number' && out.reported_cost_usd > 0 && h('span', null, 'Reported by the CLI ', h('b', { title: 'what the CLI says it cost; kōjō does not use it' }, money(out.reported_cost_usd))),
-      (out.tokens_in || out.tokens_out) ? h('span', null, 'Tokens ', h('b', null, `${tokens(out.tokens_in || 0)} in, ${tokens(out.tokens_out || 0)} out`)) : null),
+      (out.tokens_in || out.tokens_out || out.tokens_cached > 0) ? h('span', null, 'Tokens ', h('b', null, tokenCounts(out.tokens_in, out.tokens_out, out.tokens_cached))) : null),
     out.result && h('div', null, h('h4', null, 'What the CLI said last'), h('pre', { class: 'code code--plain' }, String(out.result))),
     Array.isArray(out.notes) && out.notes.length > 0 && h('div', null, h('h4', null, 'Notes'),
       h('ul', null, out.notes.map((n) => h('li', null, String(n))))),
