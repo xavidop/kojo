@@ -398,8 +398,8 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 }
 
 // fallBack records that a skill runs on kōjō's agent instead of the CLI
-// ch names, with the reason (and the tools a CLI offered that were never
-// tried, for unverified_tools). A request that named the engine itself
+// ch names, with the reason (and the tools a CLI offered that the skill
+// does not allow it, for unverified_tools). A request that named the engine itself
 // gets an error instead, so a comparison of engines never runs the wrong
 // one; a skill with no sandbox is not one a CLI can run, so it runs on
 // kōjō's agent whatever the request names.

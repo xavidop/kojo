@@ -351,8 +351,10 @@ package agents
 //     both (subagent.jsonl; its own steps are not in the stream, only its report);
 //     a `schedule`d prompt and a send_message to itself, run later, were refused
 //     (schedule.jsonl). manage_task and manage_subagents only list or stop;
-//     ask_question asks. So Narrow is true for both sides. The rules won over
-//     the flag ("Matches user-configured deny rule"). Listed by init (60 names)
+//     ask_question asks. The rules won over the flag ("Matches
+//     user-configured deny rule"). On that, Narrow was true for both sides
+//     until 1.5.25 (item 14): it is false now, and kōjō writes neither rule.
+//     Listed by init (60 names)
 //     but not offered to the model, so neither covered nor refused: sed_file,
 //     multi_replace_file_content, replace_file_content, write_to_file,
 //     notebook_edit, run_workflow, send_command_input, execute_browser_javascript
@@ -464,12 +466,15 @@ package agents
 //     rule") and run_workflow ran a Python script whose
 //     `os.system("touch ...")` returned 0: the file was there. A subagent
 //     and a scheduled prompt were started after it and killed by the model;
-//     what they would have done was not seen. So run_workflow is not one of
-//     the verified tools (agyVerifiedTools), and since every init event seen
-//     lists it, the core stops every narrowed run of agy as it starts and
-//     runs the skill on kōjō's own agent (ruling R12, `unverified_tools`).
-//     No permission action for workflows was looked for. The init list does
-//     not say what the model is offered, so the check cannot tell when
-//     another listed tool (write_to_file, sed_file, notebook_execution,
-//     send_command_input, the browser's) starts being offered: none of those
-//     was tried under the rules either.
+//     what they would have done was not seen. No permission action for
+//     workflows was looked for. The init list does not say what the model is
+//     offered, so nothing read from it can tell when another listed tool
+//     (write_to_file, sed_file, notebook_execution, send_command_input, the
+//     browser's) starts being offered, and none of those was tried under the
+//     rules either. So agy does not narrow: Narrow is false for a skill
+//     without the shell or the edit tools, which then runs on kōjō's own
+//     agent before the CLI starts, as on Codex, and kōjō writes no
+//     `command(*)` or `write_file(*)` rule. (For a day kōjō kept a list of
+//     the tools 1.5.3 was tried with and stopped a narrowed run whose init
+//     event listed another, which was every run: the same result after a
+//     CLI start, with a list to keep true against each release.)

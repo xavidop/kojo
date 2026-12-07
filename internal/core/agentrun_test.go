@@ -808,10 +808,14 @@ func TestFallbacks(t *testing.T) {
 			reason: "repository agent configuration: .claude"},
 		{name: "web", skill: "change", engine: "agy", setup: cliSetup{agents: on("change", "agy", agy)},
 			reason: "web tools cannot be turned off on agy"},
-		{name: "unverified tools", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
-			reason: "unverified_tools", tools: []string{"teleport"}, started: true,
+		// agy's deny rules do not reach every tool it has (a workflow's
+		// script ran under them on 1.5.25), so a skill without the shell
+		// or the edit tools is not run on it, as on Codex: the CLI is not
+		// started, whatever its first event would list.
+		{name: "agy narrowing", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
+			reason: "skill tools cannot be narrowed on agy",
 			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
-				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file", "teleport"}}}),
+				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file"}}}),
 				op{"sleep": "30s"}}},
 		// A Claude Code that offers a narrowed run built-in tools outside the
 		// ones `--tools` named: a release that ignores the flag. The look
@@ -820,13 +824,6 @@ func TestFallbacks(t *testing.T) {
 			reason: "unverified_tools", tools: []string{"Bash", "Workflow"}, started: true,
 			script: []op{emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
 				"tools": []string{"Bash", "Edit", "Read", "Workflow", "Write", "mcp__kojo__set_output"}}),
-				op{"sleep": "30s"}}},
-		// agy lists run_workflow in every version seen, and a workflow's
-		// script runs whatever the deny rules say (a live run of 1.5.25).
-		{name: "agy workflows", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
-			reason: "unverified_tools", tools: []string{"run_workflow"}, started: true,
-			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
-				"init": map[string]any{"model": "gemini-3.8-flash-low", "cwd": "/workspace", "tools": []string{"view_file", "run_command", "run_workflow"}}}),
 				op{"sleep": "30s"}}},
 	}
 	for _, c := range cases {
@@ -1072,22 +1069,20 @@ func TestEveryRunIsToldTheMessages(t *testing.T) {
 }
 
 // A run that falls back to kōjō's agent once the CLI started (it offered a
-// tool its narrowing was not tried on) gives kōjō's agent what the CLI's
-// run was given: the messages it read, and the warning about the run a
-// restart interrupted.
+// narrowed skill a tool the skill does not allow it) gives kōjō's agent
+// what the CLI's run was given: the messages it read, and the warning
+// about the run a restart interrupted.
 func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
-	agyWeb := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true,
-		Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
-	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "agy"},
-		Engines: map[string]config.EngineConfig{"agy": agyWeb}}})
+	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}})
 	gw := watch(x.h)
-	agyInit := func(tools ...string) op {
-		return emit(map[string]any{"event": "init", "conversation_id": "c1",
-			"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": tools}})
+	start := func(tools ...string) op {
+		return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+			"tools": tools})
 	}
 	crash := &crashBox{ended: make(chan time.Time, 1)}
 	x.hooks.exec = crash.exec
-	x.runs([]op{agyInit("view_file"), op{"sleep": "30s"}}, []op{agyInit("view_file", "teleport"), op{"sleep": "30s"}})
+	x.runs([]op{start("Read", "Write"), op{"sleep": "30s"}}, []op{start("Read", "Write", "Bash"), op{"sleep": "30s"}})
 	id := x.submit(store.Request{Skill: "look"})
 	x.sendMessage(id, "Keep README.md as it is.")
 
@@ -1103,7 +1098,7 @@ func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Contains(t, x.promptOfRun(1), "Keep README.md as it is.")
 
-	// It comes back: the second run offers teleport, and kōjō's agent takes over.
+	// It comes back: the second run offers Bash, and kōjō's agent takes over.
 	crash.set(false)
 	x.h.drain()
 	got := x.h.session(id)

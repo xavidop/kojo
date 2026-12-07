@@ -36,8 +36,8 @@ const (
 	fallbackNotConfigured = "engine not configured"
 	fallbackRoot          = "Claude Code refuses to run as root"
 	// fallbackUnverified is a narrowed run whose CLI offered a tool its
-	// adapter's narrowing was not verified against (agents.ToolChecker):
-	// the run is stopped as it starts.
+	// adapter did not allow it (agents.ToolChecker): the run is stopped as
+	// it starts.
 	fallbackUnverified = "unverified_tools"
 	// With the engine's, the credential's or the path's name.
 	fallbackNarrow     = "skill tools cannot be narrowed on %s"
@@ -77,13 +77,14 @@ const (
 const interruptedNote = "An earlier run of this task was interrupted when kōjō restarted, and it may have left changes in the workspace. " +
 	"Look at the working tree (git status, git diff) before you start, and build on those changes or undo them."
 
-// errUnverifiedTools stops a narrowed run whose CLI offers tools its
-// adapter's narrowing was not tried on (ruling R12): a deny rule may not
-// reach them. runSkill runs the attempt on kōjō's agent instead.
+// unverifiedToolsError stops a narrowed run whose CLI offers tools its
+// adapter did not allow it (agents.ToolChecker): the narrowing did not
+// take, or the CLI has a tool the adapter does not know. runSkill runs the
+// attempt on kōjō's agent instead.
 type unverifiedToolsError struct{ tools []string }
 
 func (e *unverifiedToolsError) Error() string {
-	return "the CLI offers tools its narrowing was not verified against: " + strings.Join(e.tools, ", ")
+	return "the CLI offers tools the skill does not allow it: " + strings.Join(e.tools, ", ")
 }
 
 // errCleanup marks a failure to clean up after what ran in a sandbox: a

@@ -161,10 +161,10 @@ func TestClaudeChecksTheToolsANarrowedRunOffers(t *testing.T) {
 	// A run that is not narrowed has the CLI's own set: nothing to check.
 	assert.Empty(t, tc.Unverified(Config{Web: true}, first.Tools))
 
-	// agy has a check of its own; Codex cannot narrow and Grok was never
-	// run.
+	// Claude Code alone checks: Codex and agy cannot narrow, so they have
+	// no narrowed run, and Grok was never run.
 	for _, name := range Names() {
-		if name == "claude-code" || name == "agy" {
+		if name == "claude-code" {
 			continue
 		}
 		ad, _ := Get(name)

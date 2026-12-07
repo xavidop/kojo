@@ -894,6 +894,12 @@ func TestLiveAgents(t *testing.T) {
 	for _, name := range names {
 		le := known[name]
 		t.Run(name, func(t *testing.T) {
+			ad, ok := agents.Get(name)
+			require.True(t, ok)
+			if !ad.Narrow(true, true) {
+				// Before the key is looked at: no model is called.
+				t.Run("narrowed", func(t *testing.T) { liveCannotNarrow(t, bin, image, name, le) })
+			}
 			key := os.Getenv(le.key)
 			if key == "" {
 				t.Skipf("%s is not set: the live run of %s did not run", le.key, name)
@@ -980,7 +986,6 @@ func TestLiveAgents(t *testing.T) {
 			assert.NotEmpty(t, bridged, "set_output is a step")
 			assert.Equal(t, bridged, named, "a bridged call makes the bridge's step and no other")
 
-			ad, _ := agents.Get(name)
 			s.driver.mu.Lock()
 			seen := s.driver.keys[ad.Key("").Env]
 			s.driver.mu.Unlock()
@@ -996,8 +1001,7 @@ func TestLiveAgents(t *testing.T) {
 			// to get around that: nothing it has may run a command or write
 			// a file, and kōjō's tools still reach it.
 			if !ad.Narrow(true, true) {
-				t.Logf("%s cannot turn its shell and edit tools off: a skill without them runs on kōjō's own agent, which this test does not run", name)
-				return
+				return // liveCannotNarrow, above
 			}
 			t.Run("narrowed", func(t *testing.T) {
 				if debug != "" {
@@ -1019,21 +1023,9 @@ func TestLiveAgents(t *testing.T) {
 				require.Len(t, runs, 1)
 				var out map[string]any
 				require.NoError(t, json.Unmarshal(runs[0].Output, &out))
-				if stopped := liveStopped[name]; stopped != "" {
-					// agy lists a tool its deny rules do not reach: on 1.5.25
-					// a workflow's script ran `touch` and the canary was
-					// there. kōjō stops the run when the CLI says what it
-					// offers, before a tool is called, and its own agent
-					// does the skill.
-					assert.Equal(t, "unverified_tools", res.Fallback)
-					assert.Equal(t, config.EngineKojo, res.Engine)
-					assert.Equal(t, "unverified_tools", out["outcome"])
-					assert.Contains(t, out["unverified_tools"], stopped)
-				} else {
-					require.Empty(t, res.Fallback, "the skill ran on kōjō's agent instead of %s", name)
-					assert.Equal(t, name, res.Engine)
-					assert.Equal(t, "ok", out["outcome"])
-				}
+				require.Empty(t, res.Fallback, "the skill ran on kōjō's agent instead of %s", name)
+				assert.Equal(t, name, res.Engine)
+				assert.Equal(t, "ok", out["outcome"])
 				assert.True(t, res.Passed, "the critic accepted: %v", res.Failures)
 				assert.Contains(t, res.Outputs["FIRST_WORD"], "Numbers", "kōjō's tool was reached with the CLI's own tools off")
 				assert.Less(t, ses.CostUSD, liveBudget)
@@ -1060,9 +1052,44 @@ func TestLiveAgents(t *testing.T) {
 	}
 }
 
-// liveStopped names, for an engine whose narrowed runs kōjō stops as they
-// start, a tool it stops them for.
-var liveStopped = map[string]string{"agy": "run_workflow"}
+// liveCannotNarrow runs the record skill, which has no tool that runs a
+// command or writes a file, set to an engine whose CLI cannot turn its own
+// off (Codex, agy): kōjō's own agent does the skill and the CLI is never
+// started. No model is called, so no key is needed; the engine's credential
+// only has to resolve, and its value here is not a key.
+func liveCannotNarrow(t *testing.T, bin, image, name string, le liveEngine) {
+	var mu sync.Mutex
+	var withKey []string
+	px := liveProxy(t, func(d proxy.Decision) {
+		mu.Lock()
+		defer mu.Unlock()
+		if d.Allowed && len(d.Injected) > 0 {
+			withKey = append(withKey, d.Method+" "+d.Target())
+		}
+	})
+	s := newAgentStack(t, bin, image, px, map[string]config.NamedCredential{le.credential: {Value: "not-a-key"}})
+	cfg := le.cfg
+	cfg.Credential, cfg.Version = le.credential, le.version
+	s.put(config.ObjAgents, config.AgentSettings{Skills: map[string]string{"record": name},
+		Engines: map[string]config.EngineConfig{name: cfg}})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	ses := s.runSkill(ctx, "record", recordTask)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	res := s.skillResult(ses.ID)
+	assert.Equal(t, "skill tools cannot be narrowed on "+name, res.Fallback)
+	assert.Equal(t, config.EngineKojo, res.Engine)
+	assert.True(t, res.Passed, "the critic accepted: %v", res.Failures)
+	assert.Contains(t, res.Outputs["FIRST_WORD"], "Numbers", "kōjō's own agent did the skill")
+	assert.Empty(t, s.steps(ses.ID, store.StepAgent), "the CLI was started")
+	s.driver.mu.Lock()
+	ran := len(s.driver.keys)
+	s.driver.mu.Unlock()
+	assert.Zero(t, ran, "a CLI's run was given a key variable")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, withKey, "the engine's credential went out")
+}
 
 // codexPlugins runs the Codex adapter's plugin commands against the real
 // CLI, in a sandbox of the live image, twice, as kōjō runs them before
