@@ -43,7 +43,7 @@ objects:
           credential: anthropic
           model: claude-opus-5-5
           version: 2.1.332
-          price: {input_per_mtok: 4, output_per_mtok: 20}
+          price: {input_per_mtok: 4, output_per_mtok: 20, cached_input_per_mtok: 0.2}
 ```
 
 - **`credentials`** (in [`kojo.yaml`](/docs/config-reference/#credentials)) holds the key by name, from the environment or a secret. It is never stored in Postgres or shown in the dashboard, and changing it needs a restart. kōjō gives the sandbox a placeholder; [kojo-proxy](/docs/sandboxes/proxy/) puts the key on requests to the engine's API host on the way out. The credential's own `header` and `format` do not apply to an engine: each CLI sends its key in one header, and kōjō sets the key in that one (`x-api-key` for Claude Code, `x-goog-api-key` for `agy`, `Authorization: Bearer` for Codex and Grok).
@@ -148,7 +148,7 @@ The CLIs report usage differently, which decides how tight a limit is:
 | Usage arrives | each turn | once, when the run ends | each model response | each step |
 | A cost the CLI reports | `total_cost_usd`, at the end | none | `total_cost_usd` | none |
 
-kōjō prices each turn's input and output tokens at the engine's `price`. Tokens served from the CLI's provider-side cache are not priced, and neither are Claude Code's cache writes, so the figure kōjō checks limits against is below the provider's bill for a run that uses the cache; set a spending limit at the provider as well. A cost the CLI reports is recorded as `reported_cost_usd` on the run's step, shown beside kōjō's for comparison, and decides nothing. The model metrics `kojo_model_tokens_total` and `kojo_model_cost_usd_total` carry the engine's name in their `tier` label for a CLI's turns.
+kōjō prices each turn at the engine's `price`: input tokens at `input_per_mtok`, output tokens at `output_per_mtok`, and the input tokens the provider read from its cache at `cached_input_per_mtok`. A CLI sends most of a long run's input again with every turn and the provider reads it from its cache, so set the cached rate: without it those tokens cost nothing, no budget or limit counts them, and `kojo doctor` warns about the engine. Claude Code also reports the tokens it writes to the cache; kōjō counts them as input, at the input rate, where Anthropic charges 1.25 times that, so its figure for a Claude Code run is somewhat below the bill. A cost the CLI reports is recorded as `reported_cost_usd` on the run's step, shown beside kōjō's for comparison, and decides nothing. The model metrics `kojo_model_tokens_total` and `kojo_model_cost_usd_total` carry the engine's name in their `tier` label for a CLI's turns.
 
 Codex reports usage only when a run ends, so a spend limit stops a Codex run only after it. During the run, the engine's `timeout` is the bound: set one.
 
@@ -162,14 +162,14 @@ A CLI does not run in these cases. The skill runs on kōjō's agent, `agent.fall
 | `no sandbox` | The skill's kit needs no sandbox. |
 | `engine not configured` | `settings/agents` has no entry for the engine. |
 | `credential <name> does not resolve` | `kojo.yaml` has no such credential, or it has no value for the engine's API host. |
-| `skill tools cannot be narrowed on <engine>` | The skill's `tools` lack `exec`, or lack both `write_file` and `edit_file`, and the CLI cannot turn its own matching tools off. Only Codex cannot. |
+| `skill tools cannot be narrowed on <engine>` | The skill's `tools` lack `exec`, or lack both `write_file` and `edit_file`, and the CLI cannot turn its own matching tools off. Codex and `agy` cannot. |
 | `web tools cannot be turned off on <engine>` | The CLI cannot turn its provider-side web tools off and the engine's `web` is not on for this run. Only `agy` cannot. |
 | `fork's code in the workspace` | The workspace holds a fork's code (a pull request from a fork): while a run lasts, the engine's key works for any process in the sandbox. |
 | `Claude Code refuses to run as root` | The sandbox's user is root. |
 | `repository agent configuration: <path>` | The workspace holds configuration the CLI would load and cannot be told to skip, and `repository_plugins` is off. |
-| `unverified_tools` | A narrowed `agy` run's first event listed a tool outside the list verified for narrowing. The run is cancelled and the attempt runs on kōjō's agent. |
+| `unverified_tools` | A narrowed Claude Code run's first event listed a built-in tool that kōjō did not name for it, or the run reached a turn or a tool call without having listed its tools. The run is cancelled when that event arrives and the attempt runs on kōjō's agent. The CLI has its prompt from the start, so its first request may already have gone to the provider: kōjō neither prices nor records what a stopped run asked before the stop. |
 
-A skill with `tools` that lack `exec` or the editing tools runs on a CLI by turning the CLI's matching tools off: Claude Code `--disallowedTools`, Grok `--deny` and `--disallowed-tools`, `agy` deny rules in its settings. A shell can still write files on a CLI, as `exec` can on kōjō's agent, and the critic's `no_changes` and `allowed_paths` judge the result. A narrowed skill never runs with repository configuration.
+A skill with `tools` that lack `exec` or the editing tools runs on a CLI that can turn its own matching tools off. Claude Code is given the list of built-in tools it may use (`--tools`) and a deny list (`--disallowedTools`), and Grok `--deny` and `--disallowed-tools`. Codex has no such switch, and `agy`'s deny rules do not cover every tool it has, so on those two the skill runs on kōjō's agent. A shell can still write files on a CLI, as `exec` can on kōjō's agent, and the critic's `no_changes` and `allowed_paths` judge the result. A narrowed skill never runs with repository configuration.
 
 `web: true` on an engine lets the CLI use the web search and fetch tools that run on the provider's servers, outside the egress allowlist. It is off by default and never applies to a history eval or a confidential skill, where a search could leak code or find the fix. An engine that cannot turn web tools off runs a skill only when web is on for that run.
 
@@ -217,7 +217,7 @@ Then name the image in the skill's `kit.yaml`. If the engine's `version` is set 
 |---|---|---|---|---|
 | Key | `ANTHROPIC_API_KEY`, `x-api-key`, `api.anthropic.com` | `CODEX_API_KEY`, `Authorization: Bearer`, `api.openai.com` | `XAI_API_KEY`, `Authorization: Bearer`, `api.x.ai` | `GEMINI_API_KEY`, `x-goog-api-key`, `generativelanguage.googleapis.com` |
 | Install | `npm i -g @anthropic-ai/claude-code@<v>` | `npm i -g @openai/codex@<v>` | `curl -fsSL https://x.ai/cli/install.sh \| bash -s <v>` | the tarball from its update manifest, sha512 checked |
-| Narrowed skills | yes | no | yes | yes |
+| Narrowed skills | yes | no | yes | no |
 | Web tools off | yes | yes | yes | no: `web: true` is required |
 | Plugins | `--plugin-dir` | marketplace commands | `--plugin-dir` | copied into its config |
 | Usage arrives | per turn | at the end | per response | per step |

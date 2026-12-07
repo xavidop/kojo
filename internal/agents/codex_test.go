@@ -1,6 +1,9 @@
 package agents
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -185,11 +188,86 @@ func TestCodexCannotNarrow(t *testing.T) {
 func TestCodexPlugins(t *testing.T) {
 	a := codexAdapter(t)
 	assert.Nil(t, a.LoadPlugins(Config{}))
-	assert.Equal(t, []string{
-		"codex plugin marketplace add '/h/plugins/p'", "codex plugin add 'p'",
-		"codex plugin marketplace add '/h/it'\\''s'", "codex plugin add 'q'",
-	}, a.LoadPlugins(Config{PluginDirs: []PluginDir{{"p", "/h/plugins/p"}, {"q", "/h/it's"}}}))
+	cmds := a.LoadPlugins(Config{PluginDirs: []PluginDir{{"p", "/h/plugins/p"}, {"q", "/h/it's"}}})
+	require.Len(t, cmds, 2, "one command per plugin")
+	assert.Contains(t, cmds[0], "codex plugin marketplace add --json '/h/plugins/p'")
+	assert.Contains(t, cmds[0], `codex plugin add 'p' --marketplace "$m"`)
+	assert.Contains(t, cmds[1], `codex plugin marketplace add --json '/h/it'\''s'`)
+	assert.Contains(t, cmds[1], `codex plugin add 'q' --marketplace "$m"`)
 	assert.Equal(t, []string{".codex"}, a.RepoPaths())
+}
+
+// codexStandIn is a `codex` that answers the two plugin commands as 0.174.0
+// did in the live image (2026-12-07): `marketplace add --json` prints the
+// marketplace's name, which is its manifest's and not the directory's, and
+// `plugin add` refuses a plugin without a marketplace. It appends what it
+// installed to $CODEX_LOG.
+const codexStandIn = `#!/bin/sh
+if [ "$1 $2 $3" = "plugin marketplace add" ]; then
+  json=; [ "$4" = "--json" ] && { json=1; shift; }
+  [ -f "$4/.claude-plugin/marketplace.json" ] || {
+    echo "Error: invalid marketplace file: marketplace root does not contain a supported manifest" >&2; exit 1; }
+  name=$(cat "$4/.claude-plugin/marketplace.json")
+  if [ -n "$json" ]; then
+    printf '{\n  "marketplaceName": "%s",\n  "installedRoot": "%s",\n  "alreadyAdded": false\n}\n' "$name" "$4"
+  else
+    echo "Added marketplace $name from $4."
+  fi
+  exit 0
+fi
+if [ "$1 $2" = "plugin add" ]; then
+  case "$3" in *@*) echo "added $3" >> "$CODEX_LOG"; exit 0 ;; esac
+  if [ "$4" = "--marketplace" ] && [ -n "$5" ]; then echo "added $3@$5" >> "$CODEX_LOG"; exit 0; fi
+  echo "Error: plugin requires --marketplace unless passed as <plugin>@<marketplace>" >&2
+  exit 1
+fi
+echo "unexpected: $*" >&2
+exit 2
+`
+
+// The commands run in the sandbox's sh: here they run against a stand-in
+// that behaves as the real CLI did. `codex plugin add <name>` alone, which
+// the adapter used to run, is refused by Codex 0.174.0.
+func TestCodexPluginCommandsInstallFromTheMarketplaceJustAdded(t *testing.T) {
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(codexStandIn), 0o755))
+	log := filepath.Join(t.TempDir(), "log")
+	root := t.TempDir()
+	market := func(dir, name string) string {
+		d := filepath.Join(root, dir)
+		require.NoError(t, os.MkdirAll(filepath.Join(d, ".claude-plugin"), 0o755))
+		if name != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(d, ".claude-plugin", "marketplace.json"), []byte(name), 0o644))
+		}
+		return d
+	}
+	run := func(cmd string) (string, error) {
+		c := exec.Command("sh", "-c", cmd)
+		c.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CODEX_LOG=" + log}
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	a := codexAdapter(t)
+	// The marketplace's name is its own: neither the directory's nor the
+	// plugin's. A directory name with a quote and a space stays one word.
+	cmds := a.LoadPlugins(Config{PluginDirs: []PluginDir{
+		{"notes", market("notes", "team-tools")},
+		{"lint", market("it's here", "acme")},
+	}})
+	for range 2 { // before every run: a second time changes nothing
+		for _, cmd := range cmds {
+			out, err := run(cmd)
+			require.NoError(t, err, out)
+		}
+	}
+	got, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, "added notes@team-tools\nadded lint@acme\nadded notes@team-tools\nadded lint@acme\n", string(got))
+
+	// A directory that is no marketplace fails the command with Codex's words.
+	out, err := run(a.LoadPlugins(Config{PluginDirs: []PluginDir{{"x", market("empty", "")}}})[0])
+	require.Error(t, err)
+	assert.Contains(t, out, "does not contain a supported manifest")
 }
 
 // Codex reports one usage line for the run, summed over its model calls

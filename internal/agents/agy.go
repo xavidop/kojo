@@ -85,27 +85,20 @@ func (agy) Env(c Config) map[string]string {
 }
 
 // Files writes, under the agent's HOME: settings.json (the Gemini API key
-// provider and the deny rules), the MCP config, and the system text, which
-// Command puts in front of the prompt because agy has no system flag. The
-// rules are one per action, not per tool: `command(*)` stops run_command and
-// `write_file(*)` stops write_file and edit_file, in subagents too, and both
-// win over --dangerously-skip-permissions (testdata/agy/denied.jsonl).
-// `read_url(*)` denies the read_url_content tool when agy offers it; it does
-// not reach search_web, which nothing turns off (CanDisableWeb).
+// provider and, for an engine without web, one deny rule), the MCP config,
+// and the system text, which Command puts in front of the prompt because
+// agy has no system flag. The rule is `read_url(*)`: it denies the
+// read_url_content tool when agy offers it, and does not reach search_web,
+// which nothing turns off (CanDisableWeb). The adapter writes no rule for
+// commands or files (`command(*)`, `write_file(*)`): they stop run_command,
+// write_file and edit_file, in subagents too (testdata/agy/denied.jsonl),
+// but not a workflow's script (workflow.jsonl), so agy does not narrow.
 func (agy) Files(c Config) (map[string][]byte, error) {
 	settings := map[string]any{"modelProvider": "gemini"}
-	var deny []string
-	if c.NoShell {
-		deny = append(deny, "command(*)")
-	}
-	if c.NoEdit {
-		deny = append(deny, "write_file(*)")
-	}
+	// No rule for a skill without the shell or the edit tools: agy is not
+	// run for one (Narrow).
 	if !c.Web {
-		deny = append(deny, "read_url(*)")
-	}
-	if len(deny) > 0 {
-		settings["permissions"] = map[string]any{"deny": deny}
+		settings["permissions"] = map[string]any{"deny": []string{"read_url(*)"}}
 	}
 	sb, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
@@ -153,52 +146,22 @@ func (agy) Command(c Config) []string {
 	return append(argv, c.Args...)
 }
 
-// Narrow: true for both sides because every tool agy 1.5.3 offers the model
-// that runs a command or writes a file (run_command, write_file, edit_file, and
-// through define_subagent/invoke_subagent, schedule and send_message) was
-// refused by the `command(*)` and `write_file(*)` rules on the real CLI, with
-// --dangerously-skip-permissions on (assumptions.go, agy 4). The docs say only
-// that a `write_file` rule governs creating or editing files.
-func (agy) Narrow(noShell, noEdit bool) bool { return true }
+// Narrow is false for a skill without the shell or the edit tools: agy's
+// deny rules do not reach every tool it has. On 1.5.3 the `command(*)` and
+// `write_file(*)` rules refused every tool the model was offered that runs a
+// command or writes a file; 1.5.25 offers `run_workflow`, and a workflow's
+// script ran a command with both rules set (testdata/agy/workflow.jsonl;
+// assumptions.go, agy 4 and 14). A list of tools known to be covered would
+// have to be kept true against every release, and the init event does not
+// say which of the tools it lists the model is offered. So such a skill
+// runs on kōjō's own agent, before the CLI starts.
+func (agy) Narrow(noShell, noEdit bool) bool { return !noShell && !noEdit }
 
 // CanDisableWeb is false: agy's search_web ran under every deny rule, mode and
 // setting tried (assumptions.go, agy 5), and runs on Google's side, outside
 // the sandbox's egress allowlist. The core runs agy only for an engine with
 // `web: true` and otherwise uses kōjō's own agent (ruling R11).
 func (agy) CanDisableWeb() bool { return false }
-
-// agyVerifiedTools are the tools agy 1.5.3's init event lists, the version
-// the deny rules were tried on (assumptions.go, agy 4). A tool a newer agy
-// adds may be one the rules do not reach.
-var agyVerifiedTools = map[string]bool{}
-
-func init() {
-	for _, t := range strings.Fields(`ask_custom_permission ask_permission ask_question browser_click_element
-		browser_drag_pixel_to_pixel browser_get_dom browser_get_network_request browser_input
-		browser_list_network_requests browser_mouse_down browser_mouse_up browser_move_mouse browser_press_key
-		browser_refresh_page browser_resize_window browser_scroll browser_scroll_dom browser_select_option
-		browser_subagent call_mcp_tool capture_browser_console_logs capture_browser_screenshot
-		click_browser_pixel command_status define_subagent delete_knowledge execute_browser_javascript
-		find_by_name finish generate_image grep_search invoke_subagent list_browser_pages list_dir
-		list_permissions list_plugin_accounts list_resources manage_inbox manage_subagents manage_task
-		multi_replace_file_content notebook_edit notebook_execution open_browser_url read_browser_page
-		read_resource read_url_content replace_file_content run_command run_workflow schedule
-		search_marketplace search_web sed_file send_command_input send_message view_file wait
-		wait_5_seconds write_to_file`) {
-		agyVerifiedTools[t] = true
-	}
-}
-
-// Unverified lists the tools outside the ones agy 1.5.3 offered.
-func (agy) Unverified(tools []string) []string {
-	var out []string
-	for _, t := range tools {
-		if !agyVerifiedTools[t] {
-			out = append(out, t)
-		}
-	}
-	return out
-}
 
 // RepoPaths: what agy loads from a workspace whatever kōjō says. `.agents`
 // holds the workspace MCP config, hooks (which run commands), plugins, rules,
@@ -325,6 +288,31 @@ func (p *agyParser) Parse(line []byte) ([]Event, error) {
 	return nil, nil
 }
 
+// agyMCPTool is the one tool through which agy calls every MCP server.
+const agyMCPTool = "call_mcp_tool"
+
+// agyMCPCall reads a call_mcp_tool step: the server, the tool and the tool's
+// arguments. The adapter names such a call `mcp__<server>__<tool>`, as
+// Claude Code names it and the Codex adapter does, so the core knows a call
+// to kōjō's server by its name (assumptions.go, agy 10).
+func agyMCPCall(tool string, params json.RawMessage) (server, name string, args json.RawMessage, ok bool) {
+	if tool != agyMCPTool {
+		return "", "", nil, false
+	}
+	var p struct {
+		Server string          `json:"ServerName"`
+		Tool   string          `json:"ToolName"`
+		Args   json.RawMessage `json:"Arguments"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.Server == "" || p.Tool == "" {
+		return "", "", nil, false
+	}
+	if len(p.Args) == 0 {
+		p.Args = json.RawMessage(`{}`)
+	}
+	return p.Server, p.Tool, p.Args, true
+}
+
 // agyStep is one `step_update`.
 type agyStep struct {
 	Conv      string          `json:"conversation_id"`
@@ -384,12 +372,18 @@ func (p *agyParser) step(s *agyStep) []Event {
 		if len(input) == 0 {
 			input = s.Subagents
 		}
+		if server, tool, args, ok := agyMCPCall(s.Tool, input); ok {
+			name, input = "mcp__"+server+"__"+tool, args
+		}
 		var evs []Event
 		if !p.started[id] {
 			p.started[id] = true
 			p.names[id] = name
 			evs = append(evs, Event{Kind: ToolCall, ToolID: id, ToolName: name, Input: input, Shell: name == "run_command"})
 		}
+		// The name the call went out under, should a later line of the step
+		// leave its parameters out.
+		name = p.names[id]
 		if s.State != "DONE" && s.State != "ERROR" || p.resulted[id] {
 			return evs
 		}

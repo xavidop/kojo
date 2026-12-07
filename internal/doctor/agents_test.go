@@ -39,7 +39,7 @@ func agentsConfig(t *testing.T, engines map[string]config.EngineConfig) *config.
 	})
 }
 
-var price = &config.Price{InputPerMTok: 5, OutputPerMTok: 25}
+var price = &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25, CachedInputPerMTok: 0.5}
 
 func TestDoctorAgentKeyRefused(t *testing.T) {
 	var got http.Header
@@ -150,12 +150,21 @@ func TestDoctorAgentWarnings(t *testing.T) {
 		{"codex", config.EngineConfig{Timeout: config.Duration(5 * time.Minute)}, doctor.Check{Status: doctor.OK}, ""},
 		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: "main"}}}, doctor.Check{Status: doctor.Fail}, "40-character"},
 		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: sha}}}, doctor.Check{Status: doctor.OK}, ""},
+		// A price without a rate for cached input: those tokens cost $0.
+		{"grok", config.EngineConfig{Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6}}, doctor.Check{Status: doctor.Warn},
+			"no cached_input_per_mtok, so input tokens the provider reads from its cache cost $0 and no budget or limit counts them"},
+		{"grok", config.EngineConfig{Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6, CachedInputPerMTok: 0.2}}, doctor.Check{Status: doctor.OK}, ""},
+		// A model that costs nothing has nothing to count.
+		{"grok", config.EngineConfig{Price: &config.EnginePrice{}}, doctor.Check{Status: doctor.OK}, ""},
 	}
 	for _, c := range cases {
 		c.cfg.Credential, c.cfg.BaseURL, c.cfg.Model = "k", prov.URL, "m"
 		s, d := doctor.CheckEngine(context.Background(), boot, c.engine, c.cfg)
 		assert.Equal(t, c.want.Status, s, "%s: %s", c.engine, d)
 		assert.Contains(t, d, c.in)
+		if c.cfg.Price == nil || c.cfg.Price.CachedInputPerMTok > 0 {
+			assert.NotContains(t, d, "cached_input_per_mtok", c.engine)
+		}
 	}
 }
 

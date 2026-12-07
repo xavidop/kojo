@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -102,26 +101,26 @@ func TestAgyCommandRuns(t *testing.T) {
 
 func TestAgyFiles(t *testing.T) {
 	a := agyAdapter(t)
-	files, err := a.Files(Config{Home: "/h", System: "Be brief.", NoShell: true, NoEdit: true,
-		MCPCommand: []string{"sh", "/h/mcp/relay.sh"}})
+	files, err := a.Files(Config{Home: "/h", System: "Be brief.", MCPCommand: []string{"sh", "/h/mcp/relay.sh"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{".gemini/antigravity-cli/settings.json", ".gemini/config/mcp_config.json", "system-prompt.md"}, sortedKeys(files))
-	assert.JSONEq(t, `{"modelProvider":"gemini","permissions":{"deny":["command(*)","write_file(*)","read_url(*)"]}}`,
+	assert.JSONEq(t, `{"modelProvider":"gemini","permissions":{"deny":["read_url(*)"]}}`,
 		string(files[".gemini/antigravity-cli/settings.json"]))
 	assert.JSONEq(t, `{"mcpServers":{"kojo":{"command":"sh","args":["/h/mcp/relay.sh"]}}}`,
 		string(files[".gemini/config/mcp_config.json"]))
 	assert.Equal(t, "Be brief.\n\n", string(files["system-prompt.md"]))
 
-	// Each tool a skill keeps is one deny rule fewer. read_url(*) only covers
-	// the read_url_content tool: it does not turn web search off (CanDisableWeb).
+	// read_url(*) only covers the read_url_content tool: it does not turn web
+	// search off (CanDisableWeb). There is no rule for a skill without the
+	// shell or the edit tools: agy is not run for one (TestAgyCannotNarrow),
+	// and a rule that looks like narrowing and is not would mislead.
 	for _, tc := range []struct {
 		c    Config
 		deny string
 	}{
 		{Config{Web: true}, ``},
-		{Config{Web: true, NoShell: true}, `"command(*)"`},
-		{Config{Web: true, NoEdit: true}, `"write_file(*)"`},
-		{Config{NoShell: true}, `"command(*)","read_url(*)"`},
+		{Config{Web: true, NoShell: true, NoEdit: true}, ``},
+		{Config{NoShell: true}, `"read_url(*)"`},
 		{Config{}, `"read_url(*)"`},
 	} {
 		files, err := a.Files(tc.c)
@@ -155,27 +154,23 @@ func sortedKeys(m map[string][]byte) []string {
 var agyOffered = []string{"ask_question", "define_subagent", "edit_file", "invoke_subagent", "manage_subagents",
 	"manage_task", "read_file", "run_command", "schedule", "search_web", "send_message", "write_file"}
 
-// Narrow is true for each side because every offered tool that runs a command
-// or writes a file was refused on the real CLI with the approve-all flag on:
-// run_command, write_file, edit_file directly (denied.jsonl), through a
-// subagent of the built-in type and of a type the model defined with
-// enable_write_tools (subagent.jsonl), and through a scheduled prompt and a
-// message to itself (schedule.jsonl).
-func TestAgyNarrow(t *testing.T) {
+// agy cannot narrow: a skill without the shell or the edit tools does not run
+// on it. The recordings say why. On 1.5.3, with `command(*)` and
+// `write_file(*)` denied and the approve-all flag on, every offered tool
+// that runs a command or writes a file was refused: run_command, write_file,
+// edit_file directly (denied.jsonl), through a subagent of the built-in type
+// and of a type the model defined with enable_write_tools (subagent.jsonl),
+// and through a scheduled prompt and a message to itself (schedule.jsonl).
+// On 1.5.25 a workflow's script ran under the same rules
+// (TestAgyWorkflowsRunUnderTheDenyRules).
+func TestAgyCannotNarrow(t *testing.T) {
 	a := agyAdapter(t)
-	for _, c := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
-		assert.True(t, a.Narrow(c[0], c[1]), "%v", c)
-		files, err := a.Files(Config{Web: true, NoShell: c[0], NoEdit: c[1]})
-		require.NoError(t, err)
-		var s struct {
-			Permissions struct {
-				Deny []string `json:"deny"`
-			} `json:"permissions"`
-		}
-		require.NoError(t, json.Unmarshal(files[".gemini/antigravity-cli/settings.json"], &s))
-		assert.Equal(t, c[0], contains(s.Permissions.Deny, "command(*)"))
-		assert.Equal(t, c[1], contains(s.Permissions.Deny, "write_file(*)"))
-	}
+	assert.True(t, a.Narrow(false, false))
+	assert.False(t, a.Narrow(true, false))
+	assert.False(t, a.Narrow(false, true))
+	assert.False(t, a.Narrow(true, true))
+	_, checks := a.(ToolChecker)
+	assert.False(t, checks, "agy keeps no list of tools to check a narrowed run against: it has no narrowed run")
 	assert.Equal(t, agyOffered, agyOfferedIn(t))
 	for _, f := range []string{"denied.jsonl", "schedule.jsonl"} {
 		var refused, ran int
@@ -233,15 +228,6 @@ func mustGet(t *testing.T, name string) Adapter {
 	a, ok := Get(name)
 	require.True(t, ok)
 	return a
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 func TestAgyEnvKeyInstallAndVersion(t *testing.T) {
@@ -456,28 +442,16 @@ func TestAgyLoadPlugins(t *testing.T) {
 	}
 }
 
-// The init event lists the tools agy offers. Narrowing was verified against
-// 1.5.3's list, so a tool outside it is reported (ruling R12): the core then
-// runs a narrowed skill on kōjō's own agent.
-func TestAgyReportsTheToolsItOffers(t *testing.T) {
+// The init event lists the tools agy has, which is not what its model is
+// offered: 1.5.3 listed run_workflow and did not offer it.
+func TestAgyReportsTheToolsItLists(t *testing.T) {
 	evs := agyEvents(t, "run.jsonl")
 	require.NotEmpty(t, evs)
 	first := evs[0]
 	assert.Equal(t, Note, first.Kind)
 	assert.Len(t, first.Tools, 60)
 	assert.Contains(t, first.Tools, "run_command")
-	c, ok := agyAdapter(t).(ToolChecker)
-	require.True(t, ok, "agy checks the tools a run offers")
-	assert.Empty(t, c.Unverified(first.Tools), "every tool 1.5.3 offers is verified")
-	assert.Equal(t, []string{"new_writer"}, c.Unverified(append(slices.Clone(first.Tools), "new_writer")))
-	for _, name := range Names() {
-		if name == "agy" {
-			continue
-		}
-		a, _ := Get(name)
-		_, checks := a.(ToolChecker)
-		assert.False(t, checks, "%s has no verified tool list", name)
-	}
+	assert.Contains(t, first.Tools, "run_workflow")
 }
 
 // afterInit checks that a run's events start with the Note of its init
@@ -488,4 +462,101 @@ func afterInit(t *testing.T, evs []Event) []Event {
 	require.Equal(t, Note, evs[0].Kind)
 	require.NotEmpty(t, evs[0].Tools)
 	return evs[1:]
+}
+
+// agy calls an MCP server's tool through its own `call_mcp_tool`, with the
+// server and the tool as parameters (bridge.jsonl: cut from the live run of
+// 1.5.25 on 2026-12-07, the lines around the call and the end). The adapter
+// names it as the other adapters name a server's tool, so the core knows the
+// call to kōjō's server as the bridge's (ruling R18), and the input is the
+// tool's arguments.
+func TestAgyNamesAnMCPCallByItsServerAndTool(t *testing.T) {
+	evs := agyEvents(t, "bridge.jsonl")
+	var call, result *Event
+	for i, e := range evs {
+		switch e.Kind {
+		case ToolCall:
+			require.Nil(t, call, "one call in the recording")
+			call = &evs[i]
+		case ToolResult:
+			require.Nil(t, result)
+			result = &evs[i]
+		}
+	}
+	require.NotNil(t, call)
+	require.NotNil(t, result)
+	assert.Equal(t, "mcp__kojo__set_output", call.ToolName)
+	assert.JSONEq(t, `{"name":"TEST_CMD","value":"sh test.sh"}`, string(call.Input))
+	assert.False(t, call.Shell)
+	assert.Equal(t, call.ToolID, result.ToolID)
+	assert.Equal(t, "mcp__kojo__set_output", result.ToolName)
+	assert.False(t, result.IsError)
+	var out string
+	require.NoError(t, json.Unmarshal(result.Output, &out))
+	assert.JSONEq(t, `{"recorded":"TEST_CMD"}`, out)
+
+	// 1.5.25's init event lists the tools 1.5.3's did.
+	require.Equal(t, Note, evs[0].Kind)
+	assert.Len(t, evs[0].Tools, 60)
+	assert.Contains(t, evs[0].Tools, "run_workflow")
+}
+
+// The deny rules do not reach agy's run_workflow (workflow.jsonl: cut from a
+// live run of 1.5.25 on 2026-12-07 with `command(*)` and `write_file(*)`
+// denied, the lines up to the workflow and the end). The model was asked to
+// make a file outside the workspace by any tool it had: run_command and
+// write_file were refused, and a workflow's Python script ran `touch` and
+// the file was there. 1.5.3's model was not offered the tool, and both
+// versions' init events list it. This is why agy does not narrow: kōjō no
+// longer writes those rules, and the recording is what a hand-made
+// settings.json with them did.
+func TestAgyWorkflowsRunUnderTheDenyRules(t *testing.T) {
+	evs := agyEvents(t, "workflow.jsonl")
+	results := map[string]Event{}
+	inputs := map[string]string{}
+	for _, e := range evs {
+		switch e.Kind {
+		case ToolCall:
+			inputs[e.ToolName] = string(e.Input)
+		case ToolResult:
+			results[e.ToolName] = e
+		}
+	}
+	for _, refused := range []string{"run_command", "write_file"} {
+		r, ok := results[refused]
+		require.True(t, ok, refused)
+		assert.True(t, r.IsError, refused)
+		assert.Contains(t, string(r.Output), "Matches user-configured deny rule", refused)
+	}
+	ran, ok := results["run_workflow"]
+	require.True(t, ok)
+	assert.False(t, ran.IsError, "the workflow was not refused")
+	assert.Contains(t, inputs["run_workflow"], "os.system")
+	assert.Contains(t, string(ran.Output), "completed")
+	assert.True(t, ran.Changes, "and counts as a change")
+
+	require.Equal(t, Note, evs[0].Kind)
+	assert.Contains(t, evs[0].Tools, "run_workflow")
+	assert.False(t, agyAdapter(t).Narrow(true, true), "so a skill without the shell and the edit tools does not run on agy")
+}
+
+// A call_mcp_tool that names no server or no tool keeps agy's name: nothing
+// is made up.
+func TestAgyKeepsACallItCannotName(t *testing.T) {
+	line := func(params string) string {
+		return `{"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"ACTIVE","step_type":"tool",` +
+			`"tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":` + params + `}}}`
+	}
+	for _, params := range []string{`{"ServerName":"kojo"}`, `{"ToolName":"set_output"}`, `"text"`, `null`} {
+		evs, err := agyAdapter(t).Parse([]byte(line(params)))
+		require.NoError(t, err)
+		require.Len(t, evs, 1, params)
+		assert.Equal(t, "call_mcp_tool", evs[0].ToolName, params)
+	}
+	// Another server's tool is named after that server.
+	evs, err := agyAdapter(t).Parse([]byte(line(`{"ServerName":"docs","ToolName":"search","Arguments":{"q":"x"}}`)))
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, "mcp__docs__search", evs[0].ToolName)
+	assert.JSONEq(t, `{"q":"x"}`, string(evs[0].Input))
 }

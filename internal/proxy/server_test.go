@@ -1,12 +1,15 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -853,4 +856,75 @@ func TestReadOnlyCredentialOnAnAPIHost(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Empty(t, up.last(t).Header.Get("Authorization"), "creating a repository named git-upload-pack is a write")
+}
+
+// A WebSocket starts as an HTTP/1.1 upgrade. Codex opens one to its
+// provider and keeps it for a whole run (wss://api.openai.com/v1/responses;
+// a live run on 2026-12-07 made that one GET and no other request), so an
+// intercepted connection has to pass the upgrade: the credential is set on
+// the handshake, and after the 101 bytes go both ways.
+func TestInterceptPassesAnUpgradeWithTheCredential(t *testing.T) {
+	f := newFixture(t, nil)
+	const host = "api.model.test"
+	var mu sync.Mutex
+	var auth, path string
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "not an upgrade", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		auth, path = r.Header.Get("Authorization"), r.URL.Path
+		mu.Unlock()
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_ = rw.Flush()
+		for sc := bufio.NewScanner(rw); sc.Scan(); {
+			_, _ = rw.WriteString("echo " + sc.Text() + "\n")
+			_ = rw.Flush()
+		}
+	}))
+	leaf, err := f.upCA.Leaf(host)
+	require.NoError(t, err)
+	hs.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
+	hs.StartTLS()
+	t.Cleanup(hs.Close)
+	_, port, err := net.SplitHostPort(hs.Listener.Addr().String())
+	require.NoError(t, err)
+	entry := net.JoinHostPort(host, port)
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{entry},
+		Credentials: []sandbox.HostCredential{bearerCredential(entry)}})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+entry+"/v1/responses", nil)
+	require.NoError(t, err)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Authorization", "Bearer "+testPlaceholder)
+	resp, err := f.client("sb1", "tok", false).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	conn, ok := resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok, "the upgraded connection can be written to")
+	lines := bufio.NewReader(conn)
+	for _, word := range []string{"one", "two"} {
+		_, err := io.WriteString(conn, word+"\n")
+		require.NoError(t, err)
+		got, err := lines.ReadString('\n')
+		require.NoError(t, err)
+		assert.Equal(t, "echo "+word+"\n", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "Bearer "+testSecret, auth, "the handshake carried the credential")
+	assert.Equal(t, "/v1/responses", path)
+	d := f.lastDecision()
+	assert.True(t, d.Allowed)
+	assert.True(t, d.Intercepted)
+	assert.Equal(t, []string{"github"}, d.Injected)
 }

@@ -159,7 +159,7 @@ type cliFixture struct {
 }
 
 func claudeEngine() config.EngineConfig {
-	return config.EngineConfig{Credential: "anthropic", Model: "claude-opus-5-5", Price: &config.Price{InputPerMTok: 3, OutputPerMTok: 15}}
+	return config.EngineConfig{Credential: "anthropic", Model: "claude-opus-5-5", Price: &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}}
 }
 
 func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
@@ -261,6 +261,14 @@ func callOp(tool string, args map[string]any) op {
 
 func claudeInit() op {
 	return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.332"})
+}
+
+// claudeInitLooking is the first event of a run of the look skill (the write
+// tools, no exec), as Claude Code writes it under `--tools`: a narrowed run
+// that does not say which tools it offers is stopped (unverified_tools).
+func claudeInitLooking() op {
+	return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+		"tools": []string{"Edit", "Glob", "Grep", "NotebookEdit", "Read", "Write", "mcp__kojo__set_output"}})
 }
 
 // claudeTurn is an assistant message of Claude Code's stream-json, with
@@ -459,6 +467,77 @@ func scriptName(req sandbox.ExecRequest) string {
 	return ""
 }
 
+// Tokens the provider read from its cache are priced at the engine's cached
+// rate, on top of the turn's input and output, in the step, the run and
+// the session; an engine without that rate counts them at nothing. They are
+// not part of a turn's input tokens (Claude Code's cache writes are).
+func TestCachedTokensArePricedAtTheirOwnRate(t *testing.T) {
+	output := map[string]any{"name": "TEST_CMD", "value": "sh test.sh"}
+	cachedTurn := func(id, text string, in, written, read, out int, tools ...map[string]any) op {
+		content := []any{}
+		if text != "" {
+			content = append(content, map[string]any{"type": "text", "text": text})
+		}
+		for _, tool := range tools {
+			content = append(content, tool)
+		}
+		return emit(map[string]any{"type": "assistant", "message": map[string]any{"id": id, "model": "claude-opus-5-5", "content": content,
+			"usage": map[string]any{"input_tokens": in, "cache_creation_input_tokens": written, "cache_read_input_tokens": read, "output_tokens": out}}})
+	}
+	script := []op{
+		claudeInit(),
+		cachedTurn("m1", "I will write the mean.", 1000, 500, 40000, 200,
+			toolUse("t1", "Write", map[string]any{"file_path": "lib/mean.sh", "content": meanRight}),
+			toolUse("t2", "mcp__kojo__set_output", output)),
+		writeOp("lib/mean.sh", meanRight),
+		claudeToolResult("t1", "File created successfully at: lib/mean.sh"),
+		callOp("set_output", output),
+		claudeToolResult("t2", `{"ok":true}`),
+		cachedTurn("m2", "Wrote lib/mean.sh.", 100, 0, 60000, 100),
+		claudeResult("Wrote lib/mean.sh.", 2, 0.5),
+	}
+	for name, c := range map[string]struct {
+		rate float64
+		want []float64 // each turn's cost
+	}{
+		"a cached rate": {rate: 0.3, want: []float64{(1500*3 + 200*15 + 40000*0.3) / 1e6, (100*3 + 100*15 + 60000*0.3) / 1e6}},
+		"none":          {rate: 0, want: []float64{(1500*3 + 200*15) / 1e6, (100*3 + 100*15) / 1e6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := claudeEngine()
+			cfg.Price = &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15, CachedInputPerMTok: c.rate}
+			x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+				Engines: map[string]config.EngineConfig{"claude-code": cfg}}})
+			x.runs(script)
+			id := x.submit(store.Request{})
+			x.h.drain()
+			got := x.h.session(id)
+			require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+			sub := stepsUnder(x.h, id, store.StepSubagent, "")
+			require.Len(t, sub, 1)
+			runs := stepsUnder(x.h, id, store.StepAgent, sub[0].ID)
+			require.Len(t, runs, 1)
+			turns := stepsUnder(x.h, id, store.StepModel, runs[0].ID)
+			require.Len(t, turns, 2)
+			for i, cached := range []float64{40000, 60000} {
+				assert.InDelta(t, c.want[i], turns[i].CostUSD, 1e-12, "turn %d", i+1)
+				var in map[string]any
+				require.NoError(t, json.Unmarshal(turns[i].Input, &in))
+				assert.Equal(t, cached, in["tokens_cached"], "a step has no column for them: its input names them")
+			}
+			assert.Equal(t, int64(1500), turns[0].TokensIn, "cache writes are input, cache reads are not")
+			out := outputOf(t, runs[0])
+			assert.InDelta(t, c.want[0]+c.want[1], out["cost_usd"], 1e-12)
+			assert.EqualValues(t, 100000, out["tokens_cached"])
+			assert.EqualValues(t, 1600, out["tokens_in"])
+			assert.InDelta(t, c.want[0]+c.want[1], got.CostUSD, 1e-12, "the session's cost, which the limits read")
+			assert.Equal(t, int64(1600), got.TokensIn)
+		})
+	}
+}
+
 // A skill set to run on Claude Code runs there: the CLI's turns are model
 // steps priced with the engine's price and counted in the session's cost,
 // its tools are steps under the run's, kōjō's set_output reaches it through
@@ -576,7 +655,7 @@ func TestSkillRunsOnClaudeCode(t *testing.T) {
 func TestAgentRunStopsAtTheSkillLimit(t *testing.T) {
 	agents := config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
 		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5",
-			Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}}}
+			Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}}}
 	x := newCLIFixture(t, cliSetup{agents: &agents})
 	_, err := x.h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjLimits,
 		config.Limits{Skills: map[string]config.Limit{"change": {PerDayUSD: 0.001}}}, "test", "")
@@ -698,8 +777,8 @@ func TestAgentRunCancelled(t *testing.T) {
 // the reason instead, except for a skill that needs no sandbox, which no
 // CLI can run.
 func TestFallbacks(t *testing.T) {
-	codex := config.EngineConfig{Credential: "openai", Model: "gpt-6.2-sol", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
-	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
+	codex := config.EngineConfig{Credential: "openai", Model: "gpt-6.2-sol", Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1}}
 	agyWeb := agy
 	agyWeb.Web = true
 	missing := claudeEngine()
@@ -719,6 +798,8 @@ func TestFallbacks(t *testing.T) {
 		tools   []string
 		noFail  bool // a request naming the engine still runs, on kōjō's agent
 		started bool // the CLI started before the run fell back
+		// unlisted: the run went to work without saying which tools it offers.
+		unlisted bool
 	}{
 		{name: "untrusted", skill: "peek", engine: "claude-code", setup: cliSetup{agents: on("peek", "claude-code", claudeEngine())},
 			actor: store.Actor{ID: "eve"}, reason: "untrusted request"},
@@ -737,11 +818,33 @@ func TestFallbacks(t *testing.T) {
 			reason: "repository agent configuration: .claude"},
 		{name: "web", skill: "change", engine: "agy", setup: cliSetup{agents: on("change", "agy", agy)},
 			reason: "web tools cannot be turned off on agy"},
-		{name: "unverified tools", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
-			reason: "unverified_tools", tools: []string{"teleport"}, started: true,
+		// agy's deny rules do not reach every tool it has (a workflow's
+		// script ran under them on 1.5.25), so a skill without the shell
+		// or the edit tools is not run on it, as on Codex: the CLI is not
+		// started, whatever its first event would list.
+		{name: "agy narrowing", skill: "look", engine: "agy", setup: cliSetup{agents: on("look", "agy", agyWeb)},
+			reason: "skill tools cannot be narrowed on agy",
 			script: []op{emit(map[string]any{"event": "init", "conversation_id": "c1",
-				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file", "teleport"}}}),
+				"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": []string{"view_file"}}}),
 				op{"sleep": "30s"}}},
+		// A Claude Code that offers a narrowed run built-in tools outside the
+		// ones `--tools` named: a release that ignores the flag. The look
+		// skill has the write tools and no exec.
+		{name: "claude tools", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", tools: []string{"Bash", "Workflow"}, started: true,
+			script: []op{emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+				"tools": []string{"Bash", "Edit", "Read", "Workflow", "Write", "mcp__kojo__set_output"}}),
+				op{"sleep": "30s"}}},
+		// The check fails closed. A narrowed run that goes to work without
+		// having said which tools it offers was not checked, so it is stopped
+		// as well: a first event without the list (a release that renames
+		// the field), or no first event at all.
+		{name: "claude no tool list", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", unlisted: true, started: true,
+			script: []op{claudeInit(), claudeTurn("m1", "I will look.", 100, 10), op{"sleep": "30s"}}},
+		{name: "claude no first event", skill: "look", engine: "claude-code", setup: cliSetup{agents: on("look", "claude-code", claudeEngine())},
+			reason: "unverified_tools", unlisted: true, started: true,
+			script: []op{claudeTurn("m1", "", 100, 10, toolUse("t1", "Read", map[string]any{"file_path": "README.md"})), op{"sleep": "30s"}}},
 	}
 	for _, c := range cases {
 		for _, named := range []bool{false, true} {
@@ -788,7 +891,8 @@ func TestFallbacks(t *testing.T) {
 				assert.Less(t, time.Since(start), 20*time.Second)
 				got := x.h.session(id)
 				if c.started {
-					assert.Contains(t, x.logText(), "run 1 agy", "the CLI started")
+					ad, _ := agents.Get(c.engine)
+					assert.Contains(t, x.logText(), "run 1 "+ad.Binary(), "the CLI started")
 				} else {
 					assert.Empty(t, x.logText(), "the CLI never started")
 				}
@@ -810,18 +914,56 @@ func TestFallbacks(t *testing.T) {
 				assert.Equal(t, c.skill, d["skill"])
 				assert.Equal(t, c.reason, d["reason"])
 				if c.tools != nil {
-					assert.Equal(t, []any{"teleport"}, d["tools"])
+					want := make([]any, len(c.tools))
+					for i, tool := range c.tools {
+						want[i] = tool
+					}
+					assert.Equal(t, want, d["tools"])
 					runs := stepsUnder(x.h, id, store.StepAgent, "")
 					require.Len(t, runs, 1)
 					out := outputOf(t, runs[0])
 					assert.Equal(t, "unverified_tools", out["outcome"])
-					assert.Equal(t, []any{"teleport"}, out["unverified_tools"])
+					assert.Equal(t, want, out["unverified_tools"])
+				} else if c.unlisted {
+					assert.NotContains(t, d, "tools", "it listed none")
+					runs := stepsUnder(x.h, id, store.StepAgent, "")
+					require.Len(t, runs, 1)
+					out := outputOf(t, runs[0])
+					assert.Equal(t, "unverified_tools", out["outcome"])
+					assert.NotContains(t, out, "unverified_tools")
+					assert.Contains(t, fmt.Sprint(out["notes"]), "did not say which tools it offers")
+					// What showed it is dropped with the rest of the stream.
+					assert.Empty(t, stepsUnder(x.h, id, store.StepModel, runs[0].ID))
+					assert.Empty(t, stepsUnder(x.h, id, store.StepTool, runs[0].ID))
 				} else {
 					assert.Empty(t, stepsUnder(x.h, id, store.StepAgent, ""), "no CLI ran")
 				}
 			})
 		}
 	}
+}
+
+// A skill without exec runs on Claude Code with its built-in tools named:
+// the run whose first event lists those tools and kōjō's own goes on, and
+// the CLI was started with the allow-list and the deny list.
+func TestANarrowedRunOnClaudeCodeNamesItsTools(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}})
+	script := writeMean(meanRight, "Wrote lib/mean.sh.")
+	script[0] = claudeInitLooking()
+	x.runs(script)
+	id := x.submit(store.Request{Skill: "look"})
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "look")
+	assert.True(t, res.Passed, "the critic accepted: %v", res.Failures)
+	assert.Equal(t, "claude-code", res.Engine)
+	assert.Empty(t, res.Fallback)
+	assert.Empty(t, auditOf(t, x.h, id, "agent.fallback"))
+	log := x.logText()
+	assert.Contains(t, log, `"--tools","Read,Glob,Grep,Edit,Write,MultiEdit,NotebookEdit"`)
+	assert.Contains(t, log, `"--disallowedTools","EnterWorktree,ExitWorktree,Bash,WebSearch,WebFetch"`)
 }
 
 // Instruction files carry text, not tools: a repository with only
@@ -957,22 +1099,20 @@ func TestEveryRunIsToldTheMessages(t *testing.T) {
 }
 
 // A run that falls back to kōjō's agent once the CLI started (it offered a
-// tool its narrowing was not tried on) gives kōjō's agent what the CLI's
-// run was given: the messages it read, and the warning about the run a
-// restart interrupted.
+// narrowed skill a tool the skill does not allow it) gives kōjō's agent
+// what the CLI's run was given: the messages it read, and the warning
+// about the run a restart interrupted.
 func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
-	agyWeb := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true,
-		Price: &config.Price{InputPerMTok: 1, OutputPerMTok: 1}}
-	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "agy"},
-		Engines: map[string]config.EngineConfig{"agy": agyWeb}}})
+	x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"look": "claude-code"},
+		Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}}})
 	gw := watch(x.h)
-	agyInit := func(tools ...string) op {
-		return emit(map[string]any{"event": "init", "conversation_id": "c1",
-			"init": map[string]any{"model": "gemini-3.8-flash-medium", "cwd": "/workspace", "tools": tools}})
+	start := func(tools ...string) op {
+		return emit(map[string]any{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "claude_code_version": "2.1.337",
+			"tools": tools})
 	}
 	crash := &crashBox{ended: make(chan time.Time, 1)}
 	x.hooks.exec = crash.exec
-	x.runs([]op{agyInit("view_file"), op{"sleep": "30s"}}, []op{agyInit("view_file", "teleport"), op{"sleep": "30s"}})
+	x.runs([]op{start("Read", "Write"), op{"sleep": "30s"}}, []op{start("Read", "Write", "Bash"), op{"sleep": "30s"}})
 	id := x.submit(store.Request{Skill: "look"})
 	x.sendMessage(id, "Keep README.md as it is.")
 
@@ -988,7 +1128,7 @@ func TestFallbackIsToldWhatTheRunWasTold(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Contains(t, x.promptOfRun(1), "Keep README.md as it is.")
 
-	// It comes back: the second run offers teleport, and kōjō's agent takes over.
+	// It comes back: the second run offers Bash, and kōjō's agent takes over.
 	crash.set(false)
 	x.h.drain()
 	got := x.h.session(id)

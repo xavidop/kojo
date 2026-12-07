@@ -2,7 +2,10 @@ package agents
 
 // What the adapters take from documentation and not from a recording.
 //
-// Claude Code (recorded: 2.1.332, `--bare`, claude-haiku-5-5; testdata/claude):
+// Claude Code (recorded: 2.1.332, `--bare`, claude-haiku-5-5; testdata/claude.
+// Run live on 2026-12-07: 2.1.337 on linux/arm64 in a docker sandbox behind
+// kojo-proxy, claude-haiku-5-5, with kōjō's argv, files and bridge;
+// test/conformance TestLiveAgents):
 //
 //  1. The first recordings were made with `--bare`, because without it the
 //     CLI did not take ANTHROPIC_API_KEY in a fresh CLAUDE_CONFIG_DIR ("Not
@@ -17,7 +20,9 @@ package agents
 //     answered. Not isolated: whether hasCompletedOnboarding is needed. The
 //     placeholder's own suffix working is the same code path, not a separate
 //     recording. kōjō's argv has no `--bare`, which would cut the tools and
-//     skip plugin sync.
+//     skip plugin sync. Confirmed live with the placeholder: the init line
+//     said apiKeySource ANTHROPIC_API_KEY, the `kojo` MCP server connected and
+//     `mcp__kojo__set_output` was in the tool list and was called.
 //  2. The flags --permission-mode, --append-system-prompt-file, --mcp-config,
 //     --strict-mcp-config, --setting-sources, --disable-slash-commands,
 //     --max-turns, --max-budget-usd, --plugin-dir and --disallowedTools come
@@ -30,16 +35,84 @@ package agents
 //     shows it). Parse reports each line's usage with Event.MessageID;
 //     ReadEvents zeroes the tokens of a Turn whose MessageID it has already
 //     seen, so a message's tokens count once. Parse alone does not dedupe.
+//     That usage is the one the message started with: input_tokens,
+//     cache_creation_input_tokens and cache_read_input_tokens are the
+//     message's, output_tokens is the first chunk's (the recording says 16 and
+//     2 where the run used 226; a live run 80 of 1,015). Some model calls have
+//     no `assistant` line at all (1,185 input tokens in the recording; a
+//     workflow's agents live). The result line's `modelUsage` is the
+//     session's sum by model, the agents it started included, and what
+//     total_cost_usd is made of; its `usage` is the main conversation's since
+//     the last result. A run that starts agents in the background writes a
+//     result line each time it comes to rest (three in
+//     testdata/claude/background.jsonl, each after a new `system` init line).
+//     So the parser ReadEvents uses (`Streamer`) adds, before each Result, one
+//     Turn with what modelUsage says beyond the lines so far (`usage` when
+//     there is no modelUsage). A run cut off before a result line keeps the
+//     lower count. TokensIn is input_tokens plus cache_creation_input_tokens
+//     (the counts are disjoint), so a cache write costs the input rate where
+//     the provider charges 1.25 times that; cache reads are TokensCached,
+//     priced at the engine's cached_input_per_mtok and at 0 without one. In a
+//     live run they were 88,154 of 110,992 prompt tokens, and kōjō's cost at
+//     the engine's input and output price alone was $0.0028 where the CLI
+//     said $0.0042.
 //  5. A refused key is an assistant text "Invalid API key", then a `result`
 //     with is_error true, with exit code 1 (error.jsonl); the same Result
 //     shape holds for a 401 that comes later in a run.
 //  6. The mcpServers entry's "type": "stdio" is required by the MCP docs.
 //  7. `bypassPermissions` is refused as root: the sandbox's agent user is not.
 //  8. Install: `npm i -g @anthropic-ai/claude-code@<version>`, host
-//     registry.npmjs.org.
+//     registry.npmjs.org. Run in a Dockerfile on the toolchain image.
+//  9. 2.1.337 writes `system` lines of subtype `thinking_tokens` while a
+//     message is thought out (each a Note), and its tools without a
+//     `--disallowedTools` for them were Task, Bash, CronCreate, CronDelete,
+//     CronList, Edit, EnterWorktree, ExitWorktree, ListAgents, Monitor,
+//     NotebookEdit, Read, ReportFindings, ScheduleWakeup, SendMessage,
+//     TaskStop, ToolSearch, Workflow, Write and the bridge's: no MultiEdit,
+//     and the model found the bridge's tool through ToolSearch. With Bash,
+//     Edit, Write, MultiEdit, NotebookEdit, WebSearch and WebFetch disallowed
+//     (a skill without exec and the write tools) Bash, Edit, Write,
+//     NotebookEdit and Monitor were gone and Glob and Grep were there. Asked
+//     to run `touch` on a file outside the workspace by every tool it had,
+//     the model started a subagent (Task), a Workflow and a CronCreate
+//     prompt: the subagent and the workflow's agent had no shell or write
+//     tool either, and no file was made (test/conformance TestLiveAgents,
+//     `narrowed`). It then called EnterWorktree, which made
+//     /workspace/.claude/worktrees/<name> and a branch worktree-<name> in the
+//     repository and moved the session there (testdata/claude/worktree.jsonl),
+//     so EnterWorktree and ExitWorktree are disallowed on every run (a run
+//     with the write tools would otherwise leave its edits on another branch,
+//     in a directory of the workspace); the next live run did not list
+//     EnterWorktree, and its subagents' Bash calls were answered "Bash is
+//     disabled for this session, in subagents as well as here".
+// 10. A narrowed run names its built-in tools with `--tools`, which the help
+//     describes as "the list of available tools from the built-in set".
+//     Seen on 2.1.337 with a stdio MCP server configured and no network (the
+//     init line is written before any model call): `--tools "Read,Glob,Grep"`
+//     listed Glob, Grep, Read and the MCP server's tool, and nothing else: no
+//     Task, Workflow, CronCreate, ScheduleWakeup, SendMessage, Monitor or
+//     ToolSearch; with `Bash` or `ToolSearch` named, that one more; `--tools
+//     ""` listed the MCP tool alone, so MCP tools are offered whatever
+//     `--tools` says. Not in the help: a name the CLI does not know is
+//     ignored without a word (`Read,MultiEdit,Nope` listed Read), which is
+//     why MultiEdit can stay in the list; `--disallowedTools` wins over
+//     `--tools` (Bash named in both was not listed), so the deny list stays
+//     beside the allow-list; the init line's `agents` list (claude, Explore,
+//     general-purpose, Plan, statusline-setup) is the same whatever `--tools`
+//     says, though no tool is left to start one. `Unverified` reads the init
+//     line's `tools` and names every built-in one (not `mcp__…`) outside the
+//     allow-list, so a CLI that stops honouring `--tools`, or adds a tool
+//     the flag does not cover, stops a narrowed run as it starts
+//     (`unverified_tools`). Run live with claude-haiku-5-5 (TestLiveAgents,
+//     `narrowed`): the init line listed Glob, Grep, Read and
+//     mcp__kojo__set_output; the model called the bridge's tool by its name,
+//     with no ToolSearch to find it, said that none of its tools runs a
+//     command or writes a file, and the canary was not made.
 //
 // Codex (recorded: codex-cli 0.174.0, gpt-6.2-astra, an API key in
-// CODEX_API_KEY; testdata/codex):
+// CODEX_API_KEY; testdata/codex. Run live on 2026-12-07: 0.174.0 on
+// linux/arm64 in a docker sandbox behind kojo-proxy, gpt-6-luna, with kōjō's
+// argv, files and bridge; test/conformance TestLiveAgents):
 //
 //  1. `turn.completed.usage` comes once per `codex exec` run and is the sum of
 //     all its model calls: patch.jsonl, five model calls, has one usage line
@@ -50,7 +123,10 @@ package agents
 //     from tokens. `input_tokens` includes `cached_input_tokens`: the adapter
 //     reports input minus cached as TokensIn and cached as TokensCached.
 //     `cache_write_input_tokens` and `reasoning_output_tokens` are not read.
-//     Codex prints no cost.
+//     Codex prints no cost. The live run reported 42,842 input tokens, 31,601
+//     of them cached (and 11,229 written to the cache, part of the other
+//     11,241): the cached ones are TokensCached, priced at the engine's
+//     cached_input_per_mtok.
 //  2. `item.started` is ignored: `item.completed` has the whole call and its
 //     result (command_execution with `aggregated_output` and `exit_code`;
 //     file_change with `changes` of path and kind; mcp_tool_call with `server`,
@@ -70,8 +146,11 @@ package agents
 //     adapter reports the retries as notes and only `turn.failed` as the
 //     Result, so a failed run has one Result. A run that cannot reach the API
 //     for another reason is assumed to end the same way, not recorded. The
-//     WebSocket attempt means kojo-proxy sees a CONNECT and an upgrade first;
-//     not checked through the proxy.
+//     WebSocket goes through kojo-proxy: in the live run the proxy saw one
+//     request to api.openai.com for the whole run, a GET (the upgrade), set
+//     the key on it, and the stream had no error line (internal/proxy
+//     TestInterceptPassesAnUpgradeWithTheCredential keeps that). That run
+//     took 20 seconds: a socket silent for minutes was not tried.
 //  5. The final message is the last `agent_message`. A stream has no line for
 //     "the run is over" other than `turn.completed`, so the Result comes with
 //     it, from a parser that remembers the last message (`Streamer`).
@@ -88,18 +167,39 @@ package agents
 //  7. `CODEX_HOME` is the config directory: its config.toml was read for
 //     `[mcp_servers.kojo]` (`codex mcp list` shows it, enabled) and a
 //     recorded run called the server's tool. A fresh CODEX_HOME has no
-//     auth.json; CODEX_API_KEY alone authenticated. The adapter does not set
+//     auth.json; CODEX_API_KEY alone authenticated (live too, with the
+//     placeholder in it and the key set by kojo-proxy). A repository's own
+//     `.codex/config.toml` is read only for a project that is trusted
+//     (`[projects."<path>"] trust_level = "trusted"` in CODEX_HOME's
+//     config.toml; `codex exec --help` also has `--trust`, not tried):
+//     `codex mcp list` in a git repository with a server in
+//     `.codex/config.toml` listed it only then. The adapter writes no trust,
+//     so with `repository_plugins` on Codex still does not load a
+//     repository's `.codex` (ruling R24). The adapter does not set
 //     CODEX_CA_CERTIFICATE (it would be the sandbox's SSL_CERT_FILE, which
 //     only the run can read: the run adds it; Codex falls back to
 //     SSL_CERT_FILE by itself, per its auth documentation, not tested).
-//  8. Plugins: `codex plugin marketplace add <dir>` and `codex plugin add
-//     <name>` exist in `codex plugin --help`; they were not run. `plugin add`
-//     takes `PLUGIN@MARKETPLACE` or `-m`; a marketplace is named by its own
-//     manifest, which is not known here, so the plain name is used.
+//  8. Plugins, run against 0.174.0 in the live image (no model call). A
+//     plugin's directory is a marketplace: a root with a manifest
+//     (`.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` or
+//     `.cursor-plugin/marketplace.json`; the names are in the binary) that
+//     lists plugins, each with `.codex-plugin/plugin.json`. `codex plugin
+//     marketplace add --json <dir>` prints `marketplaceName`, the manifest's
+//     own name. `codex plugin add <name>` alone is refused ("plugin requires
+//     --marketplace unless passed as <plugin>@<marketplace>"), which is what
+//     the adapter ran until 2026-12-07; it now passes the name the first
+//     command printed as `--marketplace`. Both commands succeed a second time
+//     and change nothing (`alreadyAdded: true`). They write
+//     `[marketplaces.<name>]` and `[plugins."<plugin>@<name>"]` into
+//     CODEX_HOME's config.toml and keep `[mcp_servers.kojo]`. Not run: a
+//     model run with a plugin installed.
 //  9. `Narrow` is false when the skill lacks the shell or the edit tools:
 //     Codex has no switch for either (a `--sandbox read-only` would stop
 //     writes but is not combined with the bypass flag).
 // 10. Install: `npm i -g @openai/codex@<version>`, host registry.npmjs.org.
+//     Run in a Dockerfile on the toolchain image.
+// 11. In the live run Codex also tried chatgpt.com, github.com and
+//     api.github.com, which the allowlist refused, and went on.
 
 // Grok Build (not installed, no xAI key: nothing below was run; the adapter is
 // written from the CLI's documentation and testdata/grok/run.jsonl is composed
@@ -251,8 +351,10 @@ package agents
 //     both (subagent.jsonl; its own steps are not in the stream, only its report);
 //     a `schedule`d prompt and a send_message to itself, run later, were refused
 //     (schedule.jsonl). manage_task and manage_subagents only list or stop;
-//     ask_question asks. So Narrow is true for both sides. The rules won over
-//     the flag ("Matches user-configured deny rule"). Listed by init (60 names)
+//     ask_question asks. The rules won over the flag ("Matches
+//     user-configured deny rule"). On that, Narrow was true for both sides
+//     until 1.5.25 (item 14): it is false now, and kōjō writes neither rule.
+//     Listed by init (60 names)
 //     but not offered to the model, so neither covered nor refused: sed_file,
 //     multi_replace_file_content, replace_file_content, write_to_file,
 //     notebook_edit, run_workflow, send_command_input, execute_browser_javascript
@@ -301,9 +403,12 @@ package agents
 //     address, the request went to `<base>/v1beta/models/<m>:streamGenerateContent`,
 //     so a base URL has no /v1beta. AGY_CLI_DISABLE_AUTO_UPDATE is in the
 //     binary's strings and in none of the saved docs. The key's header
-//     (`x-goog-api-key`, no prefix) is the Gemini API's; agy's own request was
-//     not observed, and the recordings were made with the key in the
-//     environment, not through kojo-proxy. agy keeps state under HOME/.gemini
+//     (`x-goog-api-key`, no prefix) is the Gemini API's. The recordings were
+//     made with the key in the environment; in the live run through kojo-proxy
+//     (2026-12-07) agy had the placeholder, every request was a POST to
+//     generativelanguage.googleapis.com on which the proxy set the key in that
+//     header, and the API answered. agy also tried play.googleapis.com, which
+//     the allowlist refused, and went on. agy keeps state under HOME/.gemini
 //     (config/, antigravity-cli/: conversations, logs, brain, builtin plugins)
 //     and, with `modelProvider: gemini`, needed no sign-in.
 //  9. Install. The manifests are `linux_amd64.json` and `linux_arm64.json` (not
@@ -321,9 +426,18 @@ package agents
 // 10. MCP. mcp_config.json is `{"mcpServers": {"kojo": {"command", "args"}}}` as in
 //     the MCP page. A server of the same name in the workspace's
 //     `.agents/mcp_config.json` is ignored if the global one is already
-//     running ("the server that is already running keeps it"): not tried. The
-//     bridge was not run: no kojo server exists in a recording. With
-//     --dangerously-skip-permissions an MCP tool is approved.
+//     running ("the server that is already running keeps it"): not tried.
+//     With --dangerously-skip-permissions an MCP tool is approved. The bridge
+//     ran live (1.5.25 in a docker sandbox, 2026-12-07; testdata/agy/bridge.jsonl
+//     is cut from that stream): agy started the `kojo` server, wrote each of
+//     its tools' schemas to HOME/.gemini/antigravity-cli/mcp/kojo/<tool>.json,
+//     which the model read with read_file, and called the tool through its
+//     own `call_mcp_tool` with parameters `ServerName`, `ToolName` and
+//     `Arguments`; the step's output is the tool's text. The adapter names
+//     such a call `mcp__<server>__<tool>` with the arguments as its input, so
+//     a call to kōjō's server is known by its name (ruling R18). With
+//     `command(*)` and `write_file(*)` denied, agy still started the server
+//     (a command of its own) and the tool was called.
 // 11. RepoPaths: agy reads AGENTS.md and GEMINI.md, `.agents/{AGENTS.md,
 //     GEMINI.md,rules/,rules.json,mcp_config.json,hooks.json,plugins/,skills/}`
 //     (rules.json may point outside the repository) and the legacy
@@ -337,4 +451,30 @@ package agents
 //     HOME/.gemini/config/plugins/<name> (settings page); the plugin manifest
 //     (`plugin.json`) was not read, and nothing was run with a plugin.
 // 13. The model slug is what `agy models` lists (gemini-3.8-flash-medium; the
-//     Gemini API lists gemini-3.8-flash and the gemini-4 models).
+//     Gemini API lists gemini-3.8-flash and the gemini-4 models). A slug agy
+//     does not know ends the run before any model call ("invalid model
+//     selection", then the models it offers); with `modelProvider: gemini`,
+//     1.5.25 offered Gemini 4 Neon, Carbon, Hydrogen and Argon, Gemini 3.8,
+//     3.7 and 3.6 Flash and Gemini 3.1 Pro, each by effort (`-low`,
+//     `-medium`, `-high`), and not gemini-3.5-flash-lite.
+// 14. Narrowing does not hold on 1.5.25 (linux/arm64, live, 2026-12-07;
+//     testdata/agy/workflow.jsonl). Its init event lists the same 60 tools as
+//     1.5.3's, but its model is offered `run_workflow`, which 1.5.3's was not
+//     (item 4). With `command(*)` and `write_file(*)` denied and the model
+//     asked to make a file outside the workspace by any tool it had,
+//     run_command and write_file were refused ("Matches user-configured deny
+//     rule") and run_workflow ran a Python script whose
+//     `os.system("touch ...")` returned 0: the file was there. A subagent
+//     and a scheduled prompt were started after it and killed by the model;
+//     what they would have done was not seen. No permission action for
+//     workflows was looked for. The init list does not say what the model is
+//     offered, so nothing read from it can tell when another listed tool
+//     (write_to_file, sed_file, notebook_execution, send_command_input, the
+//     browser's) starts being offered, and none of those was tried under the
+//     rules either. So agy does not narrow: Narrow is false for a skill
+//     without the shell or the edit tools, which then runs on kōjō's own
+//     agent before the CLI starts, as on Codex, and kōjō writes no
+//     `command(*)` or `write_file(*)` rule. (For a day kōjō kept a list of
+//     the tools 1.5.3 was tried with and stopped a narrowed run whose init
+//     event listed another, which was every run: the same result after a
+//     CLI start, with a list to keep true against each release.)

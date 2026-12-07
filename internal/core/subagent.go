@@ -321,7 +321,8 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			var offered []string
 			switch {
 			case errors.As(err, &ut):
-				// The CLI offers tools its narrowing was never tried on.
+				// The CLI offers tools the skill does not allow it, or went to
+				// work without listing any.
 				reason, offered = fallbackUnverified, ut.tools
 			case errors.As(err, &rc):
 				// The workspace now holds configuration the CLI would load.
@@ -398,8 +399,8 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 }
 
 // fallBack records that a skill runs on kōjō's agent instead of the CLI
-// ch names, with the reason (and the tools a CLI offered that were never
-// tried, for unverified_tools). A request that named the engine itself
+// ch names, with the reason (and the tools a CLI offered that the skill
+// does not allow it, for unverified_tools). A request that named the engine itself
 // gets an error instead, so a comparison of engines never runs the wrong
 // one; a skill with no sandbox is not one a CLI can run, so it runs on
 // kōjō's agent whatever the request names.

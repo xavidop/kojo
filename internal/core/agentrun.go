@@ -36,8 +36,9 @@ const (
 	fallbackNotConfigured = "engine not configured"
 	fallbackRoot          = "Claude Code refuses to run as root"
 	// fallbackUnverified is a narrowed run whose CLI offered a tool its
-	// adapter's narrowing was not verified against (agents.ToolChecker):
-	// the run is stopped as it starts.
+	// adapter did not allow it (agents.ToolChecker), or went to work
+	// without saying which tools it offers: the run is stopped when that
+	// is seen.
 	fallbackUnverified = "unverified_tools"
 	// With the engine's, the credential's or the path's name.
 	fallbackNarrow     = "skill tools cannot be narrowed on %s"
@@ -77,13 +78,18 @@ const (
 const interruptedNote = "An earlier run of this task was interrupted when kōjō restarted, and it may have left changes in the workspace. " +
 	"Look at the working tree (git status, git diff) before you start, and build on those changes or undo them."
 
-// errUnverifiedTools stops a narrowed run whose CLI offers tools its
-// adapter's narrowing was not tried on (ruling R12): a deny rule may not
-// reach them. runSkill runs the attempt on kōjō's agent instead.
+// unverifiedToolsError stops a narrowed run whose CLI offers tools its
+// adapter did not allow it (agents.ToolChecker): the narrowing did not
+// take, or the CLI has a tool the adapter does not know. With no tools it
+// is a run that went to work before it said which tools it offers, so
+// nothing was checked. runSkill runs the attempt on kōjō's agent instead.
 type unverifiedToolsError struct{ tools []string }
 
 func (e *unverifiedToolsError) Error() string {
-	return "the CLI offers tools its narrowing was not verified against: " + strings.Join(e.tools, ", ")
+	if len(e.tools) == 0 {
+		return "the CLI did not say which tools it offers before it went to work"
+	}
+	return "the CLI offers tools the skill does not allow it: " + strings.Join(e.tools, ", ")
 }
 
 // errCleanup marks a failure to clean up after what ran in a sandbox: a
@@ -620,6 +626,7 @@ type cliRun struct {
 
 	model        string
 	in, out      int64
+	cached       int64 // tokens read from the provider's cache, not in `in`
 	cost         float64
 	reportedCost float64
 	last         string
@@ -627,6 +634,7 @@ type cliRun struct {
 	notes        []string
 	halted       error
 	unverified   []string
+	listed       bool // a narrowed run's tool list was seen and passed
 	msgs         map[string]*cliTurn
 	tools        map[string]*cliTool
 	bridged      map[string]bool
@@ -721,7 +729,7 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	}
 
 	outcome := c.outcome(res, err)
-	out := map[string]any{"outcome": outcome, "turns": *turns, "cost_usd": c.cost, "tokens_in": c.in, "tokens_out": c.out}
+	out := map[string]any{"outcome": outcome, "turns": *turns, "cost_usd": c.cost, "tokens_in": c.in, "tokens_out": c.out, "tokens_cached": c.cached}
 	if c.result != nil {
 		out["result"] = clipStep(c.result.Text)
 		out["reported_cost_usd"] = c.reportedCost
@@ -981,11 +989,33 @@ func (c *cliRun) note(text string) {
 	}
 }
 
+// checker is the adapter's check of the tools a run offers, for a narrowed
+// run on an adapter that has one; nil otherwise.
+func (c *cliRun) checker() agents.ToolChecker {
+	if !c.ch.narrowed() {
+		return nil
+	}
+	tc, _ := c.ch.Adapter.(agents.ToolChecker)
+	return tc
+}
+
 // handle turns one event of the CLI's stream into steps, cost and limit
 // checks. It runs on the goroutine that reads the stream; once the run is
 // halted the rest of the stream is read and dropped.
+//
+// A narrowed run whose adapter checks its tools is checked closed: a turn,
+// a tool call, a tool's result or the run's result that arrives before a
+// tool list was seen and passed stops the run like a list with a tool it
+// should not have (an init event without the list, or none). That event is
+// dropped with the rest of the stream.
 func (c *cliRun) handle(e agents.Event) {
 	if c.halted != nil {
+		return
+	}
+	if e.Kind != agents.Note && !c.listed && c.checker() != nil {
+		err := &unverifiedToolsError{}
+		c.note(err.Error())
+		c.halt(err)
 		return
 	}
 	switch e.Kind {
@@ -993,14 +1023,14 @@ func (c *cliRun) handle(e agents.Event) {
 		if e.Model != "" {
 			c.model = e.Model
 		}
-		if len(e.Tools) > 0 && c.ch.narrowed() {
-			if tc, ok := c.ch.Adapter.(agents.ToolChecker); ok {
-				if bad := tc.Unverified(e.Tools); len(bad) > 0 {
-					c.unverified = bad
-					c.halt(&unverifiedToolsError{tools: bad})
-					return
-				}
+		if tc := c.checker(); tc != nil && len(e.Tools) > 0 {
+			cfg := agents.Config{NoShell: c.ch.noShell, NoEdit: c.ch.noEdit, Web: c.ch.web}
+			if bad := tc.Unverified(cfg, e.Tools); len(bad) > 0 {
+				c.unverified = bad
+				c.halt(&unverifiedToolsError{tools: bad})
+				return
 			}
+			c.listed = true
 		}
 		if e.Text != "" {
 			c.note(e.Text)
@@ -1019,8 +1049,9 @@ func (c *cliRun) handle(e agents.Event) {
 }
 
 // turn records a model turn: a model step named after the skill, priced
-// with the engine's price and added to the session's totals as generate
-// does, then the limits. A message seen before adds its text to its step.
+// with the engine's price (input, output, and the input read from the
+// provider's cache) and added to the session's totals as generate does,
+// then the limits. A message seen before adds its text to its step.
 // A turn counts toward max_steps when it is a new message, or one without
 // an ID that says something; a turn with only tokens (Codex's usage at the
 // end) is priced but not counted.
@@ -1039,12 +1070,19 @@ func (c *cliRun) turn(e agents.Event) {
 		}
 	}
 	counts := e.MessageID != "" || text != ""
-	if !counts && e.TokensIn+e.TokensOut == 0 {
+	if !counts && e.TokensIn+e.TokensOut+e.TokensCached == 0 {
 		return
 	}
 	model := firstNonEmpty(e.Model, c.model)
-	cost := models.Cost(c.ch.Cfg.Price, e.TokensIn, e.TokensOut)
-	st, done := r.step(c.ctx, c.step, store.StepModel, c.purpose, map[string]any{"engine": c.ch.Name, "turn": *c.turns + 1})
+	// Tokens read from the provider's cache are not part of TokensIn in
+	// any adapter; they have a rate of their own (0 when the engine sets
+	// none). A step has no column for them, so its input names them.
+	cost := c.ch.Cfg.Price.Cost(e.TokensIn, e.TokensOut, e.TokensCached)
+	in := map[string]any{"engine": c.ch.Name, "turn": *c.turns + 1}
+	if e.TokensCached > 0 {
+		in["tokens_cached"] = e.TokensCached
+	}
+	st, done := r.step(c.ctx, c.step, store.StepModel, c.purpose, in)
 	st.Model, st.TokensIn, st.TokensOut, st.CostUSD = model, e.TokensIn, e.TokensOut, cost
 	done(map[string]any{"text": text}, nil)
 	if e.MessageID != "" {
@@ -1059,6 +1097,7 @@ func (c *cliRun) turn(e agents.Event) {
 	c.cost += cost
 	c.in += e.TokensIn
 	c.out += e.TokensOut
+	c.cached += e.TokensCached
 	r.e.Metrics.modelCall(c.ch.Name, &models.Response{Model: model, TokensIn: e.TokensIn, TokensOut: e.TokensOut, CostUSD: cost})
 	if counts {
 		if *c.turns >= c.steps {
