@@ -120,7 +120,9 @@ type Adapter interface {
 
 // Changer is implemented by an adapter whose results do not name their tool:
 // ReadEvents remembers each call's name by ID and sets ToolName and Changes
-// on the result that answers it.
+// on the result that answers it. A result that names no tool and whose call
+// ReadEvents does not hold (see MaxID) may have changed files: its Changes
+// is true.
 type Changer interface {
 	Changes(tool string) bool
 }

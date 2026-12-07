@@ -31,8 +31,9 @@ const MaxLine = 16 << 20
 //     the text of openTexts unfinished responses at once.
 //
 // A forgotten ID reads as one never seen: its next line is a new message or
-// a new call, and a result finds no call. A stream can name a new ID at any
-// time, so forgetting one gives it nothing it did not have.
+// a new call, and a result finds no call. Such a result has no name and, on
+// an adapter that is a Changer, counts as a change. A stream can name a new
+// ID at any time, so forgetting one gives it nothing it did not have.
 //
 // One line is read whole, up to MaxLine, and what an event carries of it
 // (a turn's text, a tool's input and output) goes to the caller as it came:
@@ -215,11 +216,18 @@ func ReadEventsWhile(r io.Reader, a Adapter, emit func(Event) bool) error {
 					case ToolCall:
 						calls.set(e.ToolID, clip(e.ToolName, MaxName))
 					case ToolResult:
-						if name, ok := calls.get(e.ToolID); ok {
+						name, ok := calls.get(e.ToolID)
+						switch {
+						case ok:
 							e.ToolName = name
 							if ch != nil {
 								e.Changes = ch.Changes(name)
 							}
+						case e.ToolName == "" && ch != nil:
+							// No call to take the name from, forgotten or
+							// never shown: it cannot be taken for a reading
+							// tool's result.
+							e.Changes = true
 						}
 					}
 					if !emit(e) {

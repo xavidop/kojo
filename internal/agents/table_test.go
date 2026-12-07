@@ -61,8 +61,8 @@ func TestATableHoldsItsSizeAndForgetsTheOldest(t *testing.T) {
 
 // A forgotten ID reads as one never seen, which a stream can name at any
 // time: a call named again is a call again, and a result whose call is
-// forgotten has no name. On Grok, whose lines these are, it then counts as
-// a change; on Claude Code it does not.
+// forgotten has no name. It then counts as a change, on Grok, whose lines
+// these are, and on Claude Code (TestAResultWithNoKnownCallCountsAsAChange).
 func TestAForgottenIDIsANewOne(t *testing.T) {
 	call := func(id, status string) string {
 		return `{"type":"tool_call","toolCallId":"` + id + `","toolName":"read_file","status":"` + status + `"}` + "\n"
@@ -97,4 +97,45 @@ func TestAForgottenIDIsANewOne(t *testing.T) {
 	evs = readAll(t, "agy", in.String())
 	require.Len(t, evs, 4*openTexts+1)
 	assert.Equal(t, "Hello, world", evs[4*openTexts].Text)
+}
+
+// Re-review of the residual round, Minor 1: Claude Code's result does not
+// name its tool, so ReadEvents takes the name and Changes from the call. A
+// result whose call it no longer holds, or never saw, is not a reading
+// tool's: it may have changed files, and the provenance snapshot is taken.
+func TestAResultWithNoKnownCallCountsAsAChange(t *testing.T) {
+	call := func(id, name string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"` + name + `","input":{}}]}}` + "\n"
+	}
+	result := func(id string) string {
+		return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":"ok"}]}}` + "\n"
+	}
+	var in strings.Builder
+	in.WriteString(call("first", "Write"))
+	for i := range tableSize {
+		in.WriteString(call(fmt.Sprint("c", i), "Read"))
+	}
+	in.WriteString(result("first"))
+	in.WriteString(result("c5"))
+	in.WriteString(result("never-called"))
+	var results []Event
+	for _, e := range readAll(t, "claude-code", in.String()) {
+		if e.Kind == ToolResult {
+			results = append(results, e)
+		}
+	}
+	require.Len(t, results, 3)
+	forgotten, known, unseen := results[0], results[1], results[2]
+	assert.Empty(t, forgotten.ToolName)
+	assert.True(t, forgotten.Changes, "the Write whose call is forgotten")
+	assert.Equal(t, "Read", known.ToolName)
+	assert.False(t, known.Changes, "a known reading tool's result is still no change")
+	assert.Empty(t, unseen.ToolName)
+	assert.True(t, unseen.Changes, "a result whose call the stream never showed")
+
+	// A result that names its tool keeps what its adapter said of it.
+	evs := readAll(t, "agy", `{"event":"step_update","step_update":{"conversation_id":"c","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file"}}`+"\n")
+	require.Len(t, evs, 2)
+	assert.Equal(t, "read_file", evs[1].ToolName)
+	assert.False(t, evs[1].Changes)
 }
