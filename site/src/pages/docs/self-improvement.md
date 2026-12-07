@@ -68,6 +68,7 @@ The model answers with the complete new `SKILL.md` and `goals.yaml` (or leaves o
 A proposal writes `SKILL.md` and `goals.yaml`. Every other file of the skill is copied from the version in use. Then kōjō parses the proposed skill and compares it with the one in use, field by field. These are refused, and the proposal is closed as `refused` with the list:
 
 - a new tool, a renamed skill, or a higher model tier (or a tier kōjō cannot rank);
+- a new [MCP server](/docs/mcp-servers/) in the front matter's `mcp:` list (dropping one is allowed);
 - any change to any file other than `SKILL.md` and `goals.yaml`, the kit first of all: image, resources, egress hosts, credentials, `needs_docker`, setup commands, or a `kit:` pointing at another file;
 - removing `no_changes`, or `confidential`;
 - a check on a skill that has no sandbox, or a new or rewritten check command on a skill without the `exec` tool (a check is a command);
