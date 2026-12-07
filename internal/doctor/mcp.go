@@ -78,6 +78,36 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		return OK, "a command server runs in the session's sandbox: checked at first use"
 	}
 
+	tools, failed := ListMCPTools(ctx, boot, name, srv)
+	if failed != "" {
+		return Fail, failed
+	}
+	have := make([]string, 0, len(tools))
+	for _, t := range tools {
+		have = append(have, t.Name)
+	}
+	var secret string
+	if nc, ok := lookupCredential(boot, srv.Credential); ok {
+		secret = nc.Value
+	}
+	var missing []string
+	for _, want := range srv.Tools {
+		if want != "*" && !slices.Contains(have, want) {
+			missing = append(missing, redact(clip(want), secret))
+		}
+	}
+	if len(missing) > 0 {
+		return Fail, fmt.Sprintf("the server does not offer %s (it offers %d tools)", strings.Join(missing, ", "), len(have))
+	}
+	return OK, fmt.Sprintf("connected, %d tools offered", len(have))
+}
+
+// ListMCPTools dials a url server from this host with its credential's
+// header and lists its tools. When it cannot, tools is nil and failed says
+// why in fixed words: what kind of failure it was, never the server's own
+// text or the header's value (the raw error goes to the log, with the key
+// taken out). srv must be a url server.
+func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
 	o := mcpclient.Options{Timeout: min(srv.TimeoutOrDefault(), mcpProbeTimeout)}
 	var secret string
 	if boot != nil {
@@ -86,7 +116,7 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 	if srv.Credential != "" {
 		nc, ok := lookupCredential(boot, srv.Credential)
 		if !ok {
-			return Fail, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(srv.Credential))
+			return nil, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(srv.Credential))
 		}
 		o.Header, o.Value = nc.HeaderName(), nc.HeaderValue()
 		secret = nc.Value
@@ -96,12 +126,9 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		s = redact(s, o.Value)
 		return redact(clip(s), secret)
 	}
-	// The detail says what kind of failure it was, in fixed words: the
-	// server's own text may quote its answer or the key. The raw error goes
-	// to the log, with the key taken out.
-	fail := func(what string, err error) (string, string) {
+	fail := func(what string, err error) ([]mcpclient.Tool, string) {
 		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", scrub(err.Error()))
-		return Fail, what + ": " + failureKind(err)
+		return nil, what + ": " + failureKind(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, mcpProbeTimeout)
@@ -111,22 +138,12 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		return fail("cannot connect", err)
 	}
 	defer func() { _ = cl.Close() }()
-	tools, err := cl.Tools(ctx)
+	tools, err = cl.Tools(ctx)
 	if err != nil {
 		return fail("cannot list its tools", err)
 	}
-	have := make([]string, 0, len(tools))
-	for _, t := range tools {
-		have = append(have, t.Name)
+	if tools == nil {
+		tools = []mcpclient.Tool{}
 	}
-	var missing []string
-	for _, want := range srv.Tools {
-		if want != "*" && !slices.Contains(have, want) {
-			missing = append(missing, scrub(want))
-		}
-	}
-	if len(missing) > 0 {
-		return Fail, fmt.Sprintf("the server does not offer %s (it offers %d tools)", strings.Join(missing, ", "), len(have))
-	}
-	return OK, fmt.Sprintf("connected, %d tools offered", len(have))
+	return tools, ""
 }

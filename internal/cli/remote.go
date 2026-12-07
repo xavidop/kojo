@@ -856,7 +856,7 @@ func readAll(cmd *cobra.Command) ([]byte, error) {
 }
 
 func mcpCmd(g *globals) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use: "mcp", GroupID: "use", Args: cobra.NoArgs,
 		Short: "Serve the Model Context Protocol on stdio, for editors and coding agents",
 		Long: `Run an MCP server on stdin and stdout that lets an editor or another coding
@@ -881,4 +881,6 @@ Bearer token.`,
 			return nil
 		},
 	}
+	cmd.AddCommand(mcpServersCmd(g))
+	return cmd
 }

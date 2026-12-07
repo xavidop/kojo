@@ -346,6 +346,12 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(NoInput) call { return call{method: "GET", path: "/stats"} })
 	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository, skill and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. People (everyone with an entry or spend this month, most spent first) are listed for the operator role and up only. The install is shown against the daily and monthly budgets of settings/models.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/limits"} })
+	add(s, c, "kojo_agents", "List coding-agent engines", "List the engines that apply to the org, or to a repository when repo is set (its settings/agents merged over the org's): kojo, kōjō's own agent, and each coding-agent CLI configured, with the skills that run on it, whether it is the default, and doctor's verdict (is the key accepted by the provider). A verdict is kept for 60 seconds. Needs the operator role.", reads,
+		func(in RepoInput) call { return call{method: "GET", path: "/agents", query: query("repo", in.Repo)} })
+	add(s, c, "kojo_mcp_servers", "List MCP servers", "List the external MCP servers that apply in a scope (org by default; a repository's settings/mcp merged over the org's) with the tools each url server offers now, read from the server. A server that cannot be reached has live null and an error in fixed words. Credentials are not shown. Needs the admin role.", reads,
+		func(in ScopeInput) call {
+			return call{method: "GET", path: "/mcp/servers", query: query("scope", in.Scope)}
+		})
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,

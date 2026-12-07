@@ -1,0 +1,235 @@
+package dashboard
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/doctor"
+	"github.com/xavidop/kojo/internal/store"
+)
+
+const (
+	// verdictTTL is how long a doctor verdict of an engine is kept, so a page
+	// load does not send every engine's key to its provider each time.
+	verdictTTL = 60 * time.Second
+	// probeTimeout bounds the check of one engine or one MCP server.
+	probeTimeout = 10 * time.Second
+	// probeWidth is how many engines or servers are checked at once.
+	probeWidth = 8
+	// maxLiveTools bounds the tools listed for one server.
+	maxLiveTools = 500
+)
+
+// verdict is doctor's answer for one engine entry.
+type verdict struct {
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+// verdictCache keeps verdicts per engine name and configuration, per
+// process. The zero value is ready to use.
+type verdictCache struct {
+	mu sync.Mutex
+	m  map[string]cachedVerdict
+}
+
+type cachedVerdict struct {
+	v       verdict
+	expires time.Time
+}
+
+func (c *verdictCache) get(key string) (verdict, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[key]
+	if !ok || time.Now().After(e.expires) {
+		return verdict{}, false
+	}
+	return e.v, true
+}
+
+func (c *verdictCache) put(key string, v verdict) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]cachedVerdict{}
+	}
+	now := time.Now()
+	for k, e := range c.m {
+		if now.After(e.expires) {
+			delete(c.m, k)
+		}
+	}
+	c.m[key] = cachedVerdict{v, now.Add(verdictTTL)}
+}
+
+// engineRow is one engine of GET /agents.
+type engineRow struct {
+	Engine  string   `json:"engine"`
+	Model   string   `json:"model"`
+	Version string   `json:"version"`
+	Skills  []string `json:"skills"`
+	Default bool     `json:"default"`
+	Doctor  verdict  `json:"doctor"`
+}
+
+// agents is GET /api/v1/agents[?repo=<id>]: the engines that apply (the
+// org's, merged with the repository's when repo is set) and kōjō's own
+// agent, each with the skills that run on it and doctor's verdict. A
+// verdict is kept 60 seconds per engine entry, and kojo is never probed.
+func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
+	if s.d.Config == nil {
+		writeError(w, http.StatusServiceUnavailable, "no config: engines are not available")
+		return
+	}
+	repo := r.URL.Query().Get("repo")
+	if repo != "" && !validScope(store.RepoScope(repo)) {
+		s.fail(w, r, bad("repo must be <forge>/<owner>/<name>"))
+		return
+	}
+	set := s.d.Config.Snapshot(repo).Agents
+	def := set.EngineFor("")
+
+	rows := []engineRow{{
+		Engine:  config.EngineKojo,
+		Skills:  skillsOn(set, config.EngineKojo),
+		Default: def == config.EngineKojo,
+		Doctor:  verdict{Status: doctor.OK, Detail: "kōjō's own agent: no coding-agent CLI"},
+	}}
+	names := make([]string, 0, len(set.Engines))
+	for n := range set.Engines {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	cli := make([]engineRow, len(names))
+	forEach(len(names), func(i int) {
+		n := names[i]
+		cfg := set.Engines[n]
+		cli[i] = engineRow{
+			Engine: n, Model: cfg.Model, Version: cfg.Version,
+			Skills: skillsOn(set, n), Default: def == n,
+			Doctor: s.engineVerdict(r.Context(), n, cfg),
+		}
+	})
+	writeJSON(w, http.StatusOK, append(rows, cli...))
+}
+
+// skillsOn lists the skills the settings name for an engine.
+func skillsOn(set config.AgentSettings, engine string) []string {
+	out := []string{}
+	for sk, e := range set.Skills {
+		if e == engine {
+			out = append(out, sk)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.EngineConfig) verdict {
+	b, _ := json.Marshal(cfg)
+	key := name + "\x00" + string(b)
+	if v, ok := s.verdicts.get(key); ok {
+		return v
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	st, det := doctor.CheckEngine(ctx, s.d.Boot, name, cfg)
+	v := verdict{Status: st, Detail: det}
+	s.verdicts.put(key, v)
+	return v
+}
+
+// forEach runs f for 0..n-1, probeWidth at a time, and waits.
+func forEach(n int, f func(i int)) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, probeWidth)
+	for i := range n {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			f(i)
+		}()
+	}
+	wg.Wait()
+}
+
+// liveTool is a tool a server offers now. Its name and description come
+// from the server: data, not instructions.
+type liveTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReadOnly    bool   `json:"read_only"`
+	Destructive bool   `json:"destructive"`
+}
+
+// serverRow is one server of GET /mcp/servers. Live is null for a command
+// server (it runs in a session's sandbox and is not dialled) and for a url
+// server that could not be listed, with Error saying why in fixed words.
+type serverRow struct {
+	Name         string     `json:"name"`
+	URL          string     `json:"url,omitempty"`
+	Command      []string   `json:"command,omitempty"`
+	ToolsAllowed []string   `json:"tools_allowed"`
+	Skills       []string   `json:"skills"`
+	Live         []liveTool `json:"live"`
+	Error        string     `json:"error,omitempty"`
+}
+
+// mcpServers is GET /api/v1/mcp/servers[?scope=org|repo:<id>]: the servers
+// that apply in the scope (a repository's merged over the org's), with the
+// tools each url server offers now. Credentials are not shown.
+func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
+	if s.d.Config == nil {
+		writeError(w, http.StatusServiceUnavailable, "no config: servers are not available")
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if scope == "" {
+		scope = store.ScopeOrg
+	}
+	if !validScope(scope) {
+		s.fail(w, r, bad("scope must be org or repo:<forge/owner/name>"))
+		return
+	}
+	repo := ""
+	if scope != store.ScopeOrg {
+		repo = scope[len("repo:"):]
+	}
+	servers := s.d.Config.Snapshot(repo).MCP.Servers
+	names := make([]string, 0, len(servers))
+	for n := range servers {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	rows := make([]serverRow, len(names))
+	forEach(len(names), func(i int) {
+		n := names[i]
+		srv := servers[n]
+		row := serverRow{Name: n, URL: srv.URL, Command: srv.Command,
+			ToolsAllowed: nonNil(srv.Tools), Skills: nonNil(srv.Skills)}
+		if srv.URL != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+			defer cancel()
+			tools, failed := doctor.ListMCPTools(ctx, s.d.Boot, n, srv)
+			if failed != "" {
+				row.Error = failed
+			} else {
+				row.Live = make([]liveTool, 0, min(len(tools), maxLiveTools))
+				for _, t := range tools[:min(len(tools), maxLiveTools)] {
+					row.Live = append(row.Live, liveTool{Name: t.Name, Description: t.Description,
+						ReadOnly: t.ReadOnly != nil && *t.ReadOnly, Destructive: t.Destructive != nil && *t.Destructive})
+				}
+			}
+		}
+		rows[i] = row
+	})
+	writeJSON(w, http.StatusOK, rows)
+}

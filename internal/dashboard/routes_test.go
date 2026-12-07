@@ -45,6 +45,9 @@ var routeRoles = map[string]string{
 	"GET /api/v1/stats":  viewer,
 	"GET /api/v1/limits": viewer,
 
+	"GET /api/v1/agents":      operator,
+	"GET /api/v1/mcp/servers": admin,
+
 	"GET /api/v1/sessions":                    viewer,
 	"POST /api/v1/sessions":                   operator,
 	"GET /api/v1/sessions/{id}":               viewer,
