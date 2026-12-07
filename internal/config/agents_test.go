@@ -44,7 +44,15 @@ func TestAgentSettingsValidate(t *testing.T) {
 		"an https source no host":   engineJSON(`"plugins":[{"name":"p","source":"https://","ref":"` + sha40 + `"}]`),
 		"an absolute path":          engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + sha40 + `","path":"/etc"}]`),
 		"a path with ..":            engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + sha40 + `","path":"a/../../b"}]`),
-		"an empty arg":              engineJSON(`"args":["--ok",""]`),
+		"a name that climbs":        engineJSON(`"plugins":[{"name":"../x","source":"github.com/a/b","ref":"` + sha40 + `"}]`),
+		"a name with a slash":       engineJSON(`"plugins":[{"name":"a/b","source":"github.com/a/b","ref":"` + sha40 + `"}]`),
+		"a name of dots":            engineJSON(`"plugins":[{"name":"..","source":"github.com/a/b","ref":"` + sha40 + `"}]`),
+		"two plugins of one name": engineJSON(`"plugins":[{"name":"p","source":"github.com/a/b","ref":"` + sha40 + `"},` +
+			`{"name":"P","source":"github.com/a/c","ref":"` + sha40 + `"}]`),
+		"a source with a user":     engineJSON(`"plugins":[{"name":"p","source":"https://me:secret@example.com/p.git","ref":"` + sha40 + `"}]`),
+		"a source with a wildcard": engineJSON(`"plugins":[{"name":"p","source":"https://*.example.com/p.git","ref":"` + sha40 + `"}]`),
+		"a source with a bad port": engineJSON(`"plugins":[{"name":"p","source":"https://example.com:99999/p.git","ref":"` + sha40 + `"}]`),
+		"an empty arg":             engineJSON(`"args":["--ok",""]`),
 	}
 	for name, body := range bad {
 		_, err := config.DecodeObject(config.ObjAgents, []byte(body))

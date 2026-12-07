@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -158,8 +159,17 @@ func (e EngineConfig) validate() error {
 		}
 	}
 	for i, p := range e.Plugins {
-		if err := p.validate(); err != nil {
+		if err := p.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("plugins[%d]: %w", i, err))
+		}
+		// Each plugin has a directory of its own, named after it; a case-
+		// insensitive file system would give two names that differ only in
+		// case the same one.
+		for _, q := range e.Plugins[:i] {
+			if strings.EqualFold(p.Name, q.Name) {
+				errs = append(errs, fmt.Errorf("plugins[%d]: the name %q is taken by another plugin", i, p.Name))
+				break
+			}
 		}
 	}
 	for i, arg := range e.Args {
@@ -170,13 +180,18 @@ func (e EngineConfig) validate() error {
 	return errors.Join(errs...)
 }
 
-func (p AgentPlugin) validate() error {
+// Validate checks one plugin: its name is one path segment (it names the
+// plugin's directory), its source a GitHub repository or an https URL
+// with no user or password in it (a private repository's host gets the
+// plugin's credential instead), its ref a full commit SHA, and its path
+// stays inside the source. The core checks it again before a fetch.
+func (p AgentPlugin) Validate() error {
 	var errs []error
 	if !pluginName.MatchString(p.Name) {
-		errs = append(errs, fmt.Errorf("name %q is not a plugin name", p.Name))
+		errs = append(errs, fmt.Errorf("name %q is not a plugin name (letters, digits, dots, dashes and underscores, starting with a letter or digit)", p.Name))
 	}
 	if !validPluginSource(p.Source) {
-		errs = append(errs, fmt.Errorf("source %q is neither github.com/<owner>/<repo> nor an https:// URL", p.Source))
+		errs = append(errs, fmt.Errorf("source %q is neither github.com/<owner>/<repo> nor an https:// URL with a host and no user or password", p.Source))
 	}
 	if !fullSHA.MatchString(p.Ref) {
 		errs = append(errs, fmt.Errorf("ref %q is not a full 40-character commit SHA", p.Ref))
@@ -196,7 +211,8 @@ func validPluginSource(s string) bool {
 	}
 	if strings.HasPrefix(s, "https://") {
 		u, err := url.Parse(s)
-		return err == nil && u.Host != ""
+		return err == nil && u.Hostname() != "" && u.User == nil && !strings.Contains(u.Host, "*") &&
+			ValidHostPattern(sandbox.EgressHost(u)) == nil
 	}
 	return false
 }

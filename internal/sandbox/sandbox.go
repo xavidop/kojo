@@ -160,6 +160,11 @@ type CredentialRef struct {
 	// kit's file cannot set them, and they are not encoded.
 	Header string `json:"-" yaml:"-"`
 	Format string `json:"-" yaml:"-"`
+	// GitFetch makes a named credential read-only on hosts that serve git
+	// (HostCredential.ReadOnly and GitFetch): it is set on git's fetch and
+	// nothing else. The core sets it for a coding-agent CLI's plugin, which
+	// is fetched and never pushed. In memory only, like Header.
+	GitFetch bool `json:"-" yaml:"-"`
 }
 
 // HostCredential is a resolved credential for one host: the header the proxy

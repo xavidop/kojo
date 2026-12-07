@@ -52,7 +52,8 @@ const (
 	agentsDir = ".kojo/agents"
 	// agentProbeTimeout bounds the look at the sandbox (agentProbe) and
 	// at the CLI's version; agentFileTimeout writing one file;
-	// agentInstallTimeout one install command; agentCleanupTimeout killing
+	// agentInstallTimeout one install command, cut to what is left of the
+	// sandbox's lifetime (boundedBySandbox); agentCleanupTimeout killing
 	// what is left of a run and restoring the policy.
 	agentProbeTimeout   = time.Minute
 	agentFileTimeout    = 30 * time.Second
@@ -191,7 +192,8 @@ func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbo
 	}
 	// While the run lasts the engine's key works for any process in the
 	// sandbox, a fork's code included.
-	if r.holdsForkCode(ctx) {
+	fork := r.holdsForkCode(ctx)
+	if fork {
 		return fall(fallbackFork)
 	}
 	probe, err := agentProbe(ctx, sb, ad.RepoPaths())
@@ -203,15 +205,28 @@ func (r *run) engineFor(ctx context.Context, sk *skills.Skill, sb sandbox.Sandbo
 	if name == "claude-code" && probe.uid == "0" {
 		return fall(fallbackRoot)
 	}
-	// repository_plugins counts in the repository's own object only
-	// (config.MergeAgents), for a trusted request on the repository's own
-	// code, and never for a skill whose tools are narrowed: a repository's
-	// settings could give back what the run turned off.
-	ch.repoConfig = cfg.RepositoryPlugins && r.ses.Repo != "" && (req.FollowUp == nil || !req.FollowUp.Foreign) && !ch.narrowed()
+	ch.repoConfig = repositoryConfig(cfg, req, r.ses.Repo, fork, ch.narrowed())
 	if len(probe.paths) > 0 && !ch.repoConfig {
 		return fall(fmt.Sprintf(fallbackRepoConfig, probe.paths[0]))
 	}
 	return ch
+}
+
+// repositoryConfig reports whether a CLI's run loads the repository's own
+// agent configuration (repository_plugins, docs/design.md §17.10, 6;
+// agents.Config.RepoConfig: Claude Code's project settings and .mcp.json,
+// Grok's --trust), and runs where it finds some (an adapter's RepoPaths)
+// instead of falling back. It counts in the repository's own
+// settings/agents only (config.MergeAgents drops the org's, so no one
+// object turns it on for every repository), for a trusted request on the
+// repository's own code: never on a fork's, never on a person's pull
+// request (FollowUp.Foreign), where whoever pushed there would choose the
+// CLI's hooks and servers. And never for a skill whose tools are narrowed
+// (ruling R10): a repository's settings could give back what the run
+// turned off.
+func repositoryConfig(cfg config.EngineConfig, req store.Request, repo string, fork, narrowed bool) bool {
+	foreign := req.FollowUp != nil && req.FollowUp.Foreign
+	return cfg.RepositoryPlugins && repo != "" && req.Actor.Trusted && !fork && !foreign && !narrowed
 }
 
 // engineCredentialResolves reports whether the engine's credential gives a
@@ -478,8 +493,12 @@ func (r *run) installAgent(ctx context.Context, parent string, a *agent, ch engi
 		return fmt.Errorf("apply the install's sandbox policy: %w", err)
 	}
 	for _, cmd := range cmds {
+		timeout, err := r.boundedBySandbox(agentInstallTimeout, "install "+ch.Name)
+		if err != nil {
+			return err
+		}
 		res, err := a.sb.Exec(ctx, sandbox.ExecRequest{Command: []string{"sh", "-c", cmd}, Env: r.agentEnv(ch),
-			Timeout: agentInstallTimeout, MaxOutput: 16 << 10})
+			Timeout: timeout, MaxOutput: 16 << 10})
 		if err != nil {
 			return fmt.Errorf("install %s: %w", ch.Name, err)
 		}
@@ -588,6 +607,7 @@ type cliRun struct {
 	ctx     context.Context
 	id      string // KOJO_AGENT_RUN
 	home    string // the CLI's home in the sandbox
+	plugins []agents.PluginDir
 	step    string // the agent step
 	prev    string // a.step before the run
 	purpose string
@@ -650,17 +670,29 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	if err := r.spendLimit(ctx, purpose); err != nil {
 		return "", err
 	}
-	timeout, err := r.agentTimeout(ch)
-	if err != nil {
+	// Checked before the install and the plugins too, so a sandbox with too
+	// little time left fails before either runs.
+	if _, err := r.agentTimeout(ch); err != nil {
 		return "", err
 	}
 	version, err := r.ensureAgent(ctx, parent, a, ch)
 	if err != nil {
 		return "", err
 	}
+	home := path.Join(ch.home, agentsDir, ch.Name)
+	plugins, err := r.fetchPlugins(ctx, parent, a, ch, home)
+	if err != nil {
+		return "", err
+	}
+	// The install and the fetch took their time from the sandbox's
+	// lifetime: the run gets what is left.
+	timeout, err := r.agentTimeout(ch)
+	if err != nil {
+		return "", err
+	}
 
 	st, done := r.step(ctx, parent, store.StepAgent, ch.Name+" run", map[string]any{"engine": ch.Name, "version": version, "model": ch.Cfg.Model})
-	c := &cliRun{r: r, a: a, ch: ch, ctx: ctx, id: store.NewID("ar"), home: path.Join(ch.home, agentsDir, ch.Name),
+	c := &cliRun{r: r, a: a, ch: ch, ctx: ctx, id: store.NewID("ar"), home: home, plugins: plugins,
 		step: st.ID, prev: a.step, purpose: purpose, turns: turns, steps: sk.Steps(), model: ch.Cfg.Model,
 		msgs: map[string]*cliTurn{}, tools: map[string]*cliTool{}, bridged: map[string]bool{}}
 	started := time.Now()
@@ -740,7 +772,7 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 		KeyEnv: key.Env, KeyValue: sandbox.Placeholder(ch.Cfg.Credential), System: system,
 		SystemFile: path.Join(c.home, "system.md"), PromptFile: path.Join(c.home, "prompt.md"), MCPCommand: b.Command(),
 		MaxTurns: c.steps, BudgetUSD: r.budgetLeft(), NoShell: ch.noShell, NoEdit: ch.noEdit, Web: ch.web,
-		RepoConfig: ch.repoConfig, Args: ch.Cfg.Args}
+		PluginDirs: c.plugins, RepoConfig: ch.repoConfig, Args: ch.Cfg.Args}
 	files, err := ch.Adapter.Files(cfg)
 	if err != nil {
 		return "", nil, permanent("%s: %v", ch.Name, err)
@@ -750,7 +782,9 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 	if err := writeAgentFiles(ctx, a.sb, c.home, files); err != nil {
 		return "", nil, err
 	}
-	// Plugins are Task 13's (ch.Cfg.Plugins are not fetched yet).
+	if err := c.loadPlugins(cfg); err != nil {
+		return "", nil, err
+	}
 
 	// Set before the apply: one that failed half way (a driver that
 	// changes rules one by one) is undone by finish too.

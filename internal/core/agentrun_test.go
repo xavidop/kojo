@@ -140,6 +140,11 @@ type cliSetup struct {
 	goals  string                // the change skill's goals.yaml
 	skill  string                // the change skill's SKILL.md
 	fork   bool                  // a pull request from a fork, #pr
+	person bool                  // ana's pull request from the repository's branch feature, #pr
+	// repoAgents is the repository's own settings/agents, laid over the
+	// org's (agents).
+	repoAgents *config.AgentSettings
+	recordings string // kōjō's own agent; default cliRecordings
 }
 
 type cliFixture struct {
@@ -171,14 +176,18 @@ func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
 	x := &cliFixture{t: t, f: f, repo: f.addRepo("acme/adder", files)}
 	f.SetPermission(x.repo, "ana", forge.PermissionWrite)
 	f.SetPermission(x.repo, "eve", forge.PermissionRead)
-	if s.fork {
+	if s.fork || s.person {
 		fx := &fuFixture{f: f, repo: x.repo}
 		fx.addBranch(t, "feature", "main")
 		f.push(x.repo, "feature", "a person's commit", map[string]string{"NOTES.md": "ana's notes\n"})
-		x.pr = fx.addPR(t, forge.PullRequest{Title: "A feature", Head: "feature", Author: "ana", Fork: true, HeadRepo: "ana/adder"})
+		pr := forge.PullRequest{Title: "A feature", Head: "feature", Author: "ana"}
+		if s.fork {
+			pr.Fork, pr.HeadRepo = true, "ana/adder"
+		}
+		x.pr = fx.addPR(t, pr)
 	}
 
-	h := newHarness(t, cliRecordings, map[string]forge.Forge{"github": f}, nil)
+	h := newHarness(t, firstNonEmptyString(s.recordings, cliRecordings), map[string]forge.Forge{"github": f}, nil)
 	x.h = h
 	skill, goals := firstNonEmptyString(s.skill, cliChangeSkill), firstNonEmptyString(s.goals, cliGoals)
 	h.putSkill("change", map[string]string{"SKILL.md": skill, "goals.yaml": goals})
@@ -201,6 +210,10 @@ func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
 	}
 	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjAgents, agents, "test", "")
 	require.NoError(t, err)
+	if s.repoAgents != nil {
+		_, err := h.cfg.Put(context.Background(), store.RepoScope(fuRepoID), config.ObjAgents, *s.repoAgents, "test", "")
+		require.NoError(t, err)
+	}
 
 	dir := t.TempDir()
 	x.script, x.log = filepath.Join(dir, "script.yaml"), filepath.Join(dir, "log")

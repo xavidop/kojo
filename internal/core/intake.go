@@ -368,7 +368,8 @@ func (e *Engine) addSchedule(ctx context.Context, ap *store.Approval, who string
 // reference lists. It needs hosts: a key with no host to set it on would be
 // of no use, and naming none is more likely a mistake than a wish. A
 // reference with a header of its own (an engine's key) is sent in that
-// header and format instead of the credential's.
+// header and format instead of the credential's; one marked GitFetch (a
+// CLI plugin's) is set on git's fetch only.
 func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sandbox.HostCredential, error) {
 	if len(ref.Hosts) == 0 {
 		return nil, fmt.Errorf("credential %s: the reference names no hosts to set it on", ref.Name)
@@ -384,6 +385,8 @@ func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sa
 		out = append(out, sandbox.HostCredential{
 			Name: ref.Name, Host: h, Header: nc.HeaderName(), Value: nc.HeaderValue(),
 			Placeholder: sandbox.Placeholder(ref.Name),
+			// A plugin's credential (agentplugins.go) only fetches.
+			ReadOnly: ref.GitFetch, GitFetch: ref.GitFetch,
 		})
 	}
 	return out, nil
