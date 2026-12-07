@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"runtime"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -14,46 +14,128 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// liveHeap is what is still reachable after a collection.
-func liveHeap() uint64 {
-	runtime.GC()
-	runtime.GC()
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return m.HeapAlloc
+// held is what a parser, or ReadEventsWhile, holds of a stream, measured on
+// its own state: the lengths and the counts of what it keeps.
+type held struct {
+	ids   int // the most IDs in one table
+	id    int // the longest ID kept
+	name  int // the longest model or tool name kept
+	text  int // the longest text kept
+	texts int // the texts of unfinished responses
+	line  int // the room of the line being read
 }
 
-func over(now, base uint64) uint64 {
-	if now < base {
-		return 0
+// table counts t into h: its IDs, and with each a value of it.
+func heldTable[V any](t *testing.T, h *held, tb *table[V], each func(V)) {
+	t.Helper()
+	n := 0
+	for e := tb.first; e != nil; e = e.next {
+		n++
+		h.id = max(h.id, len(e.id))
+		if each != nil {
+			each(e.v)
+		}
 	}
-	return now - base
+	require.Equal(t, len(tb.m), n, "the table's order holds what its map holds")
+	h.ids = max(h.ids, n)
 }
 
-// lineStream gives n lines, each made into one buffer, and measures the live
-// heap when the last was read and before it says EOF: whatever ReadEvents and
-// the adapter's parser keep of the stream is still held then.
+// fields fails when a parser's state has a field heldBy does not know, so
+// that a new one is measured too.
+func fields(t *testing.T, p any, n int) {
+	t.Helper()
+	require.Equal(t, n, reflect.TypeOf(p).Elem().NumField(), "%T has a field heldBy does not measure", p)
+}
+
+// heldBy measures a parser's state.
+func heldBy(t *testing.T, a Adapter) held {
+	t.Helper()
+	var h held
+	name := func(s string) { h.name = max(h.name, len(s)) }
+	last := func(s string) { h.text = max(h.text, len(s)) }
+	text := func(g *gathered) {
+		h.texts++
+		h.text = max(h.text, g.b.Len())
+	}
+	switch p := a.(type) {
+	case *grokParser:
+		fields(t, p, 7)
+		text(&p.text)
+		h.texts = 0 // the one response Grok writes at a time is no table's
+		last(p.last)
+		heldTable(t, &h, &p.calls, name)
+		heldTable(t, &h, &p.resulted, nil)
+	case *agyParser:
+		fields(t, p, 8)
+		name(p.model)
+		last(p.last)
+		heldTable(t, &h, &p.text, text)
+		heldTable(t, &h, &p.calls, name)
+		heldTable(t, &h, &p.resulted, nil)
+	case *claudeParser:
+		fields(t, p, 6)
+		name(p.model)
+		heldTable(t, &h, &p.seen, nil)
+	case *codexParser:
+		fields(t, p, 3)
+		last(p.last)
+	default:
+		t.Fatalf("%T is not a parser this test measures", a)
+	}
+	return h
+}
+
+// heldReading measures what a ReadEventsWhile holds, its parser included.
+func heldReading(t *testing.T, rd *reading) held {
+	t.Helper()
+	fields(t, rd, 4)
+	h := heldBy(t, rd.parser)
+	heldTable(t, &h, &rd.calls, func(s string) { h.name = max(h.name, len(s)) })
+	heldTable(t, &h, &rd.counted, nil)
+	h.line = cap(rd.line)
+	return h
+}
+
+// maxGathered is the most a gathered text holds: the white space a text
+// begins with and the text, each up to MaxText bytes and one character.
+const maxGathered = 2 * (MaxText + utf8.UTFMax)
+
+// bounded asserts what the top of stream.go says is kept, whatever the
+// stream's length and whatever a line carries.
+func (h held) bounded(t *testing.T) {
+	t.Helper()
+	assert.LessOrEqual(t, h.ids, tableSize, "IDs in one table")
+	assert.LessOrEqual(t, h.id, MaxID, "the longest ID kept")
+	assert.LessOrEqual(t, h.name, MaxName, "the longest name kept")
+	assert.LessOrEqual(t, h.text, maxGathered, "the longest text kept")
+	assert.LessOrEqual(t, h.texts, openTexts, "the unfinished responses whose text is kept")
+}
+
+// lineStream gives n lines, each made into one buffer. When the last was
+// read and before it says EOF it calls end: whatever ReadEventsWhile and the
+// adapter's parser keep of the stream is still held then.
 type lineStream struct {
-	n, i int
-	line func(i int, buf []byte) []byte
-	buf  []byte
-	rest []byte
-	base uint64
-	held uint64
-	done bool
+	n, i    int
+	line    func(i int, buf []byte) []byte
+	buf     []byte
+	rest    []byte
+	longest int
+	end     func()
+	done    bool
 }
 
 func (s *lineStream) Read(p []byte) (int, error) {
 	if len(s.rest) == 0 {
 		if s.i == s.n {
 			if !s.done {
-				s.done, s.buf, s.rest = true, nil, nil
-				s.held = over(liveHeap(), s.base)
+				s.done = true
+				s.end()
 			}
 			return 0, io.EOF
 		}
 		s.buf = s.line(s.i, s.buf[:0])
 		s.rest = s.buf
+		s.longest = max(s.longest, len(s.buf))
 		s.i++
 	}
 	n := copy(p, s.rest)
@@ -64,14 +146,11 @@ func (s *lineStream) Read(p []byte) (int, error) {
 // pad is a megabyte a line carries as one value.
 var pad = strings.Repeat("x", 1<<20)
 
-// heldCap is the most a run's stream may leave held in these tests, the
-// line ReadEvents is reading included; a parser alone, half of it. megs
-// lines of a megabyte carry three times as much, and ids IDs took four
-// times a parser's share before the tables were bounded.
+// megs lines of a megabyte each are more than anything kept may hold of
+// them, and ids IDs are three times what a table holds.
 const (
-	heldCap = 8 << 20
-	megs    = 24
-	ids     = 100000
+	megs = 3
+	ids  = 3 * tableSize
 )
 
 type boundCase struct {
@@ -81,7 +160,12 @@ type boundCase struct {
 	line    func(i int, buf []byte) []byte
 	// direct is false for a case only ReadEvents' own tables hold.
 	direct bool
+	// full is true when the case names more IDs than a table holds.
+	full bool
 }
+
+// manyOpen is the case with more unfinished responses than are kept.
+const manyOpen = "more open responses than are kept"
 
 func boundCases() []boundCase {
 	f := func(format string, args func(i int) []any) func(int, []byte) []byte {
@@ -89,82 +173,100 @@ func boundCases() []boundCase {
 	}
 	return []boundCase{
 		{"text that no usage line ends", "grok", megs, f(`{"type":"text","data":"%s"}`,
-			func(int) []any { return []any{pad} }), true},
+			func(int) []any { return []any{pad} }), true, false},
 		{"tool calls with IDs and names of a megabyte", "grok", megs, f(`{"type":"tool_call","toolCallId":"%07d%s","toolName":"%07d%s","status":"completed","rawOutput":"ok"}`,
-			func(i int) []any { return []any{i, pad, i, pad} }), true},
+			func(i int) []any { return []any{i, pad, i, pad} }), true, false},
 		{"more tool calls than a table holds", "grok", ids, f(`{"type":"tool_call","toolCallId":"%0120d","toolName":"read_file","status":"completed"}`,
-			func(i int) []any { return []any{i} }), true},
+			func(i int) []any { return []any{i} }), true, true},
 
 		{"a response whose deltas never end", "agy", megs, f(`{"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}`,
-			func(int) []any { return []any{pad} }), true},
+			func(int) []any { return []any{pad} }), true, false},
 		{"open responses with IDs of a megabyte", "agy", megs, f(`{"event":"step_update","step_update":{"conversation_id":"%07d%s","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"x"}}`,
-			func(i int) []any { return []any{i, pad} }), true},
-		{"more open responses than a table holds", "agy", ids, f(`{"event":"step_update","step_update":{"conversation_id":"%0120d","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}`,
-			func(i int) []any { return []any{i, pad[:256]} }), true},
+			func(i int) []any { return []any{i, pad} }), true, false},
+		{manyOpen, "agy", 3 * openTexts, f(`{"event":"step_update","step_update":{"conversation_id":"%0120d","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}`,
+			func(i int) []any { return []any{i, pad[:256]} }), true, false},
 		{"tool steps with IDs and names of a megabyte", "agy", megs, f(`{"event":"step_update","step_update":{"conversation_id":"%07d%s","step_index":2,"state":"DONE","step_type":"tool","tool_name":"%07d%s"}}`,
-			func(i int) []any { return []any{i, pad, i, pad} }), true},
+			func(i int) []any { return []any{i, pad, i, pad} }), true, false},
 		{"more tool steps than a table holds", "agy", ids, f(`{"event":"step_update","step_update":{"conversation_id":"%0120d","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file"}}`,
-			func(i int) []any { return []any{i} }), true},
+			func(i int) []any { return []any{i} }), true, true},
 
 		{"messages with IDs of a megabyte", "claude-code", megs, f(`{"type":"assistant","message":{"id":"%07d%s","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}`,
-			func(i int) []any { return []any{i, pad} }), true},
+			func(i int) []any { return []any{i, pad} }), true, false},
+		{"a model's name of a megabyte", "claude-code", megs, f(`{"type":"assistant","message":{"id":"m%d","model":"%s","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}`,
+			func(i int) []any { return []any{i, pad} }), true, false},
 		{"more messages than a table holds", "claude-code", ids, f(`{"type":"assistant","message":{"id":"%0120d","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}`,
-			func(i int) []any { return []any{i} }), true},
+			func(i int) []any { return []any{i} }), true, true},
 		{"tool calls with names of a megabyte", "claude-code", megs, f(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t%d","name":"%07d%s","input":{}}]}}`,
-			func(i int) []any { return []any{i, i, pad} }), false},
+			func(i int) []any { return []any{i, i, pad} }), false, false},
 		{"more tool calls than a table holds", "claude-code", ids, f(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%0120d","name":"Read","input":{}}]}}`,
-			func(i int) []any { return []any{i} }), false},
+			func(i int) []any { return []any{i} }), false, true},
 
 		{"a last message of 8 MiB", "codex", 9, func(i int, buf []byte) []byte {
 			if i == 0 {
 				return fmt.Appendf(buf, `{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}`+"\n", strings.Repeat(pad, 8))
 			}
 			return fmt.Appendf(buf, `{"type":"error","message":"Reconnecting... %d/5"}`+"\n", i)
-		}, true},
+		}, true, false},
 	}
 }
 
 // Final review F1 (b): what a parser keeps of a run's stream does not grow
 // with the stream or with a value in it. The lines here emit no event, or
 // name an ID or a tool once each, so the core's bound on a run's events is
-// not what holds them.
+// not what holds them. What is kept is measured on the parser's own state,
+// so nothing else the process holds is in the reading.
 func TestAParserKeepsABoundedShareOfAStream(t *testing.T) {
+	t.Parallel()
 	for _, c := range boundCases() {
 		if !c.direct {
 			continue
 		}
 		t.Run(c.adapter+"/"+c.name, func(t *testing.T) {
+			t.Parallel()
 			a, ok := Get(c.adapter)
 			require.True(t, ok)
 			p := a.(Streamer).NewParser()
-			base := liveHeap()
 			var buf []byte
 			for i := range c.n {
 				buf = c.line(i, buf[:0])
 				_, err := p.Parse(bytes.TrimSpace(buf))
 				require.NoError(t, err)
 			}
-			buf = nil
-			held := over(liveHeap(), base)
-			runtime.KeepAlive(p)
-			assert.Less(t, held, uint64(heldCap/2), "the parser holds %d MiB after %d lines", held>>20, c.n)
+			h := heldBy(t, p)
+			h.bounded(t)
+			if c.full {
+				assert.Equal(t, tableSize, h.ids, "the table is full, so the bound is what holds it")
+			}
+			if c.name == manyOpen {
+				assert.Equal(t, openTexts, h.texts, "as many texts as are kept, so the bound is what holds them")
+			}
 		})
 	}
 }
 
 func TestReadEventsKeepsABoundedShareOfAStream(t *testing.T) {
+	t.Parallel()
 	for _, c := range boundCases() {
-		if c.adapter == "codex" {
-			continue // the line ReadEvents read last is as long as what the parser kept
-		}
 		t.Run(c.adapter+"/"+c.name, func(t *testing.T) {
+			t.Parallel()
 			a, ok := Get(c.adapter)
 			require.True(t, ok)
+			rd := &reading{}
+			var h held
 			s := &lineStream{n: c.n, line: c.line}
-			s.base = liveHeap()
-			require.NoError(t, ReadEventsWhile(s, a, func(Event) bool { return true }))
+			s.end = func() { h = heldReading(t, rd) }
+			require.NoError(t, rd.read(s, a, func(Event) bool { return true }))
 			require.True(t, s.done)
-			assert.Less(t, s.held, uint64(heldCap), "ReadEvents and the parser hold %d MiB after %d lines", s.held>>20, c.n)
+			h.bounded(t)
+			// One line is read whole: the room it took is the longest
+			// line's, as append grows it, and not the stream's.
+			assert.LessOrEqual(t, h.line, 2*s.longest+64<<10, "the line's room after %d lines, the longest of %d bytes", c.n, s.longest)
+			if c.full {
+				assert.Equal(t, tableSize, h.ids, "the table is full, so the bound is what holds it")
+			}
+			if c.name == manyOpen {
+				assert.Equal(t, openTexts, h.texts, "as many texts as are kept, so the bound is what holds them")
+			}
 		})
 	}
 }

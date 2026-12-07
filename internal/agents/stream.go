@@ -262,25 +262,37 @@ func ReadEvents(r io.Reader, a Adapter, emit func(Event)) error {
 // ReadEventsWhile is ReadEvents until emit returns false: nothing more is
 // read or parsed then, and what is left of r is the caller's to drain.
 func ReadEventsWhile(r io.Reader, a Adapter, emit func(Event) bool) error {
+	return (&reading{}).read(r, a, emit)
+}
+
+// reading is what ReadEventsWhile holds of a stream while it reads it,
+// besides its reader's 64 KiB: the line it is reading, two tables and the
+// adapter's parser.
+type reading struct {
+	line    []byte          // up to MaxLine and a chunk of the reader
+	calls   table[string]   // a call's name by its ID
+	counted table[struct{}] // the messages whose tokens were counted
+	parser  Adapter
+}
+
+func (rd *reading) read(r io.Reader, a Adapter, emit func(Event) bool) error {
 	br := bufio.NewReaderSize(r, 64<<10)
-	var line []byte
 	skipping := false
 	dropped := 0
-	var calls table[string]
-	var counted table[struct{}]
 	ch, _ := a.(Changer)
 	if st, ok := a.(Streamer); ok {
 		a = st.NewParser()
 	}
+	rd.parser = a
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if len(chunk) > 0 && !skipping {
-			if len(line)+len(chunk) > MaxLine+1 {
+			if len(rd.line)+len(chunk) > MaxLine+1 {
 				skipping = true
-				dropped = len(line) + len(chunk)
-				line = line[:0]
+				dropped = len(rd.line) + len(chunk)
+				rd.line = rd.line[:0]
 			} else {
-				line = append(line, chunk...)
+				rd.line = append(rd.line, chunk...)
 			}
 		} else if skipping {
 			dropped += len(chunk)
@@ -289,12 +301,12 @@ func ReadEventsWhile(r io.Reader, a Adapter, emit func(Event) bool) error {
 			continue
 		}
 		end := err != nil
-		if !end || len(line) > 0 || skipping {
+		if !end || len(rd.line) > 0 || skipping {
 			if skipping {
 				if !emit(Event{Kind: Note, Text: fmt.Sprintf("a line of %d bytes was longer than the %d byte limit and was skipped", dropped, MaxLine)}) {
 					return nil
 				}
-			} else if t := bytes.TrimSpace(line); len(t) > 0 {
+			} else if t := bytes.TrimSpace(rd.line); len(t) > 0 {
 				evs, perr := a.Parse(t)
 				if perr != nil && !emit(Event{Kind: Note, Text: "unreadable line: " + perr.Error()}) {
 					return nil
@@ -307,15 +319,15 @@ func ReadEventsWhile(r io.Reader, a Adapter, emit func(Event) bool) error {
 						// (Claude Code writes a line per content block): count
 						// each message ID's tokens once.
 						if e.MessageID != "" {
-							if counted.has(e.MessageID) {
+							if rd.counted.has(e.MessageID) {
 								e.TokensIn, e.TokensOut, e.TokensCached = 0, 0, 0
 							}
-							counted.set(e.MessageID, struct{}{})
+							rd.counted.set(e.MessageID, struct{}{})
 						}
 					case ToolCall:
-						calls.set(e.ToolID, clip(e.ToolName, MaxName))
+						rd.calls.set(e.ToolID, clip(e.ToolName, MaxName))
 					case ToolResult:
-						name, ok := calls.get(e.ToolID)
+						name, ok := rd.calls.get(e.ToolID)
 						switch {
 						case ok:
 							e.ToolName = name
@@ -335,7 +347,7 @@ func ReadEventsWhile(r io.Reader, a Adapter, emit func(Event) bool) error {
 				}
 			}
 		}
-		line = line[:0]
+		rd.line = rd.line[:0]
 		skipping = false
 		dropped = 0
 		if err != nil {
