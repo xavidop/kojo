@@ -269,3 +269,28 @@ func TestAgentsPriceNeedsEveryRate(t *testing.T) {
 	require.NotNil(t, cached, "the 0 is in the stored object")
 	assert.Zero(t, *cached)
 }
+
+// A verdict is kept for a minute, so it is never one that only says the
+// request that asked for it went away: the probe has a time limit of its
+// own and does not end with the request. A tab closed while the page
+// loaded used to leave "unreachable" on the page for the next minute.
+func TestAVerdictIsNotTheRequestsCancellation(t *testing.T) {
+	e := agentsEnv(t)
+	prov, hits := provider(t)
+	price := &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25, CachedInputPerMTok: 0.5}
+	put(t, e, store.ScopeOrg, config.ObjAgents, config.AgentSettings{
+		Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price}}})
+
+	// A request whose client has already gone.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest("GET", "/api/v1/agents", nil).WithContext(gone)
+	req.Header.Set("Authorization", "Bearer "+operatorTok)
+	e.srv.Config.Handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	var rows []agentRow
+	require.Equal(t, 200, e.call(operatorTok, "GET", "/api/v1/agents", nil, &rows))
+	require.Len(t, rows, 2)
+	assert.Equal(t, "ok", rows[1].Doctor.Status, "the next reader gets the engine's verdict: %s", rows[1].Doctor.Detail)
+	assert.Equal(t, int32(1), hits.Load(), "from the probe the first request started")
+}

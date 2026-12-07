@@ -137,7 +137,11 @@ func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.Engi
 	if v, ok := s.verdicts.get(key); ok {
 		return v
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	// The verdict is kept for every reader, so the probe does not end with
+	// the request that started it: a tab closed while the page loaded
+	// would leave a failure that says nothing about the engine. It has its
+	// own time limit.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 	defer cancel()
 	st, det := doctor.CheckEngine(ctx, s.d.Boot, name, cfg)
 	v := verdict{Status: st, Detail: det}
