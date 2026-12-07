@@ -100,11 +100,20 @@ type state struct {
 	// (branchred.go).
 	Red *redState `json:"red,omitempty"`
 	// AgentRun is the KOJO_AGENT_RUN of the coding-agent CLI running for a
+	// skill, AgentRunSandbox the sandbox it runs in and AgentRunSkill the
 	// skill, set before it starts and cleared once it ended on its own. A
-	// resumed session finds it set when kōjō stopped during the run: it
-	// kills what is left of that run before the skill runs again
-	// (agentrun.go).
-	AgentRun string `json:"agent_run,omitempty"`
+	// resumed session finds them set when kōjō stopped during the run: the
+	// first skill to run kills what is left of that run in that sandbox,
+	// which need not be its own (a session has a sandbox per image), and
+	// only then are they cleared (stopInterruptedRun). A checkpoint from
+	// before the sandbox was recorded holds AgentRun alone: the first
+	// skill with a sandbox kills the run there (runSkill).
+	AgentRun        string `json:"agent_run,omitempty"`
+	AgentRunSandbox string `json:"agent_run_sandbox,omitempty"`
+	AgentRunSkill   string `json:"agent_run_skill,omitempty"`
+	// Interrupted is the skill whose CLI run was killed that way, until
+	// that skill's next attempt is told the run may have left changes.
+	Interrupted string `json:"agent_run_interrupted,omitempty"`
 }
 
 type prRef struct {

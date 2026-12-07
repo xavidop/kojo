@@ -733,9 +733,9 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 		step: st.ID, prev: a.step, purpose: purpose, turns: turns, steps: sk.Steps(), model: ch.Cfg.Model,
 		msgs: map[string]*cliTurn{}, tools: map[string]*cliTool{}, bridged: map[string]bool{}}
 	started := time.Now()
-	// The checkpoint names the run before it starts, so a restart finds
-	// what is left of it.
-	r.st.AgentRun = c.id
+	// The checkpoint names the run, its sandbox and its skill before it
+	// starts, so a restart finds what is left of it.
+	r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = c.id, a.sb.ID(), sk.Name
 	r.save(ctx)
 	// Steps of kōjō's tools the CLI calls through the bridge nest under the
 	// run's step.
@@ -995,10 +995,45 @@ func (c *cliRun) finish() error {
 	}
 	a.step = c.prev
 	if killErr == nil && c.ctx.Err() == nil {
-		r.st.AgentRun = ""
+		r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
 		r.save(c.ctx)
 	}
 	return errors.Join(errs...)
+}
+
+// stopInterruptedRun kills what is left of the CLI's run kōjō stopped
+// during, in the sandbox the checkpoint names for it, before any skill of
+// the resumed session runs: the skill that resumes first may have another
+// sandbox (another image), and the old CLI would go on beside it, the
+// critic's checks and the read of the workspace for publishing. The record
+// is cleared only once that kill worked, and the skill that was
+// interrupted is remembered for its next attempt (state.Interrupted). A
+// sandbox that is gone took the run and its changes with it. A failure is
+// errCleanup: the session ends and is retried (ruling R22).
+//
+// It does nothing for a checkpoint that names the run only, written before
+// the sandbox was recorded: runSkill kills that run in the first sandbox a
+// skill gets, as it did then.
+func (r *run) stopInterruptedRun(ctx context.Context) error {
+	id, where := r.st.AgentRun, r.st.AgentRunSandbox
+	if id == "" || where == "" {
+		return nil
+	}
+	sb, err := r.attach(ctx, where)
+	switch {
+	case errors.Is(err, sandbox.ErrNotFound):
+		r.log.Warn("the sandbox of an interrupted CLI run is gone, and the run with it", "sandbox", where, "run", id)
+	case err != nil:
+		return fmt.Errorf("%w: stop what is left of the CLI's run %s: %w", errCleanup, id, err)
+	default:
+		if err := r.killAgentRun(ctx, sb, id); err != nil {
+			return fmt.Errorf("%w: %w", errCleanup, err)
+		}
+		r.st.Interrupted = r.st.AgentRunSkill
+	}
+	r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
+	r.save(ctx)
+	return nil
 }
 
 // outcome names how the run ended, for the audit entry and the metric.

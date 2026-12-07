@@ -187,7 +187,7 @@ Each CLI can load hooks, plugins, MCP servers and settings from the repository. 
 
 ## Restarts and cancels
 
-The checkpoint records the running CLI's ID, and the CLI's environment carries it as `KOJO_AGENT_RUN`. After a restart kōjō kills what carries it, keeps the steps recorded so far and runs the attempt again on the workspace as it is; the task says an interrupted run left changes there. A session cancelled mid-run gets its CLI's process group killed and the run recorded `cancelled`.
+The checkpoint records the running CLI's ID, its sandbox and its skill, and the CLI's environment carries the ID as `KOJO_AGENT_RUN`. After a restart, before any skill of the session runs again, kōjō kills what carries the ID in that sandbox; a session whose skills use several images has several sandboxes, and the skill that runs first after the restart may be in another one. It keeps the steps recorded so far and runs the attempt again on the workspace as it is; the task of the skill that was interrupted says an interrupted run left changes there. A session cancelled mid-run gets its CLI's process group killed and the run recorded `cancelled`.
 
 If kōjō cannot kill the CLI, restore the sandbox policy or stop an MCP server after a run, the session ends as a transient failure and is retried with the kill first. Nothing is published while a run is still recorded.
 

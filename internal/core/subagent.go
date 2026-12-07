@@ -204,21 +204,31 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 	res := &SkillResult{Skill: sk.Name, Task: task}
 
 	var baseline string
-	// interrupted is set when kōjō stopped while a CLI ran for the
-	// session: what is left of that run is killed first, and the next
-	// attempt is told it may have left changes (agentrun.go).
+	// When kōjō stopped while a CLI ran for the session, what is left of
+	// that run is killed first, in its own sandbox, whichever skill this
+	// is (stopInterruptedRun). interrupted is set for the skill that was
+	// interrupted: its next attempt is told the run may have left changes.
+	if err := r.stopInterruptedRun(ctx); err != nil {
+		return nil, err
+	}
 	interrupted := false
+	if r.st.Interrupted == sk.Name {
+		r.st.Interrupted = ""
+		interrupted = true
+	}
 	if sk.NeedsSandbox() {
 		sb, err := r.sandboxFor(ctx, stepID, sk)
 		if err != nil {
 			return nil, err
 		}
 		a.sb = sb
+		// A checkpoint from before the run's sandbox was recorded: the
+		// run is killed here, and this skill is the one told.
 		if id := r.st.AgentRun; id != "" {
 			if err := r.killAgentRun(ctx, sb, id); err != nil {
 				return nil, fmt.Errorf("%w: %w", errCleanup, err)
 			}
-			r.st.AgentRun = ""
+			r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
 			r.save(ctx)
 			interrupted = true
 		}

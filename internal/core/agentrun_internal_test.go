@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
 )
 
 // The probe finds what each CLI would load from the workspace. Instruction
@@ -140,4 +142,43 @@ func TestFinalizeRefusesWhileACLIRunMayBeRunning(t *testing.T) {
 	assert.True(t, isTransient(err))
 	assert.Nil(t, r.ses.Result, "no result was recorded")
 	assert.Zero(t, drv.gets.Load(), "nothing was read out of the sandbox")
+}
+
+// An interrupted run whose sandbox is gone went with it: the record is
+// cleared and no skill is told of changes that no longer exist. A sandbox
+// the driver cannot look up ends the session instead (errCleanup), with
+// the record kept for the retry.
+func TestAnInterruptedRunWhoseSandboxIsGone(t *testing.T) {
+	ctx := context.Background()
+	drv := fake.New()
+	sb, err := drv.Create(ctx, sandbox.SandboxSpec{Image: "x"})
+	require.NoError(t, err)
+	gone := sb.ID()
+	require.NoError(t, drv.Destroy(ctx, gone))
+	newRun := func(d sandbox.Driver) *run {
+		return &run{e: &Engine{Driver: d, Store: memory.New()}, ses: &store.Session{ID: "ses_1"},
+			st:  &state{AgentRun: "ar_1", AgentRunSandbox: gone, AgentRunSkill: "change"},
+			log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	}
+
+	r := newRun(drv)
+	require.NoError(t, r.stopInterruptedRun(ctx))
+	assert.Empty(t, r.st.AgentRun)
+	assert.Empty(t, r.st.AgentRunSandbox)
+	assert.Empty(t, r.st.AgentRunSkill)
+	assert.Empty(t, r.st.Interrupted)
+
+	r = newRun(failingGet{drv})
+	err = r.stopInterruptedRun(ctx)
+	require.ErrorIs(t, err, errCleanup)
+	assert.True(t, isTransient(err))
+	assert.Equal(t, "ar_1", r.st.AgentRun, "the record stays until the kill worked")
+	assert.Equal(t, gone, r.st.AgentRunSandbox)
+}
+
+// failingGet is a driver that cannot say whether a sandbox exists.
+type failingGet struct{ sandbox.Driver }
+
+func (failingGet) Get(context.Context, string) (sandbox.Sandbox, error) {
+	return nil, errors.New("the driver did not answer")
 }
