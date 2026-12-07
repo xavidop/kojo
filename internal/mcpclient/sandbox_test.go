@@ -832,22 +832,90 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 		},
 	})
 	_, _, dir, out := rawRelay(t, s)
+	// A failed assertion must not leave the handler blocked: closing the
+	// session waits for it.
+	var unblock sync.Once
+	t.Cleanup(func() { unblock.Do(func() { close(release) }) })
 	line := progressLine(64 << 10)
 	const n = 600
 	written := flood(out, line, n)
-	taken := stillAt(written, n)
-	limit := int64(maxHeld/(len(line)+requestOverhead)) + 16
-	t.Logf("%d of %d notifications of 64 KiB taken while the handler was busy (budget: %d)", taken, n, limit)
-	assert.LessOrEqual(t, taken, limit, "notifications taken past the budget")
+	// Neither number depends on scheduling. kōjō admits at least floor
+	// notifications before the budget is full, so the far end completes
+	// that many writes however slowly the machine runs. It admits at most
+	// limit, plus what the FIFOs and the line in flight hold, so the far
+	// end never completes more while the handler is busy, however slowly or
+	// quickly the machine runs. Waiting for the far end to stand still
+	// instead, as this test did, took half a second without progress for the
+	// end of the flood: a loaded machine paused that long and the test read
+	// a count taken in the middle of it.
+	floor := int64(maxHeld / (len(line) + requestOverhead))
+	limit := floor + 16
+	require.Eventually(t, func() bool { return written.Load() >= floor }, 30*time.Second, 5*time.Millisecond, "taken %d, the budget holds %d", written.Load(), floor)
+	// Never only waits for something that cannot happen with the bound, so
+	// a slow machine cannot fail it; without the bound the rest of the
+	// flood is taken within the window.
+	require.Never(t, func() bool { return written.Load() > limit }, 2*time.Second, 5*time.Millisecond, "notifications taken past the budget (%d)", limit)
+	t.Logf("%d of %d notifications of 64 KiB taken while the handler was busy (budget: %d)", written.Load(), n, limit)
 
-	close(release)
-	assert.Equal(t, int64(n), stillAt(written, n), "the far end was not let go on")
-	require.Eventually(t, func() bool { return handled.Load() == n }, 20*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
+	unblock.Do(func() { close(release) })
+	require.Eventually(t, func() bool { return written.Load() == n }, 60*time.Second, 20*time.Millisecond, "the far end was not let go on: %d of %d", written.Load(), n)
+	require.Eventually(t, func() bool { return handled.Load() == n }, 60*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
 	// What confirmed them never reaches the far end: the first answer it
 	// reads is its own call's.
 	in := readIn(t, dir)
 	send(t, out, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
 	assert.Equal(t, "9", string(nextAnswer(t, in).ID))
+}
+
+// A far end that sends calls whose IDs look like kōjō's own probes, the
+// ones its probes will have next and the one in flight, does not stall the
+// pipe: each is answered once, and what follows it too.
+func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
+	release := make(chan struct{})
+	var handled atomic.Int64
+	s := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, &sdk.ServerOptions{
+		ProgressNotificationHandler: func(context.Context, *sdk.ProgressNotificationServerRequest) {
+			<-release
+			handled.Add(1)
+		},
+	})
+	_, _, dir, out := rawRelay(t, s)
+	var unblock sync.Once
+	t.Cleanup(func() { unblock.Do(func() { close(release) }) })
+	in := readIn(t, dir)
+
+	// The handler is busy with the first notification, so the probe sent
+	// once 1 MiB of them wait stays in flight while the far end sends calls.
+	const notifications, calls = 40, 4
+	written := flood(out, progressLine(64<<10), notifications)
+	// Each of them was read by kōjō before this returns; the 17th was not
+	// read until probe 1 was in the session's queue, behind them.
+	require.Eventually(t, func() bool { return written.Load() == notifications }, 30*time.Second, 5*time.Millisecond)
+	var lines strings.Builder
+	for i := range calls {
+		fmt.Fprintf(&lines, `{"jsonrpc":"2.0","id":%q,"method":"ping"}`+"\n", probePrefix+strconv.Itoa(i+1))
+	}
+	lines.WriteString(`{"jsonrpc":"2.0","id":"last","method":"ping"}` + "\n")
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(out, lines.String())
+		writeDone <- err
+	}()
+	unblock.Do(func() { close(release) })
+
+	want := []string{`"last"`}
+	for i := range calls {
+		want = append(want, strconv.Quote(probePrefix+strconv.Itoa(i+1)))
+	}
+	var got []string
+	for range want {
+		a := nextAnswer(t, in)
+		assert.JSONEq(t, `{}`, string(a.Result))
+		got = append(got, string(a.ID))
+	}
+	assert.ElementsMatch(t, want, got, "every call answered once")
+	require.NoError(t, <-writeDone)
+	require.Eventually(t, func() bool { return handled.Load() == notifications }, 20*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
 }
 
 // Large calls count against the same budget: a far end that leaves the

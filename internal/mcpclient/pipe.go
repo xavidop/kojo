@@ -86,13 +86,14 @@ const (
 	// command server rarely calls its client, so 16 leaves room for both.
 	maxPendingCalls = 16
 	// maxHeld bounds the bytes of the far end's requests that kōjō has read
-	// and not yet released (see Transport). It is one frame of the largest
-	// size the SDK's stdio transport takes, maxLine: a single call that
-	// large still goes through, since a request is always taken when kōjō
-	// holds nothing else, and smaller requests, which is nearly all of them,
-	// never wait on each other. Lower, moderately large tool arguments would queue behind one
-	// another; higher, each pipe could hold more than one maximal frame for
-	// a far end that does not read its answers.
+	// and not yet released (see Transport). It is 16 MiB, maxLine: one
+	// maximal line of a server's far end, and four maximal lines of a
+	// relay's (relayMaxLine, 4 MiB). A request is always taken when kōjō
+	// holds nothing else, so a single call as large as a line still goes
+	// through, and smaller requests, which is nearly all of them, rarely
+	// wait on each other. Lower, moderately large tool arguments would queue
+	// behind one another; higher, each pipe could hold more for a far end
+	// that does not read its answers.
 	maxHeld = maxLine
 	// requestOverhead is charged for each request on top of its line: what
 	// jsonrpc2 allocates per request it queues (the decoded message, its
@@ -487,14 +488,15 @@ func (w *tailWriter) String() string {
 // pipe. Reading Lines as well is not allowed.
 //
 // The far end cannot make kōjō hold more for it than a bound: the bytes of
-// its requests that kōjō has read and not yet dealt with (maxHeld, the size
-// of one maximal frame, plus requestOverhead each), and its calls not yet
+// its requests that kōjō has read and not yet dealt with (maxHeld, 16 MiB,
+// plus requestOverhead each: one maximal line of a server's far end, four of
+// a relay's), and its calls not yet
 // answered (maxPendingCalls). At the bound the connection reads nothing
 // more, so the reading Exec stops copying and the far end blocks on its own
 // output, until kōjō has dealt with what it holds: a call is dealt with once
 // its answer is written, a notification once the session has handled it.
 // A request is always taken when kōjō holds nothing else, so one call as
-// large as a frame works.
+// large as a line works.
 //
 // So a handler of the session must not wait for the far end: not for the
 // answer to a call of its own, nor for anything else the far end sends,
@@ -744,18 +746,21 @@ func (c *pipeConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 		}
 		return nil
 	}
-	a, isProbe := c.answered(resp.ID)
+	// Encoded before the lock, but the ID is freed and the answer queued in
+	// one hold of it: a call reusing the ID is admitted once it is free, and
+	// its answer must not be queued ahead of this one.
+	data, err := jsonrpc.EncodeMessage(msg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, isProbe := c.answeredLocked(resp.ID)
 	if isProbe {
 		return nil
 	}
-	data, err := jsonrpc.EncodeMessage(msg)
 	if err != nil {
-		c.release(a)
+		c.releaseLocked(a)
 		return fmt.Errorf("mcp pipe: encode a message: %w", err)
 	}
 	a.line = data
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.stopped {
 		c.releaseLocked(a)
 		return context.Cause(c.p.end)
@@ -768,12 +773,10 @@ func (c *pipeConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	return nil
 }
 
-// answered frees the ID of the call answered, and returns what the call
-// holds of the budget. For a probe's answer it releases what the probe
+// answeredLocked frees the ID of the call answered, and returns what the
+// call holds of the budget. For a probe's answer it releases what the probe
 // confirms instead, and reports it.
-func (c *pipeConn) answered(id jsonrpc.ID) (pendingAnswer, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *pipeConn) answeredLocked(id jsonrpc.ID) (pendingAnswer, bool) {
 	if c.probe != nil && c.probe.id == id {
 		c.held -= c.probe.covers
 		c.probe = nil
