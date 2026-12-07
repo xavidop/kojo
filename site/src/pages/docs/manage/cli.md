@@ -111,7 +111,7 @@ Run a skill against its eval fixtures and fail the job below a pass rate:
 kojo eval fix-bug --min-pass-rate 0.8
 ```
 
-`--engine` takes the same names and runs every case's skill on that engine, with `--local`, against a server and with `--history`.
+`--engine` takes the same names (it needs the operator role, which starting an eval alone does not) and runs every case's skill on that engine, with `--local`, against a server and with `--history`.
 
 See [Evals](/docs/evals/).
 

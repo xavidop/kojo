@@ -551,6 +551,10 @@ func (s *Server) startEval(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, bad(err.Error()))
 		return
 	}
+	if in.Engine != "" && !identity(r).Can(config.RoleOperator) {
+		s.fail(w, r, fmt.Errorf("%w: naming an engine for an eval needs the operator role", errForbidden))
+		return
+	}
 	if s.d.Eval == nil {
 		s.fail(w, r, bad("evals are not available in this process"))
 		return
