@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,9 +26,15 @@ func TestMain(m *testing.M) {
 }
 
 // script writes a script and points FAKEAGENT_SCRIPT and FAKEAGENT_LOG at
-// it and a log next to it. It returns the log's path.
+// it and a log next to it. It returns the log's path. It also empties the
+// API key variables the fake CLI logs: these tests run it in this process,
+// with the developer's environment, and a real key there would reach the
+// log and, through a failed assertion, the test's output.
 func script(t *testing.T, yaml string) string {
 	t.Helper()
+	for _, k := range keyVars {
+		t.Setenv(k, "")
+	}
 	dir := t.TempDir()
 	p := filepath.Join(dir, "script.yaml")
 	require.NoError(t, os.WriteFile(p, []byte(yaml), 0o600))
@@ -157,6 +165,33 @@ func TestCLICallsTheKojoServer(t *testing.T) {
 			assert.Contains(t, l, "call fail (error true): failed on purpose\n")
 		})
 	}
+}
+
+// A request carries the value of the variable the script names in the
+// header it names, as a CLI sends its API key, and the log has the status
+// and never the value.
+func TestCLISendsARequestWithItsKey(t *testing.T) {
+	var got, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, path = r.Header.Get("x-api-key"), r.URL.Path
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer srv.Close()
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("NO_PROXY", "*")
+	t.Setenv("FAKE_KEY", "kojo-placeholder-anthropic")
+	log := script(t, "- request: { url: \""+srv.URL+"/v1/messages\", header: x-api-key, env: FAKE_KEY }\n"+
+		"- request: { url: \"http://127.0.0.1:1/none\", header: x-api-key, env: FAKE_KEY }\n")
+	code, _, stderr := runCLIIn(t, t.TempDir(), "", "--format", "claude")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "kojo-placeholder-anthropic", got)
+	assert.Equal(t, "/v1/messages", path)
+	l := readLog(t, log)
+	assert.Contains(t, l, "request "+srv.URL+"/v1/messages: 418\n")
+	assert.Contains(t, l, "request http://127.0.0.1:1/none failed: ")
+	// Not NotContains: a failure would print the log.
+	assert.False(t, strings.Contains(l, "kojo-placeholder-anthropic"), "the log holds the value the request carried")
 }
 
 func TestCLIRefusesAScriptItCannotRead(t *testing.T) {

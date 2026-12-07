@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,8 @@ import (
 //	emit: <line>              writes the line to stdout (the CLI's event stream)
 //	write: {path, content}    writes a file, relative to the working directory
 //	call: {tool, args}        calls a tool of the kojo server and logs the answer
+//	request: {url, header, env}  sends a GET with the value of the variable env in
+//	                          the header, as a CLI sends its API key, and logs the status
 //	sleep: 100ms              waits
 //	stderr: <text>            writes the text to stderr
 //	exit: <code>              ends the run with that code
@@ -59,17 +62,25 @@ type cliScript struct {
 }
 
 type cliOp struct {
-	Emit   string    `yaml:"emit"`
-	Write  *cliWrite `yaml:"write"`
-	Call   *cliCall  `yaml:"call"`
-	Sleep  string    `yaml:"sleep"`
-	Stderr string    `yaml:"stderr"`
-	Exit   *int      `yaml:"exit"`
+	Emit    string      `yaml:"emit"`
+	Write   *cliWrite   `yaml:"write"`
+	Call    *cliCall    `yaml:"call"`
+	Request *cliRequest `yaml:"request"`
+	Sleep   string      `yaml:"sleep"`
+	Stderr  string      `yaml:"stderr"`
+	Exit    *int        `yaml:"exit"`
 }
 
 type cliWrite struct {
 	Path    string `yaml:"path"`
 	Content string `yaml:"content"`
+}
+
+// cliRequest is a GET of URL with the value of the variable Env in Header.
+type cliRequest struct {
+	URL    string `yaml:"url"`
+	Header string `yaml:"header"`
+	Env    string `yaml:"env"`
 }
 
 type cliCall struct {
@@ -222,6 +233,8 @@ func (c *cli) do(ctx context.Context, op cliOp) (code int, done bool, err error)
 		}
 	case op.Call != nil:
 		err = c.call(ctx, op.Call)
+	case op.Request != nil:
+		c.request(ctx, op.Request)
 	case op.Sleep != "":
 		var d time.Duration
 		if d, err = time.ParseDuration(op.Sleep); err == nil {
@@ -267,6 +280,31 @@ func (c *cli) call(ctx context.Context, call *cliCall) error {
 	}
 	c.logf("call %s (error %t): %s\n", call.Tool, res.IsError, strings.Join(text, "\n"))
 	return nil
+}
+
+// requestTimeout bounds one request of the script.
+const requestTimeout = 30 * time.Second
+
+// request sends the GET and logs its status, or why it failed. It goes the
+// way a CLI's own requests go: through the proxy and with the CA bundle the
+// environment names. The header's value is never logged.
+func (c *cli) request(ctx context.Context, r *cliRequest) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
+	if err != nil {
+		c.logf("request %s failed: %v\n", r.URL, err)
+		return
+	}
+	req.Header.Set(r.Header, os.Getenv(r.Env))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.logf("request %s failed: %v\n", r.URL, err)
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+	_ = res.Body.Close()
+	c.logf("request %s: %d\n", r.URL, res.StatusCode)
 }
 
 // kojoCommand finds the command of the MCP server named kojo in the
