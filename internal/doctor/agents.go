@@ -310,31 +310,62 @@ func failureKind(err error) string {
 }
 
 // checkCredentialHosts warns for each of kojo.yaml's credentials that an
-// engine or an MCP server names and that lists no hosts: whoever may write
-// settings/agents or settings/mcp then decides where its value is sent.
+// engine, a plugin or an MCP server names and that lists no hosts: whoever
+// may write settings/agents or settings/mcp then decides where its value is
+// sent. The warning names what uses the credential and that object.
 func checkCredentialHosts(d Deps, add func(name, status, format string, a ...any)) {
 	if d.Config == nil || d.Boot == nil {
 		return
 	}
-	used := map[string]bool{}
+	const engine, plugin, server = 1, 2, 4
+	used := map[string]int{}
 	for _, id := range append([]string{""}, enabledRepos(d)...) {
 		snap := d.Config.Snapshot(id)
 		for _, e := range snap.Agents.Engines {
-			used[e.Credential] = true
+			used[e.Credential] |= engine
 			for _, p := range e.Plugins {
-				used[p.Credential] = true
+				used[p.Credential] |= plugin
 			}
 		}
 		for _, srv := range snap.MCP.Servers {
-			used[srv.Credential] = true
+			used[srv.Credential] |= server
 			for _, v := range srv.Env {
-				used[v.Credential] = true
+				used[v.Credential] |= server
 			}
 		}
 	}
 	for _, name := range sortedKeys(used) {
-		if nc, ok := lookupCredential(d.Boot, name); ok && len(nc.Hosts) == 0 {
-			add("credential "+name, Warn, "an engine or an MCP server uses it and kojo.yaml lists no hosts for it (credentials.%s.hosts): whoever may write settings/agents or settings/mcp decides which host its value is sent to", name)
+		nc, ok := lookupCredential(d.Boot, name)
+		if !ok || len(nc.Hosts) > 0 {
+			continue
 		}
+		by := used[name]
+		var users, objects []string
+		if by&engine != 0 {
+			users = append(users, "an engine")
+		}
+		if by&plugin != 0 {
+			users = append(users, "a plugin")
+		}
+		if by&(engine|plugin) != 0 {
+			objects = append(objects, "settings/agents")
+		}
+		if by&server != 0 {
+			users, objects = append(users, "an MCP server"), append(objects, "settings/mcp")
+		}
+		verb := "uses"
+		if len(users) > 1 {
+			verb = "use"
+		}
+		add("credential "+name, Warn, "%s %s it and kojo.yaml lists no hosts for it (credentials.%s.hosts): whoever may write %s decides which host its value is sent to",
+			listOf(users), verb, name, strings.Join(objects, " or "))
 	}
+}
+
+// listOf is "a", "a and b" or "a, b and c".
+func listOf(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }

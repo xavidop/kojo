@@ -473,27 +473,42 @@ func TestDoctorWarnsForAUsedCredentialWithoutHosts(t *testing.T) {
 		"plugins":   {Value: testKey},
 		"docs":      {Value: testKey},
 		"env":       {Value: testKey},
+		"shared":    {Value: testKey},
 		"pinned":    {Value: testKey, Hosts: []string{host}},
 		"unused":    {Value: testKey},
 	}}
 	cfg := configWith(t, func(ctx context.Context, cfg *config.Manager) {
 		_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjAgents, config.AgentSettings{Engines: map[string]config.EngineConfig{
 			"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price,
-				Plugins: []config.AgentPlugin{{Name: "p", Source: "github.com/acme/p", Ref: sha, Credential: "plugins"}}},
+				Plugins: []config.AgentPlugin{{Name: "p", Source: "github.com/acme/p", Ref: sha, Credential: "plugins"},
+					{Name: "q", Source: "github.com/acme/q", Ref: sha, Credential: "shared"}}},
 			"codex": {Credential: "pinned", Model: "gpt-6.2-sol", BaseURL: prov.URL, Price: price, Timeout: config.Duration(time.Minute)},
 		}}, "test", "")
 		require.NoError(t, err)
 		_, err = cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 			"docs": {URL: "https://docs.example.com/mcp", Credential: "docs", Tools: []string{"*"}},
 			"local": {Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
-				Env: map[string]config.MCPEnv{"TOKEN": {Credential: "env", Hosts: []string{"api.example.com"}}}},
+				Env: map[string]config.MCPEnv{"TOKEN": {Credential: "env", Hosts: []string{"api.example.com"}},
+					"OTHER": {Credential: "shared", Hosts: []string{"api.example.com"}}}},
 		}}, "test", "")
 		require.NoError(t, err)
 	})
 	r := doctor.Run(context.Background(), doctor.Deps{Boot: boot, Config: cfg})
-	for _, name := range []string{"anthropic", "plugins", "docs", "env"} {
+	// The warning names what uses the credential, and the object whose
+	// writers decide where it goes.
+	const agents, mcp = "whoever may write settings/agents decides", "whoever may write settings/mcp decides"
+	for name, want := range map[string][2]string{
+		"anthropic": {"an engine uses it and", agents},
+		"plugins":   {"a plugin uses it and", agents},
+		"docs":      {"an MCP server uses it and", mcp},
+		"env":       {"an MCP server uses it and", mcp},
+		"shared":    {"a plugin and an MCP server use it and", "whoever may write settings/agents or settings/mcp decides"},
+	} {
 		assert.Equal(t, doctor.Warn, status(r, "credential "+name), name)
-		assert.Contains(t, detail(r, "credential "+name), "credentials."+name+".hosts")
+		d := detail(r, "credential "+name)
+		assert.Contains(t, d, "credentials."+name+".hosts")
+		assert.True(t, strings.HasPrefix(d, want[0]), "%s: %s", name, d)
+		assert.Contains(t, d, want[1], name)
 	}
 	assert.Equal(t, "(missing)", status(r, "credential pinned"), "a credential with hosts has nothing to warn about")
 	assert.Equal(t, "(missing)", status(r, "credential unused"), "nor has one nothing uses")
