@@ -17,6 +17,7 @@ import (
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
+	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
 )
@@ -181,4 +182,69 @@ type failingGet struct{ sandbox.Driver }
 
 func (failingGet) Get(context.Context, string) (sandbox.Sandbox, error) {
 	return nil, errors.New("the driver did not answer")
+}
+
+// noPolicy is a driver whose sandboxes take no policy.
+type noPolicy struct{ sandbox.Driver }
+
+func (d noPolicy) Get(ctx context.Context, id string) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return noPolicyBox{sb}, nil
+}
+
+type noPolicyBox struct{ sandbox.Sandbox }
+
+func (noPolicyBox) ApplyPolicy(context.Context, sandbox.Policy) error {
+	return errors.New("the proxy is away")
+}
+
+// After the kill, the interrupted run's sandbox gets its skill's policy
+// again, so the engine's host and key are out of it. When that fails the
+// session ends and is retried (errCleanup) with the record kept: the key
+// may still be usable there.
+func TestAnInterruptedRunsSandboxPolicyIsPutBack(t *testing.T) {
+	ctx := context.Background()
+	drv := fake.NewLocal(t.TempDir())
+	sb, err := drv.Create(ctx, sandbox.SandboxSpec{Image: "x"})
+	require.NoError(t, err)
+	widened := sandbox.Policy{EgressAllow: []string{"registry.example.com", "api.anthropic.com"},
+		Credentials: []sandbox.CredentialRef{{Name: "anthropic", Hosts: []string{"api.anthropic.com"}}}}
+	require.NoError(t, sb.ApplyPolicy(ctx, widened))
+	sk := &skills.Skill{Name: "change", Kit: skills.Kit{Egress: skills.Egress{Allow: []string{"registry.example.com"}}}}
+	newRun := func(d sandbox.Driver, skill string) *run {
+		return &run{e: &Engine{Driver: d, Store: memory.New()}, ses: &store.Session{ID: "ses_1"},
+			set: &skills.Set{Skills: map[string]*skills.Skill{"change": sk}},
+			st:  &state{AgentRun: "ar_1", AgentRunSandbox: sb.ID(), AgentRunSkill: skill},
+			log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	}
+	policy := func() sandbox.Policy {
+		pols := drv.Policies()
+		require.NotEmpty(t, pols)
+		require.Equal(t, sb.ID(), pols[len(pols)-1].SandboxID)
+		return pols[len(pols)-1].Policy
+	}
+
+	r := newRun(noPolicy{drv}, "change")
+	err = r.stopInterruptedRun(ctx)
+	require.ErrorIs(t, err, errCleanup)
+	assert.True(t, isTransient(err))
+	assert.Equal(t, "ar_1", r.st.AgentRun, "the record stays until the policy is back")
+	assert.Empty(t, r.st.Interrupted)
+
+	r = newRun(drv, "change")
+	require.NoError(t, r.stopInterruptedRun(ctx))
+	assert.Equal(t, sandbox.Policy{EgressAllow: []string{"registry.example.com"}}, policy(), "the skill's policy, without the engine")
+	assert.Empty(t, r.st.AgentRun)
+	assert.Equal(t, "change", r.st.Interrupted)
+
+	// A skill the session no longer resolves: nothing is allowed until a
+	// skill runs there.
+	require.NoError(t, sb.ApplyPolicy(ctx, widened))
+	r = newRun(drv, "removed")
+	require.NoError(t, r.stopInterruptedRun(ctx))
+	assert.Empty(t, policy().EgressAllow)
+	assert.Empty(t, policy().Credentials)
 }

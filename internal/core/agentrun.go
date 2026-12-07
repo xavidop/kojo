@@ -1069,10 +1069,11 @@ func (c *cliRun) finish() error {
 // the resumed session runs: the skill that resumes first may have another
 // sandbox (another image), and the old CLI would go on beside it, the
 // critic's checks and the read of the workspace for publishing. The record
-// is cleared only once that kill worked, and the skill that was
-// interrupted is remembered for its next attempt (state.Interrupted). A
-// sandbox that is gone took the run and its changes with it. A failure is
-// errCleanup: the session ends and is retried (ruling R22).
+// is cleared only once that kill worked and the sandbox's policy is its
+// skill's again (interruptedPolicy), and the skill that was interrupted is
+// remembered for its next attempt (state.Interrupted). A sandbox that is
+// gone took the run and its changes with it. A failure is errCleanup: the
+// session ends and is retried (ruling R22).
 //
 // It does nothing for a checkpoint that names the run only, written before
 // the sandbox was recorded: runSkill kills that run in the first sandbox a
@@ -1092,11 +1093,32 @@ func (r *run) stopInterruptedRun(ctx context.Context) error {
 		if err := r.killAgentRun(ctx, sb, id); err != nil {
 			return fmt.Errorf("%w: %w", errCleanup, err)
 		}
+		// kōjō stopped before finish could narrow the policy again, and a
+		// remote kojo-proxy kept it: the engine's host and key, and a
+		// command server's, are still in it. The sandbox is not used
+		// again until a skill of its image runs, which may be much
+		// later, so its policy is put back now.
+		if err := sb.ApplyPolicy(ctx, r.interruptedPolicy()); err != nil {
+			return fmt.Errorf("%w: take the engine's host and key out of the policy of sandbox %s: %w", errCleanup, where, err)
+		}
 		r.st.Interrupted = r.st.AgentRunSkill
 	}
 	r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
 	r.save(ctx)
 	return nil
+}
+
+// interruptedPolicy is the policy the interrupted run's sandbox had before
+// the run widened it: its skill's. A skill the session no longer resolves
+// leaves nothing allowed; sandboxFor applies a skill's policy before
+// anything runs there again.
+func (r *run) interruptedPolicy() sandbox.Policy {
+	if r.set != nil {
+		if sk := r.set.Skills[r.st.AgentRunSkill]; sk != nil {
+			return r.policyFor(sk)
+		}
+	}
+	return sandbox.Policy{}
 }
 
 // outcome names how the run ended, for the audit entry and the metric.

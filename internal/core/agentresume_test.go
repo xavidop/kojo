@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -164,4 +165,77 @@ func TestRestartWithACheckpointThatNamesTheRunOnly(t *testing.T) {
 	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
 	assert.Contains(t, x.promptOfRun(2), "interrupted")
 	assert.NotContains(t, string(got.Checkpoint), "agent_run", "the record is cleared")
+}
+
+// Re-review item 2: kōjō stopped while the CLI ran, so the run's sandbox
+// still has the engine's host and key in its policy, and a remote kojo-proxy
+// outlives the restart. When another image's skill resumes first, the
+// interrupted sandbox is not used again until its own skill runs: after the
+// kill there, its policy is put back at once, before that other skill does
+// anything.
+func TestRestartTakesTheEnginesKeyOutOfTheInterruptedSandbox(t *testing.T) {
+	x := newCLIFixture(t, cliSetup{recordings: twoImageRecordings})
+	x.h.putSkill("prep", map[string]string{"SKILL.md": prepSkill, "goals.yaml": "max_attempts: 1\n", "kit.yaml": "image: another-image\n"})
+	crash := &crashBox{ended: make(chan time.Time, 1)}
+	var mu sync.Mutex
+	var ranIn string
+	last := map[string]sandbox.Policy{} // by sandbox, the policy it has
+	restarted, killed := false, false
+	var atCrash, atNextSkill *sandbox.Policy
+	x.hooks.apply = func(sb sandbox.Sandbox, ctx context.Context, p sandbox.Policy) error {
+		// A process that is gone applies no policy either: the one the
+		// run widened stays.
+		crash.mu.Lock()
+		down := crash.crashed
+		crash.mu.Unlock()
+		if down {
+			return errors.New("kōjō is not running")
+		}
+		if err := sb.ApplyPolicy(ctx, p); err != nil {
+			return err
+		}
+		mu.Lock()
+		last[sb.ID()] = p
+		mu.Unlock()
+		return nil
+	}
+	x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+		mu.Lock()
+		switch name := scriptName(req); {
+		case name == "kojo-agent" && ranIn == "":
+			ranIn = sb.ID()
+		case name == "kojo-agent-kill" && restarted:
+			killed = true
+		case restarted && killed && sb.ID() != ranIn && atNextSkill == nil:
+			// The first thing run anywhere else after the kill.
+			p := last[ranIn]
+			atNextSkill = &p
+		}
+		mu.Unlock()
+		return crash.exec(sb, ctx, req)
+	}
+	x.runs(
+		[]op{claudeInit(), claudeTurn("m1", "Writing half of it.", 10, 10), writeOp("lib/mean.sh", "# half\n"), op{"sleep": "30s"}},
+		writeMean(meanRight, "Wrote lib/mean.sh after the restart."),
+	)
+	ses := x.submitToOrchestrator()
+	crashDuringTheRun(t, x, crash, ses.ID)
+	mu.Lock()
+	p := last[ranIn]
+	atCrash = &p
+	restarted = true
+	mu.Unlock()
+	require.GreaterOrEqual(t, credentialIndex(*atCrash, "anthropic"), 0, "kōjō stopped with the engine's key in the sandbox's policy")
+	require.Contains(t, atCrash.EgressAllow, "api.anthropic.com")
+
+	crash.set(false)
+	x.h.drain()
+	got := x.h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotNil(t, atNextSkill, "another sandbox ran something after the kill")
+	assert.Equal(t, -1, credentialIndex(*atNextSkill, "anthropic"), "the engine's key is out of the interrupted sandbox's policy")
+	assert.NotContains(t, atNextSkill.EgressAllow, "api.anthropic.com", "and so is the engine's host")
+	assert.True(t, skillResultOf(t, x.h, ses.ID, "change").Passed)
 }
