@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,20 +152,55 @@ func TestDoctorAgentWarnings(t *testing.T) {
 		{"codex", config.EngineConfig{Timeout: config.Duration(5 * time.Minute)}, doctor.Check{Status: doctor.OK}, ""},
 		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: "main"}}}, doctor.Check{Status: doctor.Fail}, "40-character"},
 		{"grok", config.EngineConfig{Plugins: []config.AgentPlugin{{Name: "p", Source: "acme/p", Ref: sha}}}, doctor.Check{Status: doctor.OK}, ""},
-		// A price without a rate for cached input: those tokens cost $0.
-		{"grok", config.EngineConfig{Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6}}, doctor.Check{Status: doctor.Warn},
-			"no cached_input_per_mtok, so input tokens the provider reads from its cache cost $0 and no budget or limit counts them"},
 		{"grok", config.EngineConfig{Price: &config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6, CachedInputPerMTok: 0.2}}, doctor.Check{Status: doctor.OK}, ""},
-		// A model that costs nothing has nothing to count.
-		{"grok", config.EngineConfig{Price: &config.EnginePrice{}}, doctor.Check{Status: doctor.OK}, ""},
 	}
 	for _, c := range cases {
 		c.cfg.Credential, c.cfg.BaseURL, c.cfg.Model = "k", prov.URL, "m"
+		if c.cfg.Price == nil {
+			c.cfg.Price = price
+		}
 		s, d := doctor.CheckEngine(context.Background(), boot, c.engine, c.cfg)
 		assert.Equal(t, c.want.Status, s, "%s: %s", c.engine, d)
 		assert.Contains(t, d, c.in)
-		if c.cfg.Price == nil || c.cfg.Price.CachedInputPerMTok > 0 {
-			assert.NotContains(t, d, "cached_input_per_mtok", c.engine)
+		assert.NotContains(t, d, "_per_mtok", "%s: every rate is above 0", c.engine)
+	}
+}
+
+// A rate of 0 is allowed and warned about, each by name: the tokens it
+// prices cost nothing, so no budget or limit counts them.
+func TestDoctorAgentWarnsForARateOfZero(t *testing.T) {
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer prov.Close()
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"k": {Value: testKey}}}
+	const (
+		in     = "the price's input_per_mtok is 0, so input tokens cost $0 and no budget or limit counts them"
+		out    = "the price's output_per_mtok is 0, so output tokens cost $0 and no budget or limit counts them"
+		cached = "the price's cached_input_per_mtok is 0, so input tokens the provider reads from its cache cost $0 and no budget or limit counts them"
+	)
+	for _, c := range []struct {
+		price config.EnginePrice
+		want  []string
+	}{
+		{config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6, CachedInputPerMTok: 0.2}, nil},
+		{config.EnginePrice{InputPerMTok: 2, OutputPerMTok: 6}, []string{cached}},
+		{config.EnginePrice{OutputPerMTok: 6, CachedInputPerMTok: 0.2}, []string{in}},
+		{config.EnginePrice{InputPerMTok: 2, CachedInputPerMTok: 0.2}, []string{out}},
+		// A model said to cost nothing is not counted at all.
+		{config.EnginePrice{}, []string{in, out, cached}},
+	} {
+		s, d := doctor.CheckEngine(context.Background(), boot, "grok",
+			config.EngineConfig{Credential: "k", Model: "grok-4.6", BaseURL: prov.URL, Price: &c.price})
+		for _, text := range []string{in, out, cached} {
+			if slices.Contains(c.want, text) {
+				assert.Contains(t, d, text, "%+v", c.price)
+			} else {
+				assert.NotContains(t, d, text, "%+v", c.price)
+			}
+		}
+		if len(c.want) == 0 {
+			assert.Equal(t, doctor.OK, s, d)
+		} else {
+			assert.Equal(t, doctor.Warn, s, d)
 		}
 	}
 }

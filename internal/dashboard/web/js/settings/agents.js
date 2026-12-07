@@ -61,11 +61,13 @@ const blank = (v) => v == null || v === '' || v === false || (Array.isArray(v) &
 function cleanEngine(e) {
   const out = {};
   for (const k of ['credential', 'model', 'base_url', 'version', 'timeout']) if (!blank(e[k])) out[k] = e[k];
-  if (e.price && (e.price.input_per_mtok != null || e.price.output_per_mtok != null || e.price.cached_input_per_mtok != null)) {
-    out.price = { input_per_mtok: e.price.input_per_mtok || 0, output_per_mtok: e.price.output_per_mtok || 0 };
-    // Unset and 0 are the same to the server: cached input then costs nothing.
-    if (e.price.cached_input_per_mtok) out.price.cached_input_per_mtok = e.price.cached_input_per_mtok;
+  // The three rates are sent as they were written, 0 included: the server
+  // refuses a price with one left out and names it.
+  const price = {};
+  for (const k of ['input_per_mtok', 'output_per_mtok', 'cached_input_per_mtok']) {
+    if (typeof e.price?.[k] === 'number') price[k] = e.price[k];
   }
+  if (Object.keys(price).length) out.price = price;
   if (e.web) out.web = true;
   if (e.repository_plugins) out.repository_plugins = true;
   if (!blank(e.egress)) out.egress = e.egress;
@@ -169,10 +171,10 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
         field('Model', textInput({ value: e.model || '', mono: true, readOnly, required: true, onChange: (v) => { e.model = v.trim(); changed(); } }),
           { hint: 'The model id the CLI is asked for.' })),
       h('div', { class: 'fields fields--tight' },
-        field('Input price', numberInput({ value: e.price?.input_per_mtok, min: 0, step: 'any', readOnly, placeholder: '0', onChange: setPrice('input_per_mtok') }), { hint: 'USD per million tokens. Every turn is priced with it.' }),
-        field('Output price', numberInput({ value: e.price?.output_per_mtok, min: 0, step: 'any', readOnly, placeholder: '0', onChange: setPrice('output_per_mtok') }), { hint: 'USD per million tokens.' }),
-        field('Cached input price', numberInput({ value: e.price?.cached_input_per_mtok, min: 0, step: 'any', readOnly, placeholder: '0', onChange: setPrice('cached_input_per_mtok') }),
-          { hint: 'USD per million input tokens the provider reads from its cache. Empty: they cost nothing and no limit counts them.' }),
+        field('Input price', numberInput({ value: e.price?.input_per_mtok, min: 0, step: 'any', readOnly, required: true, onChange: setPrice('input_per_mtok') }), { hint: 'USD per million tokens. Every turn is priced with it.' }),
+        field('Output price', numberInput({ value: e.price?.output_per_mtok, min: 0, step: 'any', readOnly, required: true, onChange: setPrice('output_per_mtok') }), { hint: 'USD per million tokens.' }),
+        field('Cached input price', numberInput({ value: e.price?.cached_input_per_mtok, min: 0, step: 'any', readOnly, required: true, onChange: setPrice('cached_input_per_mtok') }),
+          { hint: 'USD per million input tokens the provider reads from its cache. All three prices are required. 0 is allowed: those tokens then cost nothing and no limit counts them.' }),
         field('Version', textInput({ value: e.version || '', mono: true, readOnly, placeholder: 'as installed', onChange: (v) => { e.version = v.trim(); changed(); } }),
           { hint: 'Pins the CLI; kōjō installs it when the image lacks it.' }),
         field('Timeout', textInput({ value: e.timeout || '', mono: true, readOnly, placeholder: '30m', onChange: (v) => { e.timeout = v.trim(); changed(); } }),

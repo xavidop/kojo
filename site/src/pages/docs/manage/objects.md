@@ -577,7 +577,7 @@ An engine's entry:
 | `model` | Required | The model the CLI is asked for |
 | `base_url` | The provider's | An `https://` address that replaces the API host, for a gateway. The engine's key is sent there, so `http://` is accepted in dev mode only: outside it the object is refused when saved. When the credential lists `hosts` in `kojo.yaml`, this host must be one of them |
 | `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
-| `price` | Required | `input_per_mtok` and `output_per_mtok`, in USD, as for a [model tier](/docs/models/), and `cached_input_per_mtok` for the input tokens the provider read from its cache. Zero is allowed. Without `cached_input_per_mtok` cached input costs nothing and no limit counts it; `kojo doctor` warns about a price that has an input or an output rate and no cached rate. |
+| `price` | Required | Three rates in USD per million tokens, all required: `input_per_mtok` and `output_per_mtok`, as for a [model tier](/docs/models/), and `cached_input_per_mtok` for the input tokens the provider read from its cache. A rate may be 0, written out; the tokens it prices then cost nothing and no budget or limit counts them, and `kojo doctor` warns about each rate that is 0. |
 | `timeout` | `30m` | How long one run may last, at least `1m` |
 | `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
 | `egress` | None | Hosts a run may reach beyond the kit's, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
@@ -587,7 +587,7 @@ An engine's entry:
 
 A plugin's `credential` names a credential of `kojo.yaml`. kōjō sets it on git's fetch to the plugin's host in that credential's own `header` and `format`, by default `Authorization: Bearer <value>`; for a host that wants another scheme, set `header` and `format` on the credential.
 
-Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`; `credential`, `model` and `price` are given, and a price is not negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
+Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`; `credential`, `model` and `price` are given, the price has its three rates (one left out is refused by name; 0 is allowed), and no rate is negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
 
 See [Coding-agent CLIs](/docs/agents/) for what a run does, and one page per CLI. In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
 

@@ -92,7 +92,7 @@ func enabledRepos(d Deps) []string {
 //     host (private_hosts) or opens them all (allow_private), and nothing
 //     is sent when the host or the scheme is refused;
 //   - each plugin's ref is a full 40-character commit SHA;
-//   - warnings: web is on; a price without a rate for cached input; agy has
+//   - warnings: web is on; a rate of the price that is 0; agy has
 //     no version; codex has no timeout.
 //
 // No key value appears in the detail, and the provider's answer is never
@@ -141,8 +141,21 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	if cfg.Web {
 		note(Warn, "web is on: the CLI may use the provider's own web search and fetch tools, which run on the provider's servers outside the egress allowlist")
 	}
-	if p := cfg.Price; p != nil && p.CachedInputPerMTok == 0 && (p.InputPerMTok > 0 || p.OutputPerMTok > 0) {
-		note(Warn, "the price has no cached_input_per_mtok, so input tokens the provider reads from its cache cost $0 and no budget or limit counts them; set it to the provider's rate for cached input")
+	if p := cfg.Price; p != nil {
+		// A rate of 0 is allowed, and what it prices is then counted by
+		// nothing: the same warning as for a model tier without a price.
+		for _, r := range []struct {
+			key, tokens string
+			rate        float64
+		}{
+			{"input_per_mtok", "input tokens", p.InputPerMTok},
+			{"output_per_mtok", "output tokens", p.OutputPerMTok},
+			{"cached_input_per_mtok", "input tokens the provider reads from its cache", p.CachedInputPerMTok},
+		} {
+			if r.rate == 0 {
+				note(Warn, fmt.Sprintf("the price's %s is 0, so %s cost $0 and no budget or limit counts them", r.key, r.tokens))
+			}
+		}
 	}
 	if name == "agy" && cfg.Version == "" {
 		note(Warn, "agy has no version: its installer cannot pin an older build, so the newest one the updater serves is installed")

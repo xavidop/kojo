@@ -1786,7 +1786,7 @@ External MCP servers (Linear, Sentry, Notion, an internal API) give an agent too
        credential: anthropic
        model: claude-opus-5-5
        version: 2.1.332          # installed when the image lacks it
-       price: {input_per_mtok: 4, output_per_mtok: 20}
+       price: {input_per_mtok: 4, output_per_mtok: 20, cached_input_per_mtok: 0.2}
        timeout: 30m
        egress: []                # hosts a run may reach beyond the kit's
        plugins:

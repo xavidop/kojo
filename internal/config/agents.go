@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -75,13 +77,56 @@ type EngineConfig struct {
 // EnginePrice is what an engine's model costs, in USD per million tokens. It
 // has a rate a model tier's Price lacks: a CLI reports the tokens its
 // provider read from its cache apart from the rest of the input, and
-// providers charge less for them.
+// providers charge less for them. All three rates are written in an object:
+// one left out is refused by name, because a rate nobody wrote is 0 and
+// tokens priced at 0 are tokens no budget or limit counts. 0 itself is
+// allowed, written out (kojo doctor warns about it).
 type EnginePrice struct {
 	InputPerMTok  float64 `json:"input_per_mtok" yaml:"input_per_mtok"`
 	OutputPerMTok float64 `json:"output_per_mtok" yaml:"output_per_mtok"`
 	// CachedInputPerMTok prices the input tokens the provider read from its
-	// cache. Unset, they cost 0 and no limit counts them (kojo doctor warns).
-	CachedInputPerMTok float64 `json:"cached_input_per_mtok,omitempty" yaml:"cached_input_per_mtok,omitempty"`
+	// cache.
+	CachedInputPerMTok float64 `json:"cached_input_per_mtok" yaml:"cached_input_per_mtok"`
+
+	// missing names the rates a decoded object did not write, for
+	// validation. A price built in Go has none: its zero rates are written
+	// when it is marshalled.
+	missing []string
+}
+
+// UnmarshalJSON decodes a price and notes which rates the object left out
+// (or wrote as null), so validation can refuse them by name: decoded into
+// the struct alone, a missing rate and a rate of 0 look the same. Unknown
+// keys are refused here, since the object's strict decoding does not reach
+// into a type with a decoder of its own.
+func (p *EnginePrice) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Input  *float64 `json:"input_per_mtok"`
+		Output *float64 `json:"output_per_mtok"`
+		Cached *float64 `json:"cached_input_per_mtok"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	*p = EnginePrice{}
+	for _, r := range []struct {
+		key string
+		src *float64
+		dst *float64
+	}{
+		{"input_per_mtok", raw.Input, &p.InputPerMTok},
+		{"output_per_mtok", raw.Output, &p.OutputPerMTok},
+		{"cached_input_per_mtok", raw.Cached, &p.CachedInputPerMTok},
+	} {
+		if r.src == nil {
+			p.missing = append(p.missing, r.key)
+			continue
+		}
+		*r.dst = *r.src
+	}
+	return nil
 }
 
 // Cost prices one turn: its input and output tokens, and the input tokens
@@ -194,8 +239,13 @@ func (e EngineConfig) validate() error {
 	}
 	if e.Price == nil {
 		errs = append(errs, errors.New("price is required: every turn is priced so limits hold during a run"))
-	} else if e.Price.InputPerMTok < 0 || e.Price.OutputPerMTok < 0 || e.Price.CachedInputPerMTok < 0 {
-		errs = append(errs, errors.New("price cannot be negative"))
+	} else {
+		for _, key := range e.Price.missing {
+			errs = append(errs, fmt.Errorf("price.%s is required: write the rate in USD per million tokens (0 is allowed, and the tokens it prices then cost nothing and no budget or limit counts them)", key))
+		}
+		if e.Price.InputPerMTok < 0 || e.Price.OutputPerMTok < 0 || e.Price.CachedInputPerMTok < 0 {
+			errs = append(errs, errors.New("price cannot be negative"))
+		}
 	}
 	if e.Timeout != 0 && e.Timeout.D() < MinEngineTimeout {
 		errs = append(errs, fmt.Errorf("timeout %s is under %s", e.Timeout.D(), MinEngineTimeout))

@@ -52,7 +52,7 @@ package agents
 //     lower count. TokensIn is input_tokens plus cache_creation_input_tokens
 //     (the counts are disjoint), so a cache write costs the input rate where
 //     the provider charges 1.25 times that; cache reads are TokensCached,
-//     priced at the engine's cached_input_per_mtok and at 0 without one. In a
+//     priced at the engine's cached_input_per_mtok (a required rate). In a
 //     live run they were 88,154 of 110,992 prompt tokens, and kōjō's cost at
 //     the engine's input and output price alone was $0.0028 where the CLI
 //     said $0.0042.

@@ -79,7 +79,7 @@ The prompt is on stdin. The skill's instructions go in the appended system promp
 
 ## Cost
 
-Each assistant message is a turn, priced with the engine's `price`. Claude Code reports three kinds of input apart: `input_tokens`, the tokens it wrote to Anthropic's cache (`cache_creation_input_tokens`) and the tokens read from it (`cache_read_input_tokens`). kōjō prices the first two at `input_per_mtok` and the cache reads at `cached_input_per_mtok`; output tokens at `output_per_mtok`. Most of a run's input is read from the cache, so set the cached rate: without it those tokens cost nothing in kōjō's count. Anthropic charges 1.25 times the input rate for a cache write, and kōjō has one input rate, so its figure is somewhat below the bill.
+Each assistant message is a turn, priced with the engine's `price`. Claude Code reports three kinds of input apart: `input_tokens`, the tokens it wrote to Anthropic's cache (`cache_creation_input_tokens`) and the tokens read from it (`cache_read_input_tokens`). kōjō prices the first two at `input_per_mtok` and the cache reads at `cached_input_per_mtok`; output tokens at `output_per_mtok`. Most of a run's input is read from the cache, so the cached rate decides most of a run's cost; with a rate of 0 those tokens cost nothing in kōjō's count. Anthropic charges 1.25 times the input rate for a cache write, and kōjō has one input rate, so its figure is somewhat below the bill.
 
 A message's line in the stream carries its input and only the first part of its output, and the calls of agents Claude Code starts have no line of their own. Each `result` event says what the session used in all, so kōjō adds a turn there for what the lines did not show.
 

@@ -3,6 +3,9 @@ package config_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +21,7 @@ import (
 const sha40 = "6c1f0e5b9d4a6c1f0e5b9d4a6c1f0e5b9d4a1234"
 
 func engineJSON(extra string) string {
-	body := `"credential":"anthropic","model":"claude-opus-5-5","price":{"input_per_mtok":5,"output_per_mtok":25}`
+	body := `"credential":"anthropic","model":"claude-opus-5-5","price":{"input_per_mtok":5,"output_per_mtok":25,"cached_input_per_mtok":0.5}`
 	if extra != "" {
 		body += "," + extra
 	}
@@ -34,7 +37,8 @@ func TestAgentSettingsValidate(t *testing.T) {
 		"no credential":             `{"engines":{"codex":{"model":"m","price":{}}}}`,
 		"no model":                  `{"engines":{"codex":{"credential":"c","price":{}}}}`,
 		"no price":                  `{"engines":{"codex":{"credential":"c","model":"m"}}}`,
-		"a negative price":          `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":-1,"output_per_mtok":2}}}}`,
+		"a negative price":          `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":-1,"output_per_mtok":2,"cached_input_per_mtok":0}}}}`,
+		"an unknown rate":           `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":1,"output_per_mtok":2,"cached_input_per_mtok":0,"cache_write_per_mtok":3}}}}`,
 		"a negative cached price":   `{"engines":{"codex":{"credential":"c","model":"m","price":{"input_per_mtok":1,"output_per_mtok":2,"cached_input_per_mtok":-0.1}}}}`,
 		"a timeout under a minute":  engineJSON(`"timeout":"30s"`),
 		"a bad egress host":         engineJSON(`"egress":["*"]`),
@@ -65,11 +69,11 @@ func TestAgentSettingsValidate(t *testing.T) {
 
 	v, err := config.DecodeObject(config.ObjAgents, []byte(`{"default":"kojo","skills":{"fix-bug":"claude-code","write-tests":"codex"},
 		"engines":{"claude-code":{"credential":"anthropic","model":"claude-opus-5-5","base_url":"https://gw.example.com/v1","version":"2.1.332",
-		"price":{"input_per_mtok":5,"output_per_mtok":25},"timeout":"30m","web":true,"egress":["registry.npmjs.org","*.example.com:8443"],
+		"price":{"input_per_mtok":5,"output_per_mtok":25,"cached_input_per_mtok":0.5},"timeout":"30m","web":true,"egress":["registry.npmjs.org","*.example.com:8443"],
 		"plugins":[{"name":"code-review","source":"github.com/anthropics/claude-plugins-official","ref":"`+sha40+`","path":"plugins/code-review"},
 		{"name":"x","source":"https://example.com/x.git","ref":"`+sha40+`","credential":"x"}],
 		"repository_plugins":true,"args":["--verbose"]},
-		"codex":{"credential":"openai","model":"gpt-6.2-sol","price":{"input_per_mtok":0,"output_per_mtok":0}}}}`))
+		"codex":{"credential":"openai","model":"gpt-6.2-sol","price":{"input_per_mtok":0,"output_per_mtok":0,"cached_input_per_mtok":0}}}}`))
 	require.NoError(t, err)
 	assert.Equal(t, "codex", v.(config.AgentSettings).Skills["write-tests"])
 }
@@ -170,13 +174,17 @@ func TestEnginePrice(t *testing.T) {
 	// 1,000 in, 200 out, 30,000 read from the cache.
 	assert.InDelta(t, (1000*0.10+200*0.50+30000*0.01)/1e6, p.Cost(1000, 200, 30000), 1e-15)
 
-	// Unset, cached tokens cost nothing, as before the rate existed.
-	two := &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}
-	assert.InDelta(t, (1000*3.0+200*15.0)/1e6, two.Cost(1000, 200, 30000), 1e-15)
+	// A rate of 0 is written out, so it is still there after a save and a
+	// reload: cached tokens then cost nothing.
+	zero := &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}
+	assert.InDelta(t, (1000*3.0+200*15.0)/1e6, zero.Cost(1000, 200, 30000), 1e-15)
 	raw, err := json.Marshal(config.AgentSettings{Engines: map[string]config.EngineConfig{
-		"codex": {Credential: "openai", Model: "gpt-6-luna", Price: two}}})
+		"codex": {Credential: "openai", Model: "gpt-6-luna", Price: zero}}})
 	require.NoError(t, err)
-	assert.NotContains(t, string(raw), "cached_input_per_mtok", "an unset rate is not written")
+	assert.Contains(t, string(raw), `"cached_input_per_mtok":0`)
+	again, err := config.DecodeObject(config.ObjAgents, raw)
+	require.NoError(t, err, "what kōjō wrote is valid when read back")
+	assert.Equal(t, *zero, *again.(config.AgentSettings).Engines["codex"].Price)
 	var none *config.EnginePrice
 	assert.Zero(t, none.Cost(1, 1, 1))
 
@@ -201,4 +209,49 @@ func TestEngineBaseURLNeedsHTTPSOutsideDev(t *testing.T) {
 		}
 		assert.NoError(t, config.EngineConfig{BaseURL: url}.CheckBaseURL(true), "dev mode takes %q", url)
 	}
+}
+
+// Every rate of an engine's price is written: one left out is refused by
+// name, and 0 is a rate like any other.
+func TestEnginePriceNeedsEveryRate(t *testing.T) {
+	engine := func(price string) []byte {
+		return []byte(`{"engines":{"codex":{"credential":"openai","model":"gpt-6.2-sol","price":` + price + `}}}`)
+	}
+	for price, missing := range map[string][]string{
+		`{"input_per_mtok":2,"output_per_mtok":10}`:                              {"cached_input_per_mtok"},
+		`{"input_per_mtok":2,"cached_input_per_mtok":0.2}`:                       {"output_per_mtok"},
+		`{"output_per_mtok":10,"cached_input_per_mtok":0.2}`:                     {"input_per_mtok"},
+		`{"input_per_mtok":2,"output_per_mtok":10,"cached_input_per_mtok":null}`: {"cached_input_per_mtok"},
+		`{}`: {"input_per_mtok", "output_per_mtok", "cached_input_per_mtok"},
+	} {
+		_, err := config.DecodeObject(config.ObjAgents, engine(price))
+		require.Error(t, err, price)
+		for _, key := range []string{"input_per_mtok", "output_per_mtok", "cached_input_per_mtok"} {
+			want := "price." + key + " is required"
+			if slices.Contains(missing, key) {
+				assert.ErrorContains(t, err, want, price)
+			} else {
+				assert.NotContains(t, err.Error(), want, price)
+			}
+		}
+		assert.ErrorContains(t, err, "0 is allowed", price)
+	}
+
+	// An explicit 0 is a rate: it is accepted, and it is still written
+	// after a save and a reload.
+	ctx := context.Background()
+	m := config.NewManager(memory.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, m.Load(ctx))
+	_, err := m.PutRaw(ctx, store.ScopeOrg, config.ObjAgents, engine(`{"input_per_mtok":2,"output_per_mtok":10,"cached_input_per_mtok":0}`), "test", "")
+	require.NoError(t, err)
+	rev, ok := m.Active(store.ScopeOrg, config.ObjAgents)
+	require.True(t, ok)
+	assert.Contains(t, string(rev.Content), `"cached_input_per_mtok":0`)
+	_, err = config.DecodeObject(config.ObjAgents, rev.Content)
+	require.NoError(t, err, "the stored object is valid when read back")
+	raw, err := json.Marshal(m.Snapshot("").Agents)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"cached_input_per_mtok":0`)
+	_, err = config.DecodeObject(config.ObjAgents, raw)
+	require.NoError(t, err)
 }

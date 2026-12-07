@@ -61,7 +61,7 @@ grok --prompt-file <prompt file> --output-format streaming-json --yolo -m <model
 
 ## Cost
 
-Grok reports usage for each model response and a total cost. kōjō prices each response with the engine's `price`: the input tokens and the tokens written to xAI's cache at `input_per_mtok`, the tokens read from the cache at `cached_input_per_mtok` (nothing without that rate), the output tokens at `output_per_mtok`. It records the reported cost beside its own figure and decides nothing from it. `--max-turns` is a backstop.
+Grok reports usage for each model response and a total cost. kōjō prices each response with the engine's `price`: the input tokens and the tokens written to xAI's cache at `input_per_mtok`, the tokens read from the cache at `cached_input_per_mtok`, the output tokens at `output_per_mtok`. It records the reported cost beside its own figure and decides nothing from it. `--max-turns` is a backstop.
 
 ## Plugins
 

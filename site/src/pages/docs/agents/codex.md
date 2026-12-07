@@ -64,7 +64,7 @@ Codex has no switch that turns off its shell or its editing tools in a container
 
 ## Cost
 
-Codex reports token usage once, when a run ends, as the sum for the run. kōjō prices it then, with the engine's `price`, and Codex reports no cost. Codex's `input_tokens` include the tokens OpenAI read from its cache (`cached_input_tokens`): kōjō takes those out of the input and prices them at `cached_input_per_mtok`. Without that rate they cost nothing in kōjō's count, and most of a run's input is read from the cache, so set it.
+Codex reports token usage once, when a run ends, as the sum for the run. kōjō prices it then, with the engine's `price`, and Codex reports no cost. Codex's `input_tokens` include the tokens OpenAI read from its cache (`cached_input_tokens`): kōjō takes those out of the input and prices them at `cached_input_per_mtok`. Most of a run's input is read from the cache, so that rate decides most of a run's cost; with a rate of 0 those tokens cost nothing in kōjō's count.
 
 Two consequences of usage arriving at the end:
 

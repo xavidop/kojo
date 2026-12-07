@@ -238,3 +238,34 @@ func TestAgentsBaseURLNeedsHTTPSOutsideDev(t *testing.T) {
 	assert.Equal(t, http.StatusOK, dev.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents",
 		body("http://gateway.acme.example/v1"), &ok), "dev mode takes http: %v", ok)
 }
+
+// A price with a rate left out is refused by the API with the rate's name;
+// a rate of 0 is saved and comes back as 0.
+func TestAgentsPriceNeedsEveryRate(t *testing.T) {
+	e := agentsEnv(t)
+	body := func(price map[string]any) map[string]any {
+		return map[string]any{"content": map[string]any{"engines": map[string]any{"codex": map[string]any{
+			"credential": "anthropic", "model": "gpt-6.2-sol", "price": price}}}}
+	}
+	var refused map[string]any
+	assert.Equal(t, http.StatusBadRequest, e.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents",
+		body(map[string]any{"input_per_mtok": 2, "output_per_mtok": 10}), &refused))
+	assert.Contains(t, refused["error"], "price.cached_input_per_mtok is required")
+	assert.Contains(t, refused["error"], "0 is allowed")
+
+	require.Equal(t, http.StatusOK, e.call(adminTok, "PUT", "/api/v1/config/object?object=settings/agents",
+		body(map[string]any{"input_per_mtok": 2, "output_per_mtok": 10, "cached_input_per_mtok": 0}), nil))
+	var got struct {
+		Revision struct {
+			Content struct {
+				Engines map[string]struct {
+					Price map[string]*float64 `json:"price"`
+				} `json:"engines"`
+			} `json:"content"`
+		} `json:"revision"`
+	}
+	require.Equal(t, http.StatusOK, e.call(adminTok, "GET", "/api/v1/config/object?object=settings/agents", nil, &got))
+	cached := got.Revision.Content.Engines["codex"].Price["cached_input_per_mtok"]
+	require.NotNil(t, cached, "the 0 is in the stored object")
+	assert.Zero(t, *cached)
+}

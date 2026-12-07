@@ -69,7 +69,7 @@ The prompt is one command-line element, so the system text and the prompt togeth
 
 ## Cost
 
-`agy` reports token usage with each step and no cost. kōjō prices each step with the engine's `price`. `agy` reports the tokens Google read from its cache apart from the input tokens; kōjō prices them at `cached_input_per_mtok`, and at nothing without that rate.
+`agy` reports token usage with each step and no cost. kōjō prices each step with the engine's `price`. `agy` reports the tokens Google read from its cache apart from the input tokens; kōjō prices them at `cached_input_per_mtok`.
 
 ## Plugins and repository configuration
 
