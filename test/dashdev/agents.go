@@ -240,11 +240,15 @@ func seedAgentRun(ctx context.Context, st store.Store, repo string, revisions ma
 		map[string]any{"title": "Deleting a user leaves their API keys", "state": "In Progress"}, 4*time.Minute+40*time.Second, 2*time.Second, 0)
 	step(run, store.StepTool, "mcp__docs-plugin__search", map[string]string{"query": "api key revocation"},
 		map[string]any{"hits": 3}, 4*time.Minute+50*time.Second, time.Second, 0)
-	step(run, store.StepTool, "read_file", map[string]string{"path": "internal/users/delete.go"}, map[string]any{"lines": 64}, 5*time.Minute, time.Second, 0)
-	step(run, store.StepTool, "edit_file", map[string]string{"path": "internal/users/delete.go", "purpose": "revoke the keys in the transaction"},
-		map[string]any{"path": "internal/users/delete.go", "replaced": 1}, 6*time.Minute, time.Second, 0)
-	step(run, store.StepExec, "exec", map[string]string{"command": "go test ./internal/users/"},
-		map[string]any{"exit_code": 0, "stdout": "ok  \texample.com/acme/api/internal/users\t0.412s"}, 9*time.Minute, 20*time.Second, 0)
+	// Claude Code's own tools, under the names and with the arguments its
+	// stream gives them.
+	step(run, store.StepTool, "Read", map[string]string{"file_path": "internal/users/delete.go"},
+		"     1\tpackage users\n     2\t\n     3\t// DeleteUser removes a user and what belongs to them.", 5*time.Minute, time.Second, 0)
+	step(run, store.StepTool, "Edit", map[string]string{"file_path": "internal/users/delete.go",
+		"old_string": "\tif err := tx.DeleteUser(ctx, id); err != nil {", "new_string": "\tif err := tx.RevokeKeys(ctx, id); err != nil {\n\t\treturn err\n\t}\n\tif err := tx.DeleteUser(ctx, id); err != nil {"},
+		"The file internal/users/delete.go has been updated.", 6*time.Minute, time.Second, 0)
+	step(run, store.StepExec, "Bash", map[string]string{"command": "go test ./internal/users/", "description": "Run the users package's tests"},
+		"ok  \texample.com/acme/api/internal/users\t0.412s", 9*time.Minute, 20*time.Second, 0)
 	step("", store.StepMerge, "merge policy", map[string]any{"mode": "draft_only", "files": 3, "added": 36, "removed": 1},
 		map[string]any{"decision": map[string]string{"action": "draft_pr", "reason": "draft pull requests only"}}, 13*time.Minute, time.Second, 0)
 	_ = st.AppendAudit(ctx, store.AuditEntry{Actor: "kojo", SessionID: ses.ID, Action: "session.start", Target: repo, At: start})
