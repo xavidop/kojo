@@ -54,7 +54,11 @@ objects:
 
 The keys are in [`settings/mcp`](/docs/manage/objects/#settingsmcp). A server's name is 1 to 20 lowercase letters, digits and dashes; `kojo` is reserved, because it is the name of kōjō's own server in a CLI's configuration. A repository's object adds servers to the org's, and a server with the same name replaces the org's.
 
-A skill may use a server when the server's `skills` names it or is `"*"`, or the skill's `SKILL.md` front matter has `mcp: [linear]` ([SKILL.md](/docs/skills/skill-md/)). `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
+A skill may use a server when the server's `skills` names it or is `"*"`, or the skill's `SKILL.md` front matter has `mcp: [linear]` ([SKILL.md](/docs/skills/skill-md/)).
+
+**`skills` adds, it does not restrict.** A server with `skills: [triage]` is offered to `triage` and to every other skill whose own front matter names the server. That holds for any skill of the scope, a repository's `.factory/skills/` skill included: whoever can change a skill's `SKILL.md` there can give that skill the server's listed tools, which the server answers with its credential. To keep a server to one repository, define it in that repository's `settings/mcp` object and not in the org's: a session only sees the org's servers and those of its own repository, so no skill of another repository can name it.
+
+`tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 
 Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 characters, or with anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so.
 
