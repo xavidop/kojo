@@ -167,3 +167,40 @@ console.log(JSON.stringify([unread, await mcpOf('fix-bug', ['wiki', 'gone'], 'fo
 		{Name: "gone", Via: "not declared in settings", Refused: true},
 	}, got[1], "the repository has no object of its own")
 }
+
+// settings/agents and settings/mcp are not seeded, so the organisation has
+// no object (404) until someone saves one. A repository's form reads the
+// organisation's object to list its entries beside the repository's own:
+// none is an organisation with no entries, and only an object that could
+// not be read (any other failure) is shown as unread.
+func TestARepositorysFormReadsAnOrganisationWithNoObjectAsEmpty(t *testing.T) {
+	var got []any
+	runJS(t, "the settings forms' load", `let orgStatus = 404;
+globalThis.fetch = async (url) => {
+  const u = new URL(url, 'http://kojo.test');
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  if (!u.pathname.endsWith('/config/object')) return json(200, []);
+  if (u.searchParams.get('scope') !== 'org') return json(500, { error: 'the form reads the organisation only' });
+  if (orgStatus === 200) return json(200, { revision: { content: { default: 'codex', servers: { wiki: { url: 'https://w.example.com', tools: ['*'] } } } } });
+  return json(orgStatus, { error: orgStatus === 404 ? 'not found' : 'boom' });
+};
+const agents = await import('./settings/agents.js');
+const mcp = await import('./settings/mcp.js');
+const repo = 'repo:forgejo/acme/api';
+const out = [];
+for (const status of [404, 500, 200]) {
+  orgStatus = status;
+  out.push((await agents.load(repo)).org, (await mcp.load(repo)).org);
+}
+out.push((await agents.load('org')).org === undefined, (await mcp.load('org')).org);
+console.log(JSON.stringify(out));`, &got)
+	require.Len(t, got, 8)
+	assert.Equal(t, map[string]any{}, got[0], "agents: an organisation with no object has no entries")
+	assert.Equal(t, map[string]any{}, got[1], "mcp: an organisation with no object has no servers")
+	assert.Nil(t, got[2], "agents: an object that could not be read is not an empty one")
+	assert.Nil(t, got[3], "mcp: an object that could not be read is not an empty one")
+	assert.Equal(t, map[string]any{"default": "codex", "servers": map[string]any{"wiki": map[string]any{"url": "https://w.example.com", "tools": []any{"*"}}}}, got[4])
+	assert.Equal(t, map[string]any{"wiki": map[string]any{"url": "https://w.example.com", "tools": []any{"*"}}}, got[5])
+	assert.Equal(t, true, got[6], "the organisation's own form reads no other scope")
+	assert.Equal(t, map[string]any{}, got[7])
+}

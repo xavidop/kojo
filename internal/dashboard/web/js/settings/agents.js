@@ -26,10 +26,13 @@ const ENGINES = ['kojo', ...CLI_ENGINES];
 export async function load(scope) {
   const repo = scope && scope.startsWith('repo:') ? scope.slice(5) : '';
   // A repository's object is merged with the organisation's: the page lists
-  // the organisation's entries beside the repository's own. Null when the
-  // organisation's object could not be read, which is not the same as empty.
+  // the organisation's entries beside the repository's own. The object is
+  // not seeded, so an organisation that never saved one has none (404):
+  // that is empty. Null when the object could not be read, which is not
+  // the same as empty.
   const org = repo
-    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content || {}).catch(() => null)
+    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content || {})
+      .catch((err) => (err?.notFound ? {} : null))
     : undefined;
   try {
     const list = await api.get('/agents', repo ? { repo } : undefined);

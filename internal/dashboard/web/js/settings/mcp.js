@@ -24,10 +24,12 @@ const NAME = /^[a-z0-9-]{1,20}$/;
 // still works and the tool list is typed by hand.
 export async function load(scope) {
   // A repository's servers are added to the organisation's: list those too.
-  // Null when the organisation's object could not be read, which is not
-  // the same as empty.
+  // The object is not seeded, so an organisation that never saved one has
+  // none (404): that is empty. Null when the object could not be read,
+  // which is not the same as empty.
   const org = scope && scope !== 'org'
-    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content?.servers || {}).catch(() => null)
+    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content?.servers || {})
+      .catch((err) => (err?.notFound ? {} : null))
     : {};
   try {
     const list = await api.get('/mcp/servers', { scope: scope || 'org' });
