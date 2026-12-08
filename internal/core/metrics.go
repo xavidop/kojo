@@ -38,6 +38,7 @@ type Metrics struct {
 	agentSeconds   *prometheus.HistogramVec
 	knowledgeFlags *prometheus.CounterVec
 	curations      *prometheus.CounterVec
+	knowledgeOps   *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -102,11 +103,15 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		curations: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_proposals_total",
 			Help: "What became of the curator's proposals for team memory: ready (left for a person), nothing_to_propose, failed or expired, and what a person decided. A proposal counts under ready and again under how it ended."},
 			[]string{"outcome"}),
+		knowledgeOps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_operations_total",
+			Help: "Operations of the curator's proposals a person decided, by operation (merge, rewrite, retire, add, note, dismiss, for_people) and decision: applied, or declined (not chosen, changed since the proposal was written, or in a rejected proposal)."},
+			[]string{"op", "decision"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags, m.curations)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags, m.curations,
+			m.knowledgeOps)
 	}
 	return m
 }
@@ -116,6 +121,12 @@ func (m *Metrics) flagRaised(about, kind string) { m.knowledgeFlags.WithLabelVal
 
 // curationOutcome counts what became of a curator's proposal (curate.go).
 func (m *Metrics) curationOutcome(outcome string) { m.curations.WithLabelValues(outcome).Inc() }
+
+// curationOps counts an operation of a proposal a person decided, by what
+// became of it: applied or declined (curate_apply.go).
+func (m *Metrics) curationOps(op, decision string) {
+	m.knowledgeOps.WithLabelValues(op, decision).Inc()
+}
 
 // configProposal counts a proposal of a repository's .factory/ setting:
 // opened, updated or refused (ProposeFactoryChange), by object (and move).

@@ -189,7 +189,13 @@ func (r *run) finishCuration(ctx context.Context, c *store.Curation) error {
 	}
 	if !r.st.CurationAnnounced {
 		if err := ctx.Err(); err != nil {
-			return err // shutting down: the session announces it when it comes back
+			// kōjō shutting down, or the session's lock lost: the session
+			// comes back and announces it then. A person who cancels the
+			// session right after the move is different: it never comes
+			// back, so the proposal stays ready with no
+			// knowledge.curate.ready entry and no message (it is still
+			// listed, and can be decided until it expires).
+			return err
 		}
 		counts := map[string]int{}
 		for _, op := range c.Operations {

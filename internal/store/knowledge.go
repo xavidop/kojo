@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Flag statuses. A flag is open until a proposal uses it, someone dismisses
 // it, or it expires.
@@ -256,8 +259,8 @@ type CurationApply struct {
 	// Reviewed are memories to mark reviewed; Add's are marked too.
 	Reviewed []string
 	// FlagsUsed become used by the proposal; FlagsDismissed dismissed by
-	// DecidedBy, with the reason of the dismiss operation that names them.
-	// Flags that are no longer open are left as they are.
+	// DecidedBy, with the reason of the dismiss operation that names them
+	// (Dismissals). Flags that are no longer open are left as they are.
 	FlagsUsed      []string
 	FlagsDismissed []string
 	// At is the time of the decision; now when zero.
@@ -273,4 +276,32 @@ func DismissReason(ops []CurationOp, id string) string {
 		}
 	}
 	return ""
+}
+
+// Dismissals says who dismisses each flag of a.FlagsDismissed and why, as
+// the proposal c holds them once a is written: a's decider and the dismiss
+// operation of a's operations, or c's where a leaves them out
+// (ApplyCuration writes Operations only when set and DecidedBy only when
+// not empty). A flag with nobody to name, or no dismiss operation that
+// gives a reason, is an error: a dismissed flag always says who and why.
+func (a CurationApply) Dismissals(c *Curation) (by string, reasons map[string]string, err error) {
+	if len(a.FlagsDismissed) == 0 {
+		return "", nil, nil
+	}
+	ops, by := a.Operations, a.DecidedBy
+	if ops == nil {
+		ops = c.Operations
+	}
+	if by == "" {
+		by = c.DecidedBy
+	}
+	reasons = make(map[string]string, len(a.FlagsDismissed))
+	for _, id := range a.FlagsDismissed {
+		reason := DismissReason(ops, id)
+		if by == "" || reason == "" {
+			return "", nil, fmt.Errorf("store: flag %s would be dismissed without saying who dismissed it and why", id)
+		}
+		reasons[id] = reason
+	}
+	return by, reasons, nil
 }

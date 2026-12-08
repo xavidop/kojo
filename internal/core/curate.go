@@ -251,8 +251,9 @@ const curateOpenLimit = 10000
 // for, which CurateTick reaps on its own) that hold an open proposal. The
 // organization and every repository can hold one, and so can a repository
 // no longer in repos, so it starts from the open proposals and not from the
-// configuration. A scope's expire is its own settings' (ExpireOrDefault
-// reads the defaults when the curator is off).
+// configuration. A scope's expire is its own settings': ExpireOrDefault
+// returns the expire the scope configures whether the curator is on or off,
+// and the default only when none is set.
 func (e *Engine) reapOtherScopes(ctx context.Context, scopes []string, now time.Time) []error {
 	open, err := e.Store.ListCurations(ctx, store.CurationFilter{Open: true, Limit: curateOpenLimit})
 	if err != nil {

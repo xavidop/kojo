@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/xavidop/kojo/internal/store"
 )
 
 // CuratePurpose is the model purpose of the curator's calls.
@@ -28,4 +30,12 @@ func CurateSystem(git, sources bool) string { return curateSystem(git, sources) 
 func (e *Engine) CurateSearch(ctx context.Context, scope, query string) (any, error) {
 	in, _ := json.Marshal(map[string]string{"query": query})
 	return e.curateSearch(ctx, scope, in)
+}
+
+// MemorySearch is what a subagent's memory_search searches in a session on
+// repo that has no person: the team memory of the repository and of the
+// organization.
+func (e *Engine) MemorySearch(ctx context.Context, repo, query string) ([]store.Memory, error) {
+	r := &run{e: e, ses: &store.Session{Repo: repo}, snap: e.Config.Snapshot(repo)}
+	return r.searchMemory(ctx, query, 5)
 }

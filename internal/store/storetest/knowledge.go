@@ -608,7 +608,8 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	base := func() store.CurationApply {
 		return store.CurationApply{ID: c2.ID, Version: c2.Version, Status: store.CurationApplied, DecidedBy: "ana@acme.test",
 			Add: []store.Memory{fresh}, Retire: []store.MemoryRetire{{ID: seen.ID, SupersededBy: fresh.ID}},
-			Reviewed: []string{ship.ID}, FlagsUsed: []string{f3.ID}, FlagsDismissed: []string{f4.ID}, At: time.Now().UTC()}
+			Reviewed: []string{ship.ID}, FlagsUsed: []string{f3.ID}, FlagsDismissed: []string{f4.ID}, At: time.Now().UTC(),
+			Operations: []store.CurationOp{{ID: "O1", Op: store.OpDismiss, Flag: f4.ID, Reason: "Four is covered."}}}
 	}
 	refused := func(name string, a store.CurationApply) {
 		t.Helper()
@@ -644,6 +645,9 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	a.Version = c2.Version - 1
 	refused("a stale version", a)
 	a = base()
+	a.Add = append(a.Add, fresh)
+	refused("an added ID twice", a)
+	a = base()
 	a.Add = append(a.Add, store.Memory{ID: store.NewID("mem"), Repo: api, Kind: store.MemorySource, Server: "linear",
 		Content: "Linear: another note."})
 	refused("an added note beside a live one", a)
@@ -666,7 +670,8 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	c3 := ready()
 	pr := &store.CurationPR{Number: 7, URL: "https://forge.example/acme/api/pulls/7", Branch: "kojo/knowledge-c3", HeadSHA: "abc"}
 	open, err := s.ApplyCuration(ctx, store.CurationApply{ID: c3.ID, Version: c3.Version, Status: store.CurationApproved,
-		DecidedBy: "ana@acme.test", PullRequest: pr, FlagsDismissed: []string{f4.ID}})
+		DecidedBy: "ana@acme.test", PullRequest: pr, FlagsDismissed: []string{f4.ID},
+		Operations: []store.CurationOp{{ID: "O1", Op: store.OpDismiss, Flag: f4.ID, Reason: "Four is covered.", Decision: store.OpApproved}}})
 	require.NoError(t, err)
 	assert.Equal(t, store.CurationApproved, open.Status)
 	assert.True(t, open.ClosedAt.IsZero())
@@ -676,6 +681,90 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	assert.True(t, reread.ClosedAt.IsZero())
 	assert.Equal(t, []string{c3.ID}, listCurationIDs(t, s, store.CurationFilter{Scope: scope, Open: true}))
 	assert.Equal(t, "ana@acme.test", getFlag(t, s, f4.ID).DismissedBy)
+	assert.Equal(t, "Four is covered.", getFlag(t, s, f4.ID).Reason)
+}
+
+// testApplyCurationDismissals: a flag a decision dismisses records who
+// dismissed it and why as the proposal holds them once the decision is
+// written: the decision's decider and the dismiss operation of its
+// operations, or the proposal's own where the decision leaves them out (the
+// merge of a git-mode proposal applies without repeating its approval). A
+// dismissal with nobody to name or no dismiss operation that gives a reason
+// is refused, and changes nothing.
+func testApplyCurationDismissals(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api := "forgejo/acme/api"
+	scope := store.RepoScope(api)
+	flag := func() *store.Flag {
+		t.Helper()
+		f := &store.Flag{Repo: api, Scope: scope, Kind: "missing", About: store.FlagAboutRepository, What: "no word on releases"}
+		require.NoError(t, s.AddFlag(ctx, f))
+		return f
+	}
+	proposal := func(status, decidedBy string, ops []store.CurationOp) *store.Curation {
+		t.Helper()
+		c := &store.Curation{Scope: scope, Status: status, Why: "manual", DecidedBy: decidedBy, Operations: ops}
+		require.NoError(t, s.PutCuration(ctx, c))
+		return c
+	}
+	dismiss := func(f *store.Flag, reason string) store.CurationOp {
+		return store.CurationOp{ID: "O1", Op: store.OpDismiss, Flag: f.ID, Reason: reason, Evidence: []string{"F1"}}
+	}
+
+	// As the decision gives them.
+	given := flag()
+	c := proposal(store.CurationReady, "", []store.CurationOp{dismiss(given, "What the curator wrote.")})
+	_, err := s.ApplyCuration(ctx, store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied,
+		DecidedBy: "ana@acme.test", Operations: []store.CurationOp{dismiss(given, "The README covers it.")},
+		FlagsDismissed: []string{given.ID}})
+	require.NoError(t, err)
+	got := getFlag(t, s, given.ID)
+	assert.Equal(t, store.FlagDismissed, got.Status)
+	assert.Equal(t, "ana@acme.test", got.DismissedBy)
+	assert.Equal(t, "The README covers it.", got.Reason, "the decision's operations, as the proposal now holds them")
+
+	// Left out of the decision: the proposal's own decider and operations.
+	kept := flag()
+	c = proposal(store.CurationApproved, "bo@acme.test", []store.CurationOp{dismiss(kept, "Covered by the runbook.")})
+	_, err = s.ApplyCuration(ctx, store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied,
+		FlagsDismissed: []string{kept.ID}})
+	require.NoError(t, err)
+	got = getFlag(t, s, kept.ID)
+	assert.Equal(t, store.FlagDismissed, got.Status)
+	assert.Equal(t, "bo@acme.test", got.DismissedBy, "the proposal's decider, not nobody")
+	assert.Equal(t, "Covered by the runbook.", got.Reason, "the proposal's dismiss operation, not no reason")
+
+	// Nobody, or no reason: refused.
+	open := flag()
+	other := flag()
+	c = proposal(store.CurationReady, "", []store.CurationOp{dismiss(open, "Covered.")})
+	for _, tc := range []struct {
+		name string
+		a    store.CurationApply
+	}{
+		{"nobody decides", store.CurationApply{FlagsDismissed: []string{open.ID}}},
+		{"no dismiss operation names the flag", store.CurationApply{DecidedBy: "ana@acme.test",
+			Operations: []store.CurationOp{dismiss(other, "Another flag.")}, FlagsDismissed: []string{open.ID}}},
+		{"operations given as none", store.CurationApply{DecidedBy: "ana@acme.test", Operations: []store.CurationOp{},
+			FlagsDismissed: []string{open.ID}}},
+		{"a dismiss operation without a reason", store.CurationApply{DecidedBy: "ana@acme.test",
+			Operations: []store.CurationOp{dismiss(open, "")}, FlagsDismissed: []string{open.ID}}},
+	} {
+		tc.a.ID, tc.a.Version, tc.a.Status = c.ID, c.Version, store.CurationApplied
+		tc.a.Add = []store.Memory{{ID: store.NewID("mem"), Repo: api, Kind: store.MemoryFact, Content: "Releases are tagged."}}
+		_, err := s.ApplyCuration(ctx, tc.a)
+		require.Error(t, err, tc.name)
+		assert.NotErrorIs(t, err, store.ErrConflict, "%s: a refusal, not a race to retry", tc.name)
+		f := getFlag(t, s, open.ID)
+		assert.Equal(t, store.FlagOpen, f.Status, tc.name)
+		assert.Empty(t, f.DismissedBy, tc.name)
+		_, err = s.GetMemory(ctx, tc.a.Add[0].ID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "%s: nothing is added", tc.name)
+		cur, err := s.GetCuration(ctx, c.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationReady, cur.Status, tc.name)
+		assert.Equal(t, c.Version, cur.Version, tc.name)
+	}
 }
 
 // testApplyCurationRace: decisions made at once on one version of a

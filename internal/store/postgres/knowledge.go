@@ -275,6 +275,10 @@ func (s *Store) ApplyCuration(ctx context.Context, a store.CurationApply) (*stor
 	if c.Version != a.Version {
 		return nil, store.ErrConflict
 	}
+	dismissedBy, reasons, err := a.Dismissals(c)
+	if err != nil {
+		return nil, err
+	}
 	// Retire before adding: a note that replaces its scope's live note is
 	// added once the old one is retired, or memories_source_note refuses it.
 	for _, r := range a.Retire {
@@ -314,7 +318,7 @@ func (s *Store) ApplyCuration(ctx context.Context, a store.CurationApply) (*stor
 		}
 	}
 	for _, id := range a.FlagsDismissed {
-		patch := decision(store.FlagDismissed, a.DecidedBy, "", store.DismissReason(a.Operations, id), at)
+		patch := decision(store.FlagDismissed, dismissedBy, "", reasons[id], at)
 		if _, err := tx.Exec(ctx, `UPDATE knowledge_flags SET status = 'dismissed', body = body || $2::jsonb
 			WHERE id = $1 AND status = 'open'`, id, patch); err != nil {
 			return nil, err

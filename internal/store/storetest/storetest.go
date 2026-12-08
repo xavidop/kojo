@@ -55,6 +55,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"curations":           testCurations,
 		"apply curation":      testApplyCuration,
 		"apply curation race": testApplyCurationRace,
+		"apply dismissals":    testApplyCurationDismissals,
 		"evidence reads":      testEvidenceReads,
 	}
 	for name, fn := range cases {

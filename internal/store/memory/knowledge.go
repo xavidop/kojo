@@ -234,6 +234,10 @@ func (s *Store) ApplyCuration(_ context.Context, a store.CurationApply) (*store.
 	case store.CurationOpen(a.Status) && s.openCurationBeside(c.Scope, c.ID):
 		return nil, store.ErrConflict
 	}
+	dismissedBy, reasons, err := a.Dismissals(c)
+	if err != nil {
+		return nil, err
+	}
 	retiring := map[string]bool{}
 	for _, r := range a.Retire {
 		i := s.memoryAt(r.ID)
@@ -250,10 +254,14 @@ func (s *Store) ApplyCuration(_ context.Context, a store.CurationApply) (*store.
 			notes[key] = true
 		}
 	}
+	// added are the IDs a.Add gives, each once: the Postgres store's
+	// primary key refuses a second row of one.
+	added := map[string]bool{}
 	for _, m := range a.Add {
-		if m.ID != "" && s.memoryAt(m.ID) >= 0 {
+		if m.ID != "" && (s.memoryAt(m.ID) >= 0 || added[m.ID]) {
 			return nil, store.ErrConflict
 		}
+		added[m.ID] = true
 		if key, live := noteKey(m); live {
 			if notes[key] {
 				return nil, store.ErrConflict
@@ -292,7 +300,7 @@ func (s *Store) ApplyCuration(_ context.Context, a store.CurationApply) (*store.
 	}
 	for _, id := range a.FlagsDismissed {
 		if f, ok := s.flags[id]; ok && f.Status == store.FlagOpen {
-			decideFlag(f, store.FlagDismissed, a.DecidedBy, "", store.DismissReason(a.Operations, id), at)
+			decideFlag(f, store.FlagDismissed, dismissedBy, "", reasons[id], at)
 		}
 	}
 
