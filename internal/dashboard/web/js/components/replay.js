@@ -574,7 +574,7 @@ function detail(n, t0, prov) {
 // kōjō's price and by the CLI's own report. Every value is text.
 function cliRun(inp, out) {
   const fact = (label, value) => (value == null || value === '' ? null : h('span', null, `${label} `, h('b', null, String(value))));
-  return h('div', { class: 'cli' },
+  return h('div', null,
     h('div', { class: 'trace__meta' },
       fact('Engine', inp.engine),
       fact('Version', inp.version),

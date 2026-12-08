@@ -89,7 +89,11 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   let form = null;
   let touched = false;
   // An inherited value can always be saved: that is how an override starts.
-  const isDirty = () => inherited || stableJson(form.value()) !== stableJson(original);
+  // Not so for an object the repository's value is added to the
+  // organisation's of (meta.merged): its form starts empty, and saving it
+  // empty would write an override that says nothing.
+  const isDirty = () => (inherited && meta.merged ? stableJson(form.value()) !== stableJson({})
+    : inherited || stableJson(form.value()) !== stableJson(original));
   const update = () => {
     const dirty = isDirty();
     save.disabled = !editable || !dirty;
@@ -123,6 +127,13 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
       submit: async (e) => {
         e.preventDefault();
         set(problem);
+        // The browser's own validation is off (novalidate), so a form
+        // says what it will not save.
+        const bad = form.check?.();
+        if (bad) {
+          set(problem, banner('error', 'Not saved', h('p', null, bad)));
+          return;
+        }
         save.disabled = true;
         try {
           const r = await api.put('/config/object', { content: form.value(), message: message.trim() }, { query: { scope, object: meta.object } });
@@ -148,6 +159,8 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   inherited && (meta.ownPerScope
     ? banner('', 'This repository has no value of its own',
       h('p', null, 'It does not inherit the organisation’s: what you see is the default. Saving here creates this repository’s value.'))
+    : meta.merged ? banner('', 'This repository has no entries of its own',
+      h('p', null, 'The organisation’s entries apply here. What you add here is added to them, and an entry of the same name replaces the organisation’s.'))
     : banner('', 'This repository uses the organisation’s value',
       h('p', null, 'What you see is the organisation’s setting. Saving here creates an override for this repository only.'))),
   gitManaged && gitBanner(meta.object === 'schedules' ? 'schedules.yaml' : 'factory.yaml', pending),

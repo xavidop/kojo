@@ -11,6 +11,9 @@ export const meta = {
   object: 'settings/mcp',
   title: 'MCP servers',
   scoped: true,
+  // A repository's servers are added to the organisation's, so a repository
+  // with none of its own has nothing to save until one is declared.
+  merged: true,
   intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that may use the server. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
 };
 
@@ -21,8 +24,10 @@ const NAME = /^[a-z0-9-]{1,20}$/;
 // still works and the tool list is typed by hand.
 export async function load(scope) {
   // A repository's servers are added to the organisation's: list those too.
+  // Null when the organisation's object could not be read, which is not
+  // the same as empty.
   const org = scope && scope !== 'org'
-    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content?.servers || {}).catch(() => ({}))
+    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content?.servers || {}).catch(() => null)
     : {};
   try {
     const list = await api.get('/mcp/servers', { scope: scope || 'org' });
@@ -41,7 +46,29 @@ const clip = (s, n = 240) => {
 
 const blank = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
 
-function cleanServer(s) {
+// What stops a save, in words, or '' for nothing: a variable with no name
+// would be left out of what is saved without a word. state is the form's
+// servers by name.
+export function problems(state) {
+  for (const [name, s] of Object.entries(state || {})) {
+    if ((s.envRows || []).some((r) => !r.name)) return `Server ${name} has a variable with no name: name it or remove it.`;
+  }
+  return '';
+}
+
+// Ticking "every tool" keeps the tools listed until then, so unticking it
+// brings them back.
+export function offerEvery(s, every) {
+  if (every) {
+    s.listed = (s.tools || []).filter((t) => t !== '*');
+    s.tools = ['*'];
+  } else {
+    s.tools = s.listed || [];
+    delete s.listed;
+  }
+}
+
+export function cleanServer(s) {
   const out = {};
   if (s.url !== undefined) {
     out.url = s.url || '';
@@ -77,6 +104,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   // A repository with no object of its own starts with no servers of its own:
   // what it shows as content is the organisation's, listed below.
   const own = (inRepo && inherited ? {} : content) || {};
+  const orgUnread = inRepo && extra?.org === null;
   const orgServers = (inRepo && extra?.org) || {};
   const state = {};
   for (const [name, srv] of Object.entries(own.servers || {})) {
@@ -95,14 +123,16 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
 
   function envEditor(s) {
     const wrap = h('div', { class: 'formgrid' });
-    const draw = (focus) => {
+    // focus: the new row's name box. select: the row whose select had the
+    // focus when its change redrew the rows.
+    const draw = (focus, select) => {
       set(wrap,
         ...s.envRows.map((r, i) => h('div', { class: 'tier', role: 'group', 'aria-label': `Variable ${r.name || i + 1}` },
           h('div', { class: 'fields' },
             field('Variable', textInput({ value: r.name, mono: true, readOnly, placeholder: 'LINEAR_API_KEY', onChange: (v) => { r.name = v.trim(); changed(); } }),
               { hint: 'Capitals, digits and _. KOJO_ names are kōjō’s.' }),
             field('Holds', selectInput([{ value: 'credential', label: 'A credential' }, { value: 'value', label: 'A plain value' }], r.mode, {
-              disabled: readOnly, onChange: (v) => { r.mode = v; draw(); changed(); },
+              disabled: readOnly, onChange: (v) => { r.mode = v; draw(false, i); changed(); },
             }))),
           r.mode === 'credential'
             ? h('div', { class: 'formgrid' },
@@ -125,6 +155,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           on: { click: () => { s.envRows.push({ name: '', mode: 'credential', credential: '', hosts: [] }); draw(true); changed(); } },
         }, 'Add variable')));
       if (focus) wrap.querySelector('.tier:last-of-type input')?.focus();
+      if (select != null) wrap.querySelectorAll('.tier')[select]?.querySelector('select')?.focus();
     };
     draw();
     return wrap;
@@ -151,13 +182,14 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
       set(wrap,
         h('div', { class: 'field' }, checkbox('Offer every tool the server lists', all, {
           disabled: readOnly, hint: 'Includes tools added later, and destructive ones.',
-          onChange: (v) => { s.tools = v ? ['*'] : []; draw(); changed(); },
+          onChange: (v) => { offerEvery(s, v); draw(); changed(); },
         })),
         !all && (options
           ? checklist('Tools offered', options, s.tools, { disabled: readOnly, onChange: (v) => { s.tools = v; changed(); } })
           : [
             info?.error && h('p', { class: 'field__hint' }, `Live tools could not be listed: ${clip(info.error)}`),
-            !info && name && h('p', { class: 'field__hint' }, 'Live tools are listed once the server is saved.'),
+            s.url !== undefined && !info && name && h('p', { class: 'field__hint' }, 'Live tools are listed once the server is saved.'),
+            s.url === undefined && h('p', { class: 'field__hint' }, 'A command server runs only in a sandbox, so kōjō cannot list its tools here: type their names.'),
             listEditor('Tools offered', s.tools, {
               placeholder: 'get_issue', disabled: readOnly, addLabel: 'Add tool',
               onChange: (v) => { s.tools = v; changed(); },
@@ -218,6 +250,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   function draw() {
     const names = Object.keys(state).sort();
     set(box, ...names.map(serverBlock), names.length === 0 && h('p', { class: 'faint' }, !inRepo ? 'No server is declared: skills have only kōjō’s own tools.'
+      : orgUnread ? 'This repository declares none of its own.'
       : Object.keys(orgServers).length ? 'This repository declares none of its own: the organisation’s servers apply.'
         : 'No server is declared here or in the organisation: skills have only kōjō’s own tools.'));
     drawOrg();
@@ -249,6 +282,10 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   const orgHost = h('div');
   const orgPanel = () => {
     const names = Object.keys(orgServers).sort();
+    if (orgUnread) {
+      return panel('From the organisation', { meta: 'read only here; edit it under the organisation' },
+        h('p', { class: 'faint' }, 'The organisation’s servers could not be read. They apply here all the same.'));
+    }
     return panel('From the organisation', { meta: 'read only here; edit it under the organisation' },
       names.length === 0 ? h('p', { class: 'faint' }, 'The organisation declares no server.')
         : h('ul', null, names.map((n) => {
@@ -277,6 +314,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
 
   return {
     node,
+    check: () => problems(state),
     value: () => {
       const servers = {};
       for (const [n, s] of Object.entries(state)) servers[n] = cleanServer(s);

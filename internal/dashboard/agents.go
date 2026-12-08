@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
@@ -17,13 +18,18 @@ const (
 	// verdictTTL is how long a doctor verdict of an engine is kept, so a page
 	// load does not send every engine's key to its provider each time.
 	verdictTTL = 60 * time.Second
-	// probeTimeout bounds the check of one engine or one MCP server.
-	probeTimeout = 10 * time.Second
 	// probeWidth is how many engines or servers are checked at once.
 	probeWidth = 8
 	// maxLiveTools bounds the tools listed for one server.
 	maxLiveTools = 500
+	// maxLiveDescription bounds, in bytes, what is returned of one tool's
+	// description: the server's own text, shown as a hint in a form.
+	maxLiveDescription = 1024
 )
+
+// probeTimeout bounds the check of one engine or one MCP server. A
+// variable so a test can shorten it.
+var probeTimeout = 10 * time.Second
 
 // verdict is doctor's answer for one engine entry.
 type verdict struct {
@@ -32,10 +38,13 @@ type verdict struct {
 }
 
 // verdictCache keeps verdicts per engine name and configuration, per
-// process. The zero value is ready to use.
+// process, and runs one probe per entry at a time: requests that arrive
+// while an entry is being probed wait for that probe's verdict. The zero
+// value is ready to use.
 type verdictCache struct {
-	mu sync.Mutex
-	m  map[string]cachedVerdict
+	mu     sync.Mutex
+	m      map[string]cachedVerdict
+	flight map[string]chan struct{}
 }
 
 type cachedVerdict struct {
@@ -43,29 +52,57 @@ type cachedVerdict struct {
 	expires time.Time
 }
 
-func (c *verdictCache) get(key string) (verdict, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.m[key]
-	if !ok || time.Now().After(e.expires) {
-		return verdict{}, false
+// do returns the verdict kept for key, or runs probe for it. Of the
+// callers that find none kept, one probes and the others wait for it; a
+// probe that panicked keeps nothing, and the next caller probes again.
+func (c *verdictCache) do(key string, probe func() verdict) verdict {
+	for {
+		c.mu.Lock()
+		if e, ok := c.m[key]; ok && !time.Now().After(e.expires) {
+			c.mu.Unlock()
+			return e.v
+		}
+		done, busy := c.flight[key]
+		if !busy {
+			if c.flight == nil {
+				c.flight = map[string]chan struct{}{}
+			}
+			done = make(chan struct{})
+			c.flight[key] = done
+			c.mu.Unlock()
+			return c.lead(key, done, probe)
+		}
+		c.mu.Unlock()
+		<-done
 	}
-	return e.v, true
 }
 
-func (c *verdictCache) put(key string, v verdict) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = map[string]cachedVerdict{}
-	}
-	now := time.Now()
-	for k, e := range c.m {
-		if now.After(e.expires) {
-			delete(c.m, k)
+// lead runs the probe for key and keeps its verdict.
+func (c *verdictCache) lead(key string, done chan struct{}, probe func() verdict) verdict {
+	kept := false
+	var v verdict
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.flight, key)
+		close(done)
+		if !kept {
+			return
 		}
-	}
-	c.m[key] = cachedVerdict{v, now.Add(verdictTTL)}
+		if c.m == nil {
+			c.m = map[string]cachedVerdict{}
+		}
+		now := time.Now()
+		for k, e := range c.m {
+			if now.After(e.expires) {
+				delete(c.m, k)
+			}
+		}
+		c.m[key] = cachedVerdict{v, now.Add(verdictTTL)}
+	}()
+	v = probe()
+	kept = true
+	return v
 }
 
 // engineRow is one engine of GET /agents.
@@ -134,19 +171,31 @@ func skillsOn(set config.AgentSettings, engine string) []string {
 func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.EngineConfig) verdict {
 	b, _ := json.Marshal(cfg)
 	key := name + "\x00" + string(b)
-	if v, ok := s.verdicts.get(key); ok {
-		return v
+	return s.verdicts.do(key, func() verdict {
+		// The verdict is kept for every reader, and requests that arrive
+		// meanwhile wait for it, so the probe does not end with the
+		// request that started it: a tab closed while the page loaded
+		// would leave a failure that says nothing about the engine. It
+		// has its own time limit.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+		defer cancel()
+		st, det := doctor.CheckEngine(ctx, s.d.Boot, name, cfg)
+		return verdict{Status: st, Detail: det}
+	})
+}
+
+// clipText cuts s to at most max bytes, at a character boundary, and marks
+// the cut.
+func clipText(s string, max int) string {
+	const mark = "…"
+	if len(s) <= max {
+		return s
 	}
-	// The verdict is kept for every reader, so the probe does not end with
-	// the request that started it: a tab closed while the page loaded
-	// would leave a failure that says nothing about the engine. It has its
-	// own time limit.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
-	defer cancel()
-	st, det := doctor.CheckEngine(ctx, s.d.Boot, name, cfg)
-	v := verdict{Status: st, Detail: det}
-	s.verdicts.put(key, v)
-	return v
+	cut := max - len(mark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + mark
 }
 
 // forEach runs f for 0..n-1, probeWidth at a time, and waits.
@@ -228,7 +277,7 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 			} else {
 				row.Live = make([]liveTool, 0, min(len(tools), maxLiveTools))
 				for _, t := range tools[:min(len(tools), maxLiveTools)] {
-					row.Live = append(row.Live, liveTool{Name: t.Name, Description: t.Description,
+					row.Live = append(row.Live, liveTool{Name: t.Name, Description: clipText(t.Description, maxLiveDescription),
 						ReadOnly: t.ReadOnly != nil && *t.ReadOnly, Destructive: t.Destructive != nil && *t.Destructive})
 				}
 			}

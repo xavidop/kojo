@@ -11,6 +11,9 @@ export const meta = {
   object: 'settings/agents',
   title: 'Agents',
   scoped: true,
+  // A repository's object adds to the organisation's, so a repository
+  // with none of its own has nothing to save until something is entered.
+  merged: true,
   intro: 'A skill’s subagent runs on kōjō’s own loop or on a coding-agent CLI inside its sandbox. Choose the engine per skill here, and set up each CLI: its credential by name, model, price and the hosts it may reach. A repository’s entries are added to the organisation’s, each skill and each engine replaced whole.',
 };
 
@@ -23,10 +26,11 @@ const ENGINES = ['kojo', ...CLI_ENGINES];
 export async function load(scope) {
   const repo = scope && scope.startsWith('repo:') ? scope.slice(5) : '';
   // A repository's object is merged with the organisation's: the page lists
-  // the organisation's entries beside the repository's own.
+  // the organisation's entries beside the repository's own. Null when the
+  // organisation's object could not be read, which is not the same as empty.
   const org = repo
-    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content || {}).catch(() => ({}))
-    : null;
+    ? await api.get('/config/object', { scope: 'org', object: meta.object }).then((r) => r.revision?.content || {}).catch(() => null)
+    : undefined;
   try {
     const list = await api.get('/agents', repo ? { repo } : undefined);
     return { list: Array.isArray(list) ? list : [], error: '', org };
@@ -58,7 +62,32 @@ function statusTable(extra) {
 
 const blank = (v) => v == null || v === '' || v === false || (Array.isArray(v) && v.length === 0);
 
-function cleanEngine(e) {
+const PRICES = [['input_per_mtok', 'input price'], ['output_per_mtok', 'output price'], ['cached_input_per_mtok', 'cached input price']];
+
+// What stops a save, in words, or '' for nothing: the fields the server
+// refuses when missing, and a skill written twice, which an object cannot
+// hold (the later row would silently win). engines is the form's engines
+// by name, rows its skill rows.
+export function problems(engines, rows) {
+  for (const [name, e] of Object.entries(engines || {})) {
+    if (!e.credential) return `Engine ${name} has no credential name.`;
+    if (!e.model) return `Engine ${name} has no model.`;
+    for (const [key, label] of PRICES) {
+      const v = e.price?.[key];
+      if (typeof v !== 'number') return `Engine ${name} has no ${label}. All three prices are required; 0 is allowed.`;
+      if (v < 0) return `Engine ${name}: the ${label} cannot be negative.`;
+    }
+  }
+  const seen = new Set();
+  for (const r of rows || []) {
+    if (!r.skill) continue;
+    if (seen.has(r.skill)) return `The skill ${r.skill} is listed twice: keep one row for it.`;
+    seen.add(r.skill);
+  }
+  return '';
+}
+
+export function cleanEngine(e) {
   const out = {};
   for (const k of ['credential', 'model', 'base_url', 'version', 'timeout']) if (!blank(e[k])) out[k] = e[k];
   // The three rates are sent as they were written, 0 included: the server
@@ -87,6 +116,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   // A repository with no object of its own starts with no entries of its own:
   // what it shows as content is the organisation's, which is listed below.
   const c = (inRepo && inherited ? {} : content) || {};
+  const orgUnread = inRepo && extra?.org === null;
   const org = (inRepo && extra?.org) || {};
   const orgEngines = org.engines || {};
   const orgSkills = org.skills || {};
@@ -99,12 +129,14 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
 
   // ----- which engine runs which skill
   const skillBox = h('div', { class: 'listedit' });
-  const drawSkills = (focus) => {
+  // focus: the new row's name box. select: the row whose engine select had
+  // the focus when its change redrew the rows.
+  const drawSkills = (focus, select) => {
     set(skillBox,
       ...rows.map((r, i) => h('div', { class: 'listedit__row' },
         textInput({ value: r.skill, mono: true, readOnly, placeholder: 'fix-bug', 'aria-label': `Skill ${i + 1}`, onChange: (v) => { r.skill = v.trim(); drawOrg(); changed(); } }),
-        selectInput(ENGINES, r.engine, { disabled: readOnly, 'aria-label': `Engine of skill ${i + 1}`, class: 'select rolesel', onChange: (v) => { r.engine = v; drawSkills(); changed(); } }),
-        CLI_ENGINES.includes(r.engine) && !engines[r.engine] && !orgEngines[r.engine] && h('span', { class: 'field__hint' }, 'Not set up'),
+        selectInput(ENGINES, r.engine, { disabled: readOnly, 'aria-label': `Engine of skill ${i + 1}`, class: 'select rolesel', onChange: (v) => { r.engine = v; drawSkills(false, i); changed(); } }),
+        CLI_ENGINES.includes(r.engine) && !engines[r.engine] && !orgEngines[r.engine] && !orgUnread && h('span', { class: 'field__hint' }, 'Not set up'),
         !readOnly && h('button', {
           class: 'btn btn--quiet btn--small', type: 'button', 'aria-label': `Remove skill ${r.skill || i + 1}`,
           on: { click: () => { rows.splice(i, 1); drawSkills(); changed(); } },
@@ -118,6 +150,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
       }, 'Add skill'));
     drawOrg();
     if (focus) skillBox.querySelectorAll('input')[rows.length - 1]?.focus();
+    if (select != null) skillBox.querySelectorAll('select')[select]?.focus();
   };
   drawSkills();
 
@@ -218,6 +251,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
     const orgNames = Object.keys(orgEngines);
     set(enginesBox, ...names.map(engineBlock),
       names.length === 0 && h('p', { class: 'faint' }, !inRepo ? 'No coding-agent CLI is set up: every skill runs on kōjō’s own agent.'
+        : orgUnread ? 'This repository sets up none of its own.'
         : orgNames.length ? 'This repository sets up none of its own: the organisation’s CLIs apply.'
           : 'No coding-agent CLI is set up here or in the organisation: every skill runs on kōjō’s own agent.'));
     const free = CLI_ENGINES.filter((n) => !engines[n]);
@@ -237,6 +271,10 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
     const skillRows = Object.keys(orgSkills).sort().map((n) => h('li', null,
       h('span', { class: 'mono' }, n), ' on ', h('span', { class: 'mono' }, String(orgSkills[n])), ' ', tag('the organisation’s', 'line'),
       rows.some((r) => r.skill === n) ? [' ', tag('replaced here', 'warn')] : null));
+    if (orgUnread) {
+      return panel('From the organisation', { meta: 'read only here; edit it under the organisation' },
+        h('p', { class: 'faint' }, 'The organisation’s engines and skill entries could not be read. They apply here all the same.'));
+    }
     return panel('From the organisation', { meta: 'read only here; edit it under the organisation' },
       h('p', { class: 'faint' }, `Default: ${org.default || 'kojo'}. An entry of the same name in this repository replaces the organisation’s whole.`),
       engineRows.length + skillRows.length === 0 ? h('p', { class: 'faint' }, 'The organisation sets up no CLI and no skill entry.')
@@ -248,7 +286,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
     panel('Which engine runs a skill', null,
       h('div', { class: 'formgrid' },
         field('Default engine', inRepo
-          ? selectInput([{ value: '', label: `The organisation’s (${org.default || 'kojo'})` }, ...ENGINES], def, {
+          ? selectInput([{ value: '', label: orgUnread ? 'The organisation’s' : `The organisation’s (${org.default || 'kojo'})` }, ...ENGINES], def, {
             disabled: readOnly, 'aria-label': 'Default engine', onChange: (v) => { def = v; changed(); },
           })
           : selectInput(ENGINES, def || 'kojo', {
@@ -261,6 +299,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
 
   return {
     node,
+    check: () => problems(engines, rows),
     value: () => {
       const out = {};
       if (def) out.default = def;

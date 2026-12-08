@@ -13,8 +13,8 @@ import (
 // The Skills screen says which MCP servers a skill has, by the rule the
 // core applies (config.MCPSettings.ForSkill): a server with a skills list
 // goes to the skills it names and to no other, so one the skill's front
-// matter names without being listed is shown as not listed, not as a
-// server the skill has.
+// matter names without being listed is shown as not listed, and one no
+// scope declares as not declared, not as a server the skill has.
 func TestTheSkillsScreenShowsAServerTheSkillIsNotListedFor(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -59,7 +59,7 @@ console.log(JSON.stringify([
 	assert.Equal(t, []server{
 		{Name: "linear", Via: "not listed for this skill", Refused: true},
 		{Name: "wiki", Via: "named by the skill", Offered: []string{"search", "read"}},
-		{Name: "gone", Via: "named by the skill"},
+		{Name: "gone", Via: "not declared in settings", Refused: true},
 		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
 		{Name: "notion", Via: "settings", Offered: []string{"*"}},
 	}, got[0], "the org's servers")

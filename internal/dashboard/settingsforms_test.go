@@ -1,0 +1,169 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// runJS runs an ES module script in web/js with node and decodes the one
+// JSON line it prints.
+func runJS(t *testing.T, what, script string, into any) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed: " + what + " is not run")
+	}
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd.Dir = "web/js"
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(string(out))), into), string(out))
+}
+
+// The Agents form says what it will not save before it asks the server:
+// the form's own validation is off, so an engine with a price left out,
+// or a skill written on two rows, used to go to the server (which refuses
+// the first and keeps the later row of the second without a word).
+func TestTheAgentsFormSaysWhatItWillNotSave(t *testing.T) {
+	var got []string
+	runJS(t, "settings/agents.js's problems", `const { problems } = await import('./settings/agents.js');
+const full = { credential: 'anthropic', model: 'm', price: { input_per_mtok: 3, output_per_mtok: 15, cached_input_per_mtok: 0 } };
+const without = (k) => ({ ...full, price: Object.fromEntries(Object.entries(full.price).filter(([n]) => n !== k)) });
+console.log(JSON.stringify([
+  problems({ 'claude-code': full }, [{ skill: 'fix-bug', engine: 'claude-code' }, { skill: '', engine: 'kojo' }, { skill: '', engine: 'kojo' }]),
+  problems({ codex: without('cached_input_per_mtok') }, []),
+  problems({ codex: without('input_per_mtok') }, []),
+  problems({ codex: { credential: 'openai', model: 'm' } }, []),
+  problems({ codex: { ...full, price: { ...full.price, output_per_mtok: -1 } } }, []),
+  problems({ codex: { ...full, credential: '' } }, []),
+  problems({ codex: { ...full, model: '' } }, []),
+  problems({}, [{ skill: 'fix-bug', engine: 'kojo' }, { skill: 'triage', engine: 'kojo' }, { skill: 'fix-bug', engine: 'codex' }]),
+]));`, &got)
+	require.Len(t, got, 8)
+	assert.Empty(t, got[0], "every field written, a price of 0 included, and rows without a skill, which are not saved")
+	assert.Equal(t, "Engine codex has no cached input price. All three prices are required; 0 is allowed.", got[1])
+	assert.Equal(t, "Engine codex has no input price. All three prices are required; 0 is allowed.", got[2])
+	assert.Equal(t, "Engine codex has no input price. All three prices are required; 0 is allowed.", got[3], "no price at all")
+	assert.Equal(t, "Engine codex: the output price cannot be negative.", got[4])
+	assert.Equal(t, "Engine codex has no credential name.", got[5])
+	assert.Equal(t, "Engine codex has no model.", got[6])
+	assert.Equal(t, "The skill fix-bug is listed twice: keep one row for it.", got[7])
+}
+
+// What the Agents form sends for an engine: a rate of 0 is sent as 0, so
+// the server reads it as written, and a rate left out is not made 0.
+func TestTheAgentsFormSendsThePricesAsWritten(t *testing.T) {
+	var got []map[string]any
+	runJS(t, "settings/agents.js's cleanEngine", `const { cleanEngine } = await import('./settings/agents.js');
+console.log(JSON.stringify([
+  cleanEngine({ credential: 'openai', model: 'm', version: '', price: { input_per_mtok: 2, output_per_mtok: 8, cached_input_per_mtok: 0 }, web: false, egress: [], plugins: [] }),
+  cleanEngine({ credential: 'openai', model: 'm', price: { input_per_mtok: 2, output_per_mtok: undefined } }),
+]));`, &got)
+	require.Len(t, got, 2)
+	assert.Equal(t, map[string]any{
+		"credential": "openai", "model": "m",
+		"price": map[string]any{"input_per_mtok": 2.0, "output_per_mtok": 8.0, "cached_input_per_mtok": 0.0},
+	}, got[0], "empty fields are left out, the 0 rate is not")
+	assert.Equal(t, map[string]any{"input_per_mtok": 2.0}, got[1]["price"], "a rate left out stays out")
+}
+
+// The MCP servers form refuses a variable with no name, which it used to
+// leave out of what it saved without a word; and "Offer every tool" keeps
+// the tools listed until then, which it used to discard.
+func TestTheMCPFormKeepsWhatWasEntered(t *testing.T) {
+	var got struct {
+		Problems []string       `json:"problems"`
+		Every    []string       `json:"every"`
+		Back     []string       `json:"back"`
+		Saved    map[string]any `json:"saved"`
+		Fresh    []string       `json:"fresh"`
+		Env      map[string]any `json:"env"`
+	}
+	runJS(t, "settings/mcp.js's problems and offerEvery", `const { problems, offerEvery, cleanServer } = await import('./settings/mcp.js');
+const named = { command: ['npx', 'srv'], tools: ['a'], envRows: [{ name: 'TOKEN', mode: 'credential', credential: 'linear', hosts: ['api.linear.app'] }, { name: 'MODE', mode: 'value', value: 'ro' }] };
+const nameless = { command: ['npx'], tools: [], envRows: [{ name: 'A', mode: 'value', value: '1' }, { name: '', mode: 'credential', credential: 'linear', hosts: [] }] };
+const s = { url: 'https://mcp.example.com', tools: ['get_issue', 'list_issues'] };
+offerEvery(s, true);
+const every = [...s.tools];
+const saved = cleanServer(s);
+offerEvery(s, false);
+const back = [...s.tools];
+const fresh = { url: 'https://mcp.example.com', tools: ['*'] };
+offerEvery(fresh, false);
+console.log(JSON.stringify({
+  problems: [problems({ linear: named, wiki: { url: 'https://w.example.com', tools: ['*'] } }), problems({ linear: named, local: nameless })],
+  every, back, saved, fresh: fresh.tools, env: cleanServer(named).env,
+}));`, &got)
+	assert.Equal(t, []string{"", "Server local has a variable with no name: name it or remove it."}, got.Problems)
+	assert.Equal(t, []string{"*"}, got.Every)
+	assert.Equal(t, []string{"get_issue", "list_issues"}, got.Back, "unticking brings the list back")
+	assert.Equal(t, map[string]any{"url": "https://mcp.example.com", "tools": []any{"*"}}, got.Saved, "the kept list is not part of what is saved")
+	assert.Empty(t, got.Fresh, "a server saved with every tool has no list to bring back")
+	assert.Equal(t, map[string]any{
+		"TOKEN": map[string]any{"credential": "linear", "hosts": []any{"api.linear.app"}},
+		"MODE":  "ro",
+	}, got.Env)
+}
+
+// The Run dialog and the evals dialog look an engine list up again each
+// time the skill or the repository changes; of lookups that overlap, only
+// the one started last may draw, whatever order they answer in.
+func TestOnlyTheNewestOfOverlappingLookupsIsTheLatest(t *testing.T) {
+	var got struct {
+		Drawn    []string `json:"drawn"`
+		Alone    bool     `json:"alone"`
+		Separate bool     `json:"separate"`
+	}
+	runJS(t, "engines.js's latest", `const { latest } = await import('./engines.js');
+const next = latest();
+const drawn = [];
+const lookup = async (name, ms) => {
+  const mine = next();
+  await new Promise((r) => setTimeout(r, ms));
+  if (mine()) drawn.push(name);
+};
+// The first lookup answers last, the second in the middle, the third first.
+await Promise.all([lookup('first', 60), lookup('second', 30), lookup('third', 1)]);
+const only = next();
+const other = latest()();
+console.log(JSON.stringify({ drawn, alone: only(), separate: other() && only() }));`, &got)
+	assert.Equal(t, []string{"third"}, got.Drawn)
+	assert.True(t, got.Alone, "a lookup with none started after it is the latest")
+	assert.True(t, got.Separate, "two trackers do not count each other's lookups")
+}
+
+// A scope's settings/mcp that cannot be read is not shown as a scope
+// with no servers: the Skills screen then lists none, instead of marking
+// every server the skill names as not declared. A repository with no
+// object of its own (404) has none, and the organisation's apply.
+func TestTheSkillsScreenListsNoServerWhenSettingsCannotBeRead(t *testing.T) {
+	type server struct {
+		Name    string `json:"name"`
+		Via     string `json:"via"`
+		Refused bool   `json:"refused"`
+	}
+	var got [][]server
+	runJS(t, "engines.js's mcpOf", `let orgStatus = 500;
+globalThis.fetch = async (url) => {
+  const scope = new URL(url, 'http://kojo.test').searchParams.get('scope');
+  if (scope !== 'org') return new Response(JSON.stringify({ error: 'no such object' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+  if (orgStatus !== 200) return new Response(JSON.stringify({ error: 'boom' }), { status: orgStatus, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify({ revision: { content: { servers: { wiki: { url: 'https://w.example.com', tools: ['*'] } } } } }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } });
+};
+const { mcpOf } = await import('./engines.js');
+const unread = await mcpOf('fix-bug', ['wiki'], 'forgejo/acme/api');
+orgStatus = 200;
+console.log(JSON.stringify([unread, await mcpOf('fix-bug', ['wiki', 'gone'], 'forgejo/acme/api')]));`, &got)
+	require.Len(t, got, 2)
+	assert.Empty(t, got[0], "the organisation's object could not be read")
+	assert.Equal(t, []server{
+		{Name: "wiki", Via: "named by the skill"},
+		{Name: "gone", Via: "not declared in settings", Refused: true},
+	}, got[1], "the repository has no object of its own")
+}

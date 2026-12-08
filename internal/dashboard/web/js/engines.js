@@ -42,25 +42,28 @@ export async function engineOf(skill, repo) {
 // with a skills list goes to the skills it lists (or every skill, with '*')
 // and to no other; one without a list goes to the skills whose own front
 // matter names it. A server the front matter names without being listed is
-// in the answer too, marked refused, and so is a name no scope declares.
-// Empty when unreadable.
+// in the answer too, marked refused, and so is a name no scope declares:
+// the skill gets neither. Empty when a scope's object cannot be read (a
+// repository with no object of its own is read as having none).
 export async function mcpOf(skill, own, repo) {
   const read = (scope) => api.get('/config/object', { scope, object: 'settings/mcp' })
-    .then((r) => r.revision?.content?.servers || {}).catch(() => ({}));
+    .then((r) => r.revision?.content?.servers || {}).catch((err) => (err?.notFound ? {} : null));
   const [org, rep] = await Promise.all([read('org'), repo ? read(`repo:${repo}`) : {}]);
+  if (!org || !rep) return [];
   const servers = { ...org, ...rep };
   const listOf = (name) => (Array.isArray(servers[name]?.skills) ? servers[name].skills : []);
   const listed = (name) => listOf(name).includes('*') || listOf(name).includes(skill);
   const out = new Map();
   for (const name of own || []) {
     if (listed(name)) out.set(name, 'settings');
+    else if (!servers[name]) out.set(name, 'not declared in settings');
     else out.set(name, listOf(name).length > 0 ? 'not listed for this skill' : 'named by the skill');
   }
   for (const name of Object.keys(servers)) {
     if (listed(name) && !out.has(name)) out.set(name, 'settings');
   }
   return [...out].map(([name, via]) => {
-    const refused = via === 'not listed for this skill';
+    const refused = via === 'not listed for this skill' || via === 'not declared in settings';
     return { name, via, refused, offered: !refused && Array.isArray(servers[name]?.tools) ? servers[name].tools : null };
   });
 }
