@@ -387,7 +387,10 @@ func (r *run) load(ctx context.Context) error {
 		if err != nil {
 			return permanent("skill draft %s does not validate: %w", d.Name, err)
 		}
-		// A draft cannot reach further than an admin allowed for its scope.
+		// A draft cannot reach further than an admin allowed: its kit is
+		// checked against the egress limits the session reads, which are
+		// its repository's for a test run on a repository and the org's
+		// for an eval, which has no repository, whatever the draft's scope.
 		if err := sk.CheckLimits(r.snap.Egress); err != nil {
 			return permanent("skill draft %s: %w", d.Name, err)
 		}
