@@ -170,6 +170,58 @@ func TestARefusedHostOutsideASCIIIsRecordedEscaped(t *testing.T) {
 	}
 }
 
+// TestAClaimedSandboxNameIsRecordedEscaped: a request that does not
+// authenticate names a user in Proxy-Authorization, any bytes up to 128,
+// and the decision records it as its SandboxID: the actor of the proxy.deny
+// audit entry (sandbox:<name>), the standalone proxy's "egress refused" log
+// line and the proxy's own. Raw, U+0130 reads like an i and U+202E turns
+// the rest of the line around, so a name that is not printable ASCII is
+// recorded escaped (netguard.Printable). Printable ASCII, and the ID of a
+// sandbox that authenticated, which is kōjō's own, are recorded as they are.
+func TestAClaimedSandboxNameIsRecordedEscaped(t *testing.T) {
+	var logs strings.Builder
+	var logMu sync.Mutex
+	f := newFixture(t, func(o *Options) {
+		o.Resolver = func(_ context.Context, host string) ([]net.IP, error) {
+			return nil, &net.DNSError{Err: "the test resolves nothing", Name: host, IsNotFound: true}
+		}
+		o.Logger = slog.New(slog.NewTextHandler(lockedWriter{&logMu, &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"allowed.example"}})
+	for _, c := range []struct {
+		claimed, token, reason, recorded string
+	}{
+		{"sb\u0130", "tok", ReasonUnauthenticated, "sb%C4%B0"},
+		{"sb\u202e1", "tok", ReasonUnauthenticated, "sb%E2%80%AE1"},
+		{"sb 1\x1b[2J", "tok", ReasonUnauthenticated, "sb%201%1B[2J"},
+		{"not sb1", "tok", ReasonUnauthenticated, "not sb1"},
+		{"sb1", "wrong", ReasonUnauthenticated, "sb1"},
+		{"sb1", "tok", ReasonDeniedHost, "sb1"},
+	} {
+		logMu.Lock()
+		logs.Reset()
+		logMu.Unlock()
+		before := len(f.decisions())
+		code, _ := f.rawRequest("GET http://refused.example/x HTTP/1.1", c.claimed, c.token)
+		assert.Contains(t, []int{http.StatusProxyAuthRequired, http.StatusForbidden}, code, "%q", c.claimed)
+		got := f.decisions()
+		require.Len(t, got, before+1, "%q", c.claimed)
+		d := got[len(got)-1]
+		assert.Equal(t, c.reason, d.Reason, "%q", c.claimed)
+		assert.Equal(t, c.recorded, d.SandboxID, "the decision and the egress refused log line: %q", c.claimed)
+		assert.Equal(t, "sandbox:"+c.recorded, "sandbox:"+d.SandboxID, "the audit entry's actor: %q", c.claimed)
+		logMu.Lock()
+		logged := logs.String()
+		logMu.Unlock()
+		assert.Contains(t, logged, "proxy decision", "%q", c.claimed)
+		// Each line of the log, without the newline that ends it.
+		for what, text := range map[string]string{"sandbox": d.SandboxID, "log": strings.ReplaceAll(logged, "\n", "")} {
+			assert.False(t, strings.ContainsFunc(text, func(r rune) bool { return r >= 0x80 || r < 0x20 || unicode.Is(unicode.Cf, r) }),
+				"%s of %q holds a raw byte that is not printable ASCII: %q", what, c.claimed, text)
+		}
+	}
+}
+
 // lockedWriter is a Writer for a log handler that the test reads too.
 type lockedWriter struct {
 	mu *sync.Mutex

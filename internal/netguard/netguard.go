@@ -5,8 +5,9 @@
 // lower-cases A to Z and nothing else; ASCIIHost tells a host that holds a
 // byte outside ASCII or a '%', which kojo-proxy, the MCP client and the
 // resolver of named credentials match against no list and send no
-// credential; Printable shows such a host escaped; and XNForm is the end of
-// every refusal of one.
+// credential; Printable shows such a host escaped; and XNForm ends the
+// refusals of one that validation, the resolver of named credentials and
+// the MCP client give.
 package netguard
 
 import (
@@ -139,16 +140,20 @@ func ASCIIHost(host string) bool {
 	return true
 }
 
-// XNForm ends every refusal of a host written outside ASCII.
+// XNForm ends the refusal of a host written outside ASCII that validation
+// (internal/config), the resolver of named credentials (internal/mcplogin)
+// and the MCP client (internal/mcpclient) give. kojo-proxy's 403 does not
+// end in it, and a history eval drops such an egress entry with no
+// message.
 const XNForm = "write an internationalized name in its xn-- form"
 
 // Printable is s with each byte that is a control character, a space or
 // outside ASCII written as %XX, and every other byte as it is: what a
-// message, a log line or an audit entry shows of a host kōjō did not
-// choose, so that a host written outside ASCII never reads like an ASCII
-// one (U+0130 beside an ASCII host) and cannot turn the text around
-// (U+202E). A '%' is left as it is, so a host that holds one reads like
-// one escaped here.
+// message, a log line or an audit entry shows of a host, or a name,
+// kōjō did not choose, so that one written outside ASCII never reads like
+// an ASCII one (U+0130 beside an ASCII host) and cannot turn the text
+// around (U+202E). A '%' is left as it is, so a host that holds one reads
+// like one escaped here.
 func Printable(s string) string {
 	if !strings.ContainsFunc(s, notPrintable) {
 		return s

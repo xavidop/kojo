@@ -68,7 +68,10 @@ const (
 type Decision struct {
 	Time time.Time
 	// SandboxID is the proxy username. For ReasonUnauthenticated it is the
-	// name the client claimed, which nothing has verified.
+	// name the client claimed, which nothing has verified: any bytes, up to
+	// 128. A name that is not printable ASCII is written escaped
+	// (shownName), so that it reads like no sandbox's ID and cannot turn
+	// the rest of a log line or an audit entry around.
 	SandboxID string
 	// Method is the HTTP method, CONNECT for a tunnel.
 	Method string
@@ -582,6 +585,22 @@ func shownHost(host string) string {
 	return netguard.Printable(host)
 }
 
+// shownName is a sandbox name as a decision, a log line and the audit
+// entry's actor (sandbox:<name>) show it: as it is when every byte is
+// printable ASCII (a space included), else written as netguard.Printable
+// writes it. A name a request claimed without authenticating is any bytes
+// the client chose; a sandbox's own ID, kōjō's, is always printable ASCII
+// and so shown as it is. Only what is recorded is escaped: the policy is
+// looked up with the name as it came.
+func shownName(name string) string {
+	for i := range len(name) {
+		if c := name[i]; c < ' ' || c > '~' {
+			return netguard.Printable(name)
+		}
+	}
+	return name
+}
+
 // target returns the destination of a proxy request: the hostname and port
 // for matching, and host:port for dialing. A request without a port is for
 // 443 (CONNECT) or 80 (a plain HTTP request).
@@ -637,6 +656,7 @@ func sameSecret(a, b string) bool {
 // decide records a decision: metric, log, hook.
 func (s *Server) decide(d Decision) {
 	d.Host = shownHost(d.Host)
+	d.SandboxID = shownName(d.SandboxID)
 	d.Time = time.Now()
 	d.Allowed = d.Reason == ReasonAllowed
 	if s.requests != nil {
