@@ -1023,7 +1023,7 @@ func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
 	got := x.h.session(id)
 	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
 
-	want := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s"}
+	want := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s", Use: sandbox.UseEngine}
 	pols := x.h.driver.Policies()
 	require.NotEmpty(t, pols)
 	created := pols[0].Policy
@@ -1061,7 +1061,7 @@ func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
 		ad, _ := agents.Get(name)
 		k := ad.Key("")
 		ref := core.EngineCredential(config.EngineConfig{Credential: "key"}, ad)
-		assert.Equal(t, sandbox.CredentialRef{Name: "key", Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}, ref, name)
+		assert.Equal(t, sandbox.CredentialRef{Name: "key", Hosts: []string{k.Host}, Header: k.Header, Format: k.Format, Use: sandbox.UseEngine}, ref, name)
 		hcs, err := e.Credentials().Resolve(context.Background(), "s1", ref)
 		require.NoError(t, err, name)
 		require.Len(t, hcs, 1, name)

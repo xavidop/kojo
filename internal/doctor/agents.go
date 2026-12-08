@@ -21,6 +21,8 @@ import (
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 // probeTimeout bounds a provider's model list, so a hanging provider cannot
@@ -137,8 +139,9 @@ func enabledRepos(d Deps) []string {
 
 // CheckEngine checks one engine and returns the worst status found with
 // what it found, joined by "; ":
-//   - the credential is one of kojo.yaml's credentials, and its hosts, when
-//     kojo.yaml lists some, cover the engine's API host;
+//   - the credential is one of kojo.yaml's credentials, of a type an
+//     engine takes (internal/mcplogin), and its hosts, when kojo.yaml lists
+//     some, cover the engine's API host;
 //   - base_url is https outside dev mode;
 //   - the provider's model list answers 200 to the key, sent from this host
 //     in the header and format the engine's CLI sends it in. The request
@@ -167,22 +170,25 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	}
 
 	var secret string
-	switch nc, found := lookupCredential(boot, cfg.Credential); {
+	logins := bootLogins(boot, nil)
+	switch nc, err := logins.Credential(sandbox.UseEngine, cfg.Credential); {
 	case cfg.Credential == "":
 		note(Fail, "no credential is named")
-	case !found:
+	case mcplogin.KindOf(err) == mcplogin.NotFound:
 		note(Fail, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(cfg.Credential)))
+	case err != nil:
+		// The credential's type is not an engine's.
+		note(Fail, err.Error())
 	default:
 		secret = nc.Value
 		key := ad.Key(cfg.BaseURL)
-		switch err := cfg.CheckBaseURL(boot != nil && boot.Dev); {
-		case err != nil:
+		if err := cfg.CheckBaseURL(boot != nil && boot.Dev); err != nil {
 			// Nothing is sent: the key would travel in clear.
 			note(Fail, err.Error())
-		case !nc.AllowsHost(key.Host):
+		} else if _, err := logins.Credential(sandbox.UseEngine, cfg.Credential, key.Host); err != nil {
 			// Nothing is sent to a host the credential is not for.
-			note(Fail, nc.HostsError(clip(cfg.Credential), clip(key.Host)).Error())
-		default:
+			note(Fail, err.Error())
+		} else {
 			s, text := probeModels(ctx, boot, name, cfg.BaseURL, key, secret)
 			note(s, text)
 		}
@@ -223,14 +229,6 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 		return status, redact(strings.Join(notes, "; "), secret)
 	}
 	return status, strings.Join(notes, "; ")
-}
-
-func lookupCredential(boot *config.Boot, name string) (config.NamedCredential, bool) {
-	if boot == nil || name == "" {
-		return config.NamedCredential{}, false
-	}
-	nc, ok := boot.Credentials[name]
-	return nc, ok && nc.Value != ""
 }
 
 func isFullSHA(s string) bool {
@@ -394,9 +392,13 @@ func checkCredentialHosts(d Deps, add func(name, status, format string, a ...any
 			}
 		}
 	}
+	logins := d.logins()
 	for _, name := range sortedKeys(used) {
-		nc, ok := lookupCredential(d.Boot, name)
-		if !ok || len(nc.Hosts) > 0 {
+		// Only a header credential may list no hosts (the loader refuses
+		// the others without), and every use takes one, so the use asked
+		// for here changes nothing.
+		nc, err := logins.Credential(sandbox.UseURLServer, name)
+		if err != nil || len(nc.Hosts) > 0 {
 			continue
 		}
 		by := used[name]

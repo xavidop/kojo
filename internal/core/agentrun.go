@@ -320,7 +320,7 @@ func (r *run) engineCredentialResolves(ctx context.Context, cfg config.EngineCon
 // Authorization: Bearer still reaches Claude Code as x-api-key.
 func engineCredential(cfg config.EngineConfig, ad agents.Adapter) sandbox.CredentialRef {
 	k := ad.Key(cfg.BaseURL)
-	return sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}
+	return sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{k.Host}, Header: k.Header, Format: k.Format, Use: sandbox.UseEngine}
 }
 
 // engineCredentials is the engine's credential on its API host, for a

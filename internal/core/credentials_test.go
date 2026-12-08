@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
@@ -28,6 +29,18 @@ func TestNamedCredentialNeedsHosts(t *testing.T) {
 	e := &Engine{NamedCredentials: map[string]config.NamedCredential{"anthropic": {Value: "k"}}}
 	_, err := e.Credentials().Resolve(context.Background(), "s1", sandbox.CredentialRef{Name: "anthropic"})
 	require.ErrorContains(t, err, "anthropic")
+}
+
+// A kit's reference carries no use, and a cloud credential is for a url
+// MCP server alone: a kit that names one gets the refusal and no value.
+func TestAKitCannotNameACloudCredential(t *testing.T) {
+	e := &Engine{NamedCredentials: map[string]config.NamedCredential{
+		"gateway": {Type: config.CredentialAWS, Region: "us-east-1", Service: "execute-api", Hosts: []string{"gw.example"}},
+	}}
+	got, err := e.Credentials().Resolve(context.Background(), "s1", sandbox.CredentialRef{Name: "gateway", Hosts: []string{"gw.example"}})
+	require.EqualError(t, err, "credential gateway is of type aws, which only a url MCP server can use, not a kit")
+	assert.Equal(t, mcplogin.Refused, mcplogin.KindOf(err))
+	assert.Empty(t, got)
 }
 
 func TestUnknownCredentialStillRefused(t *testing.T) {

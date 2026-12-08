@@ -25,6 +25,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -53,6 +54,10 @@ type Engine struct {
 	// name. Credentials() resolves a kit's reference to one into a host
 	// credential for kojo-proxy. Values are never logged.
 	NamedCredentials map[string]config.NamedCredential
+	// Logins resolves kojo.yaml's named credentials for whoever names
+	// them (internal/mcplogin). Nil is a resolver of NamedCredentials,
+	// Store, MCPPrivateHosts, Dev and PublicURL, built at each use.
+	Logins *mcplogin.Resolver
 	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
 	Fixtures func(name string) (fs.FS, error)
 	// FixtureForge opens the forge an eval fixture seeds with issues, pull
@@ -159,6 +164,17 @@ func (e *Engine) dockerAvailable(ctx context.Context) bool {
 		e.health = h
 	})
 	return e.health.Docker
+}
+
+// logins is the resolver of named credentials: Logins, or one built from
+// the engine's fields when that is nil. It is built at each use, so a
+// change to NamedCredentials is read.
+func (e *Engine) logins() *mcplogin.Resolver {
+	if e.Logins != nil {
+		return e.Logins
+	}
+	return mcplogin.New(mcplogin.Deps{Credentials: e.NamedCredentials, Store: e.Store, PrivateHosts: e.MCPPrivateHosts,
+		Dev: e.Dev, PublicURL: e.PublicURL, Log: e.Log})
 }
 
 func (e *Engine) init() {

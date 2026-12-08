@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -83,6 +84,32 @@ type Deps struct {
 	// check of skills an MCP server's list leaves out; nil leaves the names
 	// of settings/limits skills unchecked and that check out.
 	Skills SkillResolver
+	// Logins resolves kojo.yaml's named credentials for whoever names them
+	// (internal/mcplogin); nil is the resolver of Boot.
+	Logins *mcplogin.Resolver
+}
+
+// logins is d.Logins, or the resolver of d.Boot and d.Store.
+func (d Deps) logins() *mcplogin.Resolver {
+	if d.Logins != nil {
+		return d.Logins
+	}
+	return bootLogins(d.Boot, d.Store)
+}
+
+// bootLogins is the resolver of boot, for Deps without one and for the
+// checks the dashboard calls with the boot configuration alone
+// (CheckEngine, ListMCPTools). A secrets.key that makes no keyring, which
+// the loader refuses, leaves it without keys: the credentials resolve all
+// the same.
+func bootLogins(boot *config.Boot, st store.Store) *mcplogin.Resolver {
+	r, err := mcplogin.FromBoot(boot, st, nil)
+	if err != nil {
+		noKey := *boot
+		noKey.Secrets = config.Secrets{}
+		r, _ = mcplogin.FromBoot(&noKey, st, nil)
+	}
+	return r
 }
 
 // Run runs every check. It never stops at the first failure: the report is

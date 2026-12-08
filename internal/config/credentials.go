@@ -196,8 +196,8 @@ func (c NamedCredential) basicPair() string {
 // host; a credential of another type needs Hosts (validateCredentials) and
 // without them goes nowhere; one with Hosts goes only to a host one of them
 // covers, for the same port (HostAllowed). It is the one check every use of
-// a named credential makes: the core where it resolves a name for a host
-// (namedCredential) and doctor's probes.
+// a named credential makes: internal/mcplogin's resolver, which the core
+// and doctor's probes both ask.
 func (c NamedCredential) AllowsHost(host string) bool {
 	if len(c.Hosts) == 0 {
 		return c.Kind() == CredentialHeader

@@ -13,6 +13,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 )
@@ -135,21 +136,22 @@ func checkMCPSkills(ctx context.Context, d Deps, add func(name, status, format s
 // with its credential's header and its tools are listed; a listed tool
 // (not "*") the server does not offer fails. A command server runs in a
 // session's sandbox, so it is checked at its first use, except that an env
-// credential kojo.yaml does not hold fails now, as it would at first use.
+// credential kojo.yaml does not hold, whose type is not for a command
+// server's env, or that is not for the variable's hosts fails now, as it
+// would at first use.
 // The header's value never appears in the detail, and the server's own text
 // is clipped.
 func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv config.MCPServer) (status, detail string) {
+	logins := bootLogins(boot, nil)
 	if srv.URL == "" {
 		for _, n := range sortedKeys(srv.Env) {
 			if c := srv.Env[n].Credential; c != "" {
-				nc, ok := lookupCredential(boot, c)
-				if !ok {
+				switch _, err := logins.Credential(sandbox.UseCommandEnv, c, srv.Env[n].Hosts...); {
+				case mcplogin.KindOf(err) == mcplogin.NotFound:
 					return Fail, fmt.Sprintf("env %s names the credential %s, which kojo.yaml's credentials do not hold", clip(n), clip(c))
-				}
-				for _, h := range srv.Env[n].Hosts {
-					if !nc.AllowsHost(h) {
-						return Fail, fmt.Sprintf("env %s: %v", clip(n), nc.HostsError(clip(c), clip(h)))
-					}
+				case err != nil:
+					// Its type, or a host it is not for.
+					return Fail, fmt.Sprintf("env %s: %v", clip(n), err)
 				}
 			}
 		}
@@ -165,7 +167,7 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		have = append(have, t.Name)
 	}
 	var secret string
-	if nc, ok := lookupCredential(boot, srv.Credential); ok {
+	if nc, err := logins.Credential(sandbox.UseURLServer, srv.Credential); err == nil {
 		secret = nc.Value
 	}
 	var missing []string
@@ -192,15 +194,30 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 		o.PrivateHosts, o.Dev = boot.MCP.PrivateHosts, boot.Dev
 	}
 	if srv.Credential != "" {
-		nc, ok := lookupCredential(boot, srv.Credential)
-		if !ok {
+		// Nothing is sent to a host the credential is not for, nor a
+		// credential of a type that is not sent as a header: the header is
+		// the one the resolver gives for the server's host.
+		logins := bootLogins(boot, nil)
+		ref := sandbox.CredentialRef{Name: srv.Credential, Use: sandbox.UseURLServer}
+		if u, err := url.Parse(srv.URL); err == nil && u.Hostname() != "" {
+			ref.Hosts = []string{sandbox.EgressHost(u)}
+		}
+		var hcs []sandbox.HostCredential
+		nc, err := logins.Credential(ref.Use, ref.Name)
+		if err == nil && len(ref.Hosts) > 0 {
+			// An address with no host is refused by the dial, which then
+			// sends nothing and needs no header.
+			hcs, err = logins.HostCredentials(ref)
+		}
+		switch {
+		case mcplogin.KindOf(err) == mcplogin.NotFound:
 			return nil, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(srv.Credential))
+		case err != nil:
+			return nil, err.Error()
 		}
-		// Nothing is sent to a host the credential is not for.
-		if u, err := url.Parse(srv.URL); err == nil && u.Hostname() != "" && !nc.AllowsHost(sandbox.EgressHost(u)) {
-			return nil, nc.HostsError(clip(srv.Credential), clip(sandbox.EgressHost(u))).Error()
+		if len(hcs) > 0 {
+			o.Header, o.Value = hcs[0].Header, hcs[0].Value
 		}
-		o.Header, o.Value = nc.HeaderName(), nc.HeaderValue()
 		secret = nc.Value
 	}
 	// What the address itself holds besides the host (a key in its query,
