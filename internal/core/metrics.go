@@ -36,6 +36,7 @@ type Metrics struct {
 	mcpCalls       *prometheus.CounterVec
 	agentRuns      *prometheus.CounterVec
 	agentSeconds   *prometheus.HistogramVec
+	loginRefresh   *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -94,11 +95,13 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		agentSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_agent_run_seconds",
 			Help: "Time a coding-agent CLI ran for one attempt of a skill, by engine.", Buckets: prometheus.ExponentialBuckets(5, 2, 12)},
 			[]string{"engine"}),
+		loginRefresh: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_mcp_login_refresh_total",
+			Help: "Refreshes of the stored logins of MCP servers, by server and outcome (ok, failed, lost)."}, []string{"server", "outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.loginRefresh)
 	}
 	return m
 }
@@ -111,6 +114,17 @@ func (m *Metrics) configProposal(object, outcome string) {
 
 // mcpCall counts a call of an MCP server's tool (mcptools.go).
 func (m *Metrics) mcpCall(server, outcome string) { m.mcpCalls.WithLabelValues(server, outcome).Inc() }
+
+// LoginRefresh counts a refresh of an MCP server's stored login, by its
+// outcome: ok, failed (nothing stored, or the provider refused for another
+// reason than invalid_grant) or lost (the login needs a sign-in). It is the
+// login resolver's OnRefresh. A nil Metrics counts nothing.
+func (m *Metrics) LoginRefresh(server, outcome string) {
+	if m == nil {
+		return
+	}
+	m.loginRefresh.WithLabelValues(server, outcome).Inc()
+}
 
 // agentRun counts a coding-agent CLI's run and its duration (agentrun.go).
 func (m *Metrics) agentRun(engine, outcome string, d time.Duration) {

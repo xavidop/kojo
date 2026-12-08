@@ -2,13 +2,697 @@ package mcplogin
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/store"
 )
 
+// The reasons match gives for a stored login that the entry, as it is now,
+// does not sign in with.
+const (
+	reasonNotOAuth = "the server no longer signs in with OAuth"
+	reasonAddress  = "the server's address changed"
+	reasonClient   = "the server names another issuer or client"
+)
+
+// What a login's row keeps as its last failure (store.MCPLogin.LastFailure),
+// in fixed words.
+const (
+	// lostGrant and lostExpired are the failures of a login that lost its
+	// grant (needs_login).
+	lostGrant   = "the provider refused the refresh token (invalid_grant)"
+	lostExpired = "the sign-in expired and the provider gave no refresh token"
+	// refreshFailed starts the failure of a refresh the provider refused
+	// for another reason; the login stays connected. A refresh that
+	// succeeds later leaves it: a refresh writes the sealed part, its key,
+	// the expiry and the status only.
+	refreshFailed = "refresh failed: "
+	// moreScope is a 403 that asked for more scope.
+	moreScope = "the server asked for more scope"
+)
+
+// Bounds of a stored login's use.
+const (
+	// refreshMargin is how much of an access token must be left for a
+	// request to be sent with it; with less, the login is refreshed first.
+	refreshMargin = time.Minute
+	// maxShownScope bounds the scope a 403's challenge asks for that the
+	// last failure repeats.
+	maxShownScope = 256
+	// renewAgainAfter is how long a dial does not try again a renewal that
+	// failed for the same token: the requests of one call (the SDK's
+	// server/discover, then initialize) share its error, and it is asked
+	// and counted once. A later call, or the next dial, asks again.
+	renewAgainAfter = 10 * time.Second
+)
+
+// Ends of an update of a login's row that write nothing.
+var (
+	// errNoWrite: the row holds what is wanted already (a token another
+	// dial refreshed), or the update failed in a way that changes nothing.
+	errNoWrite = errors.New("mcplogin: nothing to write")
+	// errGone: the row is not the connected login the dial read (deleted,
+	// disconnected, lost or replaced meanwhile). UpdateMCPLogin would make
+	// a deleted row anew.
+	errGone = errors.New("mcplogin: the login is no longer connected")
+	// errRefusedAgain is a 401 for the token a 401 already renewed: the
+	// server's answer.
+	errRefusedAgain = errors.New("mcplogin: the server refused the renewed token too")
+	// errNothingToRefresh is a 401 for a login with no refresh token whose
+	// access token is not yet due: the 401 stays the answer.
+	errNothingToRefresh = errors.New("mcplogin: the login has no refresh token")
+)
+
+// notConnectedErr is the error of a login that cannot be used.
+func notConnectedErr() error { return &Error{Kind: NotConnected, Msg: notConnected} }
+
+// match compares a stored login with the entry it would be used for, as
+// the entry is now: an oauth block with the authorization code grant (else
+// "the server no longer signs in with OAuth"); the row's resource, the
+// entry's url without query or fragment (else "the server's address
+// changed"); the issuer the entry names, if it names one, and the client
+// it names, as the client the row signed in as (else "the server names
+// another issuer or client"). A changed query of the url, or an issuer and
+// a client the entry leaves to discovery, still match. The row's status is
+// not compared: a login that matches may still be one that cannot be used.
+// The dial, the read API and doctor ask it, so they agree.
+func (r *Resolver) match(row *store.MCPLogin, srv config.MCPServer) (reason string, ok bool) {
+	switch {
+	case srv.URL == "" || srv.LoginKind() != "oauth":
+		return reasonNotOAuth, false
+	case srv.Resource() != row.Resource:
+		return reasonAddress, false
+	}
+	o := srv.OAuth
+	if o.Issuer != "" && strings.TrimSuffix(o.Issuer, "/") != strings.TrimSuffix(row.Issuer, "/") {
+		return reasonClient, false
+	}
+	if !r.sameClient(row, o) {
+		return reasonClient, false
+	}
+	return "", true
+}
+
+// sameClient reports whether the client the row signed in as is the one
+// the oauth block o names: a client_id for a client registered by hand
+// (manual); an oauth_client credential whose client ID is the row's
+// (client); neither for kōjō's document or a dynamic registration, whose
+// kind the block may name (registration), or leave to auto. The document's
+// address is not compared: a changed server.public_url shows as a refresh
+// that fails.
+func (r *Resolver) sameClient(row *store.MCPLogin, o *config.MCPOAuth) bool {
+	switch row.Registration {
+	case store.MCPRegManual:
+		return o.Client == "" && o.ClientID != "" && o.ClientID == row.ClientID
+	case store.MCPRegClient:
+		if o.ClientID != "" || o.Client == "" {
+			return false
+		}
+		nc, ok := r.lookup(o.Client)
+		return ok && nc.Kind() == config.CredentialOAuthClient && nc.ClientID == row.ClientID
+	case store.MCPRegDocument, store.MCPRegDynamic:
+		reg := o.RegistrationOrDefault()
+		return o.Client == "" && o.ClientID == "" && (reg == config.RegistrationAuto || reg == row.Registration)
+	}
+	return false
+}
+
 // storedLogin is the login an admin stored for the url server called name
-// in scope through its oauth block. Until stored logins are read, every
-// such server is not connected.
+// in scope through its oauth block (Connect). It is used only when its row
+// is connected and matches the entry as it is now (match); nothing is
+// discovered at a dial. Its requests carry the access token, which is
+// refreshed under the row (renew) when less than a minute of it is left,
+// and once after a 401 for it. Without secrets.key, or with a row sealed
+// under a key kojo.yaml does not list, it is NoKey; any other login that
+// cannot be used is NotConnected with the note of a server not connected.
+// A database that fails is kōjō's own failure (no Kind).
 func (r *Resolver) storedLogin(ctx context.Context, scope, name string, srv config.MCPServer) (*Login, error) {
-	return nil, &Error{Kind: NotConnected, Msg: notConnected}
+	if r.d.Keys == nil {
+		return nil, &Error{Kind: NoKey, Msg: "no secrets key: set secrets.key in kojo.yaml"}
+	}
+	if r.d.Store == nil {
+		return nil, notConnectedErr()
+	}
+	l, err := r.d.Store.GetMCPLogin(ctx, scope, name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, notConnectedErr()
+	case err != nil:
+		return nil, r.logged(scope, name, &Error{Msg: fmt.Sprintf("kōjō could not read the login of the MCP server %s from its database", name), cause: err})
+	}
+	if reason, ok := r.match(l, srv); !ok {
+		r.d.Log.Debug("mcp login: the stored login is not used", "server", name, "scope", scope, "reason", reason)
+		return nil, notConnectedErr()
+	}
+	if l.Status != store.MCPLoginConnected {
+		return nil, notConnectedErr()
+	}
+	s, err := r.openLogin(l)
+	if err != nil {
+		return nil, err
+	}
+	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry}
+	a.seen.add(s.AccessToken, s.RefreshToken)
+	return newLogin("oauth", a, a.seen.list), nil
+}
+
+// openLogin opens a connected row's sealed part: NoKey when its key is
+// not one kojo.yaml lists, NotConnected when it does not open or holds
+// tokens kōjō does not keep.
+func (r *Resolver) openLogin(l *store.MCPLogin) (sealedLogin, error) {
+	var s sealedLogin
+	switch {
+	case r.d.Keys == nil:
+		return s, &Error{Kind: NoKey, Msg: "no secrets key: set secrets.key in kojo.yaml"}
+	case !r.d.Keys.Knows(l.KeyID):
+		return s, &Error{Kind: NoKey, Msg: "its login is sealed with a key kojo.yaml does not list: add it to secrets.previous_keys or connect again"}
+	}
+	err := r.openJSON(l.Sealed, loginAAD(l.Scope, l.Server, l.Resource), l.KeyID, &s)
+	if err != nil || !tokenValue(s.AccessToken) || s.RefreshToken != "" && !tokenValue(s.RefreshToken) {
+		r.d.Log.Warn("mcp login: the login's sealed part does not open, or holds no token kōjō keeps", "server", l.Server, "scope", l.Scope)
+		return sealedLogin{}, notConnectedErr()
+	}
+	return s, nil
+}
+
+// due reports whether an access token that expires at expiry has less
+// than refreshMargin left. A zero expiry (the token answer had no
+// expires_in) is never due: the token is used until a 401.
+func (r *Resolver) due(expiry time.Time) bool {
+	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < refreshMargin
+}
+
+// storedAuth is a stored login's mcpclient.Auth, one per dial: a
+// Refresher and a ScopeWatcher. What dials share is the row.
+type storedAuth struct {
+	r           *Resolver
+	scope, name string
+	srv         config.MCPServer
+	// seen keeps the tokens this dial was given, before and after a
+	// refresh: the login's secrets.
+	seen *seen
+
+	mu sync.Mutex
+	// access and expiry are the token this dial sends and when it expires.
+	access string
+	expiry time.Time
+	// retried is the token a 401 renewed: a 401 for it too is the server's
+	// answer.
+	retried string
+	// failErr is the error of the last renewal of the token failedFor,
+	// which failed at failedAt: renew gives it again for renewAgainAfter.
+	failedFor string
+	failedAt  time.Time
+	failErr   error
+}
+
+// Authorize sets the access token, renewed first when it is due.
+func (a *storedAuth) Authorize(req *http.Request) error {
+	a.mu.Lock()
+	token, expiry := a.access, a.expiry
+	a.mu.Unlock()
+	if a.r.due(expiry) {
+		var err error
+		if token, err = a.renew(req.Context(), token); err != nil {
+			return err
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
+}
+
+// Unauthorized renews the token after a 401 for it, once: a 401 for the
+// token that renewal gave is the server's answer. A request refused with a
+// token the row no longer holds takes the row's.
+func (a *storedAuth) Unauthorized(ctx context.Context, refused *http.Request) error {
+	used := bearerToken(refused.Header.Get("Authorization"))
+	a.mu.Lock()
+	again := used == a.retried
+	a.mu.Unlock()
+	if again {
+		return errRefusedAgain
+	}
+	token, err := a.renew(ctx, used)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.retried = token
+	a.mu.Unlock()
+	return nil
+}
+
+// bearerToken is the token of an Authorization header's Bearer value.
+func bearerToken(v string) string {
+	scheme, token, ok := strings.Cut(v, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
+// Forbidden records a 403 that asks for more scope (RFC 6750's
+// insufficient_scope) as the row's last failure, naming the scope when it
+// is a list of scope tokens. Nobody is asked: the call fails.
+func (a *storedAuth) Forbidden(ctx context.Context, challenges []string) {
+	note, ok := scopeNote(challenges)
+	if !ok {
+		return
+	}
+	r := a.r
+	a.r.d.Log.Warn("mcp login: the server asked for more scope", "server", a.name, "scope", a.scope)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
+	defer cancel()
+	_, err := r.d.Store.UpdateMCPLogin(ctx, a.scope, a.name, func(l *store.MCPLogin) error {
+		switch {
+		case l.Status != store.MCPLoginConnected:
+			return errGone
+		case l.LastFailure == note:
+			return errNoWrite
+		}
+		l.LastFailure = note
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoWrite) && !errors.Is(err, errGone) {
+		r.d.Log.Error("mcp login: the login's last failure could not be stored", "server", a.name, "scope", a.scope, "err", err)
+	}
+}
+
+// scopeNote is the last failure of a 403 whose challenges ask for more
+// scope: the scope named when it is one or more scope tokens (RFC 6749
+// §3.3) one space apart, in at most maxShownScope bytes, else moreScope
+// alone. false when no Bearer challenge says insufficient_scope.
+func scopeNote(challenges []string) (string, bool) {
+	cs, err := oauthex.ParseWWWAuthenticate(challenges)
+	if err != nil {
+		return "", false
+	}
+	for _, c := range cs {
+		if c.Scheme != "bearer" || c.Params["error"] != "insufficient_scope" {
+			continue
+		}
+		if s := c.Params["scope"]; shownScope(s) {
+			return moreScope + ": " + s, true
+		}
+		return moreScope, true
+	}
+	return "", false
+}
+
+// shownScope reports whether s is scope tokens one space apart, in at most
+// maxShownScope bytes: words a page may show as they are.
+func shownScope(s string) bool {
+	if s == "" || len(s) > maxShownScope {
+		return false
+	}
+	for _, tok := range strings.Split(s, " ") {
+		if tok == "" || strings.ContainsFunc(tok, notScopeChar) {
+			return false
+		}
+	}
+	return true
+}
+
+// renewal is what one renewal found, for after the row is let go.
+type renewal struct {
+	// token, refresh and expiry are the dial's tokens from now on.
+	token, refresh string
+	expiry         time.Time
+	// outcome is what Deps.OnRefresh is told: ok, failed or lost; "" when
+	// nobody was asked.
+	outcome string
+	// lost is the last failure of a login that lost its grant.
+	lost string
+	// fail is the dial's error.
+	fail error
+}
+
+// The outcomes of a refresh, as Deps.OnRefresh and the metric name them.
+const (
+	outcomeOK     = "ok"
+	outcomeFailed = "failed"
+	outcomeLost   = "lost"
+)
+
+// renew gives the token this dial sends from now on, holding the login's
+// row (UpdateMCPLogin): the row's own when it holds a newer one than used
+// that is not due, which another dial or kōjō server refreshed (nobody is
+// asked); else one a refresh at the stored token endpoint gives, written
+// before the row is let go. The update and the request run on ctx without
+// its cancellation and with the resolver's own bound (refreshBound), so a
+// caller that goes away does not leave a rotated refresh token unwritten.
+// A login whose grant is gone (invalid_grant, or due with no refresh
+// token) becomes needs_login and is audited mcp.login.lost by kojo; the
+// audit entry and Deps.OnRefresh come after the row is let go. A renewal
+// of used that failed less than renewAgainAfter ago fails again with its
+// error, and nothing is asked.
+func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
+	r := a.r
+	a.mu.Lock()
+	if a.failErr != nil && a.failedFor == used && r.d.Now().Sub(a.failedAt) < renewAgainAfter {
+		err := a.failErr
+		a.mu.Unlock()
+		return "", err
+	}
+	a.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.refreshBound())
+	defer cancel()
+	var res renewal
+	_, err := r.d.Store.UpdateMCPLogin(ctx, a.scope, a.name, func(l *store.MCPLogin) error {
+		return r.refreshRow(ctx, a.name, a.srv, l, used, &res)
+	})
+	switch {
+	case errors.Is(err, errNoWrite):
+	case errors.Is(err, errGone):
+		r.d.Log.Info("mcp login: the login was disconnected or replaced before its refresh", "server", a.name, "scope", a.scope)
+		res.fail = notConnectedErr()
+	case err != nil:
+		// The database failed: reading the row, or writing what was
+		// refreshed. A refresh token the provider replaced is then lost.
+		if res.outcome == outcomeOK {
+			r.d.Log.Error("mcp login: a refreshed login could not be stored: the provider may have replaced its refresh token, so the next refresh can fail and the server need connecting again",
+				"server", a.name, "scope", a.scope)
+		}
+		if res.outcome != "" {
+			res.outcome = outcomeFailed
+		}
+		res.lost = ""
+		res.fail = r.logged(a.scope, a.name, &Error{Msg: fmt.Sprintf("kōjō could not refresh the login of the MCP server %s: its database failed", a.name), cause: err})
+	}
+	if res.outcome != "" && r.d.OnRefresh != nil {
+		r.d.OnRefresh(a.name, res.outcome)
+	}
+	if res.lost != "" {
+		r.lost(ctx, a.scope, a.name, res.lost)
+	}
+	if res.fail != nil {
+		a.mu.Lock()
+		a.failedFor, a.failedAt, a.failErr = used, r.d.Now(), res.fail
+		a.mu.Unlock()
+		return "", res.fail
+	}
+	if res.outcome == outcomeOK {
+		r.d.Log.Info("mcp login: refreshed", "server", a.name, "scope", a.scope)
+	}
+	a.mu.Lock()
+	a.access, a.expiry = res.token, res.expiry
+	a.failErr = nil
+	a.mu.Unlock()
+	a.seen.add(res.token, res.refresh)
+	return res.token, nil
+}
+
+// refreshBound bounds a renewal: the wait for the row, the token request
+// and the write.
+func (r *Resolver) refreshBound() time.Duration { return 3 * r.flowTimeout() }
+
+// refreshRow is renew's update of the row l, which it holds. It writes
+// nothing (errGone) when the row is not the connected login the dial read
+// and matched; takes the row's token when it is newer than used and not
+// due (errNoWrite); makes a login due with no refresh token needs_login;
+// and otherwise refreshes at the stored token endpoint, starting the
+// request only when the bound leaves it its whole timeout and as much
+// again for the write. A refresh writes the sealed part (under the current
+// key), its key ID, the expiry and the status, and nothing else: the
+// pending part of a sign-in under way is left byte for byte. A failure that
+// may pass (no answer, a timeout, 5xx, 408, 429) writes nothing; another
+// refusal is the row's last failure; invalid_grant makes needs_login.
+func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPServer, l *store.MCPLogin, used string, res *renewal) error {
+	if l.Status != store.MCPLoginConnected {
+		return errGone
+	}
+	if _, ok := r.match(l, srv); !ok {
+		return errGone
+	}
+	s, err := r.openLogin(l)
+	if err != nil {
+		res.fail = err
+		return errNoWrite
+	}
+	if s.AccessToken != used && !r.due(l.Expiry) {
+		res.token, res.refresh, res.expiry = s.AccessToken, s.RefreshToken, l.Expiry
+		return errNoWrite
+	}
+	if s.RefreshToken == "" {
+		if !r.due(l.Expiry) {
+			res.fail = errNothingToRefresh
+			return errNoWrite
+		}
+		lose(l, lostExpired, res)
+		return nil
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 2*r.flowTimeout() {
+		r.d.Log.Warn("mcp login: a refresh waited too long for the login's row to send its request", "server", name, "scope", l.Scope)
+		res.fail = &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for another refresh of it", name)}
+		return errNoWrite
+	}
+
+	got, f := r.refreshAt(ctx, name, srv, l, s)
+	switch {
+	case f == nil:
+	case f.refused:
+		res.fail = f.err
+		return errNoWrite
+	case f.lost:
+		res.outcome = outcomeLost
+		lose(l, lostGrant, res)
+		return nil
+	case f.transient:
+		res.outcome, res.fail = outcomeFailed, f.err
+		return errNoWrite
+	default:
+		res.outcome, res.fail = outcomeFailed, f.err
+		l.LastFailure = refreshFailed + f.note
+		return nil
+	}
+	if got.refresh == "" {
+		// No refresh_token in the answer: the one sent stays valid.
+		got.refresh = s.RefreshToken
+	}
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: got.access, RefreshToken: got.refresh, AuthStyle: s.AuthStyle, Client: s.Client},
+		loginAAD(l.Scope, l.Server, l.Resource))
+	if err != nil {
+		res.outcome, res.fail = outcomeFailed, r.logged(l.Scope, name, err)
+		return errNoWrite
+	}
+	l.Sealed, l.KeyID = sealed, keyID
+	l.Expiry, l.Status = got.expiry, store.MCPLoginConnected
+	res.outcome = outcomeOK
+	res.token, res.refresh, res.expiry = got.access, got.refresh, got.expiry
+	return nil
+}
+
+// lose makes the row l a login that lost its grant: needs_login, with
+// reason as its last failure, and no tokens kept.
+func lose(l *store.MCPLogin, reason string, res *renewal) {
+	l.Status, l.LastFailure = store.MCPLoginNeedsLogin, reason
+	l.Sealed, l.KeyID, l.Refreshable = nil, "", false
+	res.outcome, res.lost, res.fail = outcomeLost, reason, notConnectedErr()
+}
+
+// lost audits a login that lost its grant: mcp.login.lost by kojo.
+func (r *Resolver) lost(ctx context.Context, scope, name, reason string) {
+	r.d.Log.Warn("mcp login: the login lost its grant: an admin connects the server again", "server", name, "scope", scope, "reason", reason)
+	detail, _ := json.Marshal(map[string]any{"scope": scope, "server": name, "reason": reason})
+	if err := r.d.Store.AppendAudit(ctx, store.AuditEntry{Actor: "kojo", Action: "mcp.login.lost", Target: scope + "/" + name, Detail: detail}); err != nil {
+		r.d.Log.Warn("mcp login: the audit entry could not be written", "server", name, "scope", scope, "err", err)
+	}
+}
+
+// refreshed is what a refresh's answer gave.
+type refreshed struct {
+	access, refresh string
+	// expiry is zero when the answer had no expires_in.
+	expiry time.Time
+}
+
+// refreshFailure is a refresh that gave no token: refused by kōjō before
+// any request, lost (invalid_grant), transient (may pass: nothing is
+// written), or else refused by the provider, with note as the words of the
+// row's last failure. err is the dial's error.
+type refreshFailure struct {
+	refused, lost, transient bool
+	note                     string
+	err                      error
+}
+
+// refreshAt asks the stored token endpoint for new tokens with the refresh
+// token: kōjō's own POST (x/oauth2's refresh cannot carry resource),
+// through tokenClient, with the resource, authenticating as the client was
+// registered (refreshClient). A failure is told from the status and the
+// OAuth error code kōjō's transport saw; nothing else of the answer is
+// kept or logged.
+func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPServer, l *store.MCPLogin, s sealedLogin) (refreshed, *refreshFailure) {
+	if _, err := r.checkEndpoint(l.TokenEndpoint); err != nil {
+		return refreshed{}, &refreshFailure{refused: true, err: about("the token endpoint of the MCP server "+name, err)}
+	}
+	id, secret, style, err := r.refreshClient(name, srv, l, s)
+	if err != nil {
+		return refreshed{}, &refreshFailure{refused: true, err: err}
+	}
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.RefreshToken}, "resource": {l.Resource}}
+	if style == oauth2.AuthStyleInParams {
+		form.Set("client_id", id)
+		if secret != "" {
+			form.Set("client_secret", secret)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return refreshed{}, &refreshFailure{refused: true, err: refused("the token endpoint of the MCP server %s is not an address", name)}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if style == oauth2.AuthStyleInHeader {
+		// RFC 6749 §2.3.1: both form-encoded, as x/oauth2 sends them.
+		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
+	}
+	c, a := noting(r.tokenClient(srv), maxAnswer)
+	resp, err := c.Do(req)
+	var body []byte
+	if err == nil {
+		body, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	host := hostOfAddress(l.TokenEndpoint)
+	const what = "refreshing the login"
+	if err == nil && resp.StatusCode == http.StatusOK {
+		if got, ok := r.tokenAnswer(resp.Header.Get("Content-Type"), body); ok {
+			return got, nil
+		}
+		r.d.Log.Warn("mcp login: the token endpoint answered a refresh with no token kōjō keeps", "server", name, "scope", l.Scope, "host", host)
+		return refreshed{}, &refreshFailure{note: "the provider's answer is not a token kōjō keeps",
+			err: &Error{Kind: Upstream, Msg: fmt.Sprintf("%s at %s failed: its answer is not a token kōjō keeps", what, host)}}
+	}
+	ferr := r.failed(ctx, name, what, host, a)
+	status, _, terr, redirect := a.result()
+	code := ""
+	if err == nil {
+		code = answerCode(body)
+	}
+	f := &refreshFailure{err: ferr}
+	switch {
+	case code == "invalid_grant":
+		f.lost = true
+	case transientRefresh(status, terr, redirect, a.timedOut() || ctx.Err() != nil):
+		f.transient = true
+	case redirect != nil, errors.Is(terr, errCrossOrigin):
+		f.note = "the token endpoint redirected to another origin"
+	case errors.Is(terr, errTooManyRedirects):
+		f.note = "the token endpoint redirected more than 10 times"
+	case errors.Is(terr, errAnswerTooLarge):
+		f.note = "the provider's answer is over 64 KiB"
+	case errors.Is(terr, mcpclient.ErrBlockedAddress):
+		f.note = "the token endpoint's address is not one kōjō reaches"
+	case code != "":
+		f.note = "the provider answered " + code
+	default:
+		f.note = fmt.Sprintf("the provider answered HTTP %d", status)
+	}
+	return refreshed{}, f
+}
+
+// transientRefresh reports whether a refresh's failure may pass: no
+// answer (a timeout, a connection that failed, a certificate not trusted
+// yet), or 5xx, 408 or 429. A redirect kōjō refused, an answer too large
+// and an address kōjō does not reach do not pass by themselves.
+func transientRefresh(status int, err, redirect error, timedOut bool) bool {
+	switch {
+	case redirect != nil:
+		return false
+	case timedOut:
+		return true
+	case err != nil:
+		return !errors.Is(err, errCrossOrigin) && !errors.Is(err, errTooManyRedirects) &&
+			!errors.Is(err, errAnswerTooLarge) && !errors.Is(err, mcpclient.ErrBlockedAddress)
+	case status == 0:
+		return true
+	}
+	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+}
+
+// refreshClient is how a refresh authenticates, as the client was
+// registered: a dynamic registration as it was registered (keptClient:
+// Basic for client_secret_basic, the form for client_secret_post, no
+// secret for a public client); an oauth_client with the secret kojo.yaml
+// holds now, sent only where its hosts and token_hosts allow
+// (secretClient), in the stored style; a client_id or kōjō's document with
+// no secret, in the form.
+func (r *Resolver) refreshClient(name string, srv config.MCPServer, l *store.MCPLogin, s sealedLogin) (id, secret string, style oauth2.AuthStyle, err error) {
+	switch l.Registration {
+	case store.MCPRegDynamic:
+		if s.Client == nil || s.Client.ClientID != l.ClientID {
+			r.d.Log.Warn("mcp login: the login's registration is not its client's", "server", name, "scope", l.Scope)
+			return "", "", 0, notConnectedErr()
+		}
+		c, err := keptClient(s.Client)
+		if err != nil {
+			return "", "", 0, err
+		}
+		return c.ID, c.Secret, c.AuthStyle, nil
+	case store.MCPRegClient:
+		c, err := r.secretClient(name, srv, srv.OAuth.Client, &discovery{TokenEndpoint: l.TokenEndpoint})
+		if err != nil {
+			return "", "", 0, err
+		}
+		style = s.AuthStyle
+		if style != oauth2.AuthStyleInHeader {
+			style = oauth2.AuthStyleInParams
+		}
+		return c.ID, c.Secret, style, nil
+	}
+	return l.ClientID, "", oauth2.AuthStyleInParams, nil
+}
+
+// tokenAnswer reads a token endpoint's answer of 200, as JSON or, as
+// x/oauth2 also reads one, a form (application/x-www-form-urlencoded or
+// text/plain): a Bearer token (or one of no type) kōjō keeps (tokenValue),
+// a refresh token when there is one, and the expiry on kōjō's clock from
+// expires_in, zero without a positive one.
+func (r *Resolver) tokenAnswer(contentType string, body []byte) (refreshed, bool) {
+	var t struct {
+		AccessToken  string      `json:"access_token"`
+		TokenType    string      `json:"token_type"`
+		RefreshToken string      `json:"refresh_token"`
+		ExpiresIn    json.Number `json:"expires_in"`
+	}
+	switch mt, _, _ := mime.ParseMediaType(contentType); mt {
+	case "application/x-www-form-urlencoded", "text/plain":
+		v, err := url.ParseQuery(string(body))
+		if err != nil {
+			return refreshed{}, false
+		}
+		t.AccessToken, t.TokenType, t.RefreshToken = v.Get("access_token"), v.Get("token_type"), v.Get("refresh_token")
+		t.ExpiresIn = json.Number(v.Get("expires_in"))
+	default:
+		if json.Unmarshal(body, &t) != nil {
+			return refreshed{}, false
+		}
+	}
+	switch {
+	case t.TokenType != "" && !strings.EqualFold(t.TokenType, "bearer"),
+		!tokenValue(t.AccessToken),
+		t.RefreshToken != "" && !tokenValue(t.RefreshToken):
+		return refreshed{}, false
+	}
+	got := refreshed{access: t.AccessToken, refresh: t.RefreshToken}
+	if n, err := t.ExpiresIn.Int64(); err == nil && n > 0 {
+		got.expiry = r.d.Now().Add(time.Duration(min(n, math.MaxInt32)) * time.Second)
+	}
+	return got, true
 }

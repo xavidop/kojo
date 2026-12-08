@@ -31,6 +31,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
+	"github.com/xavidop/kojo/internal/secrets"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -552,4 +553,51 @@ func TestACloudIdentityThatFailsAtACall(t *testing.T) {
 	assertNoSecret(t, h, id, coreCloudToken)
 	assert.Contains(t, log.String(), coreMarker, "the cause is in the log")
 	assert.Zero(t, l.refused.Load(), "no request went out without the token")
+}
+
+// A server whose oauth login is not connected is not available, with the
+// note an admin acts on and nothing sent to it, and the session goes on
+// with the servers that are.
+func TestAServerThatIsNotConnected(t *testing.T) {
+	const password = "wiki-password-0123456789"
+	pair := base64.StdEncoding.EncodeToString([]byte("kojo:" + password))
+	wiki := newLoginServer(t, func(r *http.Request) bool { return r.Header.Get("Authorization") == "Basic "+pair }, nil)
+	tracker := newLoginServer(t, nil, nil)
+	creds := map[string]config.NamedCredential{"wiki": {Type: config.CredentialBasic, Username: "kojo", Value: password, Hosts: []string{wiki.host()}}}
+	h, mw := loginHarness(t, strings.ReplaceAll(whoamiRecording, "%s", "wiki"), wiki, "wiki", creds, config.MCPServer{Credential: "wiki"})
+	keys, err := secrets.New(strings.Repeat("k", 32), nil)
+	require.NoError(t, err)
+	h.engine.Logins = mcplogin.New(mcplogin.Deps{Credentials: creds, Store: h.store, Keys: keys, Log: slog.New(slog.DiscardHandler)})
+	var (
+		mu       sync.Mutex
+		dialled  []string
+		trackerU = tracker.srv.URL + "/mcp"
+	)
+	h.engine.MCPDial = func(ctx context.Context, u string, o mcpclient.Options) (*mcpclient.Client, error) {
+		mu.Lock()
+		dialled = append(dialled, u)
+		mu.Unlock()
+		return wiki.dial(ctx, u, o)
+	}
+	_, err = h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki":    {URL: wiki.srv.URL, Credential: "wiki", Skills: []string{"*"}, Tools: []string{"*"}},
+		"tracker": {URL: trackerU, OAuth: &config.MCPOAuth{}, Skills: []string{"*"}, Tools: []string{"*"}},
+	}}, "test", "")
+	require.NoError(t, err)
+
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.Equal(t, []string{"tracker: not available: not connected: an admin connects it in Settings › MCP"}, listingNotes(t, h, id))
+	assert.Zero(t, tracker.requests.Load(), "nothing is sent to a server that is not connected")
+	mu.Lock()
+	assert.NotContains(t, dialled, trackerU, "nor is it dialled")
+	mu.Unlock()
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 2)
+	assert.Contains(t, toolNames(reqs[0]), "wiki__whoami", "the other server's tools are offered")
+	assert.NotContains(t, toolNames(reqs[0]), "tracker__whoami")
+	steps := toolSteps(h, id, "wiki__whoami")
+	require.Len(t, steps, 1)
+	assert.Empty(t, steps[0].Error, "and work")
 }
