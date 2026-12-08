@@ -36,8 +36,14 @@ func SourceNotesBlock(servers []string, org, repo, files map[string]string) stri
 	return sourceNotesBlock(servers, org, repo, files)
 }
 
-// SourceNoteBytes bounds one note as a skill is given it.
-const SourceNoteBytes = sourceNoteBytes
+// SourceNoteBytes bounds one stored note as a skill is given it,
+// SourceNoteFileBytes one note file, and SourceNotesBytes all of a run's
+// notes together.
+const (
+	SourceNoteBytes     = sourceNoteBytes
+	SourceNoteFileBytes = sourceNoteFileBytes
+	SourceNotesBytes    = sourceNotesBytes
+)
 
 // The bounds on what a coding-agent CLI's event stream may make of a run
 // (agentrun.go).
