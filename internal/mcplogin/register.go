@@ -132,14 +132,14 @@ func (r *Resolver) secretClient(name string, srv config.MCPServer, cred string, 
 		return oauthClient{}, err
 	}
 	if !nc.AllowsHost(host) {
-		return oauthClient{}, refused("%s", nc.HostsError(cred, printable(host)).Error())
+		return oauthClient{}, refused("%s", nc.HostsError(cred, shownEgress(srv.URL)).Error())
 	}
 	tu, err := url.Parse(d.TokenEndpoint)
 	if err != nil || tu.Hostname() == "" {
 		return oauthClient{}, refused("the token endpoint of the MCP server %s is not known", name)
 	}
 	if th := sandbox.EgressHost(tu); !nc.AllowsTokenHost(th) {
-		return oauthClient{}, refused("the credential %s may not be sent to %s: kojo.yaml lists the token endpoints' hosts it is for (credentials.%s.token_hosts)", cred, printable(th), cred)
+		return oauthClient{}, refused("the credential %s may not be sent to %s: kojo.yaml lists the token endpoints' hosts it is for (credentials.%s.token_hosts)", cred, shownEgress(d.TokenEndpoint), cred)
 	}
 	c := oauthClient{ID: nc.ClientID, Secret: nc.Value, Registration: store.MCPRegClient}
 	switch m := d.TokenAuthMethods; {

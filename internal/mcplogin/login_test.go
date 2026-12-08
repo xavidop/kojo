@@ -219,6 +219,10 @@ func TestServerLogin(t *testing.T) {
 			"the credential tools may not be sent to evil.example: kojo.yaml lists the hosts it is for (credentials.tools.hosts)"},
 		{"a client certificate for a host it does not list", config.MCPServer{URL: "https://mcp.docs.example/mcp", ClientCert: "internal", Credential: "docs-key"}, mcplogin.Refused,
 			"the credential internal may not be sent to mcp.docs.example: kojo.yaml lists the hosts it is for (credentials.internal.hosts)"},
+		{"a client certificate for a host written with a line separator", config.MCPServer{URL: "https://%E2%80%A8mcp.internal.example/mcp", ClientCert: "internal"}, mcplogin.Refused,
+			"the credential internal may not be sent to %E2%80%A8mcp.internal.example: kojo.yaml lists the hosts it is for (credentials.internal.hosts)"},
+		{"a client certificate for a host written with the Kelvin sign", config.MCPServer{URL: "https://%E2%84%AAmcp.internal.example:8443/mcp", ClientCert: "internal"}, mcplogin.Refused,
+			"the credential internal may not be sent to %E2%84%AAmcp.internal.example:8443: kojo.yaml lists the hosts it is for (credentials.internal.hosts)"},
 		{"an unknown credential", config.MCPServer{URL: "https://mcp.docs.example/mcp", Credential: "nope"}, mcplogin.NotFound,
 			"the credential nope is not one of kojo.yaml's credentials"},
 		{"an unknown client_cert", config.MCPServer{URL: "https://mcp.docs.example/mcp", ClientCert: "nope"}, mcplogin.NotFound,
@@ -344,6 +348,7 @@ func TestMessage(t *testing.T) {
 	assert.Equal(t, "fixed words", mcplogin.Message(errors.Join(errors.New("other"), inner)))
 	assert.Equal(t, "fixed words", mcplogin.Message(&mcpclient.AuthError{Err: inner}))
 	assert.Equal(t, "plain", mcplogin.Message(errors.New("plain")))
+	assert.Empty(t, mcplogin.Message(nil), "no error has no words")
 }
 
 // Secrets gives the secrets of the credentials named, whatever their type,

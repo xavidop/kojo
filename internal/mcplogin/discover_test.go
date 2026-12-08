@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -675,6 +676,9 @@ func TestSameResource(t *testing.T) {
 		{"https://mcp.example/mcp", "https://kojo@mcp.example/mcp", false},
 		{"https://mcp.example/mcp", "https://mcp.example", false},
 		{"https://mcp.example/mcp", "not a url \x00", false},
+		// strings.ToLower maps the Kelvin sign (U+212A) to k and U+0130 to i.
+		{"https://kojo.example/mcp", "https://%E2%84%AAojo.example/mcp", false},
+		{"https://invalid.example/mcp", "https://%C4%B0nvalid.example/mcp", false},
 	} {
 		assert.Equal(t, tc.same, sameResource(tc.a, tc.b), "%q %q", tc.a, tc.b)
 		assert.Equal(t, tc.same, sameResource(tc.b, tc.a), "%q %q", tc.b, tc.a)
@@ -871,16 +875,18 @@ func TestResourceMetadataCandidates(t *testing.T) {
 	t.Run("a cancelled context ends the walk at the first candidate", func(t *testing.T) {
 		for _, issuer := range []bool{false, true} {
 			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
-			fake.Delay("resource_metadata", 2*time.Second)
+			fake.Delay("resource_metadata", time.Minute)
 			r, log := tlsResolver(fake, Deps{})
+			r.timeout = time.Minute
 			o := config.MCPOAuth{}
 			if issuer {
 				o.Issuer = fake.Issuer
 			}
 			cctx, cancel := context.WithCancel(ctx)
-			stop := time.AfterFunc(300*time.Millisecond, cancel)
+			done := make(chan struct{})
+			go whenSeen(fake, "resource_metadata", done, cancel)
 			_, err := r.discover(cctx, "tracker", oauthEntry(fake.URL, o))
-			stop.Stop()
+			close(done)
 			cancel()
 			require.Error(t, err, "issuer %v", issuer)
 			assert.ErrorIs(t, err, context.Canceled)
@@ -891,24 +897,99 @@ func TestResourceMetadataCandidates(t *testing.T) {
 		}
 	})
 
+	// The walk alone, through the resolver's own client: the resolver's
+	// timeout bounds each request, so in discover it would bound the probe
+	// too.
 	t.Run("the resolver's timeout ends the walk at the first candidate", func(t *testing.T) {
 		for _, issuer := range []bool{false, true} {
 			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
-			fake.Delay("resource_metadata", 2*time.Second)
+			fake.Delay("resource_metadata", time.Minute)
 			r, _ := tlsResolver(fake, Deps{})
 			r.timeout = 200 * time.Millisecond
-			o := config.MCPOAuth{}
-			if issuer {
-				o.Issuer = fake.Issuer
-			}
-			_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, o))
+			meta, asked := counted(r.metaClient(oauthEntry(fake.URL, config.MCPOAuth{})))
+			ru, err := url.Parse(fake.URL)
+			require.NoError(t, err)
+			_, err = r.resourceMetadata(ctx, "tracker", meta, fake.URL, ru, "", issuer)
 			require.Error(t, err, "issuer %v", issuer)
 			assert.Equal(t, Upstream, KindOf(err))
 			assert.Contains(t, Message(err), "in time")
 			assert.Contains(t, Message(err), "protected resource metadata")
-			assert.Equal(t, []string{prmPath}, prmPaths(fake))
+			assert.Equal(t, int32(1), asked.Load(), "one request")
 		}
 	})
+}
+
+// whenSeen calls fn once s has seen a request to endpoint, or not at all
+// when stop closes first.
+func whenSeen(s *mcplogintest.Server, endpoint string, stop <-chan struct{}, fn func()) {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		for _, r := range s.Seen() {
+			if r.Endpoint == endpoint {
+				fn()
+				return
+			}
+		}
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// counted is c with its requests counted.
+func counted(c *http.Client) (*http.Client, *atomic.Int32) {
+	var n atomic.Int32
+	next := c.Transport
+	cc := *c
+	cc.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
+		n.Add(1)
+		return next.RoundTrip(req)
+	})
+	return &cc, &n
+}
+
+// TestAHostIsShownAsWritten: a host a server wrote is named with its ASCII
+// letters in lower case and nothing else changed: strings.ToLower maps the
+// Kelvin sign (U+212A) to k and U+0130 to i, which would name an ASCII host
+// the server did not.
+func TestAHostIsShownAsWritten(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, host, ascii string }{
+		{"the Kelvin sign", "%E2%84%AAojo.example", "kojo.example"},
+		{"a capital I with a dot", "%C4%B0nvalid.example", "invalid.example"},
+	} {
+		t.Run(tc.name+", in a challenge's address", func(t *testing.T) {
+			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+			h := http.Header{}
+			h.Set("WWW-Authenticate", `Bearer resource_metadata="https://`+tc.host+`/prm"`)
+			fake.Fail("mcp", http.StatusUnauthorized, h, "", 1)
+			fake.Fail("resource_metadata", http.StatusNotFound, nil, "", 2)
+			r, log := tlsResolver(fake, Deps{})
+			_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+			require.Error(t, err)
+			assert.Equal(t, Refused, KindOf(err))
+			msg := Message(err)
+			assert.Contains(t, msg, "the challenge's resource_metadata on "+tc.host+" has a host kōjō does not take")
+			assert.NotContains(t, msg, tc.ascii)
+			assert.NotContains(t, log.String(), tc.ascii)
+		})
+
+		t.Run(tc.name+", as another resource", func(t *testing.T) {
+			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+			fake.SetMetadata(func(res, _ map[string]any) { res["resource"] = "https://" + tc.host + "/mcp" })
+			r, log := tlsResolver(fake, Deps{})
+			_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+			require.Error(t, err)
+			assert.Equal(t, Refused, KindOf(err))
+			msg := Message(err)
+			assert.Contains(t, msg, "is for a resource on "+tc.host+",")
+			assert.NotContains(t, msg, tc.ascii)
+			assert.NotContains(t, log.String(), tc.ascii)
+		})
+	}
 }
 
 func TestDiscoveryFailuresAreFixedWords(t *testing.T) {
@@ -937,12 +1018,15 @@ func TestDiscoveryFailuresAreFixedWords(t *testing.T) {
 		assert.Contains(t, Message(err), "no metadata")
 	})
 
+	// The authorization server's metadata alone, through the resolver's own
+	// client: in discover the resolver's timeout would bound the probe and
+	// the resource metadata too.
 	t.Run("a server that does not answer in time", func(t *testing.T) {
 		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
-		fake.Delay("server_metadata", 2*time.Second)
+		fake.Delay("server_metadata", time.Minute)
 		r, _ := tlsResolver(fake, Deps{})
 		r.timeout = 200 * time.Millisecond
-		_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		_, err := r.serverMetadata(ctx, "tracker", r.metaClient(oauthEntry(fake.URL, config.MCPOAuth{})), fake.Issuer, false, true)
 		require.Error(t, err)
 		assert.Equal(t, Upstream, KindOf(err))
 		assert.Contains(t, Message(err), "in time")

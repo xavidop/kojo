@@ -288,15 +288,69 @@ func TestShownHost(t *testing.T) {
 		{"https://[::1]:8443/token", "[::1]:8443"},
 		{"https://%E2%80%A8evil%E2%80%AE.example/token", "%E2%80%A8evil%E2%80%AE.example"},
 		{"https://%E2%80%A8evil.example:8443/token", "%E2%80%A8evil.example:8443"},
-		{"https://%C3%89vil.example/token", "%C3%A9vil.example"},
+		{"https://%C3%89vil.example/token", "%C3%89vil.example"},
+		// strings.ToLower maps the Kelvin sign (U+212A) to k and U+0130 to
+		// i: a host is shown as written, its ASCII letters in lower case.
+		{"https://%E2%84%AAojo.example/prm", "%E2%84%AAojo.example"},
+		{"https://%C4%B0nvalid.example/prm", "%C4%B0nvalid.example"},
+		{"https://KOJO.%E2%84%AA.Example/prm", "kojo.%E2%84%AA.example"},
 		{"/token", ""},
 	} {
 		assert.Equal(t, tc.want, hostOfAddress(tc.raw), tc.raw)
+		if u, err := url.Parse(tc.raw); err == nil && u.Hostname() != "" {
+			assert.Equal(t, tc.want, resourceHost(tc.raw), tc.raw)
+		}
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{"https://Auth.Example/token", "auth.example"},
+		{"https://auth.example:443/token", "auth.example"},
+		{"http://auth.example:443/token", "auth.example"},
+		{"https://auth.example:8443/token", "auth.example:8443"},
+		{"https://[::1]/token", "::1"},
+		{"https://[::1]:8443/token", "[::1]:8443"},
+		{"https://%E2%84%AAojo.example/mcp", "%E2%84%AAojo.example"},
+		{"https://%C4%B0nvalid.example:8443/mcp", "%C4%B0nvalid.example:8443"},
+		{"https://%E2%80%A8mcp.example/mcp", "%E2%80%A8mcp.example"},
+		{"/token", ""},
+	} {
+		assert.Equal(t, tc.want, shownEgress(tc.raw), tc.raw)
 	}
 	// Hosts no parse gives, set by hand.
 	assert.Equal(t, "%07evil%0A.example", shownHost(&url.URL{Scheme: "https", Host: "\x07evil\n.example"}))
 	assert.Equal(t, "evil%20.example", shownHost(&url.URL{Scheme: "https", Host: "evil .example"}))
 	assert.Equal(t, "auth.example%E2%80%A8", printable("auth.example\u2028"))
+}
+
+// TestHostsCompareByASCIICaseOnly: Go's strings.ToLower maps the Kelvin
+// sign (U+212A) to k and U+0130 to i, so a comparison through it would
+// take a host a server wrote for an ASCII host it did not name.
+func TestHostsCompareByASCIICaseOnly(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		return u
+	}
+	assert.Equal(t, origin(parse("https://kojo.example/a")), origin(parse("HTTPS://KOJO.Example:443/b")))
+	assert.NotEqual(t, origin(parse("https://kojo.example/a")), origin(parse("https://%E2%84%AAojo.example/a")))
+	assert.NotEqual(t, origin(parse("https://invalid.example/a")), origin(parse("https://%C4%B0nvalid.example/a")))
+
+	req := func(raw string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		require.NoError(t, err)
+		return r
+	}
+	via := []*http.Request{req("https://kojo.example/a")}
+	assert.NoError(t, sameOriginRedirects(req("https://KOJO.example/b"), via))
+	assert.ErrorIs(t, sameOriginRedirects(req("https://%E2%84%AAojo.example/b"), via), errCrossOrigin)
+	assert.ErrorIs(t, sameOriginRedirects(req("https://%C4%B0nvalid.example/b"), []*http.Request{req("https://invalid.example/a")}), errCrossOrigin)
+
+	for host, want := range map[string]bool{
+		"localhost": true, "LocalHost.": true, "127.0.0.1": true, "::1": true,
+		"localho\u017ft":  false, // a long s, which strings.EqualFold takes for s
+		"\u212alocalhost": false, "localhost.example": false,
+	} {
+		assert.Equal(t, want, loopback(host), "%q", host)
+	}
 }
 
 func TestNoting(t *testing.T) {

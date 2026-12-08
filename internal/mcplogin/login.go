@@ -81,8 +81,11 @@ func (l *Login) Secrets() []string {
 // Message is what a caller shows of an error of a server's login: the Msg
 // of the *Error err holds, whatever wraps it (an *mcpclient.AuthError, a
 // dial's own words), or else err's own text. Msg is fixed words and names
-// from configuration.
+// from configuration. A nil error has no words: "".
 func Message(err error) string {
+	if err == nil {
+		return ""
+	}
 	var e *Error
 	if errors.As(err, &e) {
 		return e.Msg
@@ -183,7 +186,7 @@ func (r *Resolver) clientCert(name string, srv config.MCPServer) (func(*tls.Cert
 		return nil, err
 	}
 	if !nc.AllowsHost(host) {
-		return nil, refused("%s", nc.HostsError(srv.ClientCert, host).Error())
+		return nil, refused("%s", nc.HostsError(srv.ClientCert, shownEgress(srv.URL)).Error())
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

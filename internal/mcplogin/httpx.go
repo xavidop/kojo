@@ -140,8 +140,9 @@ func origin(u *url.URL) string {
 	return strings.ToLower(u.Scheme) + "://" + hostPort(u)
 }
 
-// hostPort is u's host and port: the host in lower case without a trailing
-// dot, the port the scheme's default when u names none.
+// hostPort is u's host and port: the host with its ASCII letters in lower
+// case (lowerASCII) and without a trailing dot, the port the scheme's
+// default when u names none.
 func hostPort(u *url.URL) string {
 	port := u.Port()
 	if port == "" {
@@ -152,16 +153,34 @@ func hostPort(u *url.URL) string {
 			port = "80"
 		}
 	}
-	return net.JoinHostPort(netguard.NormalizeHost(u.Hostname()), port)
+	return net.JoinHostPort(strings.TrimSuffix(lowerASCII(u.Hostname()), "."), port)
 }
 
-// shownHost is u's host as a message names it: in lower case, with its port
-// unless it is the scheme's default, and every byte that is not printable
-// ASCII percent-escaped (printable). url.Parse decodes the escapes of a
-// host's bytes outside ASCII, so a host a server chose could otherwise put
-// a line separator or a bidi override into the message.
+// lowerASCII is s with its ASCII letters in lower case and every other byte
+// as it is. A host is never lower-cased with strings.ToLower or compared
+// with strings.EqualFold: Unicode's case rules take the Kelvin sign
+// (U+212A) for k, U+0130 for i and the long s (U+017F) for s, so a host a
+// server wrote would compare equal to, and be shown as, an ASCII host it
+// did not name.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// shownHost is u's host as a message names it: its ASCII letters in lower
+// case (lowerASCII), every byte that is not printable ASCII percent-escaped
+// (printable), and its port unless it is the scheme's default. url.Parse
+// decodes the escapes of a host's bytes outside ASCII, so a host a server
+// chose could otherwise put a line separator or a bidi override into the
+// message, or (lower-cased by Unicode's rules) an ASCII host it did not
+// name.
 func shownHost(u *url.URL) string {
-	h := printable(strings.ToLower(u.Hostname()))
+	h := printable(lowerASCII(u.Hostname()))
 	switch p := u.Port(); {
 	case p == "", p == "443" && u.Scheme == "https", p == "80" && u.Scheme == "http":
 		if strings.Contains(h, ":") {
@@ -188,6 +207,26 @@ func printable(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// shownEgress is the host of the address raw as an egress entry (as
+// sandbox.EgressHost writes it: with its port unless that is 443 or 80),
+// in the words of a message: written as shownHost writes a host.
+// sandbox.EgressHost lower-cases with strings.ToLower, so what it gives is
+// compared with a credential's hosts but never shown. "" when raw has no
+// host.
+func shownEgress(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	h := printable(lowerASCII(u.Hostname()))
+	switch p := u.Port(); p {
+	case "", "443", "80":
+		return h
+	default:
+		return net.JoinHostPort(h, p)
+	}
 }
 
 // hostOfAddress is shownHost of raw, or "" when raw has no host.
@@ -522,9 +561,10 @@ func (r *Resolver) checkEndpoint(raw string) (*url.URL, error) {
 // control character, a space, or anything outside ASCII.
 func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f }
 
-// loopback reports whether host is a loopback address or localhost.
+// loopback reports whether host is a loopback address or localhost (in any
+// ASCII case).
 func loopback(host string) bool {
-	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+	if lowerASCII(strings.TrimSuffix(host, ".")) == "localhost" {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)
