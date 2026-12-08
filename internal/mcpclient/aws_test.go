@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,4 +196,64 @@ func TestAWSCredentialsThatFailStopTheRequest(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, marker)
 	assert.False(t, sent, "nothing is sent unsigned")
+}
+
+// TestAWSSignatureSurvivesASameOriginRedirect: the signer writes the
+// configured query again in SigV4's form (sorted, re-escaped), and a
+// parameter it only re-wrote is not taken out of a redirect's Location, so
+// the next hop carries the configured query and a signature that verifies.
+func TestAWSSignatureSurvivesASameOriginRedirect(t *testing.T) {
+	keys := aws.Credentials{AccessKeyID: "AKIDEXAMPLEKEY000001", SecretAccessKey: "example-secret-access-key"}
+	message := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	var mu sync.Mutex
+	var hops []received
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		hops = append(hops, received{method: r.Method, host: r.Host, uri: r.URL.RequestURI(), header: r.Header.Clone(), body: body})
+		mu.Unlock()
+		if r.URL.Path == "/mcp" {
+			// A trailing-slash redirect that keeps the query it was sent.
+			w.Header().Set("Location", "/mcp/?"+r.URL.RawQuery)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	client := &http.Client{Transport: authTransport{
+		next:   &http.Transport{},
+		auth:   AWSAuth(staticAWS(keys, nil), "us-east-1", "lambda", nil),
+		origin: originOf(u),
+	}}
+
+	// Unsorted, '+' for a space, '/', '@' and ':' unescaped, two values of
+	// one name in an order SigV4 does not keep.
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp?stage=x+y&path=p/q&who=u@h:1&c=p%2Fq&c=o&a=1", strings.NewReader(message))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, hops, 2)
+	second := hops[1]
+	u2, err := url.ParseRequestURI(second.uri)
+	require.NoError(t, err)
+	assert.Equal(t, "/mcp/", u2.Path)
+	q := u2.Query()
+	assert.Equal(t, []string{"x y"}, q["stage"])
+	assert.Equal(t, []string{"p/q"}, q["path"])
+	assert.Equal(t, []string{"u@h:1"}, q["who"])
+	assert.ElementsMatch(t, []string{"p/q", "o"}, q["c"])
+	assert.Equal(t, []string{"1"}, q["a"])
+	assert.Equal(t, message, string(second.body), "the body is sent again")
+	for _, hop := range hops {
+		assert.Equal(t, hop.header.Get("Authorization"), resign(t, hop, keys, hashOf(hop.body), "lambda", "us-east-1"), hop.uri)
+	}
 }

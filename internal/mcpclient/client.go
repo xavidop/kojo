@@ -236,12 +236,19 @@ func withStatus(a *noted, err error) error {
 // failed is the error of a call (what) that failed with err. A redirect
 // CheckRedirect refused, whichever refusal it was, is reported alone:
 // net/http's error names the refused Location, which the server chose and
-// which can hold the query it was sent and userinfo. Otherwise err keeps
-// the status its call noted (withStatus).
+// which can hold the query it was sent and userinfo. An *AuthError is
+// reported alone too: no request was sent, so neither the address the SDK
+// and net/http wrap it in nor a status says anything, and the caller tells
+// it by errors.As. Otherwise err keeps the status its call noted
+// (withStatus).
 func failed(note *noted, what string, err error) error {
 	var refused *refusedRedirect
 	if errors.As(err, &refused) {
 		return fmt.Errorf("%s: %w", what, refused.err)
+	}
+	var authErr *AuthError
+	if errors.As(err, &authErr) {
+		return fmt.Errorf("%s: %w", what, authErr)
 	}
 	return withStatus(note, fmt.Errorf("%s: %w", what, err))
 }

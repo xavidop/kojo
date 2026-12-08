@@ -8,7 +8,10 @@ package cloudid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
 	"cloud.google.com/go/auth"
@@ -53,22 +56,41 @@ func AzureDefault() (azcore.TokenCredential, error) {
 // Token gives a token and when it expires (zero when that is not known).
 type Token func(ctx context.Context) (value string, expiry time.Time, err error)
 
-// Sources makes the credentials of the process's cloud identities. Each
-// finds the identity when it is called, and fails when there is none. A
-// Token it returns asks the cloud's library for a token at each call;
-// keeping tokens between calls is the caller's part.
+// Sources makes the credentials of the process's cloud identities. When
+// each fails differs, and a caller has to handle both:
+//
+//   - Google and GoogleID look the identity up when called, and fail there
+//     when they find none (no key file, no metadata server). An identity
+//     found whose token is then refused fails at the Token's call.
+//   - AWS and Azure do not fail when called for want of an identity: the
+//     AWS chain always ends with the instance metadata service and
+//     DefaultAzureCredential always holds managed identity. A missing
+//     identity, or a role that cannot be assumed, fails at the first
+//     Retrieve or at the Token's call, that is during the request.
+//
+// A Token asks the cloud's library for a token at each call; keeping
+// tokens between calls is the caller's part.
 type Sources struct {
 	// AWS is the default chain's credentials for region, or those of the
-	// role roleARN assumed with them when roleARN is not empty.
+	// role roleARN assumed with them when roleARN is not empty. It fails
+	// when called only when the SDK's configuration does not load (a
+	// shared config file that does not parse, for example); the
+	// credentials themselves are fetched, and fail, at Retrieve.
 	AWS func(ctx context.Context, region, roleARN string) (aws.CredentialsProvider, error)
-	// Google gives access tokens for scopes.
+	// Google gives access tokens for scopes. It fails when called when
+	// Application Default Credentials are not found.
 	Google func(ctx context.Context, scopes []string) (Token, error)
-	// GoogleID gives ID tokens whose audience is audience. Default's needs
-	// a service account's credentials (a key file, impersonation, workload
-	// identity federation or the metadata server): the idtoken package
-	// refuses a person's gcloud login (authorized_user credentials).
+	// GoogleID gives ID tokens whose audience is audience. It fails when
+	// called when no credentials are found, and when
+	// GOOGLE_APPLICATION_CREDENTIALS names a file that cannot be read.
+	// Default's needs a service account's credentials (a key file,
+	// impersonation, workload identity federation or the metadata server):
+	// the idtoken package refuses a person's gcloud login (authorized_user
+	// credentials).
 	GoogleID func(ctx context.Context, audience string) (Token, error)
-	// Azure gives Microsoft Entra ID tokens for scope.
+	// Azure gives Microsoft Entra ID tokens for scope. It fails when called
+	// only when AZURE_TOKEN_CREDENTIALS names no credential; a missing
+	// identity fails at the Token's call.
 	Azure func(ctx context.Context, scope string) (Token, error)
 }
 
@@ -85,7 +107,7 @@ func Default() Sources {
 			return googleToken(cred), nil
 		},
 		GoogleID: func(_ context.Context, audience string) (Token, error) {
-			cred, err := idtoken.NewCredentials(&idtoken.Options{Audience: audience})
+			cred, err := googleIDCredentials(audience)
 			if err != nil {
 				return nil, err
 			}
@@ -109,7 +131,9 @@ var errNoAWSCredentials = errors.New("the AWS credential chain found no credenti
 
 // defaultAWS is Sources.AWS for the default chain. A role is assumed with
 // the chain's credentials through STS, at the first Retrieve and again a
-// minute before the role's credentials expire.
+// minute before the role's credentials expire. LoadDefaultConfig always
+// sets a provider (the instance metadata service last), so the check for
+// none is only a guard: a nil provider would panic at Retrieve.
 func defaultAWS(ctx context.Context, region, roleARN string) (aws.CredentialsProvider, error) {
 	cfg, err := AWSConfig(ctx, region, "")
 	if err != nil {
@@ -126,6 +150,38 @@ func defaultAWS(ctx context.Context, region, roleARN string) (aws.CredentialsPro
 		o.ExpiryWindow = roleExpiryWindow
 	}), nil
 }
+
+// googleIDCredentials is idtoken.NewCredentials for audience, except that a
+// file GOOGLE_APPLICATION_CREDENTIALS names is read here, and one that
+// cannot be read is an error. idtoken.NewCredentials drops that read error
+// and, on Google Cloud, takes the metadata server's service account: a
+// mistyped path would present another identity than the one configured.
+// The file is passed to idtoken.NewCredentialsFromJSON with the type it
+// states, because Options.CredentialsJSON is deprecated; the file is the
+// process's own configuration, which idtoken.NewCredentials would also
+// take whatever its type.
+func googleIDCredentials(audience string) (*auth.Credentials, error) {
+	opts := &idtoken.Options{Audience: audience}
+	path := os.Getenv(googleCredentialsEnv)
+	if path == "" {
+		return idtoken.NewCredentials(opts)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading the file %s names: %w", googleCredentialsEnv, err)
+	}
+	var file struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(b, &file) != nil || file.Type == "" {
+		return nil, fmt.Errorf("the file %s names is not a JSON credentials file with a type", googleCredentialsEnv)
+	}
+	return idtoken.NewCredentialsFromJSON(credentials.CredType(file.Type), b, opts)
+}
+
+// googleCredentialsEnv names the key file of Application Default
+// Credentials.
+const googleCredentialsEnv = "GOOGLE_APPLICATION_CREDENTIALS"
 
 // googleToken gives cred's tokens.
 func googleToken(cred *auth.Credentials) Token {

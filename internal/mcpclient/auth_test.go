@@ -653,7 +653,10 @@ func TestBearerAuthSendsTheSourcesToken(t *testing.T) {
 	req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", body)
 	require.NoError(t, err)
 	_, err = tr.RoundTrip(req)
-	require.ErrorContains(t, err, "no token today")
+	var authErr *AuthError
+	require.ErrorAs(t, err, &authErr)
+	assert.ErrorContains(t, authErr.Err, "no token today")
+	assert.NotContains(t, err.Error(), "no token today", "the cause is not in the text")
 	assert.Zero(t, sent)
 	assert.EqualValues(t, 1, body.closed.Load(), "the body is closed, as RoundTrip must")
 }
@@ -756,4 +759,27 @@ func TestCachedTokenSource(t *testing.T) {
 		close(release)
 		assert.Equal(t, "slow", <-done)
 	})
+}
+
+func TestAddedParamsComparesDecodedValues(t *testing.T) {
+	for _, c := range []struct {
+		before, authorized string
+		want               []string
+	}{
+		{"b=x+y&a=1", "a=1&b=x%20y", nil},
+		{"d=p/q&e=u@h:1", "d=p%2Fq&e=u%40h%3A1", nil},
+		{"c=p%2Fq&c=o", "c=o&c=p%2Fq", nil},
+		{"k%65y=v", "key=v", nil},
+		{"a=1", "a=1&key=v", []string{"key"}},
+		{"a=1&key=old", "a=1&key=v", []string{"key"}},
+		{"c=o", "c=o&c=p", []string{"c"}},
+		{"c=o&c=p", "c=o", []string{"c"}},
+		{"b=x+y", "b=x%2By", []string{"b"}},
+		// A value that does not decode cannot be compared: it is taken out.
+		{"a=%zz", "a=%zz&key=v", []string{"a", "key"}},
+		{"a=1", "a=%zz", []string{"a"}},
+		{"%zz=1", "%zz=1&key=v", []string{"%zz", "key"}},
+	} {
+		assert.ElementsMatch(t, c.want, addedParams(c.before, c.authorized), "%q -> %q", c.before, c.authorized)
+	}
 }

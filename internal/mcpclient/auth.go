@@ -16,7 +16,8 @@ import (
 // origin (scheme, host and port), never with a request to another. It may
 // set headers, change r.URL.RawQuery and read the body through r.GetBody;
 // none of it reaches the request the SDK made, which is the one an error
-// reports. An error stops the request before it is sent.
+// reports. An error stops the request before it is sent, and comes back
+// as an *AuthError whose text does not hold it.
 type Auth interface {
 	Authorize(r *http.Request) error
 }
@@ -104,31 +105,56 @@ func withoutParams(rawQuery string, names []string) string {
 // not have with the same values: what Authorize added or changed. It is
 // read from what Authorize did, not from the Auth's type, so an Auth that
 // wraps QueryAuth is covered as QueryAuth is.
+//
+// Values are compared decoded and in any order, so a query Authorize only
+// wrote again in another form names nothing: AWSAuth's signer sorts the
+// query and escapes it as SigV4 does ('+' becomes %20, '/' %2F), and a
+// configured parameter must stay in a same-origin redirect's Location. A
+// parameter of authorized with a name or value that does not decode
+// cannot be compared, and is named: taking it out of a Location is the
+// safe side.
 func addedParams(before, authorized string) []string {
 	if before == authorized {
 		return nil
 	}
-	was := queryValues(before)
+	was, _ := decodedValues(before)
+	now, undecodable := decodedValues(authorized)
 	var names []string
-	for name, values := range queryValues(authorized) {
-		if !slices.Equal(was[name], values) {
+	for name, values := range now {
+		if undecodable[name] || !sameValues(was[name], values) {
 			names = append(names, name)
 		}
 	}
 	return names
 }
 
-// queryValues is a raw query's raw values by paramName.
-func queryValues(rawQuery string) map[string][]string {
-	values := map[string][]string{}
+// decodedValues is a raw query's values by paramName, each unescaped as
+// url.ParseQuery would, and the names of the parameters with a part whose
+// name or value does not unescape (kept as written).
+func decodedValues(rawQuery string) (values map[string][]string, undecodable map[string]bool) {
+	values, undecodable = map[string][]string{}, map[string]bool{}
 	if rawQuery == "" {
-		return values
+		return values, undecodable
 	}
 	for _, part := range strings.Split(rawQuery, "&") {
-		_, value, _ := strings.Cut(part, "=")
-		values[paramName(part)] = append(values[paramName(part)], value)
+		rawName, raw, _ := strings.Cut(part, "=")
+		name := paramName(part)
+		value, err := url.QueryUnescape(raw)
+		if _, nerr := url.QueryUnescape(rawName); err != nil || nerr != nil {
+			undecodable[name] = true
+			value = raw
+		}
+		values[name] = append(values[name], value)
 	}
-	return values
+	return values, undecodable
+}
+
+// sameValues reports whether a and b hold the same values, in any order.
+func sameValues(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 // scrubLocation takes the parameters names out of the query of each of the
@@ -278,8 +304,26 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// AuthError is a request the transport did not send because its Auth
+// failed to authorize it: a token source that gave no token, AWS
+// credentials that did not resolve, a signature that could not be made,
+// any error Authorize returned. Its text is fixed words and never holds
+// the cause: a cloud SDK's, a token endpoint's or a provider's own words
+// can quote the body of an answer, and the text of an error from DialURL,
+// Tools or Call reaches a session's notes and doctor's details. The cause
+// is Err (also through Unwrap), for the caller to log; the caller knows
+// which Auth it gave, so which identity failed.
+type AuthError struct{ Err error }
+
+func (e *AuthError) Error() string {
+	return "the request was not sent: its credential could not be applied"
+}
+
+func (e *AuthError) Unwrap() error { return e.Err }
+
 // send authorizes a copy of r that carries body, and sends it. It returns
-// the copy as it was sent.
+// the copy as it was sent. A failure of Authorize is an *AuthError, and
+// nothing is sent.
 func (a authTransport) send(r *http.Request, body io.ReadCloser) (*http.Request, *http.Response, error) {
 	c := r.Clone(r.Context())
 	c.Body = body
@@ -287,7 +331,7 @@ func (a authTransport) send(r *http.Request, body io.ReadCloser) (*http.Request,
 		if body != nil {
 			_ = body.Close()
 		}
-		return nil, nil, err
+		return nil, nil, &AuthError{Err: err}
 	}
 	resp, err := a.next.RoundTrip(c)
 	return c, resp, err

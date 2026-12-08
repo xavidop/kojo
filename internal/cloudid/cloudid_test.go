@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,4 +398,40 @@ func TestAzureToken(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = src(ctx)
 	assert.ErrorContains(t, err, "no identity")
+}
+
+// TestGoogleIDWithAKeyFileThatCannotBeRead: when
+// GOOGLE_APPLICATION_CREDENTIALS names a file that cannot be read, GoogleID
+// fails, as Google does, rather than turning to the metadata server's
+// service account (which idtoken.NewCredentials does: it drops the read
+// error). GCE_METADATA_HOST names a fake, so a lookup there would succeed
+// and be counted instead of reaching a real metadata server.
+func TestGoogleIDWithAKeyFileThatCannotBeRead(t *testing.T) {
+	isolate(t)
+	var asked atomic.Int32
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, "not here", http.StatusNotFound)
+	}))
+	defer metadata.Close()
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
+
+	unreadable := filepath.Join(t.TempDir(), "service-account.json")
+	require.NoError(t, os.WriteFile(unreadable, []byte("{}"), 0o000))
+	for name, path := range map[string]string{
+		"a file that does not exist": filepath.Join(t.TempDir(), "absent.json"),
+		"a directory":                t.TempDir(),
+		"a file without read access": unreadable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "a file without read access" && os.Geteuid() == 0 {
+				t.Skip("root reads a file without read access")
+			}
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+			_, err := Default().GoogleID(context.Background(), "https://tools-abc.a.run.app")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "GOOGLE_APPLICATION_CREDENTIALS")
+		})
+	}
+	assert.Zero(t, asked.Load(), "the metadata server is not asked")
 }
