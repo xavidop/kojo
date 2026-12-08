@@ -503,3 +503,54 @@ func TestAFlagsTextStaysInsideTheFence(t *testing.T) {
 	req := w.requests(core.ImprovePurpose)[0]
 	assert.NotContains(t, req.System, what)
 }
+
+// A lesson the curator merged from several reviews is evidence once per
+// review it carries in the window, for the periodic check and by hand, and
+// is shown once. Reviews from before the window count for nothing, however
+// new the merged lesson is.
+func TestACuratedLessonCountsOncePerOrigin(t *testing.T) {
+	h, _, _ := improveHarness(t, nothingToPropose(), rates(1, 1))
+	h.improvement(store.ScopeOrg, config.ImprovementSettings{Enabled: true, Skills: []string{"fix-add"}, MinEvidence: 2})
+	w := watch(h)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	curated := func(id, content string, first int, ages ...time.Duration) *store.Memory {
+		m := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.CuratorSource(id),
+			Content: content}
+		for i, age := range ages {
+			n := first + i
+			m.Origins = append(m.Origins, store.MemoryOrigin{Source: store.ReviewSource(n, "ana"),
+				URL: fmt.Sprintf("https://forge.test/acme/adder/pulls/%d#c1", n), At: now.Add(-age)})
+		}
+		require.NoError(t, h.store.AddMemory(ctx, m))
+		return m
+	}
+
+	curated("cur_1", "Name test files after the script they test.", 1, 40*24*time.Hour, 45*24*time.Hour)
+	n, err := h.engine.ImproveTick(ctx, now)
+	require.NoError(t, err)
+	assert.Zero(t, n, "reviews before the window are not fresh evidence")
+	_, _, err = h.engine.StartImprovement(ctx, store.ScopeOrg, "fix-add", "dashboard", store.Actor{ID: "ana@acme.test"})
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "0 item(s)", "nor evidence at all, although the lesson is new")
+
+	recent := curated("cur_2", "Judge a test run by the exit status of sh test.sh.", 10, 24*time.Hour, 48*time.Hour)
+	n, err = h.engine.ImproveTick(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 2, h.startedWith(), "one per review in the window")
+	h.drain()
+	list := h.proposals(store.ScopeOrg)
+	require.NotEmpty(t, list)
+	lessons := ofKind(list[0].Evidence, store.EvidenceLesson)
+	require.Len(t, lessons, 1, "the lesson is shown once")
+	l := lessons[0]
+	assert.Equal(t, recent.ID, l.MemoryID)
+	assert.Equal(t, 10, l.Number, "the newest review it carries")
+	assert.Equal(t, "https://forge.test/acme/adder/pulls/10#c1", l.URL)
+	assert.WithinDuration(t, now.Add(-24*time.Hour), l.At, time.Second)
+	inside, _ := evidenceShown(t, w)
+	assert.Equal(t, 1, strings.Count(inside, recent.Content))
+	assert.Contains(t, inside, "#10")
+	assert.Contains(t, inside, "#11", "the reviews it carries are named")
+}

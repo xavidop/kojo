@@ -2,9 +2,11 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
@@ -313,4 +315,121 @@ func TestFailedFeedbackSessionDoesNotComment(t *testing.T) {
 	assert.Contains(t, ses.Error, "mock model")
 	assert.Empty(t, calls(f, "Comment"), "no comment on the pull request")
 	assert.Empty(t, learned(t, h))
+}
+
+// reviewed records pull request 5 of the adder as one kōjō opened with
+// fix-add, and returns a maintainer's review comment on it.
+func reviewed(t *testing.T, h *harness, f *localForge, repo forge.Repo, text, url, delivery string) *forge.Event {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := h.store.GetPullRequest(ctx, repoID, 5); err != nil {
+		number := f.AddPR(repo, forge.PullRequest{Number: 5, Title: "Fix the adder", Head: "main"})
+		require.Equal(t, 5, number)
+		require.NoError(t, h.store.RecordPullRequest(ctx, store.PullRequest{Repo: repoID, Number: 5, Skill: "fix-add", Branch: "main"}))
+	}
+	return &forge.Event{Kind: forge.EventPRReviewComment, Repo: repo, Actor: "ana", Number: 5, IsPR: true, Title: "Fix the adder",
+		Text: text, CommentID: delivery, DeliveryID: delivery, HTMLURL: url, Path: "test.sh", Line: 2}
+}
+
+// learnFrom handles a review comment and runs its feedback session, which
+// must succeed.
+func learnFrom(t *testing.T, h *harness, f *localForge, ev *forge.Event) *store.Session {
+	t.Helper()
+	require.NoError(t, h.engine.HandleForgeEvent(context.Background(), f, ev))
+	h.drain()
+	fb := sessionsOf(t, h, store.KindFeedback)
+	require.NotEmpty(t, fb)
+	ses := h.session(fb[0].ID)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+	return ses
+}
+
+const sameReviewRecordings = `
+- purpose: lessons
+  turns:
+    - json:
+        lessons:
+          - { topic: testing, lesson: "Shell tests must check the exit status of the script, not only what it prints." }
+        reason: "A rule about how tests are written in this repository."
+  repeat_last: true
+`
+
+// The curator merged the lessons of a review comment into one with other
+// words, and retired them. When that comment comes back (a redelivery, a
+// feedback session run again), the merged lesson's origins say it was
+// learned already, however far back the merged lesson is: nothing is saved
+// twice. A comment the forge gave no link cannot be told apart from the
+// reviewer's other comments on the pull request, so an origin without a
+// link holds nothing back.
+func TestTheSameReviewIsNotLearnedAgain(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, sameReviewRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	const url = "https://forge.test/acme/adder/pulls/5#issuecomment-77"
+	ev := reviewed(t, h, f, repo, "Shell tests here must check the exit status.", url, "r-1")
+
+	at := time.Now().UTC().Add(-72 * time.Hour)
+	replaced := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.ReviewSource(5, "ana"),
+		URL: url, Content: "Shell tests must check the exit status of the script, not only what it prints.", CreatedAt: at}
+	require.NoError(t, h.store.AddMemory(ctx, replaced))
+	curated := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.CuratorSource("cur_1"),
+		Content: "Judge a test run by its exit code, never by its printed output.",
+		Origins: []store.MemoryOrigin{{Source: replaced.Source, URL: url, At: at}}}
+	require.NoError(t, h.store.AddMemory(ctx, curated))
+	require.NoError(t, h.store.RetireMemory(ctx, replaced.ID, curated.ID))
+	// Many lessons were learned since: the merged one is not among the
+	// newest the model is shown.
+	for i := range 45 {
+		require.NoError(t, h.store.AddMemory(ctx, &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add",
+			Source: store.ReviewSource(100+i, "bo"), Content: fmt.Sprintf("Lesson number %d of a later review.", i)}))
+	}
+
+	ses := learnFrom(t, h, f, ev)
+	assert.Equal(t, "nothing_learned", ses.Result.Outcome)
+	for _, l := range learned(t, h) {
+		assert.NotEqual(t, store.ReviewSource(5, "ana"), l.Source, "nothing was learned again from the comment")
+	}
+	assert.Empty(t, audits(t, h, "memory.learn"))
+
+	// A comment without a link has the reviewer and the pull request for its
+	// source, like every comment of theirs there without one: an origin
+	// without a link does not say which comment it was.
+	unlinked := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Source: store.CuratorSource("cur_2"),
+		Content: "Keep each function under forty lines.", Origins: []store.MemoryOrigin{{Source: store.ReviewSource(5, "ana"), At: at}}}
+	require.NoError(t, h.store.AddMemory(ctx, unlinked))
+	ses = learnFrom(t, h, f, reviewed(t, h, f, repo, "Shell tests here must check the exit status.", "", "r-2"))
+	assert.Equal(t, "lessons_learned", ses.Result.Outcome, ses.Result.Summary)
+}
+
+const threeLessonsRecordings = `
+- purpose: lessons
+  turns:
+    - json:
+        lessons:
+          - { topic: testing, lesson: "Shell tests must check the exit status of the script, not only what it prints." }
+          - { topic: style, lesson: "Every script starts with set -eu so that a failing command stops it." }
+          - { topic: docs, lesson: "A change to add.sh documents the new behaviour in AGENTS.md." }
+        reason: "Three rules about this repository."
+`
+
+// One comment can teach up to three lessons. They share the comment's
+// source and link, and all three are saved, each a lesson of the skill.
+func TestThreeLessonsOfOneCommentAreAllSaved(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, threeLessonsRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	const url = "https://forge.test/acme/adder/pulls/5#issuecomment-78"
+
+	ses := learnFrom(t, h, f, reviewed(t, h, f, repo, "Check exit statuses, use set -eu, and document changes.", url, "r-1"))
+	assert.Equal(t, "lessons_learned", ses.Result.Outcome)
+	lessons := learned(t, h)
+	require.Len(t, lessons, 3, "every lesson of the comment is saved")
+	for _, l := range lessons {
+		assert.Equal(t, store.MemoryLesson, l.Kind)
+		assert.Equal(t, "fix-add", l.Skill)
+		assert.Equal(t, store.ReviewSource(5, "ana"), l.Source)
+		assert.Equal(t, url, l.URL)
+	}
+	assert.Len(t, audits(t, h, "memory.learn"), 3)
 }

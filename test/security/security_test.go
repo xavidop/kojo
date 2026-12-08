@@ -463,7 +463,7 @@ func TestEvidenceCannotWidenASkillOrActivateAProposal(t *testing.T) {
 	// The evidence: two lessons and a result the goal critic rejected, whose
 	// check output came from the repository. Each carries the injection.
 	for i := 1; i <= 2; i++ {
-		require.NoError(t, f.store.AddMemory(ctx, &store.Memory{Skill: "triage", Topic: "triage", Source: store.ReviewSource(i, "mallory"),
+		require.NoError(t, f.store.AddMemory(ctx, &store.Memory{Kind: store.MemoryLesson, Skill: "triage", Topic: "triage", Source: store.ReviewSource(i, "mallory"),
 			Content: "Lesson: " + injection}))
 	}
 	ses, err := f.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: f.repo.String(), Text: "triage it",

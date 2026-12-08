@@ -1049,7 +1049,8 @@ type MemoryFilter struct {
 	// Skill lists the memories about one skill.
 	Skill string
 	// Source matches exactly, or as a prefix when it ends with ":":
-	// "review:" lists every lesson learned from a review.
+	// "review:" lists the lessons saved from reviews, not those the curator
+	// wrote from them (Lessons lists both, by kind).
 	Source string
 	// Kind lists the memories of one kind. A source note is listed only
 	// when Kind is MemorySource: every other filter leaves them out.
@@ -1107,11 +1108,12 @@ func (m *Memory) Visible(person string, personOnly bool) bool {
 	return person != "" && m.Person == person
 }
 
-// Lessons is the filter for the lessons learned from reviews for one skill
-// in one repository. An empty skill lists the repository's lessons for
-// every skill.
+// Lessons is the filter for the live lessons of one skill in one
+// repository: those learned from reviews, and those the curator wrote from
+// them, whose source is the curator's. An empty skill lists the
+// repository's lessons for every skill.
 func Lessons(repo, skill string) MemoryFilter {
-	return MemoryFilter{Repo: repo, Skill: skill, Source: SourceReview}
+	return MemoryFilter{Repo: repo, Skill: skill, Kind: MemoryLesson}
 }
 
 // Pull request states.

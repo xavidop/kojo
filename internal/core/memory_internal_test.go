@@ -89,9 +89,9 @@ func TestMemoryContextIsFencedAndScoped(t *testing.T) {
 		{Person: "email:ana@acme.test", Topic: "reviews", Content: "Keep pull requests under 200 lines."},
 		{Person: "email:ana@acme.test", Repo: "github/acme/web", Content: "Only in the web repository: use pnpm."},
 		{Person: "email:bo@acme.test", Content: "Bo wants lifetimes explained."},
-		{Repo: repo, Skill: "fix-bug", Source: store.ReviewSource(12, "ana"), Topic: "testing", Content: "Never mock the database."},
-		{Repo: repo, Skill: "build-feature", Source: store.ReviewSource(13, "ana"), Content: "Features need a changelog entry."},
-		{Repo: "github/acme/web", Skill: "fix-bug", Source: store.ReviewSource(2, "ana"), Content: "Use vitest."},
+		{Repo: repo, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(12, "ana"), Topic: "testing", Content: "Never mock the database."},
+		{Repo: repo, Kind: store.MemoryLesson, Skill: "build-feature", Source: store.ReviewSource(13, "ana"), Content: "Features need a changelog entry."},
+		{Repo: "github/acme/web", Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(2, "ana"), Content: "Use vitest."},
 		{Repo: repo, Topic: "ci", Content: "The crash reproduction runs with make repro."},
 	} {
 		require.NoError(t, r.e.Store.AddMemory(ctx, m))

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,25 @@ func scopeRepo(scope string) string {
 	return strings.TrimPrefix(scope, "repo:")
 }
 
+// taughtSince returns the reviews that taught a lesson at or after from,
+// newest first. A lesson the curator wrote carries the reviews of the
+// lessons it replaced in its origins, and is as old as they are, not as its
+// own row; any other lesson was taught by its own source when it was saved.
+func taughtSince(m store.Memory, from time.Time) []store.MemoryOrigin {
+	origins := m.Origins
+	if len(origins) == 0 {
+		origins = []store.MemoryOrigin{{Source: m.Source, URL: m.URL, At: m.CreatedAt}}
+	}
+	var out []store.MemoryOrigin
+	for _, o := range origins {
+		if !o.At.Before(from) {
+			out = append(out, o)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b store.MemoryOrigin) int { return b.At.Compare(a.At) })
+	return out
+}
+
 // evidence is what kōjō knows about how one skill did in one scope.
 type evidence struct {
 	// Items are the newest items of each kind, with their references.
@@ -140,17 +160,27 @@ type evidence struct {
 func (e *Engine) gather(ctx context.Context, runs []skillRun, scope string, sk *skills.Skill, from, fresh time.Time, detail bool) (*evidence, error) {
 	repo := scopeRepo(scope)
 	ev := &evidence{detail: map[string]string{}}
-	add := func(item store.Evidence, shown int, limit int, text string) {
+	// count counts one item of evidence from the time at; show shows an
+	// item, unless limit items of its kind are shown already. add does
+	// both, which is what every item but a lesson the curator wrote needs:
+	// that one is shown once and counted once per review it carries.
+	count := func(at time.Time) {
 		ev.Count++
-		if !item.At.Before(fresh) {
+		if !at.Before(fresh) {
 			ev.Fresh++
 		}
+	}
+	show := func(item store.Evidence, shown int, limit int, text string) {
 		if shown >= limit {
 			return
 		}
 		item.Ref = fmt.Sprintf("E%d", len(ev.Items)+1)
 		ev.Items = append(ev.Items, item)
 		ev.detail[item.Ref] = text
+	}
+	add := func(item store.Evidence, shown int, limit int, text string) {
+		count(item.At)
+		show(item, shown, limit, text)
 	}
 
 	// The skill's runs in the scope and the window, newest first. A
@@ -203,17 +233,39 @@ func (e *Engine) gather(ctx context.Context, runs []skillRun, scope string, sk *
 	}
 	shown = 0
 	for _, m := range lessons {
-		if m.CreatedAt.Before(from) {
+		taught := taughtSince(m, from)
+		if len(taught) == 0 {
 			continue
 		}
-		content := strings.Join(strings.Fields(m.Content), " ")
-		item := store.Evidence{Kind: store.EvidenceLesson, MemoryID: m.ID, Repo: m.Repo, URL: m.URL, At: m.CreatedAt, Text: clip(content, 300)}
-		long := "a maintainer's review taught this lesson: " + clip(content, 400)
-		if n, _, ok := store.ParseReviewSource(m.Source); ok {
-			item.Number = n
-			long = fmt.Sprintf("a maintainer's review of pull request #%d taught this lesson: %s", n, clip(content, 400))
+		for _, o := range taught {
+			count(o.At)
 		}
-		add(item, shown, maxLessonEvidence, long)
+		// The item points at the newest review that taught it.
+		newest := taught[0]
+		content := strings.Join(strings.Fields(m.Content), " ")
+		item := store.Evidence{Kind: store.EvidenceLesson, MemoryID: m.ID, Repo: m.Repo, URL: cmp.Or(newest.URL, m.URL), At: newest.At,
+			Text: clip(content, 300)}
+		var numbers []string
+		for _, o := range taught {
+			if n, _, ok := store.ParseReviewSource(o.Source); ok {
+				if item.Number == 0 {
+					item.Number = n
+				}
+				if s := fmt.Sprintf("#%d", n); !slices.Contains(numbers, s) {
+					numbers = append(numbers, s)
+				}
+			}
+		}
+		long := "a maintainer's review taught this lesson: "
+		switch {
+		case len(numbers) == 1:
+			long = fmt.Sprintf("a maintainer's review of pull request %s taught this lesson: ", numbers[0])
+		case len(numbers) > 1:
+			long = fmt.Sprintf("maintainers' reviews of pull requests %s taught this lesson: ", strings.Join(numbers, ", "))
+		case len(taught) > 1:
+			long = "maintainers' reviews taught this lesson: "
+		}
+		show(item, shown, maxLessonEvidence, long+clip(content, 400))
 		shown++
 	}
 
