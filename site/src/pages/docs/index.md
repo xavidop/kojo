@@ -8,6 +8,12 @@ description: What kōjō is, what runs where, what is in this version, and where
 
 kōjō (工場, "factory") is a software factory you run yourself. Its agents build features, fix bugs, review pull requests and audit security end to end, when someone asks or on a schedule. It is one Go binary plus Postgres. It runs in your infrastructure, with the model provider you choose.
 
+<figure class="art">
+  <img class="only-light" src="/illustrations/overview-light.webp" alt="A small factory with a sawtooth roof; an envelope goes in on a roller track at one side, and a wrapped orange parcel comes out at the other." width="1584" height="672" />
+  <img class="only-dark" src="/illustrations/overview-dark.webp" alt="A small factory with a sawtooth roof; an envelope goes in on a roller track at one side, and a wrapped orange parcel comes out at the other." width="1584" height="672" />
+  <figcaption>A request goes in, and a change that passed its checks comes out as a pull request.</figcaption>
+</figure>
+
 ## Start
 
 The [quick start](/docs/quickstart/) goes from nothing to a first session on one of your repositories: install the binary, start kōjō on one machine, connect GitHub, ask for a piece of work and read the draft pull request. [Install](/docs/install/) is the full reference, with Kubernetes, GitLab, Forgejo and Slack.
@@ -24,6 +30,11 @@ To look at kōjō without an account or a model key, run the [local development 
 6. If the work changed code, the merge policy decides how to publish it. The default is a draft pull request.
 
 [Concepts](/docs/concepts/) describes each step, the session states and the limits that apply.
+
+<figure>
+  <img src="/screenshots/dashboard-session.webp" alt="A session page in the dashboard: status, outcome, cost and duration at the top, then the summary, the critic report with its checks, and the request." />
+  <figcaption>One session in the <a href="/docs/manage/dashboard/">dashboard</a>: what was asked, what the critic checked, what it cost and the pull request it opened. The screenshot comes from the demo data of <code>go run ./test/dashdev</code>.</figcaption>
+</figure>
 
 ## What makes it different
 
