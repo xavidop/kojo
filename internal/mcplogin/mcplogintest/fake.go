@@ -107,7 +107,10 @@ type Options struct {
 	// metadata lists them as scopes_supported without offline_access; the
 	// authorization server's metadata lists them all. When Scopes or
 	// ChallengeScope is set, a request for a scope neither names is refused
-	// with invalid_scope; otherwise any scope is granted as asked.
+	// with invalid_scope; otherwise any scope is granted as asked. When
+	// Scopes list offline_access, an authorization code exchange comes with
+	// a refresh token only if offline_access was granted, as providers do;
+	// otherwise the scope plays no part in it.
 	Scopes []string
 	// ChallengeScope is the scope parameter of the 401 challenge.
 	ChallengeScope string
@@ -119,10 +122,18 @@ type Options struct {
 	// client ID), iat and exp, which IDToken may replace. No sub is added.
 	IDToken map[string]any
 	// Clients are confidential clients registered by hand: client ID to
-	// secret. They may name any redirect address and use client_credentials.
+	// secret. They may name any redirect address, authenticate by Basic or
+	// in the form, and use every grant: authorization_code, refresh_token
+	// and client_credentials.
+	//
+	// A client that registered itself, by dynamic registration or a client
+	// ID metadata document, is held to what it registered: its
+	// token_endpoint_auth_method, and its grant_types (RFC 7591's default
+	// is authorization_code alone, which gets no refresh token).
 	Clients map[string]string
 	// PublicClients are public clients (no secret) registered by hand. They
-	// may name any redirect address.
+	// may name any redirect address and use authorization_code and
+	// refresh_token.
 	PublicClients []string
 	// DocumentClient fetches client ID metadata documents. Without it the
 	// fake fetches none, and such a client ID is unknown.
@@ -156,9 +167,15 @@ type Counts struct {
 
 // Request is one request the fake received, as it came: secrets included.
 type Request struct {
-	// Endpoint is resource_metadata, server_metadata, authorize,
-	// registration, token, revocation or mcp, or "" for an address the
-	// fake does not serve.
+	// Endpoint is the endpoint the request's path names, whether or not the
+	// fake serves it there, on either listener: resource_metadata for every
+	// path that starts with /.well-known/oauth-protected-resource;
+	// server_metadata for every other path that contains /.well-known/, an
+	// OpenID configuration probe included. On the authorization server's
+	// listener, authorize, registration, token or revocation for the
+	// issuer's paths, also when NoRegistration or NoRevocation answers 404
+	// there; on the MCP server's listener, mcp for /mcp. Any other path is
+	// "". Fail, Delay and RedirectFrom pick requests by the same names.
 	Endpoint string
 	// Host is the request's Host header.
 	Host string
@@ -279,13 +296,20 @@ type client struct {
 	name   string
 	// redirects are the addresses the client registered; nil allows any.
 	redirects []string
-	// credentials allows the client_credentials grant.
-	credentials bool
+	// method is the token endpoint authentication method the client
+	// registered (none, client_secret_basic or client_secret_post), the only
+	// one it may use; "" (a client registered by hand) takes Basic and the
+	// form alike.
+	method string
+	// grants are the grant types the client may use.
+	grants []string
 	// document is a client ID metadata document's client.
 	document bool
 }
 
 func (c *client) public() bool { return c.secret == "" }
+
+func (c *client) may(grant string) bool { return slices.Contains(c.grants, grant) }
 
 func (c *client) allows(redirect string) bool {
 	return c.redirects == nil || slices.Contains(c.redirects, redirect)
@@ -365,11 +389,11 @@ func Start(o Options) (*Server, error) {
 		refresh:   map[string]*refreshToken{},
 	}
 	for _, id := range slices.Sorted(maps.Keys(o.Clients)) {
-		s.clients[id] = &client{id: id, secret: o.Clients[id], credentials: true}
+		s.clients[id] = &client{id: id, secret: o.Clients[id], grants: slices.Clone(grantTypes)}
 		s.issued = append(s.issued, o.Clients[id])
 	}
 	for _, id := range o.PublicClients {
-		s.clients[id] = &client{id: id}
+		s.clients[id] = &client{id: id, grants: []string{"authorization_code", "refresh_token"}}
 	}
 
 	var cert tls.Certificate
@@ -1133,10 +1157,18 @@ func (s *Server) newSecret(prefix string) string {
 
 // authenticate finds the client of a token or revocation request: by Basic
 // (client_secret_basic, the ID and secret form-encoded as RFC 6749 §2.3.1
-// has them) or in the form (client_secret_post, or a public client's
-// client_id alone).
+// has them) or in the form (client_secret_post, or none: a public client's
+// client_id alone). A client that registered a method must use that one; a
+// client registered by hand may use either.
 func (s *Server) authenticate(r *http.Request, form url.Values) (*client, *oauthError) {
 	id, secret, basic := r.BasicAuth()
+	used := "none"
+	switch {
+	case basic:
+		used = "client_secret_basic"
+	case form.Has("client_secret"):
+		used = "client_secret_post"
+	}
 	if basic {
 		var errID, errSecret error
 		id, errID = url.QueryUnescape(id)
@@ -1161,6 +1193,8 @@ func (s *Server) authenticate(r *http.Request, form url.Values) (*client, *oauth
 	switch {
 	case c == nil:
 		return nil, invalidClient(basic, "unknown client")
+	case c.method != "" && used != c.method:
+		return nil, invalidClient(basic, "the client registered token_endpoint_auth_method "+c.method+", not "+used)
 	case c.public() && secret != "":
 		return nil, invalidClient(basic, "a public client has no secret")
 	case !c.public() && subtle.ConstantTimeCompare([]byte(secret), []byte(c.secret)) != 1:
@@ -1204,6 +1238,10 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request, form url.Val
 	c, oerr := s.authenticate(r, form)
 	if oerr != nil {
 		oerr.write(w)
+		return
+	}
+	if gt := form.Get("grant_type"); slices.Contains(grantTypes, gt) && !c.may(gt) {
+		(&oauthError{status: http.StatusBadRequest, code: "unauthorized_client", desc: "this client may not use " + gt}).write(w)
 		return
 	}
 	var answer map[string]any
@@ -1280,11 +1318,25 @@ func (s *Server) exchange(c *client, form url.Values) (map[string]any, *oauthErr
 	}
 	g := &grant{client: c.id, account: Account, scope: ac.scope}
 	ac.used, ac.grant = true, g
-	answer := s.issue(g, g.scope, !s.o.NoRefreshToken)
+	answer := s.issue(g, g.scope, s.refreshable(c, g.scope))
 	if s.o.IDToken != nil {
 		answer["id_token"] = s.idToken(c.id)
 	}
 	return answer, nil
+}
+
+// refreshable is whether an authorization code exchange comes with a
+// refresh token: not with NoRefreshToken, only for a client that may use
+// the refresh_token grant, and, when Scopes list offline_access, only for a
+// grant of offline_access, as providers do.
+func (s *Server) refreshable(c *client, scope []string) bool {
+	switch {
+	case s.o.NoRefreshToken, !c.may("refresh_token"):
+		return false
+	case slices.Contains(s.o.Scopes, "offline_access"):
+		return slices.Contains(scope, "offline_access")
+	}
+	return true
 }
 
 // verified checks a PKCE verifier against its challenge (RFC 7636 §4.6).
@@ -1363,12 +1415,9 @@ func (s *Server) refreshGrant(c *client, form url.Values) (map[string]any, *oaut
 }
 
 // clientCredentials is the client credentials grant, for a confidential
-// client allowed it. Its token belongs to the client and comes without a
-// refresh token (RFC 6749 §4.4.3).
+// client allowed it (serveToken checked that). Its token belongs to the
+// client and comes without a refresh token (RFC 6749 §4.4.3).
 func (s *Server) clientCredentials(c *client, form url.Values) (map[string]any, *oauthError) {
-	if !c.credentials {
-		return nil, &oauthError{status: http.StatusBadRequest, code: "unauthorized_client", desc: "this client may not use client_credentials"}
-	}
 	if oerr := s.checkResource(form); oerr != nil {
 		return nil, oerr
 	}
@@ -1381,9 +1430,11 @@ func (s *Server) clientCredentials(c *client, form url.Values) (map[string]any, 
 	return s.issue(&grant{client: c.id, account: c.id, scope: scope}, scope, false), nil
 }
 
-// serveRevocation is RFC 7009's endpoint. Every token is answered 200
-// (§2.2): one that is unknown, or another client's, is left as it is.
-// Revoking a refresh token revokes its grant's access tokens too.
+// serveRevocation is RFC 7009's endpoint. A token issued to another client
+// is refused and left as it is (§2.1), with RFC 6749 §5.2's invalid_grant,
+// the code for a grant issued to another client; an unknown token is
+// answered 200 (§2.2). Revoking a refresh token revokes its grant's access
+// tokens too.
 func (s *Server) serveRevocation(w http.ResponseWriter, r *http.Request, form url.Values) {
 	if s.o.NoRevocation {
 		http.NotFound(w, r)
@@ -1408,10 +1459,16 @@ func (s *Server) serveRevocation(w http.ResponseWriter, r *http.Request, form ur
 		return
 	}
 	s.mu.Lock()
-	if a := s.access[value]; a != nil && a.grant.client == c.id {
+	a, rt := s.access[value], s.refresh[value]
+	if (a != nil && a.grant.client != c.id) || (rt != nil && rt.grant.client != c.id) {
+		s.mu.Unlock()
+		invalidGrant("the token was issued to another client").write(w)
+		return
+	}
+	if a != nil {
 		a.revoked = true
 	}
-	if rt := s.refresh[value]; rt != nil && rt.grant.client == c.id {
+	if rt != nil {
 		rt.revoked = true
 		rt.grant.dead = true
 	}
@@ -1475,10 +1532,11 @@ func (s *Server) serveRegistration(w http.ResponseWriter, r *http.Request, body 
 		return
 	}
 	c := &client{
-		id:          "client-" + rand.Text(),
-		name:        m.ClientName,
-		redirects:   append([]string{}, m.RedirectURIs...),
-		credentials: slices.Contains(grants, "client_credentials"),
+		id:        "client-" + rand.Text(),
+		name:      m.ClientName,
+		redirects: append([]string{}, m.RedirectURIs...),
+		method:    method,
+		grants:    slices.Clone(grants),
 	}
 	now := time.Now().Unix()
 	answer := map[string]any{

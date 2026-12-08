@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -76,6 +77,8 @@ func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case q.Get("response_type") != "code":
 		oerr = &oauthError{code: "unsupported_response_type", desc: "response_type must be code"}
+	case !c.may("authorization_code"):
+		oerr = &oauthError{code: "unauthorized_client", desc: "this client did not register the authorization_code grant"}
 	case q.Get("code_challenge") == "":
 		oerr = invalidRequest("code_challenge is required")
 	case method != s.pkceMethod():
@@ -157,7 +160,8 @@ func documentAddress(id string) bool {
 
 // fetchDocument reads a client ID metadata document through
 // Options.DocumentClient. The document must name itself as client_id, list
-// redirect addresses, and have no secret.
+// redirect addresses, and have no secret. Its grant_types default to
+// authorization_code alone (RFC 7591 §2), and may add refresh_token only.
 func (s *Server) fetchDocument(ctx context.Context, id string) (*client, *oauthError) {
 	refuse := func(desc string) (*client, *oauthError) {
 		return nil, &oauthError{code: "invalid_client", desc: desc}
@@ -192,7 +196,9 @@ func (s *Server) fetchDocument(ctx context.Context, id string) (*client, *oauthE
 		ClientName              string   `json:"client_name"`
 		RedirectURIs            []string `json:"redirect_uris"`
 		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+		GrantTypes              []string `json:"grant_types"`
 	}
+	public := func(g string) bool { return g == "authorization_code" || g == "refresh_token" }
 	switch {
 	case json.Unmarshal(body, &doc) != nil:
 		return refuse("the client ID metadata document is not a JSON object")
@@ -202,8 +208,17 @@ func (s *Server) fetchDocument(ctx context.Context, id string) (*client, *oauthE
 		return refuse("the client ID metadata document lists no redirect_uris")
 	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
 		return refuse("a client ID metadata document's client has no secret: token_endpoint_auth_method must be none")
+	case slices.ContainsFunc(doc.GrantTypes, func(g string) bool { return !public(g) }):
+		return refuse("a client ID metadata document's client has no secret: grant_types may hold authorization_code and refresh_token only")
 	}
-	c := &client{id: id, name: doc.ClientName, redirects: append([]string{}, doc.RedirectURIs...), document: true}
+	grants := doc.GrantTypes
+	if len(grants) == 0 {
+		grants = []string{"authorization_code"}
+	}
+	c := &client{
+		id: id, name: doc.ClientName, redirects: append([]string{}, doc.RedirectURIs...),
+		method: "none", grants: slices.Clone(grants), document: true,
+	}
 	s.mu.Lock()
 	s.clients[id] = c
 	s.mu.Unlock()

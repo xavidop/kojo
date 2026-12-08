@@ -226,8 +226,9 @@ func oauthCode(t *testing.T, err error) string {
 }
 
 // documentServer serves client ID metadata documents: good.json is valid,
-// other-id.json names another client_id and other-redirect.json lists another
-// redirect address.
+// no-refresh.json is valid and leaves grant_types out, other-id.json names
+// another client_id, other-redirect.json lists another redirect address and
+// credentials.json asks for client_credentials.
 func documentServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -238,10 +239,14 @@ func documentServer(t *testing.T) *httptest.Server {
 		}
 		switch r.URL.Path {
 		case "/good.json":
+		case "/no-refresh.json":
+			delete(doc, "grant_types")
 		case "/other-id.json":
 			doc["client_id"] = "https://" + r.Host + "/good.json"
 		case "/other-redirect.json":
 			doc["redirect_uris"] = []string{"https://elsewhere.test/cb"}
+		case "/credentials.json":
+			doc["grant_types"] = []string{"authorization_code", "client_credentials"}
 		default:
 			http.NotFound(w, r)
 			return
@@ -356,9 +361,14 @@ func TestFakeFlow(t *testing.T) {
 		cfg := config(f, e, docs.URL+"/good.json", "", oauth2.AuthStyleInParams)
 		tok := signIn(t, f, cfg)
 		assert.NotEmpty(t, tok.AccessToken)
+		assert.NotEmpty(t, tok.RefreshToken, "the document lists refresh_token")
 		assert.Greater(t, f.Requests().Document, before)
 
-		for _, doc := range []string{"/other-id.json", "/other-redirect.json", "/missing.json"} {
+		tok = signIn(t, f, config(f, e, docs.URL+"/no-refresh.json", "", oauth2.AuthStyleInParams))
+		assert.NotEmpty(t, tok.AccessToken)
+		assert.Empty(t, tok.RefreshToken, "RFC 7591's default grant_types: authorization_code alone")
+
+		for _, doc := range []string{"/other-id.json", "/other-redirect.json", "/credentials.json", "/missing.json"} {
 			cfg := config(f, e, docs.URL+doc, "", oauth2.AuthStyleInParams)
 			_, err := f.Approve(context.Background(), cfg.AuthCodeURL("st",
 				oauth2.S256ChallengeOption(oauth2.GenerateVerifier()), oauth2.SetAuthURLParam("resource", f.URL)))
@@ -495,6 +505,12 @@ func TestFakeFlow(t *testing.T) {
 
 		// A public client registered by hand.
 		assert.NotEmpty(t, signIn(t, f, config(f, e, "by-hand", "", oauth2.AuthStyleInParams)).AccessToken)
+		a = post(t, c, e.token, url.Values{
+			"grant_type": {"refresh_token"}, "refresh_token": {"rt-x"},
+			"client_id": {"by-hand"}, "client_secret": {"a-guess"}, "resource": {f.URL},
+		})
+		assert.Equal(t, http.StatusUnauthorized, a.status, "a public client that sends a secret")
+		assert.Equal(t, "invalid_client", a.json(t)["error"])
 	})
 
 	t.Run("revocation", func(t *testing.T) {
@@ -512,7 +528,27 @@ func TestFakeFlow(t *testing.T) {
 		a = post(t, c, e.revocation, url.Values{"token": {"x"}}, "crm-app", "not-the-secret")
 		assert.Equal(t, http.StatusUnauthorized, a.status)
 		assert.Equal(t, "invalid_client", a.json(t)["error"])
+
+		// RFC 7009 §2.1: a token issued to another client is refused, and
+		// stays as it is.
+		theirs := signIn(t, f, config(f, e, "by-hand", "", oauth2.AuthStyleInParams))
+		for _, tk := range []string{theirs.AccessToken, theirs.RefreshToken} {
+			a = post(t, c, e.revocation, url.Values{"token": {tk}, "client_id": {id}})
+			assert.Equal(t, http.StatusBadRequest, a.status)
+			assert.Equal(t, "invalid_grant", a.json(t)["error"])
+		}
+		assert.Equal(t, http.StatusOK, mcp(t, f, theirs.AccessToken).status)
+		assert.Equal(t, http.StatusOK, refresh(t, f, e, "by-hand", theirs.RefreshToken).status)
 		assert.False(t, f.Revoked(), "a revocation is not a reuse")
+	})
+
+	t.Run("a refresh token is its own client's", func(t *testing.T) {
+		tok := signIn(t, f, cfg)
+		a := refresh(t, f, e, "by-hand", tok.RefreshToken)
+		assert.Equal(t, http.StatusBadRequest, a.status)
+		assert.Equal(t, "invalid_grant", a.json(t)["error"])
+		assert.Equal(t, http.StatusOK, refresh(t, f, e, id, tok.RefreshToken).status, "and it still works for its client")
+		assert.False(t, f.Revoked())
 	})
 
 	t.Run("refresh rotates, and a refresh token used twice kills the grant", func(t *testing.T) {
@@ -608,6 +644,110 @@ func TestNoRefreshToken(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, post(t, client(f), f.Issuer+"/revoke", url.Values{"token": {"x"}}).status)
 }
 
+// TestRegisteredClientMetadata holds a registered client to the
+// authentication method and the grant types it registered.
+func TestRegisteredClientMetadata(t *testing.T) {
+	f := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+	c := client(f)
+	e := discover(t, f)
+	reg := func(meta map[string]any) (id, secret string) {
+		t.Helper()
+		meta["redirect_uris"] = []string{callback}
+		a := postJSON(t, c, e.registration, meta)
+		require.Equal(t, http.StatusCreated, a.status, a.body)
+		m := a.json(t)
+		id, _ = m["client_id"].(string)
+		secret, _ = m["client_secret"].(string)
+		return id, secret
+	}
+	exchange := func(cfg *oauth2.Config) error {
+		v := oauth2.GenerateVerifier()
+		_, err := cfg.Exchange(withClient(f), approve(t, f, cfg, v), oauth2.VerifierOption(v), oauth2.SetAuthURLParam("resource", f.URL))
+		return err
+	}
+
+	t.Run("RFC 7591's defaults: client_secret_basic, authorization_code alone", func(t *testing.T) {
+		id, secret := reg(map[string]any{})
+		tok := signIn(t, f, config(f, e, id, secret, oauth2.AuthStyleInHeader))
+		assert.Empty(t, tok.RefreshToken, "no refresh_token among its grant types")
+		a := post(t, c, e.token, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"rt-x"}, "resource": {f.URL}}, id, secret)
+		assert.Equal(t, http.StatusBadRequest, a.status)
+		assert.Equal(t, "unauthorized_client", a.json(t)["error"])
+		a = post(t, c, e.token, url.Values{"grant_type": {"client_credentials"}, "resource": {f.URL}}, id, secret)
+		assert.Equal(t, "unauthorized_client", a.json(t)["error"])
+
+		err := exchange(config(f, e, id, secret, oauth2.AuthStyleInParams))
+		assert.Equal(t, "invalid_client", oauthCode(t, err), "its secret in the form")
+	})
+
+	t.Run("client_secret_post", func(t *testing.T) {
+		id, secret := reg(map[string]any{
+			"token_endpoint_auth_method": "client_secret_post", "grant_types": []string{"authorization_code", "refresh_token"},
+		})
+		tok := signIn(t, f, config(f, e, id, secret, oauth2.AuthStyleInParams))
+		require.NotEmpty(t, tok.RefreshToken)
+		a := post(t, c, e.token, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "resource": {f.URL}}, id, secret)
+		assert.Equal(t, http.StatusUnauthorized, a.status, "its secret by Basic")
+		assert.Equal(t, "invalid_client", a.json(t)["error"])
+		assert.Equal(t, `Basic realm="mcplogintest"`, a.header.Get("WWW-Authenticate"))
+		a = post(t, c, e.token, url.Values{
+			"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "resource": {f.URL},
+			"client_id": {id}, "client_secret": {secret},
+		})
+		assert.Equal(t, http.StatusOK, a.status, a.body)
+	})
+
+	t.Run("none", func(t *testing.T) {
+		id, _ := reg(map[string]any{"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}})
+		tok := signIn(t, f, config(f, e, id, "", oauth2.AuthStyleInParams))
+		require.NotEmpty(t, tok.RefreshToken)
+		a := post(t, c, e.token, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "resource": {f.URL}}, id, "")
+		assert.Equal(t, http.StatusUnauthorized, a.status, "Basic with an empty secret")
+		assert.Equal(t, "invalid_client", a.json(t)["error"])
+		assert.Equal(t, http.StatusOK, refresh(t, f, e, id, tok.RefreshToken).status)
+	})
+
+	t.Run("client_credentials alone", func(t *testing.T) {
+		id, secret := reg(map[string]any{"grant_types": []string{"client_credentials"}})
+		cfg := config(f, e, id, secret, oauth2.AuthStyleInHeader)
+		cb, err := f.Approve(context.Background(), cfg.AuthCodeURL("st-cc",
+			oauth2.S256ChallengeOption(oauth2.GenerateVerifier()), oauth2.SetAuthURLParam("resource", f.URL)))
+		require.NoError(t, err)
+		assert.Equal(t, "unauthorized_client", cb.Query().Get("error"), "no authorization code for it")
+		assert.Equal(t, "st-cc", cb.Query().Get("state"))
+		assert.Empty(t, cb.Query().Get("code"))
+		a := post(t, c, e.token, url.Values{"grant_type": {"authorization_code"}, "code": {"code-x"}, "resource": {f.URL}}, id, secret)
+		assert.Equal(t, "unauthorized_client", a.json(t)["error"])
+
+		cc := &clientcredentials.Config{ClientID: id, ClientSecret: secret, TokenURL: e.token,
+			EndpointParams: url.Values{"resource": {f.URL}}, AuthStyle: oauth2.AuthStyleInHeader}
+		tok, err := cc.Token(withClient(f))
+		require.NoError(t, err)
+		assert.Equal(t, id, call(t, f, tok.AccessToken, "whoami").Text)
+	})
+}
+
+// TestOfflineAccess issues a refresh token only for a grant of
+// offline_access, when the fake's Scopes list it.
+func TestOfflineAccess(t *testing.T) {
+	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, Scopes: []string{"read", "offline_access"}, PublicClients: []string{"kojo"}})
+	e := discover(t, f)
+	cfg := config(f, e, "kojo", "", oauth2.AuthStyleInParams)
+	assert.NotEmpty(t, signIn(t, f, cfg).RefreshToken)
+	cfg.Scopes = []string{"read"}
+	tok := signIn(t, f, cfg)
+	assert.NotEmpty(t, tok.AccessToken)
+	assert.Empty(t, tok.RefreshToken, "offline_access not granted")
+	assert.Equal(t, "read", tok.Extra("scope"))
+
+	for _, scopes := range [][]string{{"read"}, nil} {
+		g := mcplogintest.New(t, mcplogintest.Options{TLS: true, Scopes: scopes, PublicClients: []string{"kojo"}})
+		gcfg := config(g, discover(t, g), "kojo", "", oauth2.AuthStyleInParams)
+		gcfg.Scopes = []string{"read"}
+		assert.NotEmpty(t, signIn(t, g, gcfg).RefreshToken, "a fake whose Scopes do not list offline_access: %v", scopes)
+	}
+}
+
 func TestSeparateIssuer(t *testing.T) {
 	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, SeparateIssuer: true, NoS256: true, PublicClients: []string{"kojo"}})
 	mcpURL, err := url.Parse(f.URL)
@@ -636,6 +776,31 @@ func TestSeparateIssuer(t *testing.T) {
 
 	_, err = f.Approve(context.Background(), strings.Replace(e.authorize, issuer.Host, mcpURL.Host, 1))
 	require.Error(t, err, "the MCP listener has no authorization endpoint")
+
+	// A whole sign-in with plain PKCE, through the issuer's /oauth/authorize
+	// form and /oauth/token.
+	v := oauth2.GenerateVerifier()
+	cb, err = f.Approve(context.Background(), cfg.AuthCodeURL("st-plain",
+		oauth2.SetAuthURLParam("code_challenge", v), oauth2.SetAuthURLParam("code_challenge_method", "plain"),
+		oauth2.SetAuthURLParam("resource", f.URL)))
+	require.NoError(t, err)
+	require.Empty(t, cb.Query().Get("error"), cb.String())
+	tok, err := cfg.Exchange(withClient(f), cb.Query().Get("code"), oauth2.VerifierOption(v), oauth2.SetAuthURLParam("resource", f.URL))
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok.RefreshToken)
+	assert.Equal(t, mcplogintest.Account, call(t, f, tok.AccessToken, "whoami").Text)
+	var hosts []string
+	for _, r := range f.Seen() {
+		if r.Endpoint == "authorize" || r.Endpoint == "token" {
+			hosts = append(hosts, r.Endpoint+" "+r.Host+" "+r.Path)
+		}
+	}
+	assert.Equal(t, []string{
+		"authorize " + issuer.Host + " /oauth/authorize", // the refused S256 request
+		"authorize " + issuer.Host + " /oauth/authorize",
+		"authorize " + issuer.Host + " /oauth/authorize",
+		"token " + issuer.Host + " /oauth/token",
+	}, hosts)
 }
 
 func TestNoChallengeAndNoResourceMetadata(t *testing.T) {
@@ -753,24 +918,39 @@ func TestDelay(t *testing.T) {
 	assert.Equal(t, http.StatusOK, get(t, c, serverMetadataURL(f.Issuer)).status)
 	assert.GreaterOrEqual(t, time.Since(start), d)
 
-	quick := client(f)
-	quick.Timeout = 50 * time.Millisecond
-	_, err := quick.Get(serverMetadataURL(f.Issuer))
-	require.Error(t, err, "a client that does not wait gets nothing")
-	assert.Equal(t, 2, f.Requests().Discovery, "a delayed request is seen when it arrives")
-
-	start = time.Now()
-	assert.Equal(t, http.StatusUnauthorized, mcp(t, f, "").status)
-	assert.Less(t, time.Since(start), d, "other endpoints do not wait")
+	// With an hour's delay: a request is seen when it arrives, a client
+	// that gives up gets nothing, and other endpoints do not wait (the
+	// client's own 10 s timeout would fail them).
+	f.Delay("metadata", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverMetadataURL(f.Issuer), nil)
+	require.NoError(t, err)
+	gaveUp := make(chan error, 1)
+	go func() {
+		resp, err := client(f).Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		gaveUp <- err
+	}()
+	require.Eventually(t, func() bool { return f.Requests().Discovery == 2 }, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, http.StatusUnauthorized, mcp(t, f, "").status, "other endpoints do not wait")
+	cancel()
+	select {
+	case err := <-gaveUp:
+		require.Error(t, err, "a client that does not wait gets nothing")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delayed request did not end with its client")
+	}
 
 	f.Delay("metadata", 0)
-	start = time.Now()
-	get(t, c, serverMetadataURL(f.Issuer))
-	assert.Less(t, time.Since(start), d)
+	assert.Equal(t, http.StatusOK, get(t, c, serverMetadataURL(f.Issuer)).status, "the delay is gone")
 
 	// Close does not wait for a delayed answer.
 	g, err := mcplogintest.Start(mcplogintest.Options{})
 	require.NoError(t, err)
+	t.Cleanup(g.Close)
 	g.Delay("token", time.Hour)
 	go func() {
 		if resp, err := client(g).Post(g.Issuer+"/token", "application/x-www-form-urlencoded", nil); err == nil {
@@ -850,12 +1030,14 @@ func TestExpireAll(t *testing.T) {
 }
 
 func TestAccessTTL(t *testing.T) {
-	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, AccessTTL: time.Second, PublicClients: []string{"kojo"}})
+	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, AccessTTL: 2500 * time.Millisecond, PublicClients: []string{"kojo"}})
 	e := discover(t, f)
 	tok := signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams))
-	assert.WithinDuration(t, time.Now().Add(time.Second), tok.Expiry, 2*time.Second)
+	assert.EqualValues(t, 3, tok.Extra("expires_in"), "rounded up to whole seconds")
 	assert.Equal(t, http.StatusOK, mcp(t, f, tok.AccessToken).status)
-	time.Sleep(1100 * time.Millisecond)
+	// tok.Expiry counts from when the answer arrived, after the fake's
+	// clock started.
+	time.Sleep(time.Until(tok.Expiry) + 100*time.Millisecond)
 	assert.Equal(t, http.StatusUnauthorized, mcp(t, f, tok.AccessToken).status)
 }
 
