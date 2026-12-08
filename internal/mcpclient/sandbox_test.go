@@ -686,11 +686,18 @@ func relaySession(t *testing.T) *sdk.ClientSession {
 // answer waits in open(2).
 func rawRelay(t *testing.T, s *sdk.Server) (*Pipe, *sdk.ServerSession, string, *os.File) {
 	t.Helper()
+	return rawRelayVia(t, s, func(tr sdk.Transport) sdk.Transport { return tr })
+}
+
+// rawRelayVia is rawRelay with the session connected through via's wrapping
+// of the pipe's transport.
+func rawRelayVia(t *testing.T, s *sdk.Server, via func(sdk.Transport) sdk.Transport) (*Pipe, *sdk.ServerSession, string, *os.File) {
+	t.Helper()
 	ctx := context.Background()
 	_, sb, dir := localSandbox(t)
 	p, err := OpenRelayPipe(ctx, sb, dir)
 	require.NoError(t, err)
-	ss, err := s.Connect(ctx, p.Transport(), nil)
+	ss, err := s.Connect(ctx, via(p.Transport()), nil)
 	require.NoError(t, err)
 	// Cleanups run last first: out, then the pipe, then the session.
 	t.Cleanup(func() { _ = ss.Close() })
@@ -699,6 +706,37 @@ func rawRelay(t *testing.T, s *sdk.Server) (*Pipe, *sdk.ServerSession, string, *
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = out.Close() })
 	return p, ss, dir, out
+}
+
+// takenTransport counts in taken the far end's notifications that the
+// connection has handed to the session: what kōjō has taken from the far
+// end, as the connection's budget counts it. The far end's own count of its
+// writes also holds what is on the way: in the FIFO, in the pipes and
+// buffers of the cat that copies it, and in the Exec's stdout.
+type takenTransport struct {
+	sdk.Transport
+	taken *atomic.Int64
+}
+
+func (t takenTransport) Connect(ctx context.Context) (sdk.Connection, error) {
+	c, err := t.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return takenConn{c, t.taken}, nil
+}
+
+type takenConn struct {
+	sdk.Connection
+	taken *atomic.Int64
+}
+
+func (c takenConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := c.Connection.Read(ctx)
+	if req, ok := msg.(*jsonrpc.Request); ok && !req.IsCall() {
+		c.taken.Add(1)
+	}
+	return msg, err
 }
 
 // readIn opens in as relay.sh does and returns the lines kōjō writes to it.
@@ -881,17 +919,18 @@ func TestNotificationsBehindAnUnreadAnswerAreBounded(t *testing.T) {
 }
 
 // While kōjō's handler is busy, the far end's notifications stop being
-// taken at the budget, and are all handled once it is free again.
+// taken at the budget, the far end stops writing, and they are all handled
+// once the handler is free again.
 func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 	release := make(chan struct{})
-	var handled atomic.Int64
+	var handled, taken atomic.Int64
 	s := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, &sdk.ServerOptions{
 		ProgressNotificationHandler: func(context.Context, *sdk.ProgressNotificationServerRequest) {
 			<-release
 			handled.Add(1)
 		},
 	})
-	_, _, dir, out := rawRelay(t, s)
+	_, _, dir, out := rawRelayVia(t, s, func(tr sdk.Transport) sdk.Transport { return takenTransport{tr, &taken} })
 	// A failed assertion must not leave the handler blocked: closing the
 	// session waits for it.
 	var unblock sync.Once
@@ -899,23 +938,37 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 	line := progressLine(64 << 10)
 	const n = 600
 	written := flood(out, line, n)
-	// Neither number depends on scheduling. kōjō admits at least floor
-	// notifications before the budget is full, so the far end completes
-	// that many writes however slowly the machine runs. It admits at most
-	// limit, plus what the FIFOs and the line in flight hold, so the far
-	// end never completes more while the handler is busy, however slowly or
-	// quickly the machine runs. Waiting for the far end to stand still
-	// instead, as this test did, took half a second without progress for the
-	// end of the flood: a loaded machine paused that long and the test read
-	// a count taken in the middle of it.
-	floor := int64(maxHeld / (len(line) + requestOverhead))
-	limit := floor + 16
-	reach(t, written, func(v int64) bool { return v >= floor }, 30*time.Second, "notifications taken, where the budget holds at least "+strconv.FormatInt(floor, 10))
+	// No number here depends on scheduling.
+	//
+	// What kōjō takes is exact. A notification is charged its line, without
+	// the newline, and requestOverhead, and nothing is released while the
+	// handler is busy with the first one. So the connection hands the
+	// session budget of them, however slowly the machine runs, and not one
+	// more, however quickly.
+	budget := int64(maxHeld / (len(line) - 1 + requestOverhead))
+	// What the far end has written is that and what is on the way: the line
+	// the connection has read and not admitted, and what the Exec's stdout,
+	// the cat that copies out and the FIFO hold. The last three are the
+	// system's, not kōjō's: 3 lines were on the way on macOS, 4 on Linux
+	// with GNU cat and 19 on Ubuntu 26.04, whose cat (uutils) makes its
+	// stdout a pipe of 1 MiB, where this test allowed 16 and failed. It
+	// allows 4 MiB now. That the far end stops there, with 18 MiB of the
+	// flood unwritten, is what shows that nothing on the way holds lines
+	// without a bound.
+	limit := budget + int64((4<<20)/len(line))
+	reach(t, &taken, func(v int64) bool { return v >= budget }, 30*time.Second, "notifications taken, where the budget holds "+strconv.FormatInt(budget, 10))
 	// Never only waits for something that cannot happen with the bound, so
 	// a slow machine cannot fail it; without the bound the rest of the
-	// flood is taken within the window.
-	require.Never(t, func() bool { return written.Load() > limit }, 2*time.Second, 5*time.Millisecond, "notifications taken past the budget (%d)", limit)
-	t.Logf("%d of %d notifications of 64 KiB taken while the handler was busy (budget: %d)", written.Load(), n, limit)
+	// flood is taken within the window. Waiting for the far end to stand
+	// still instead, as this test once did, took half a second without
+	// progress for the end of the flood: a loaded machine paused that long
+	// and the test read a count taken in the middle of it.
+	if !assert.Never(t, func() bool { return taken.Load() > budget || written.Load() > limit }, 2*time.Second, 5*time.Millisecond) {
+		require.FailNowf(t, "taken past the budget", "kōjō took %d notifications, where the budget holds %d, and the far end wrote %d, where at most %d fit",
+			taken.Load(), budget, written.Load(), limit)
+	}
+	t.Logf("of %d notifications of 64 KiB, kōjō took %d while the handler was busy (budget: %d) and the far end wrote %d (at most %d)",
+		n, taken.Load(), budget, written.Load(), limit)
 
 	unblock.Do(func() { close(release) })
 	reach(t, written, func(v int64) bool { return v == n }, 60*time.Second, "of the far end's "+strconv.Itoa(n)+" writes done: it was not let go on")
@@ -932,14 +985,14 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 // pipe: each is answered once, and what follows it too.
 func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
 	release := make(chan struct{})
-	var handled atomic.Int64
+	var handled, taken atomic.Int64
 	s := sdk.NewServer(&sdk.Implementation{Name: "kojo", Version: "1"}, &sdk.ServerOptions{
 		ProgressNotificationHandler: func(context.Context, *sdk.ProgressNotificationServerRequest) {
 			<-release
 			handled.Add(1)
 		},
 	})
-	_, _, dir, out := rawRelay(t, s)
+	_, _, dir, out := rawRelayVia(t, s, func(tr sdk.Transport) sdk.Transport { return takenTransport{tr, &taken} })
 	var unblock sync.Once
 	t.Cleanup(func() { unblock.Do(func() { close(release) }) })
 	in := readIn(t, dir)
@@ -947,10 +1000,14 @@ func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
 	// The handler is busy with the first notification, so the probe sent
 	// once 1 MiB of them wait stays in flight while the far end sends calls.
 	const notifications, calls = 40, 4
-	written := flood(out, progressLine(64<<10), notifications)
-	// Each of them was read by kōjō before this returns; the 17th was not
-	// read until probe 1 was in the session's queue, behind them.
-	require.Eventually(t, func() bool { return written.Load() == notifications }, 30*time.Second, 5*time.Millisecond)
+	flood(out, progressLine(64<<10), notifications)
+	// kōjō has read each of them once this returns; the 17th was not read
+	// until probe 1 was in the session's queue, behind the first 16. The far
+	// end's count of its own writes does not say as much: on Ubuntu 26.04,
+	// whose cat keeps up to 1 MiB in its stdout, the far end had written
+	// all 40 when kōjō had taken 22 to 26 of them, and the calls, written
+	// then, met the probe in flight in 11 runs of 30.
+	reach(t, &taken, func(v int64) bool { return v == notifications }, 30*time.Second, "notifications taken, of "+strconv.Itoa(notifications))
 	var lines strings.Builder
 	for i := range calls {
 		fmt.Fprintf(&lines, `{"jsonrpc":"2.0","id":%q,"method":"ping"}`+"\n", probePrefix+strconv.Itoa(i+1))
@@ -961,9 +1018,11 @@ func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
 		_, err := io.WriteString(out, lines.String())
 		writeDone <- err
 	}()
-	// The calls are in the FIFO before the handler is let go, so they meet
-	// the probe in flight; they are a few hundred bytes, which the FIFO
-	// takes whether or not kōjō reads on.
+	// The calls are in the FIFO before the handler is let go, with nothing
+	// ahead of them, so they meet the probe in flight (in 30 runs of 30, on
+	// macOS and on Linux: the session has 40 notifications to get through
+	// before it answers the probe). They are a few hundred bytes, which the
+	// FIFO takes whether or not kōjō reads on.
 	select {
 	case err := <-writeDone:
 		require.NoError(t, err)
