@@ -112,7 +112,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.guard(r.Context(), id, scope, object, in.Content); err != nil {
+	if err := s.guard(r.Context(), id, scope, object, in.Content, nil); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -139,8 +139,10 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// guard refuses changes that an object's role alone does not cover.
-func (s *Server) guard(ctx context.Context, id *Identity, scope, object string, content []byte) error {
+// guard refuses changes that an object's role alone does not cover. mcp
+// holds the settings/mcp objects, by scope, that the same change writes (a
+// config document's), which a settings/knowledge source may name.
+func (s *Server) guard(ctx context.Context, id *Identity, scope, object string, content []byte, mcp map[string]config.MCPSettings) error {
 	switch object {
 	case config.ObjRepos:
 		var next config.Repos
@@ -201,8 +203,51 @@ func (s *Server) guard(ctx context.Context, id *Identity, scope, object string, 
 		if admins == 0 && scope == store.ScopeOrg {
 			return bad("this would leave no admin: keep at least one user with the admin role")
 		}
+	case config.ObjKnowledge:
+		// Decoding cannot see the scope: flags are the organization's,
+		// git a repository's, and a source is a url server of the
+		// servers the scope's sessions see.
+		var next config.KnowledgeSettings
+		if json.Unmarshal(content, &next) != nil {
+			return nil
+		}
+		var problems []string
+		if err := next.ValidateFor(scope); err != nil {
+			problems = append(problems, err.Error())
+		}
+		repo := "" // the org's servers
+		if r, ok := strings.CutPrefix(scope, "repo:"); ok {
+			repo = r
+		}
+		for _, err := range next.CheckSources(s.d.Config.MCPWith(repo, mcp)) {
+			problems = append(problems, err.Error())
+		}
+		if len(problems) > 0 {
+			return bad("settings/knowledge: " + strings.Join(problems, "; "))
+		}
 	}
 	return nil
+}
+
+// documentMCP returns the settings/mcp objects of a config document, by
+// scope. One that does not decode is left out: applying the document
+// refuses it.
+func documentMCP(e *config.Export) map[string]config.MCPSettings {
+	out := map[string]config.MCPSettings{}
+	for _, o := range e.Objects {
+		if o.Object != config.ObjMCP {
+			continue
+		}
+		b, err := json.Marshal(o.Content)
+		if err != nil {
+			continue
+		}
+		var v config.MCPSettings
+		if json.Unmarshal(b, &v) == nil {
+			out[o.Scope] = v
+		}
+	}
+	return out
 }
 
 // requireProtection refuses to enable a repository whose default branch is
@@ -289,7 +334,7 @@ func (s *Server) activateRevision(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content); err != nil {
+		if err := s.guard(ctx, id, rev.Scope, rev.Object, rev.Content, nil); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -346,6 +391,7 @@ func (s *Server) applyConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	mcp := documentMCP(&e)
 	for i, o := range e.Objects {
 		content, err := json.Marshal(o.Content)
 		if err != nil {
@@ -375,7 +421,7 @@ func (s *Server) applyConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if err := s.guard(r.Context(), identity(r), o.Scope, o.Object, content); err != nil {
+		if err := s.guard(r.Context(), identity(r), o.Scope, o.Object, content, mcp); err != nil {
 			s.fail(w, r, err)
 			return
 		}

@@ -84,7 +84,7 @@ func TestObjectsPageHasAnExampleOfEveryObject(t *testing.T) {
 	for _, object := range []string{
 		config.ObjModels, config.ObjMergePolicy, config.ObjEgress, config.ObjActivation, config.ObjSkillsSource,
 		config.ObjRepos, config.ObjRBAC, config.ObjSchedules, config.ObjMemory, config.ObjImprovement, config.ObjSkillPrefix,
-		config.ObjLimits, config.ObjPlan, config.ObjReports, config.ObjAgents, config.ObjMCP,
+		config.ObjLimits, config.ObjPlan, config.ObjReports, config.ObjAgents, config.ObjMCP, config.ObjKnowledge,
 	} {
 		assert.True(t, seen[object], "%s has no example on the page", object)
 	}
@@ -100,6 +100,7 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 	var repos config.Repos
 	var orgEgress *config.EgressLimits
 	var rbac config.RBAC
+	mcp := map[string]config.MCPSettings{} // by scope
 	known := map[string]bool{}
 	entries, err := builtin.FS.ReadDir(".")
 	require.NoError(t, err)
@@ -117,6 +118,8 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 			}
 		case config.RBAC:
 			rbac = v
+		case config.MCPSettings:
+			mcp[e.scope] = v
 		case config.SkillFiles:
 			known[strings.TrimPrefix(e.object, config.ObjSkillPrefix)] = true
 		}
@@ -185,6 +188,14 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 			for _, name := range v.Skills {
 				skillExists(where, name)
 			}
+		case config.KnowledgeSettings:
+			// The sources are servers of the MCP examples, as a session of
+			// the scope sees them.
+			servers := mcp[store.ScopeOrg]
+			if e.scope != store.ScopeOrg {
+				servers = config.MergeMCP(servers, mcp[e.scope])
+			}
+			assert.Empty(t, v.CheckSources(servers), where)
 		case config.SkillFiles:
 			// The files are a real skill, inside the egress limits the page
 			// gives the org: resolution would not drop it.
@@ -194,6 +205,30 @@ func TestObjectsPageExamplesAgree(t *testing.T) {
 			assert.NoError(t, sk.CheckLimits(*orgEgress), where)
 		}
 	}
+}
+
+// The settings/knowledge examples hold only what their scope may hold, which
+// the API checks and decoding alone does not: flags in the organization's
+// object, git in a repository's.
+func TestKnowledgeExamplesFitTheirScope(t *testing.T) {
+	var org, repo []config.KnowledgeSettings
+	for _, e := range objectsPageExamples(t) {
+		k, ok := e.value.(config.KnowledgeSettings)
+		if !ok {
+			continue
+		}
+		assert.NoError(t, k.ValidateFor(e.scope), "%s %s", e.scope, e.object)
+		if e.scope == store.ScopeOrg {
+			org = append(org, k)
+		} else {
+			repo = append(repo, k)
+		}
+	}
+	require.Len(t, org, 1, "one organization's example")
+	require.Len(t, repo, 1, "one repository's example")
+	assert.NotNil(t, org[0].Flags, "the organization's example shows flags")
+	assert.NotEmpty(t, org[0].Curate.Sources, "and a source")
+	assert.True(t, repo[0].GitPR(), "the repository's example shows git: pull_request")
 }
 
 var curlPut = regexp.MustCompile(`(?s)curl -X PUT "[^"]*[?&]object=([a-z_/-]+)".*?-d '(\{.*?\})'\n`)

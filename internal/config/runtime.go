@@ -868,6 +868,12 @@ func DecodeObject(object string, content []byte) (any, error) {
 			return nil, err
 		}
 		return v, v.Validate()
+	case object == ObjKnowledge:
+		var v KnowledgeSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
 	case object == ObjPlan:
 		var v PlanSettings
 		if err := strict(&v); err != nil {

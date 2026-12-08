@@ -433,6 +433,22 @@ func (s MCPServer) Allows(tool string) bool {
 	return slices.Contains(s.Tools, "*") || slices.Contains(s.Tools, tool)
 }
 
+// MCPWith is the MCP servers a repository's sessions see (the org's, for
+// ""), with the given settings/mcp objects, by scope, in place of the
+// active ones: what a config document that holds them leaves the scope
+// with. With none it is what Snapshot(repo).MCP holds.
+func (m *Manager) MCPWith(repo string, objects map[string]MCPSettings) MCPSettings {
+	s, _ := m.mcpAt(repo, func(scope string) (MCPSettings, string) {
+		if v, ok := objects[scope]; ok {
+			return v, ""
+		}
+		var v MCPSettings
+		id, _ := m.get(scope, ObjMCP, &v)
+		return v, id
+	})
+	return s
+}
+
 // mcpAt builds the settings for repo from the org's and the repository's
 // objects, as pick reads them (with the revision ID, empty when absent).
 func (m *Manager) mcpAt(repo string, pick func(scope string) (MCPSettings, string)) (MCPSettings, map[string]string) {

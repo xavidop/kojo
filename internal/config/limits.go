@@ -77,7 +77,7 @@ var TriggerKinds = []string{
 	store.KindMention, store.KindIssueOpened, store.KindPROpened, store.KindPRUpdated, store.KindCheckFailed,
 	store.KindSchedule, store.KindManual, store.KindChat, store.KindSkillTest, store.KindEval,
 	store.KindFeedback, store.KindImprove, store.KindAlert, store.KindCampaign,
-	store.KindBranchRed,
+	store.KindBranchRed, store.KindCurate,
 }
 
 // MaxRunningLimit bounds max_running: more than this many sessions at once is
