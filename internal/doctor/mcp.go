@@ -183,8 +183,8 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 // ListMCPTools dials a url server from this host with its credential's
 // header and lists its tools. When it cannot, tools is nil and failed says
 // why in fixed words: what kind of failure it was, never the server's own
-// text or the header's value (the raw error goes to the log, with the key
-// taken out). srv must be a url server.
+// text, the header's value or the host of a redirect (the raw error goes
+// to the log, with the key taken out). srv must be a url server.
 func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
 	o := mcpclient.Options{Timeout: min(srv.TimeoutOrDefault(), mcpProbeTimeout)}
 	var secret string
@@ -215,6 +215,9 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 		}
 	}
 	// The header value holds the secret; so does anything built from it.
+	// This is for the log: the values are taken out as they are written,
+	// which a server that got them can get around (another case, another
+	// encoding), so nothing the server chose goes into the detail.
 	scrub := func(s string) string {
 		s = redact(s, o.Value)
 		s = redact(s, secret)
@@ -223,11 +226,10 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 		}
 		return s
 	}
-	// The detail is fixed words but for a redirect's host, which the
-	// server chooses after it got the credential.
+	// The detail is fixed words, so nothing is taken out of it.
 	fail := func(what string, err error) ([]mcpclient.Tool, string) {
 		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", clip(scrub(err.Error())))
-		return nil, what + ": " + scrub(failureKind(err))
+		return nil, what + ": " + failureKind(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, mcpProbeTimeout)

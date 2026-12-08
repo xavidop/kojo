@@ -323,10 +323,11 @@ func redact(s, secret string) string {
 }
 
 // failureKind names a failed call in fixed words, chosen from the kind of
-// failure. Nothing of the error's own text is in it, except, for a
-// redirect, the clipped host. An HTTP status is the one the server
-// answered with (mcpclient.StatusError), never digits found in the text,
-// which holds addresses and ports.
+// failure. Nothing of the error's own text is in it: not a redirect's
+// host either, which the server chooses once it has the credential and
+// can write the credential into in a form no scrub would find. An HTTP
+// status is the one the server answered with (mcpclient.StatusError),
+// never digits found in the text, which holds addresses and ports.
 func failureKind(err error) string {
 	var redirect *mcpclient.RedirectError
 	var status *mcpclient.StatusError
@@ -337,7 +338,7 @@ func failureKind(err error) string {
 	msg := err.Error()
 	switch {
 	case errors.As(err, &redirect):
-		return "redirected to another host (" + clip(redirect.Host) + "): configure the server at its final address"
+		return "redirected to another host: configure the server at its final address"
 	case errors.Is(err, mcpclient.ErrBlockedAddress):
 		return "refused: the host resolves to an address that is not public (a private host is named in kojo.yaml's private_hosts; link-local and metadata addresses are always refused)"
 	case errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):

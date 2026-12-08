@@ -338,8 +338,7 @@ func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
 	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
 	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
-	assert.Contains(t, d, "redirected to another host")
-	assert.NotContains(t, d, testKey)
+	assert.Equal(t, "cannot connect: redirected to another host: configure the server at its final address", d)
 	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
 }
 

@@ -237,19 +237,63 @@ func TestDoctorSaysWhenEnginesAndServersWereNotChecked(t *testing.T) {
 	assert.Contains(t, detail(r, "agents"), "no configuration")
 }
 
-// A server that got the credential can name it in the host it redirects
-// to, and the redirect's host is shown: the value is taken out of it.
-func TestDoctorMCPRedirectHostIsScrubbedOfTheCredential(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://"+testKey+".example.test/x", http.StatusFound)
-	}))
-	defer srv.Close()
-	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
-	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+// A server that got the credential chooses the host it redirects to, and
+// can write the credential into it: whole, in another case, or a key the
+// address itself holds. No scrub finds every form, so the detail says in
+// fixed words that the server redirected to another host and does not name
+// it. The host is in doctor's log, with the values it knows taken out.
+func TestDoctorMCPRedirectHostIsNotShown(t *testing.T) {
+	const fixed = "cannot connect: redirected to another host: configure the server at its final address"
+	const mixed, inQuery = "Sk-Test-SECRET-0123456789", "query-secret-0123456789"
+	for _, tc := range []struct {
+		name, credential, query, target string
+		logged                          string
+	}{
+		{name: "the credential as it is", credential: testKey, target: testKey + ".example.test", logged: "[redacted].example.test"},
+		{name: "the credential in another case", credential: mixed, target: strings.ToLower(mixed) + ".example.test"},
+		{name: "a key of the address", query: "?api_key=" + inQuery, target: inQuery + ".example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "http://"+tc.target+"/x", http.StatusFound)
+			}))
+			defer srv.Close()
+			var log bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(old)
+
+			boot := &config.Boot{Dev: true}
+			server := config.MCPServer{URL: srv.URL + "/mcp" + tc.query, Tools: []string{"*"}}
+			if tc.credential != "" {
+				boot.Credentials = map[string]config.NamedCredential{"docs": {Value: tc.credential}}
+				server.Credential = "docs"
+			}
+			s, d := doctor.CheckMCPServer(context.Background(), boot, "x", server)
+			assert.Equal(t, doctor.Fail, s)
+			assert.Equal(t, fixed, d, "the host is not named")
+			_, failed := doctor.ListMCPTools(context.Background(), boot, "x", server)
+			assert.Equal(t, fixed, failed, "nor in what GET /api/v1/mcp/servers answers")
+			require.Contains(t, log.String(), "mcp server check failed", "the failure is logged")
+			if tc.logged != "" {
+				assert.Contains(t, log.String(), tc.logged, "the log has the host, without the credential")
+				assert.NotContains(t, log.String(), tc.credential)
+			}
+		})
+	}
+}
+
+// The detail of a failed check is fixed words, so nothing is taken out of
+// it: a short part of the address (a one-letter user, a query of one
+// letter) used to blank that letter wherever the words had it.
+func TestDoctorMCPDetailIsNotScrubbed(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(gone.URL, "http://")
+	gone.Close()
+	s, d := doctor.CheckMCPServer(context.Background(), &config.Boot{Dev: true}, "x",
+		config.MCPServer{URL: "http://e@" + addr + "/mcp?o", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
-	assert.Contains(t, d, "redirected to another host")
-	assert.Contains(t, d, ".example.test", "the rest of the host is shown")
-	assert.NotContains(t, d, testKey)
+	assert.Equal(t, "cannot connect: the connection was refused or could not be made", d)
 }
 
 // What an admin wrote into a server's address itself (a key in its query,
