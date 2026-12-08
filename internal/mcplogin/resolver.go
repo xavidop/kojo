@@ -53,6 +53,9 @@ type Deps struct {
 // Resolver resolves named credentials. Goroutines may share one.
 type Resolver struct {
 	d Deps
+	// timeout bounds each request of an OAuth flow; zero is 15 seconds
+	// (flowTimeout). The package's tests shorten it.
+	timeout time.Duration
 
 	mu sync.Mutex
 	// certs is one client certificate per credential name, so a rotated
