@@ -323,7 +323,9 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 			// skill's runs were given (Relay), not only the new ones.
 			a.relayed = false
 			wasInterrupted := interrupted
-			final, err = r.runAgent(ctx, stepID, a, ch, a.cliPrompt(ctx, task, values, feedback, previous, interrupted), &turns)
+			final, err = r.runAgent(ctx, stepID, a, ch, func() string {
+				return a.cliPrompt(ctx, task, values, feedback, previous, wasInterrupted)
+			}, &turns)
 			interrupted = false
 			var ut *unverifiedToolsError
 			var rc *repoConfigError

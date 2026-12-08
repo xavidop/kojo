@@ -49,6 +49,8 @@ const (
 	fallbackWeb        = "web tools cannot be turned off on %s"
 	fallbackCredential = "credential %s does not resolve"
 	fallbackRepoConfig = "repository agent configuration: %s"
+	// With the engine's API host.
+	fallbackForgeAPI = "the engine's API host %s is on the forge, which a history eval does not reach"
 )
 
 const (
@@ -266,6 +268,14 @@ func (r *run) engineBefore(ctx context.Context, sk *skills.Skill, hasSandbox boo
 	ch.web = cfg.Web && !sk.Confidential && r.historyOf() == nil
 	if wl, ok := ad.(agents.WebLimiter); ok && !wl.CanDisableWeb() && !ch.web {
 		return fall(fmt.Sprintf(fallbackWeb, name))
+	}
+	// A history eval's sandbox reaches nothing on the forge (offForge), the
+	// engine's API included: a CLI there could only fail on the network.
+	if r.historyOf() != nil && r.st != nil {
+		host := ad.Key(cfg.BaseURL).Host
+		if left, _ := r.offForge([]string{host}); len(left) == 0 {
+			return fall(fmt.Sprintf(fallbackForgeAPI, host))
+		}
 	}
 	// While the run lasts the engine's key works for any process in the
 	// sandbox, a fork's code included.
@@ -715,8 +725,11 @@ type cliTool struct {
 	done func(any, error)
 }
 
-// runAgent runs one attempt of a's skill on the CLI ch names, with prompt
-// as its task, and returns the CLI's report. turns counts the turns of the
+// runAgent runs one attempt of a's skill on the CLI ch names, with what
+// task returns as its prompt, and returns the CLI's report. task is asked
+// once the run is about to start: it takes the session's new messages
+// (cliPrompt), and an attempt that goes back to kōjō's agent before that,
+// or fails, has read none. turns counts the turns of the
 // attempt, which the skill's max_steps bounds. A step or skill limit
 // returns errStepLimit or a *skillLimitError, any other spent budget wraps
 // errBudget, as kōjō's loop does; a run past its timeout returns a
@@ -724,7 +737,7 @@ type cliTool struct {
 // run the attempt on kōjō's agent. The order is the design's: install,
 // bridge, files, policy, run, then the leftovers killed, the policy
 // restored and the bridge closed (docs/design.md §17.10, 3).
-func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineChoice, prompt string, turns *int) (string, error) {
+func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineChoice, task func() string, turns *int) (string, error) {
 	sk := a.sk
 	purpose := "subagent:" + sk.Name
 	// The workspace is looked at again before every run, not only when the
@@ -757,12 +770,14 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 		return "", err
 	}
 	// The install and the fetch took their time from the sandbox's
-	// lifetime: the run gets what is left.
-	timeout, err := r.agentTimeout(ch)
-	if err != nil {
+	// lifetime: checked again, so a sandbox with too little left fails
+	// before the run's step. The run's own timeout is worked out once its
+	// plugins are loaded (execute).
+	if _, err := r.agentTimeout(ch); err != nil {
 		return "", err
 	}
 
+	prompt := task()
 	st, done := r.step(ctx, parent, store.StepAgent, ch.Name+" run", map[string]any{"engine": ch.Name, "version": version, "model": ch.Cfg.Model})
 	c := &cliRun{r: r, a: a, ch: ch, ctx: ctx, id: store.NewID("ar"), home: home, plugins: plugins,
 		step: st.ID, prev: a.step, purpose: purpose, turns: turns, steps: sk.Steps(), model: ch.Cfg.Model,
@@ -788,7 +803,7 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 				panic(p)
 			}
 		}()
-		return c.execute(prompt, timeout)
+		return c.execute(prompt)
 	}()
 	if ferr := c.finish(); ferr != nil && ctx.Err() == nil {
 		// The CLI may still be running, or the engine's key still in the
@@ -832,7 +847,7 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 
 // execute does the run up to the CLI's end. res is the CLI's Exec, once it
 // ran.
-func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox.ExecResult, error) {
+func (c *cliRun) execute(prompt string) (string, *sandbox.ExecResult, error) {
 	r, a, ch, ctx := c.r, c.a, c.ch, c.ctx
 	b, err := r.openBridge(ctx, a, path.Join(c.home, "mcp"))
 	if err != nil {
@@ -877,6 +892,12 @@ func (c *cliRun) execute(prompt string, timeout time.Duration) (string, *sandbox
 		return "", nil, err
 	}
 	if err := c.loadPlugins(cfg); err != nil {
+		return "", nil, err
+	}
+	// Loading the plugins took its time from the sandbox's lifetime, as
+	// the install and the fetch did: the run gets what is left.
+	timeout, err := r.agentTimeout(ch)
+	if err != nil {
 		return "", nil, err
 	}
 
