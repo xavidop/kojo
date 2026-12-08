@@ -31,6 +31,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"memory":    testMemory,
 		"personal":  testPersonalMemory,
 		"lessons":   testLessons,
+		"knowledge": testKnowledgeMemory,
 		"pulls":     testPullRequests,
 		"evals":     testEvals,
 		"approvals": testApprovals,
@@ -49,6 +50,12 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"campaign update serializes": testCampaignUpdateSerializes,
 		"campaign try update":        testCampaignTryUpdate,
 		"campaign session filter":    testCampaignSessions,
+
+		"flags":               testFlags,
+		"curations":           testCurations,
+		"apply curation":      testApplyCuration,
+		"apply curation race": testApplyCurationRace,
+		"evidence reads":      testEvidenceReads,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })

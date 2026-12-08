@@ -6,6 +6,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -45,6 +46,8 @@ type Store struct {
 	msgDedupe map[string]bool
 	schedules map[string]store.ScheduleState
 	leaders   map[string]bool
+	flags     map[string]*store.Flag
+	curations map[string]*store.Curation
 
 	// Campaigns have a mutex of their own, and a lock per campaign that
 	// UpdateCampaign holds while its function calls the store
@@ -77,6 +80,8 @@ func New() *Store {
 		msgDedupe: map[string]bool{},
 		schedules: map[string]store.ScheduleState{},
 		leaders:   map[string]bool{},
+		flags:     map[string]*store.Flag{},
+		curations: map[string]*store.Curation{},
 	}
 }
 
@@ -356,6 +361,7 @@ func (s *Store) ListAudit(_ context.Context, f store.AuditFilter) ([]store.Audit
 		case f.Actor != "" && e.Actor != f.Actor,
 			f.SessionID != "" && e.SessionID != f.SessionID,
 			!store.MatchAction(f.Action, e.Action),
+			f.Target != "" && e.Target != f.Target,
 			!f.Since.IsZero() && e.At.Before(f.Since),
 			!f.Until.IsZero() && e.At.After(f.Until),
 			f.Before != "" && e.ID >= f.Before:
@@ -665,10 +671,68 @@ func (s *Store) AddMemory(_ context.Context, m *store.Memory) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = s.now()
 	}
-	c := *m
-	c.Embedding = append([]float32(nil), m.Embedding...)
-	s.memories = append(s.memories, c)
+	if s.liveNoteBeside(*m) {
+		return store.ErrConflict
+	}
+	s.memories = append(s.memories, copyMemory(*m))
 	return nil
+}
+
+// copyMemory is m with slices of its own.
+func copyMemory(m store.Memory) store.Memory {
+	m.Embedding = slices.Clone(m.Embedding)
+	m.Origins = slices.Clone(m.Origins)
+	return m
+}
+
+// noteKey is the scope and server of a live team source note, the key of
+// the unique index memories_source_note of the Postgres store; live is
+// false for any other memory.
+func noteKey(m store.Memory) (key string, live bool) {
+	if m.Kind != store.MemorySource || m.Retired() || m.Person != "" {
+		return "", false
+	}
+	return m.Repo + "\x00" + m.Server, true
+}
+
+// liveNoteBeside reports whether m is a live team source note and its scope
+// and server already have another.
+func (s *Store) liveNoteBeside(m store.Memory) bool {
+	key, live := noteKey(m)
+	if !live {
+		return false
+	}
+	for _, o := range s.memories {
+		if k, ok := noteKey(o); ok && o.ID != m.ID && k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// listed reports whether ListMemory lists m for f, leaving Person and
+// PersonOnly (store.Memory.Visible) and Limit aside.
+func listed(m *store.Memory, f store.MemoryFilter) bool {
+	if (f.Repo != "" || f.Exact) && m.Repo != f.Repo {
+		return false
+	}
+	if m.Kind == store.MemorySource && f.Kind != store.MemorySource {
+		return false
+	}
+	switch f.Retired {
+	case store.RetiredAll:
+	case store.RetiredOnly:
+		if !m.Retired() {
+			return false
+		}
+	default:
+		if m.Retired() {
+			return false
+		}
+	}
+	return (f.Kind == "" || m.Kind == f.Kind) && (f.Server == "" || m.Server == f.Server) &&
+		(f.Skill == "" || m.Skill == f.Skill) && store.MatchSource(f.Source, m.Source) &&
+		(!f.Unreviewed || m.ReviewedAt.IsZero()) && (f.Since.IsZero() || !m.CreatedAt.Before(f.Since))
 }
 
 // SearchMemory implements store.Store.
@@ -682,10 +746,11 @@ func (s *Store) SearchMemory(_ context.Context, q store.MemoryQuery) ([]store.Me
 	terms := strings.Fields(strings.ToLower(q.Text))
 	var out []store.Memory
 	for _, m := range s.memories {
-		if (m.Repo != "" && m.Repo != q.Repo) || !m.Visible(q.Person, q.PersonOnly) {
+		if (m.Repo != q.Repo && (q.Exact || m.Repo != "")) || !m.Visible(q.Person, q.PersonOnly) ||
+			m.Retired() || m.Kind == store.MemorySource {
 			continue
 		}
-		c := m
+		c := copyMemory(m)
 		switch {
 		case len(q.Embedding) > 0 && len(m.Embedding) == len(q.Embedding):
 			c.Score = cosine(q.Embedding, m.Embedding)
@@ -732,7 +797,7 @@ func (s *Store) GetMemory(_ context.Context, id string) (*store.Memory, error) {
 	defer s.mu.Unlock()
 	for _, m := range s.memories {
 		if m.ID == id {
-			c := m
+			c := copyMemory(m)
 			return &c, nil
 		}
 	}
@@ -748,15 +813,90 @@ func (s *Store) ListMemory(_ context.Context, f store.MemoryFilter) ([]store.Mem
 		limit = 100
 	}
 	var out []store.Memory
-	for i := len(s.memories) - 1; i >= 0 && len(out) < limit; i-- {
-		m := s.memories[i]
-		if (f.Repo != "" && m.Repo != f.Repo) || !m.Visible(f.Person, f.PersonOnly) ||
-			(f.Skill != "" && m.Skill != f.Skill) || !store.MatchSource(f.Source, m.Source) {
+	for i := len(s.memories) - 1; i >= 0; i-- {
+		m := &s.memories[i]
+		if !m.Visible(f.Person, f.PersonOnly) || !listed(m, f) {
 			continue
 		}
-		out = append(out, m)
+		out = append(out, copyMemory(*m))
+	}
+	if f.Order == store.OrderReview {
+		// Never reviewed first, then the oldest review; the newest first
+		// among equals, as out already is.
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i].ReviewedAt, out[j].ReviewedAt
+			if a.IsZero() || b.IsZero() {
+				return a.IsZero() && !b.IsZero()
+			}
+			return a.Before(b)
+		})
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
+}
+
+// memoryAt returns the index of the memory id, or -1.
+func (s *Store) memoryAt(id string) int {
+	return slices.IndexFunc(s.memories, func(m store.Memory) bool { return m.ID == id })
+}
+
+// RetireMemory implements store.Store.
+func (s *Store) RetireMemory(_ context.Context, id, supersededBy string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.memoryAt(id)
+	switch {
+	case i < 0:
+		return store.ErrNotFound
+	case s.memories[i].Retired():
+		return store.ErrConflict
+	}
+	s.memories[i].RetiredAt = s.now().UTC()
+	s.memories[i].SupersededBy = supersededBy
+	return nil
+}
+
+// RestoreMemory implements store.Store.
+func (s *Store) RestoreMemory(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.memoryAt(id)
+	if i < 0 {
+		return store.ErrNotFound
+	}
+	restored := s.memories[i]
+	restored.RetiredAt, restored.SupersededBy = time.Time{}, ""
+	if s.liveNoteBeside(restored) {
+		return store.ErrConflict
+	}
+	s.memories[i] = restored
+	return nil
+}
+
+// MarkMemoryReviewed implements store.Store.
+func (s *Store) MarkMemoryReviewed(_ context.Context, ids []string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if i := s.memoryAt(id); i >= 0 {
+			s.memories[i].ReviewedAt = at
+		}
+	}
+	return nil
+}
+
+// SetMemoryEmbedding implements store.Store.
+func (s *Store) SetMemoryEmbedding(_ context.Context, id string, v []float32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.memoryAt(id)
+	if i < 0 {
+		return store.ErrNotFound
+	}
+	s.memories[i].Embedding = slices.Clone(v)
+	return nil
 }
 
 // DeleteMemory implements store.Store.
@@ -1012,6 +1152,25 @@ func (s *Store) ListSessionMessages(_ context.Context, sessionID string) ([]stor
 	var out []store.SessionMessage
 	for _, m := range s.messages[sessionID] {
 		out = append(out, clone(m))
+	}
+	return out, nil
+}
+
+// ListSessionMessagesOf implements store.Store.
+func (s *Store) ListSessionMessagesOf(_ context.Context, sessionIDs []string) ([]store.SessionMessage, error) {
+	if len(sessionIDs) > store.MaxMessageSessions {
+		return nil, fmt.Errorf("store: messages of %d sessions asked for, at most %d at once", len(sessionIDs), store.MaxMessageSessions)
+	}
+	ids := slices.Clone(sessionIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.SessionMessage
+	for _, id := range ids {
+		for _, m := range s.messages[id] {
+			out = append(out, clone(m))
+		}
 	}
 	return out, nil
 }
