@@ -65,7 +65,7 @@ Which skills may use a server depends on whether the server has a `skills` list:
 
 `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 
-Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 characters, or with anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so.
+Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 characters, or with anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so. A tool that was left out cannot be called: a call that names it is refused.
 
 ## Remote servers
 
@@ -93,13 +93,13 @@ A `command` server runs inside the session's sandbox, because its code is not k�
 
 - An untrusted request gets no MCP tools.
 - Alert and red-CI sessions do get them. Their text comes from outside: list tools with care in a repository that maps alerts.
-- What a server says about its tools reaches the model inside a fence that marks it as data, and a tool's argument schema keeps only its structure (types, properties, required, items, bounds, single-word enums). A model's arguments are passed to the server as JSON, never as shell syntax. A tool's result reaches the model as a tool result, so as data.
+- What a server says about its tools reaches the model inside a fence that marks it as data, and a tool's argument schema keeps only its structure (types, properties, required, items, bounds, single-word enums). A tool's name, its properties' names and its enum values are the server's own words and reach the model outside that fence, as the schema: each is one word of at most 64 characters (letters, digits, `_`, `-`, in a property's name also `.`, in an enum value also `.`, `:` and `/`), and anything else is left out. A model's arguments are passed to the server as JSON, never as shell syntax. A tool's result reaches the model as a tool result, so as data.
 - The plan-first planner gets no MCP tools: its tools are read-only, and MCP tools carry no marking kōjō trusts.
 - A skill's own `exec` can, while a local server runs, use the server's credential on its hosts: the placeholder works for any process in the sandbox.
 
 ## Calls
 
-A call is a `tool` step named `<server>__<tool>` with its input and output clipped to 4096 bytes, an `mcp.call` audit entry (server, tool, skill and outcome, no arguments) and a count in `kojo_mcp_calls_total{server, outcome}`. The outcomes are `ok`, `tool_error` (the tool reported a failure), `failed` (no answer), `refused` (the tool is not listed for the server) and `dry_run`. A call is bounded by the server's `timeout` (default 60 seconds, at most 10 minutes) and `max_result_bytes` (default 64 KiB, at most 1 MiB). The arguments are checked to be one JSON object and sent to the server as the model wrote them. An answer of a `url` server over 16 MiB fails the call, as a line of a local server over 16 MiB ends its connection, and a tool listing over 4 MiB in all fails (its pages past the hundredth are not read). When a connection has closed, kōjō dials again and repeats the call, so a tool that is not idempotent can run twice.
+A call is a `tool` step named `<server>__<tool>` with its input and output clipped to 4096 bytes, an `mcp.call` audit entry (server, tool, skill and outcome, no arguments) and a count in `kojo_mcp_calls_total{server, outcome}`. The outcomes are `ok`, `tool_error` (the tool reported a failure), `failed` (no answer), `refused` (the tool is not listed for the server, or is not one the run was offered) and `dry_run`. A call is bounded by the server's `timeout` (default 60 seconds, at most 10 minutes) and `max_result_bytes` (default 64 KiB, at most 1 MiB). The arguments are checked to be one JSON object and sent to the server as the model wrote them. An answer of a `url` server over 16 MiB fails the call, as a line of a local server over 16 MiB ends its connection, and a tool listing over 4 MiB in all fails (its pages past the hundredth are not read). When a connection has closed, kōjō dials again and repeats the call, so a tool that is not idempotent can run twice. Before an answer or an error of a server is recorded or reaches the model, kōjō replaces the value of each credential the server names (a `url` server's `credential`, a local server's `env` credentials) with `[redacted]`, in case the server or a host it called sent it back.
 
 A dry run (an eval, a skill test, an eval from history) never reaches a real server. An eval case can give canned answers in its `case.yaml`: `mcp: {linear: {get_issue: {text: "…"}}}`. Any other call answers "not available in a dry run".
 

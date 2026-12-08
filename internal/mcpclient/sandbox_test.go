@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -582,6 +583,46 @@ func TestLineMayNotHoldANewline(t *testing.T) {
 	assert.Contains(t, err.Error(), "newline")
 }
 
+// failingSetup is a sandbox whose first Exec runs and then reports a
+// failure: a setup that stopped after it had made some of its files.
+type failingSetup struct {
+	sandbox.Sandbox
+	calls atomic.Int64
+}
+
+func (f *failingSetup) Exec(ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+	res, err := f.Sandbox.Exec(ctx, req)
+	if f.calls.Add(1) == 1 && err == nil {
+		res.ExitCode, res.Stderr = 1, "no space left on device"
+	}
+	return res, err
+}
+
+// A pipe that could not be opened leaves none of its files: nobody holds a
+// Pipe to Close, and the FIFOs would stay until the sandbox ends.
+func TestAPipeThatFailsToOpenLeavesNoFiles(t *testing.T) {
+	ctx := context.Background()
+	for name, open := range map[string]func(sandbox.Sandbox, string) (*Pipe, error){
+		"server": func(sb sandbox.Sandbox, dir string) (*Pipe, error) {
+			return OpenServerPipe(ctx, sb, dir, []string{fakeagent, "mcp-server"}, nil)
+		},
+		"relay": func(sb sandbox.Sandbox, dir string) (*Pipe, error) { return OpenRelayPipe(ctx, sb, dir) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, sb, dir := localSandbox(t)
+			_, err := open(&failingSetup{Sandbox: sb}, dir)
+			require.ErrorContains(t, err, "no space left on device")
+			left, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			var names []string
+			for _, e := range left {
+				names = append(names, e.Name())
+			}
+			assert.Empty(t, names, "the files of a pipe that never opened")
+		})
+	}
+}
+
 func TestPipeRefusesARelativeDirectory(t *testing.T) {
 	_, sb, _ := localSandbox(t)
 	_, err := OpenRelayPipe(context.Background(), sb, "agent")
@@ -780,6 +821,15 @@ func heapPeak(t *testing.T) func() uint64 {
 
 const initializeLine = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}`
 
+// reach waits until n is as ok wants, and fails with the count read after
+// the wait, not one read before it.
+func reach(t *testing.T, n *atomic.Int64, ok func(int64) bool, wait time.Duration, what string) {
+	t.Helper()
+	if !assert.Eventually(t, func() bool { return ok(n.Load()) }, wait, 5*time.Millisecond) {
+		require.FailNowf(t, "not reached", "%d %s", n.Load(), what)
+	}
+}
+
 // progressLine is a notification of about size bytes.
 func progressLine(size int) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1,"message":%q}}`+"\n", strings.Repeat("x", size))
@@ -806,8 +856,8 @@ func TestNotificationsBehindAnUnreadAnswerAreBounded(t *testing.T) {
 			// any such while, and the test then read a count from the middle
 			// of it. Were the notifications held up behind the unread
 			// answer, the count would never get there.
-			require.Eventually(t, func() bool { return written.Load() == n }, 120*time.Second, 5*time.Millisecond,
-				"the notifications waited for the unread answer: %d of %d taken", written.Load(), n)
+			reach(t, written, func(v int64) bool { return v == n }, 120*time.Second,
+				"of "+strconv.Itoa(n)+" notifications taken: they waited for the unread answer")
 			peak := grew()
 			t.Logf("%d notifications of 64 KiB taken; the heap grew by %d MiB at most", n, peak>>20)
 			assert.Less(t, peak, uint64(128<<20), "the heap grew with the notifications")
@@ -854,7 +904,7 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 	// a count taken in the middle of it.
 	floor := int64(maxHeld / (len(line) + requestOverhead))
 	limit := floor + 16
-	require.Eventually(t, func() bool { return written.Load() >= floor }, 30*time.Second, 5*time.Millisecond, "taken %d, the budget holds %d", written.Load(), floor)
+	reach(t, written, func(v int64) bool { return v >= floor }, 30*time.Second, "notifications taken, where the budget holds at least "+strconv.FormatInt(floor, 10))
 	// Never only waits for something that cannot happen with the bound, so
 	// a slow machine cannot fail it; without the bound the rest of the
 	// flood is taken within the window.
@@ -862,8 +912,8 @@ func TestNotificationsWaitingForAHandlerAreBounded(t *testing.T) {
 	t.Logf("%d of %d notifications of 64 KiB taken while the handler was busy (budget: %d)", written.Load(), n, limit)
 
 	unblock.Do(func() { close(release) })
-	require.Eventually(t, func() bool { return written.Load() == n }, 60*time.Second, 20*time.Millisecond, "the far end was not let go on: %d of %d", written.Load(), n)
-	require.Eventually(t, func() bool { return handled.Load() == n }, 60*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
+	reach(t, written, func(v int64) bool { return v == n }, 60*time.Second, "of the far end's "+strconv.Itoa(n)+" writes done: it was not let go on")
+	reach(t, &handled, func(v int64) bool { return v == n }, 60*time.Second, "notifications handled, of "+strconv.Itoa(n))
 	// What confirmed them never reaches the far end: the first answer it
 	// reads is its own call's.
 	in := readIn(t, dir)
@@ -905,6 +955,15 @@ func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
 		_, err := io.WriteString(out, lines.String())
 		writeDone <- err
 	}()
+	// The calls are in the FIFO before the handler is let go, so they meet
+	// the probe in flight; they are a few hundred bytes, which the FIFO
+	// takes whether or not kōjō reads on.
+	select {
+	case err := <-writeDone:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the far end's calls were not written")
+	}
 	unblock.Do(func() { close(release) })
 
 	want := []string{`"last"`}
@@ -918,8 +977,39 @@ func TestCallsWithProbeIDsAreAnswered(t *testing.T) {
 		got = append(got, string(a.ID))
 	}
 	assert.ElementsMatch(t, want, got, "every call answered once")
-	require.NoError(t, <-writeDone)
-	require.Eventually(t, func() bool { return handled.Load() == notifications }, 20*time.Second, 20*time.Millisecond, "handled %d", handled.Load())
+	reach(t, &handled, func(v int64) bool { return v == notifications }, 20*time.Second, "notifications handled, of "+strconv.Itoa(notifications))
+}
+
+// A probe's ID is never the ID of the call whose arrival made kōjō send it:
+// the answer to a probe is kept from the far end, so the call's own answer
+// would be mistaken for it.
+func TestAProbeDoesNotTakeTheIDOfTheCallThatWaitsForIt(t *testing.T) {
+	next, err := jsonrpc.MakeID(probePrefix + "1")
+	require.NoError(t, err)
+	c := &pipeConn{changed: make(chan struct{}), ids: map[jsonrpc.ID]int{}}
+	// A notification fills the budget, so the call that follows waits.
+	probe, wait := c.admit(&jsonrpc.Request{Method: "notifications/progress"}, maxHeld)
+	require.Nil(t, probe)
+	require.Nil(t, wait)
+
+	call := &jsonrpc.Request{ID: next, Method: "ping"}
+	probe, wait = c.admit(call, 100)
+	require.NotNil(t, probe, "a probe goes first, to learn that the notification was handled")
+	assert.Nil(t, wait)
+	assert.NotEqual(t, next, probe.ID, "the probe took the ID of the call that waits")
+	want, err := jsonrpc.MakeID(probePrefix + "2")
+	require.NoError(t, err)
+	assert.Equal(t, want, probe.ID)
+
+	// And an ID a call in flight has is skipped too.
+	c = &pipeConn{changed: make(chan struct{}), ids: map[jsonrpc.ID]int{}}
+	_, wait = c.admit(&jsonrpc.Request{ID: next, Method: "ping"}, 100)
+	require.Nil(t, wait)
+	_, wait = c.admit(&jsonrpc.Request{Method: "notifications/progress"}, 100)
+	require.Nil(t, wait)
+	probe = c.probeAfter(1)
+	require.NotNil(t, probe)
+	assert.Equal(t, want, probe.ID)
 }
 
 // Large calls count against the same budget: a far end that leaves the

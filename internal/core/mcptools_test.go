@@ -483,7 +483,9 @@ func TestDryRunAnswersFromTheFixture(t *testing.T) {
 	l.mu.Lock()
 	assert.Empty(t, l.dials, "nor dials it")
 	l.mu.Unlock()
-	for _, a := range mcpAudit(t, h, ses.ID) {
+	audit := mcpAudit(t, h, ses.ID)
+	require.Len(t, audit, 2, "both calls are audited")
+	for _, a := range audit {
 		assert.Equal(t, "dry_run", a["outcome"])
 	}
 }
@@ -512,6 +514,36 @@ func TestLongToolNameLeftOut(t *testing.T) {
 	require.Len(t, list, 1, "the listing is a step")
 	assert.Contains(t, string(list[0].Output), "linear__"+longTool)
 	assert.Contains(t, string(list[0].Output), "over 64 characters")
+}
+
+// What is not offered cannot be called: a tool the listing left out (its
+// name is too long for a model's tool list) is refused like one settings/mcp
+// does not list, although the server has it and "*" lists every tool.
+func TestAToolLeftOutOfTheListingIsNotCallable(t *testing.T) {
+	l := newLinearServer(t)
+	h, mw := mcpHarness(t, `
+- purpose: subagent:read-linear
+  turns:
+    - tool_calls:
+        - { name: linear__`+longTool+`, input: {} }
+    - text: "It is not there."
+`, l, config.MCPServer{Tools: []string{"*"}, Skills: []string{"*"}})
+
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	steps := toolSteps(h, id, "linear__"+longTool)
+	require.Len(t, steps, 1)
+	assert.Equal(t, "failed", steps[0].Status)
+	assert.Contains(t, steps[0].Error, "is not offered")
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 2)
+	assert.Contains(t, toolResult(reqs[1], "linear__"+longTool), "error", "the model gets a tool error")
+	assert.Zero(t, l.called(longTool), "the call never reaches the server")
+	audit := mcpAudit(t, h, id)
+	require.Len(t, audit, 1)
+	assert.Equal(t, "refused", audit[0]["outcome"])
 }
 
 // A server that forgot the session answers the client's next request with
@@ -548,7 +580,9 @@ func TestMCPRedialsWhenTheServerDropsTheSession(t *testing.T) {
 	l.mu.Lock()
 	assert.Len(t, l.dials, 2, "a second connection after the drop")
 	l.mu.Unlock()
-	for _, a := range mcpAudit(t, h, id) {
+	audit := mcpAudit(t, h, id)
+	require.Len(t, audit, 2, "both calls are audited")
+	for _, a := range audit {
 		assert.Equal(t, "ok", a["outcome"])
 	}
 }
@@ -662,6 +696,41 @@ func TestCommandServerRunsInTheSandbox(t *testing.T) {
 	for _, a := range audit {
 		assert.Equal(t, "ok", a["outcome"])
 	}
+}
+
+// A command server sees its credential as a placeholder, but a host it
+// calls gets the real value from kojo-proxy and can send it back. What the
+// server then answers is scrubbed of it, as a url server's answer is.
+func TestACommandServersAnswerIsScrubbedOfItsCredential(t *testing.T) {
+	const secret = "local-key-SECRET-42"
+	h, mw := localHarness(t, `
+- purpose: subagent:local-tools
+  turns:
+    - tool_calls:
+        - { name: local__env, input: { name: UPSTREAM } }
+    - text: "The host sent the key back."
+`, secret)
+	// UPSTREAM stands for what a host answered: the server returns it.
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"local": {Command: []string{fakeagent(t), "mcp-server"},
+			Env: map[string]config.MCPEnv{"TOKEN": {Credential: "local-key", Hosts: []string{"api.example.com"}},
+				"UPSTREAM": {Value: "the host echoed Bearer " + secret}},
+			Egress: []string{"api.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"}},
+	}}, "test", "")
+	require.NoError(t, err)
+	id := submitLocal(t, h)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	reqs := mw.requests("subagent:local-tools")
+	require.Len(t, reqs, 2)
+	answer := toolResult(reqs[1], "local__env")
+	assert.Contains(t, answer, "the host echoed", "the call went through")
+	assert.NotContains(t, answer, secret, "the model is not given the credential")
+	assert.Contains(t, answer, "[redacted]")
+	steps := toolSteps(h, id, "local__env")
+	require.Len(t, steps, 1)
+	assert.NotContains(t, string(steps[0].Output), secret, "nor is it stored with the step")
 }
 
 // A command server that exits between two calls leaves its client closed

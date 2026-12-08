@@ -87,8 +87,9 @@ const (
 	maxPendingCalls = 16
 	// maxHeld bounds the bytes of the far end's requests that kōjō has read
 	// and not yet released (see Transport). It is 16 MiB, maxLine: one
-	// maximal line of a server's far end, and four maximal lines of a
-	// relay's (relayMaxLine, 4 MiB). A request is always taken when kōjō
+	// maximal line of a server's far end, and three maximal lines of a
+	// relay's (relayMaxLine, 4 MiB; a fourth does not fit, since each is
+	// charged requestOverhead on top). A request is always taken when kōjō
 	// holds nothing else, so a single call as large as a line still goes
 	// through, and smaller requests, which is nearly all of them, rarely
 	// wait on each other. Lower, moderately large tool arguments would queue
@@ -196,12 +197,22 @@ func newPipe(ctx context.Context, sb sandbox.Sandbox, dir, setup, stdin string, 
 	if stdin != "" {
 		req.Stdin = strings.NewReader(stdin)
 	}
-	res, err := sb.Exec(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("mcp pipe: make the FIFOs in %s: %w", dir, err)
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = path.Join(dir, f)
 	}
-	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("mcp pipe: make the FIFOs in %s: exit code %d: %s", dir, res.ExitCode, strings.TrimSpace(res.Stderr))
+	res, err := sb.Exec(ctx, req)
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("exit code %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	if err != nil {
+		// The setup may have stopped after it made some of the files, and
+		// nobody will hold a Pipe to Close: they are removed here, as well
+		// as that can be done (the opening's context may be over).
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+		defer cancel()
+		_, _ = sb.Exec(rctx, sandbox.ExecRequest{Command: append([]string{"rm", "-f", "--"}, paths...), Timeout: closeTimeout, MaxOutput: smallOutput})
+		return nil, fmt.Errorf("mcp pipe: make the FIFOs in %s: %w", dir, err)
 	}
 	p := &Pipe{
 		sb:      sb,
@@ -214,9 +225,7 @@ func newPipe(ctx context.Context, sb sandbox.Sandbox, dir, setup, stdin string, 
 		closed:  make(chan struct{}),
 	}
 	p.writeTimeout.Store(int64(defaultTimeout))
-	for _, f := range files {
-		p.files = append(p.files, path.Join(dir, f))
-	}
+	p.files = paths
 	p.end, p.endNow = context.WithCancelCause(context.Background())
 	p.out = &lineWriter{p: p}
 	return p, nil
@@ -487,11 +496,14 @@ func (w *tailWriter) String() string {
 // It connects once. The connection owns the pipe: closing it closes the
 // pipe. Reading Lines as well is not allowed.
 //
-// The far end cannot make kōjō hold more for it than a bound: the bytes of
+// The far end cannot make kōjō read more from it than a bound: the bytes of
 // its requests that kōjō has read and not yet dealt with (maxHeld, 16 MiB,
-// plus requestOverhead each: one maximal line of a server's far end, four of
-// a relay's), and its calls not yet
-// answered (maxPendingCalls). At the bound the connection reads nothing
+// with requestOverhead charged for each: one maximal line of a server's far
+// end, three of a relay's), and its calls not yet answered
+// (maxPendingCalls). The bound counts the bytes of the lines, not the
+// memory they decode to: the session decodes a request's parameters into Go
+// values, which for a line made of many small JSON values (an array of
+// empty objects) take many times the line's bytes. At the bound the connection reads nothing
 // more, so the reading Exec stops copying and the far end blocks on its own
 // output, until kōjō has dealt with what it holds: a call is dealt with once
 // its answer is written, a notification once the session has handled it.

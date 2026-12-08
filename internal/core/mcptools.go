@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -86,6 +86,8 @@ type mcpSet struct {
 	listed bool
 	tools  []models.ToolDef
 	notes  []string
+	// unlisted are the servers whose listing failed.
+	unlisted map[string]bool
 
 	mu     sync.Mutex
 	conns  map[string]*mcpConn
@@ -272,6 +274,23 @@ func (m *mcpSet) defs(ctx context.Context) ([]models.ToolDef, []string) {
 	return slices.Clone(m.tools), slices.Clone(m.notes)
 }
 
+// offered reports whether the tool of a server, called name, is one the
+// run was given. A server whose listing failed gave none, and the model was
+// told why: a call of its tool goes on to the server, which answers or
+// gives the reason again, when the name is one the listing could carry.
+func (m *mcpSet) offered(ctx context.Context, server, tool, name string) bool {
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+	if !m.listed {
+		m.tools, m.notes = m.list(ctx)
+		m.listed = true
+	}
+	if m.unlisted[server] {
+		return len(name) <= maxToolName && toolNameRE.MatchString(tool)
+	}
+	return slices.ContainsFunc(m.tools, func(d models.ToolDef) bool { return d.Name == name })
+}
+
 func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 	var defs []models.ToolDef
 	var notes []string
@@ -288,6 +307,10 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 				tools, err = c.Tools(ctx)
 			}
 			if err != nil {
+				if m.unlisted == nil {
+					m.unlisted = map[string]bool{}
+				}
+				m.unlisted[srv.Name] = true
 				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, err.Error())))
 				if errors.Is(err, errForkCode) {
 					m.r.audit(ctx, "mcp.skip", srv.Name, map[string]any{"server": srv.Name, "skill": m.a.sk.Name, "reason": "fork"})
@@ -512,6 +535,11 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		err = fmt.Errorf("tool %s is not available to the %s skill", name, m.a.sk.Name)
 	case !srv.Allows(tool):
 		outcome, err = mcpRefused, fmt.Errorf("tool %s is not listed for the MCP server %s", tool, server)
+	case !m.offered(ctx, server, tool, name):
+		// What the listing left out (a name too long or with other
+		// characters, a server that did not answer) was never offered:
+		// a model naming it anyway is refused as for a tool not listed.
+		outcome, err = mcpRefused, fmt.Errorf("tool %s is not offered: the MCP server %s did not list it, or kōjō left it out of the listing", clipBytes(tool, maxToolName), server)
 	case m.dry:
 		res, outcome, err = m.cannedCall(server, tool)
 	default:
@@ -847,6 +875,10 @@ func (m *mcpSet) close() {
 		m.closeConn(c)
 	}
 	// The run's context may be over: the policy is put back regardless.
+	// A failure is logged and no more: the critic's checks, which run the
+	// repository's code, come after suspend, whose failure ends the
+	// session, and the next skill's own policy is applied before anything
+	// of it runs (run.sandboxFor).
 	ctx, cancel := context.WithTimeout(context.Background(), policyTimeout)
 	defer cancel()
 	if err := m.narrow(ctx); err != nil {
@@ -860,7 +892,7 @@ func (m *mcpSet) closeConn(c *mcpConn) {
 	defer c.mu.Unlock()
 	if c.client != nil {
 		if err := c.client.Close(); err != nil {
-			m.r.log.Debug("close an MCP server", "err", err)
+			m.r.log.Warn("close an MCP server", "skill", m.a.sk.Name, "err", err)
 		}
 		c.client = nil
 	}
@@ -913,19 +945,24 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 	return nil
 }
 
-// redact takes a url server's credential out of a text from or about it.
-// It never reaches the sandbox, but a server could echo it.
+// redact takes a server's credentials out of a text from or about it. A
+// url server's never reaches the sandbox, but the server could echo it. A
+// command server holds placeholders only, but kojo-proxy puts the real
+// value on its requests, and a host can send that back in its answer.
 func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
-	if srv.URL == "" || srv.Credential == "" {
-		return s
+	names := []string{srv.Credential}
+	for _, key := range slices.Sorted(maps.Keys(srv.Env)) {
+		names = append(names, srv.Env[key].Credential)
 	}
-	nc, ok := m.r.e.NamedCredentials[srv.Credential]
-	if !ok {
-		return s
-	}
-	for _, secret := range []string{nc.HeaderValue(), nc.Value} {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "[redacted]")
+	for _, name := range names {
+		nc, ok := m.r.e.NamedCredentials[name]
+		if name == "" || !ok {
+			continue
+		}
+		for _, secret := range []string{nc.HeaderValue(), nc.Value} {
+			if secret != "" {
+				s = strings.ReplaceAll(s, secret, "[redacted]")
+			}
 		}
 	}
 	return s
@@ -952,9 +989,5 @@ func clipBytes(s string, n int) string {
 		return s
 	}
 	const mark = "…"
-	cut := n - len(mark)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + mark
+	return cutAt(s, max(n-len(mark), 0)) + mark
 }
