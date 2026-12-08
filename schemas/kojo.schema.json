@@ -860,7 +860,7 @@
         },
         "allow_private": {
           "type": "boolean",
-          "description": "AllowPrivate lets sandboxes reach every allowlisted host on loopback\nand private addresses. It is off by default, which stops a sandbox\nfrom using the proxy to reach the cluster's or the cloud's internal\nservices. For a forge on a private network, name it in PrivateHosts\ninstead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24,\nff02::/16) and the metadata addresses 100.100.100.200 and\nfd00:ec2::254 are refused whatever this says."
+          "description": "AllowPrivate lets sandboxes reach every allowlisted host on loopback\nand private addresses. It is off by default, which stops a sandbox\nfrom using the proxy to reach the cluster's or the cloud's internal\nservices. For a forge on a private network, name it in PrivateHosts\ninstead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24,\nand ff02::/16 with any flag bits, ff12::/16 to fff2::/16) and the\nmetadata addresses 100.100.100.200 and fd00:ec2::254 are refused\nwhatever this says."
         },
         "private_hosts": {
           "items": {

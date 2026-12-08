@@ -23,7 +23,10 @@ var reserved = mustCIDRs(
 
 // never lists what no host, listed or not, may resolve to: the link-local
 // ranges (cloud metadata services live there), and the metadata addresses of
-// Alibaba Cloud and of AWS over IPv6.
+// Alibaba Cloud and of AWS over IPv6. Link-local multicast is refused with
+// them (neverAllowed): 224.0.0.0/24, and every IPv6 multicast address of
+// link-local scope, which is ff02::/16 and the same with any flag bits
+// (ff12::/16 to fff2::/16).
 var never = mustCIDRs(
 	"169.254.0.0/16",
 	"fe80::/10",
@@ -76,9 +79,9 @@ func Public(ip net.IP) bool {
 	return !inAny(ip, reserved)
 }
 
-// NeverAllowed reports whether ip is refused even for a host that may
+// neverAllowed reports whether ip is refused even for a host that may
 // resolve to private addresses.
-func NeverAllowed(ip net.IP) bool {
+func neverAllowed(ip net.IP) bool {
 	ip = v4(ip)
 	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || inAny(ip, never)
 }
@@ -87,7 +90,7 @@ func NeverAllowed(ip net.IP) bool {
 // always-refused addresses, and for the non-public ones only when private
 // is set.
 func Allowed(ip net.IP, private bool) bool {
-	if ip == nil || NeverAllowed(ip) {
+	if ip == nil || neverAllowed(ip) {
 		return false
 	}
 	return private || Public(ip)

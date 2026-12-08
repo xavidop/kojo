@@ -554,8 +554,9 @@ type ProxySettings struct {
 	// from using the proxy to reach the cluster's or the cloud's internal
 	// services. For a forge on a private network, name it in PrivateHosts
 	// instead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24,
-	// ff02::/16) and the metadata addresses 100.100.100.200 and
-	// fd00:ec2::254 are refused whatever this says.
+	// and ff02::/16 with any flag bits, ff12::/16 to fff2::/16) and the
+	// metadata addresses 100.100.100.200 and fd00:ec2::254 are refused
+	// whatever this says.
 	AllowPrivate bool `yaml:"allow_private,omitempty" json:"allow_private,omitempty"`
 	// PrivateHosts are the hostnames, or "*.domain" patterns, that may
 	// resolve to loopback and private addresses: a forge or a registry on a

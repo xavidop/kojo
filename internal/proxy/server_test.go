@@ -914,9 +914,25 @@ func TestInterceptPassesAnUpgradeWithTheCredential(t *testing.T) {
 	for _, word := range []string{"one", "two"} {
 		_, err := io.WriteString(conn, word+"\n")
 		require.NoError(t, err)
-		got, err := lines.ReadString('\n')
-		require.NoError(t, err)
-		assert.Equal(t, "echo "+word+"\n", got)
+		// The body of an upgraded response has no deadline to set: a
+		// proxy that swallowed the line would hang the test, so it waits
+		// here and no longer than 10 seconds.
+		type read struct {
+			line string
+			err  error
+		}
+		done := make(chan read, 1)
+		go func() {
+			got, err := lines.ReadString('\n')
+			done <- read{got, err}
+		}()
+		select {
+		case r := <-done:
+			require.NoError(t, r.err)
+			assert.Equal(t, "echo "+word+"\n", r.line)
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "no answer on the upgraded connection", "after %q", word)
+		}
 	}
 
 	mu.Lock()

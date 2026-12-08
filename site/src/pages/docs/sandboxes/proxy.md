@@ -272,7 +272,7 @@ With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names
 
 `sandbox.proxy.allow_private: true` turns the check off for loopback and private addresses on every allowlisted host; prefer `private_hosts`.
 
-Neither setting opens the link-local addresses (169.254.0.0/16, fe80::/10, and the multicast ranges 224.0.0.0/24 and ff02::/16) and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254: the proxy refuses those for every host. Before 2026-12-06 both settings opened link-local addresses too.
+Neither setting opens the link-local addresses (169.254.0.0/16, fe80::/10, and the link-local multicast ranges 224.0.0.0/24 and ff02::/16, the latter with any flag bits: ff12::/16 to fff2::/16) and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254: the proxy refuses those for every host. Before 2026-12-06 both settings opened link-local addresses too.
 
 ## Metrics, logs and audit
 

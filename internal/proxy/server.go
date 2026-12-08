@@ -119,8 +119,9 @@ type Options struct {
 	// AllowPrivate lets the proxy connect to loopback and private addresses
 	// for every host. It turns off the SSRF guard for those; PrivateHosts is
 	// the narrower way to reach a forge on a private network. Link-local
-	// addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24, ff02::/16) and the
-	// metadata addresses 100.100.100.200 and fd00:ec2::254 stay refused.
+	// addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24, and ff02::/16
+	// with any flag bits, ff12::/16 to fff2::/16) and the metadata
+	// addresses 100.100.100.200 and fd00:ec2::254 stay refused.
 	AllowPrivate bool
 	// PrivateHosts are hostnames, or "*.domain" patterns, that may resolve to
 	// loopback and private addresses: a forge on a private network. Every
