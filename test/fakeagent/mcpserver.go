@@ -27,7 +27,8 @@ const exitDelay = 200 * time.Millisecond
 // newMCPServer is the mcp-server mode's server:
 //   - echo{text} returns the text;
 //   - env{name} returns the value of an environment variable (empty when it
-//     is not set);
+//     is not set), with a key that is not a placeholder replaced by its
+//     variable's name;
 //   - fail returns a result with isError;
 //   - exit answers, then calls exit: the server going away between two
 //     calls;
@@ -40,7 +41,10 @@ func newMCPServer(exit func()) *sdk.Server {
 		})
 	sdk.AddTool(s, &sdk.Tool{Name: "env", Description: "Returns the value of an environment variable."},
 		func(_ context.Context, _ *sdk.CallToolRequest, in envArgs) (*sdk.CallToolResult, any, error) {
-			return text(os.Getenv(in.Name), false), nil, nil
+			// Scrubbed like the log: the answer goes into a session's
+			// steps, and a key in this process's environment (a
+			// developer's own) must not.
+			return text(scrub(os.Getenv(in.Name)), false), nil, nil
 		})
 	sdk.AddTool(s, &sdk.Tool{Name: "fail", Description: "Always fails."},
 		func(context.Context, *sdk.CallToolRequest, noArgs) (*sdk.CallToolResult, any, error) {

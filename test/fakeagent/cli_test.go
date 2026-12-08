@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 // log and, through a failed assertion, the test's output.
 func script(t *testing.T, yaml string) string {
 	t.Helper()
-	for _, k := range keyVars {
+	for _, k := range scrubVars {
 		t.Setenv(k, "")
 	}
 	dir := t.TempDir()
@@ -154,6 +154,32 @@ func TestCLINeverLogsAKeyThatIsNotAPlaceholder(t *testing.T) {
 	for _, v := range []string{"kojo-placeholder-", "kojo-placeholder-a b", "x-kojo-placeholder-a", "kojo-placeholder-a\nb"} {
 		assert.False(t, placeholder.MatchString(v), "%q is not a placeholder", v)
 	}
+}
+
+// The arguments are logged as JSON, which writes a quote, a backslash and
+// (as Go encodes it) <, > and & another way: a key with such a character
+// is cut out of that line too. And the variable a developer keeps an
+// OpenAI key in, which no format reads, is cut out like the four that are
+// read. The values are compared, never printed.
+func TestCLIScrubsAKeyInItsJSONFormAndTheOpenAIVariable(t *testing.T) {
+	log := script(t, `
+- stderr: done
+`)
+	secret := `raw"quoted\slash<angle>&ampersand-of-key`
+	t.Setenv("ANTHROPIC_API_KEY", secret)
+	t.Setenv("OPENAI_API_KEY", "raw-value-of-OPENAI_API_KEY")
+	code, _, stderr := runCLIIn(t, t.TempDir(), "a prompt quoting raw-value-of-OPENAI_API_KEY",
+		"--format", "claude", "--api-key", secret, "--other", "raw-value-of-OPENAI_API_KEY")
+	require.Equal(t, 0, code)
+	require.Equal(t, "done\n", stderr)
+
+	l := readLog(t, log)
+	for _, part := range []string{"quoted", "slash", "angle", "ampersand-of-key", "raw-value-of-OPENAI_API_KEY"} {
+		assert.False(t, strings.Contains(l, part), "the log holds a part of a key (%d)", len(part))
+	}
+	assert.True(t, strings.Contains(l, `"--api-key","[ANTHROPIC_API_KEY]"`), "the argument is replaced by the variable's name")
+	assert.True(t, strings.Contains(l, `"--other","[OPENAI_API_KEY]"`))
+	assert.True(t, strings.Contains(l, "a prompt quoting [OPENAI_API_KEY]\n"))
 }
 
 // A child is started and waited for, and the log has its process ID while

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,6 +65,12 @@ var cliVersions = map[string]string{
 
 // keyVars are the API key variables the formats read.
 var keyVars = []string{"ANTHROPIC_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY"}
+
+// scrubVars are the variables whose value never leaves this program
+// unless it is a placeholder: the ones the formats read, and the one a
+// developer keeps an OpenAI key in, which no format reads but the live
+// test of the engines does.
+var scrubVars = append(append([]string{}, keyVars...), "OPENAI_API_KEY")
 
 type cliScript struct {
 	Runs [][]cliOp `yaml:"runs"`
@@ -220,14 +227,44 @@ func (c *cli) logf(format string, a ...any) {
 	_, _ = io.WriteString(c.log, scrub(fmt.Sprintf(format, a...)))
 }
 
-// scrub replaces each key variable's value that is not a placeholder.
+// scrub replaces each key variable's value that is not a placeholder with
+// the variable's name: the value as it is, and as JSON and Go's %q write
+// it, which is how the arguments and an error reach the log.
 func scrub(s string) string {
-	for _, k := range keyVars {
-		if v := os.Getenv(k); v != "" && !placeholder.MatchString(v) {
-			s = strings.ReplaceAll(s, v, "["+k+"]")
+	for _, k := range scrubVars {
+		v := os.Getenv(k)
+		if v == "" || placeholder.MatchString(v) {
+			continue
+		}
+		for _, form := range written(v) {
+			s = strings.ReplaceAll(s, form, "["+k+"]")
 		}
 	}
 	return s
+}
+
+// written is v and the other ways a log line may hold it: inside a JSON
+// string, with <, > and & escaped (json.Marshal) and not, and inside a Go
+// quoted string.
+func written(v string) []string {
+	forms := []string{v}
+	add := func(f string) {
+		if f != "" && !slices.Contains(forms, f) {
+			forms = append(forms, f)
+		}
+	}
+	if b, err := json.Marshal(v); err == nil {
+		add(strings.Trim(string(b), `"`))
+	}
+	var plain bytes.Buffer
+	enc := json.NewEncoder(&plain)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) == nil {
+		add(strings.Trim(strings.TrimSpace(plain.String()), `"`))
+	}
+	q := strconv.Quote(v)
+	add(q[1 : len(q)-1])
+	return forms
 }
 
 // prompt reads the prompt where the format's CLI takes it.

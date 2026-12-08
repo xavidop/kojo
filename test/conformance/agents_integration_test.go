@@ -423,8 +423,16 @@ type tapBox struct {
 	d *tapDriver
 }
 
-// keyVariables are the variables the CLIs read their key from.
-var keyVariables = []string{"ANTHROPIC_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY"}
+// keyVariables are the variables the CLIs read their key from, as each
+// adapter names its own.
+var keyVariables = func() (out []string) {
+	for _, name := range agents.Names() {
+		if a, ok := agents.Get(name); ok {
+			out = append(out, a.Key("").Env)
+		}
+	}
+	return out
+}()
 
 // execName names a command for a failure message: the name kōjō gives a
 // script it runs with sh -c (its $0), else the program.
@@ -486,7 +494,7 @@ func (b *tapBox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
 
 // dockerBuild builds an image from a Dockerfile that copies nothing, and
 // returns its tag, which names the Dockerfile's hash: a second run finds
-// the image there.
+// the image there. A build removes the older images of the same name.
 func dockerBuild(t *testing.T, bin, name, dockerfile string) string {
 	t.Helper()
 	tag := imageTag(name, dockerfile)
@@ -499,14 +507,36 @@ func dockerBuild(t *testing.T, bin, name, dockerfile string) string {
 	cmd.Stdin = strings.NewReader(dockerfile)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "build %s: %s", tag, tailOf(string(out), 3000))
+	removeOlderImages(ctx, bin, name, tag)
 	return tag
+}
+
+// removeOlderImages removes the images of one kind (kojo-test-agents:
+// <name>-<hash>) other than keep: a changed Dockerfile has another hash,
+// and nothing else would remove the image of the one before. A failure
+// is left alone (an image a container still uses stays).
+func removeOlderImages(ctx context.Context, bin, name, keep string) {
+	out, err := exec.CommandContext(ctx, bin, "images", "--format", "{{.Repository}}:{{.Tag}}", imageRepo).Output()
+	if err != nil {
+		return
+	}
+	for _, tag := range strings.Fields(string(out)) {
+		hash, ok := strings.CutPrefix(tag, imageRepo+":"+name+"-")
+		if !ok || tag == keep || len(hash) != 12 || strings.Trim(hash, "0123456789abcdef") != "" {
+			continue
+		}
+		_ = exec.CommandContext(ctx, bin, "image", "rm", tag).Run()
+	}
 }
 
 // imageTag names an image after the hash of its Dockerfile.
 func imageTag(name, dockerfile string) string {
 	sum := sha256.Sum256([]byte(dockerfile))
-	return "kojo-test-agents:" + name + "-" + hex.EncodeToString(sum[:6])
+	return imageRepo + ":" + name + "-" + hex.EncodeToString(sum[:6])
 }
+
+// imageRepo is the repository of the images these tests build.
+const imageRepo = "kojo-test-agents"
 
 func tailOf(s string, n int) string {
 	if len(s) > n {
@@ -761,9 +791,23 @@ func TestAgentRunInDocker(t *testing.T) {
 	for _, st := range s.steps(ses.ID, store.StepTool) {
 		names = append(names, st.Name)
 	}
-	assert.Contains(t, names, "set_output")
-	assert.Contains(t, names, "fake__echo")
 	assert.Contains(t, names, "Write")
+	// A call through the bridge is one step, the bridge's: the CLI's own
+	// name for it in its stream (mcp__kojo__set_output,
+	// mcp__kojo__fake__echo) makes none.
+	count := func(name string) (n int) {
+		for _, got := range names {
+			if got == name {
+				n++
+			}
+		}
+		return n
+	}
+	assert.Equal(t, 1, count("set_output"), names)
+	assert.Equal(t, 1, count("fake__echo"), names)
+	for _, name := range names {
+		assert.NotContains(t, name, "mcp__", "the stream's name for a bridged call is not a step")
+	}
 	runs := s.steps(ses.ID, store.StepAgent)
 	require.Len(t, runs, 1)
 	assert.Equal(t, "ok", runs[0].Status, runs[0].Error)
@@ -1214,10 +1258,42 @@ const (
 	liveBudget = 0.50
 )
 
+// liveKnown are the engines the live test knows.
+var liveKnown = []string{"agy", "claude-code", "codex"}
+
+// liveNames reads KOJO_TEST_LIVE_AGENTS: engine names separated by commas,
+// returned sorted, each once. A value that names no engine, or one the
+// test does not know, is an error: the test would otherwise build its
+// image and pass with nothing run.
+func liveNames(want string) ([]string, error) {
+	var names []string
+	for _, n := range strings.Split(want, ",") {
+		n = strings.TrimSpace(n)
+		switch {
+		case n == "" || slices.Contains(names, n):
+		case !slices.Contains(liveKnown, n):
+			return nil, fmt.Errorf("KOJO_TEST_LIVE_AGENTS names %q; the live test knows %s", n, strings.Join(liveKnown, ", "))
+		default:
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("KOJO_TEST_LIVE_AGENTS is %q, which names no engine; the live test knows %s", want, strings.Join(liveKnown, ", "))
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
 // liveEngines are the engines the live test knows, each on the cheapest
 // current model of its provider that passes, at the provider's listed
-// price (looked up 2026-12-07).
-func liveEngines(t *testing.T) map[string]liveEngine {
+// price (looked up 2026-12-07). agy's version is read from its updater
+// only when names has agy, so a run of another engine needs no answer
+// from that host.
+func liveEngines(t *testing.T, names []string) map[string]liveEngine {
+	agy := ""
+	if slices.Contains(names, "agy") {
+		agy = agyVersion(t)
+	}
 	return map[string]liveEngine{
 		"claude-code": {key: "ANTHROPIC_API_KEY", credential: "anthropic", version: liveClaudeVersion,
 			cfg: config.EngineConfig{Model: "claude-haiku-5-5", Price: &config.EnginePrice{InputPerMTok: 0.10, OutputPerMTok: 0.50, CachedInputPerMTok: 0.01}}},
@@ -1228,7 +1304,7 @@ func liveEngines(t *testing.T) map[string]liveEngine {
 		// and offers no flash-lite; on `-medium` the same task took 31 turns
 		// where `-low` took 9. The price is Gemini 3.8 Flash's until
 		// 2026-12-31 (1.50 and 7.50 after).
-		"agy": {key: "GEMINI_API_KEY", credential: "gemini", version: agyVersion(t),
+		"agy": {key: "GEMINI_API_KEY", credential: "gemini", version: agy,
 			cfg: config.EngineConfig{Model: "gemini-3.8-flash-low", Web: true, Price: &config.EnginePrice{InputPerMTok: 0.75, OutputPerMTok: 3.75, CachedInputPerMTok: 0.075}}},
 	}
 }
@@ -1256,12 +1332,14 @@ func agyVersion(t *testing.T) string {
 // whichever the run names, so there is one image. Nothing of a key is part
 // of the build. An image built by an earlier run is used as it is, whether
 // or not the toolchain image is still there.
-func liveImage(t *testing.T, bin string, engines map[string]liveEngine) string {
+// liveImage builds the toolchain image with the named engines' CLIs
+// installed, and no other.
+func liveImage(t *testing.T, bin string, engines map[string]liveEngine, names []string) string {
 	t.Helper()
 	const toolchain = "ghcr.io/xavidop/kojo-toolchain:dev"
 	var b strings.Builder
 	b.WriteString("# syntax=docker/dockerfile:1\nFROM " + toolchain + "\n")
-	for _, name := range []string{"claude-code", "codex", "agy"} {
+	for _, name := range names {
 		ad, ok := agents.Get(name)
 		require.True(t, ok, name)
 		for i, cmd := range ad.Install(engines[name].version) {
@@ -1281,25 +1359,57 @@ func liveImage(t *testing.T, bin string, engines map[string]liveEngine) string {
 // which holds the provider's key. The critic must accept, which needs the
 // file written and the test command recorded through kōjō's bridge, and
 // the run must cost under liveBudget by kōjō's count.
+// The test images are named after the hash of their Dockerfile, so a
+// change to one builds another: a build removes the older images of its
+// kind, and one image per kind stays.
+func TestATestImageReplacesTheOlderOnesOfItsKind(t *testing.T) {
+	bin := conformance.RequireDocker(t)
+	has := func(tag string) bool { return exec.Command(bin, "image", "inspect", tag).Run() == nil }
+	first := dockerBuild(t, bin, "prunecheck", "FROM scratch\nLABEL kojo.test=first\n")
+	t.Cleanup(func() { _ = exec.Command(bin, "image", "rm", first).Run() })
+	require.True(t, has(first))
+	other := dockerBuild(t, bin, "prunecheckother", "FROM scratch\nLABEL kojo.test=other\n")
+	t.Cleanup(func() { _ = exec.Command(bin, "image", "rm", other).Run() })
+	second := dockerBuild(t, bin, "prunecheck", "FROM scratch\nLABEL kojo.test=second\n")
+	t.Cleanup(func() { _ = exec.Command(bin, "image", "rm", second).Run() })
+	require.NotEqual(t, first, second)
+	assert.True(t, has(second))
+	assert.False(t, has(first), "the older image of the kind is removed")
+	assert.True(t, has(other), "an image of another kind stays")
+	assert.Equal(t, second, dockerBuild(t, bin, "prunecheck", "FROM scratch\nLABEL kojo.test=second\n"), "an image already built is used as it is")
+	assert.True(t, has(second))
+}
+
+// The value of KOJO_TEST_LIVE_AGENTS is read strictly: this runs without
+// the variable, on the function TestLiveAgents reads it with.
+func TestLiveAgentsNames(t *testing.T) {
+	names, err := liveNames(" codex, claude-code ,codex,")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-code", "codex"}, names)
+	for _, none := range []string{",", " ", " , ,"} {
+		_, err := liveNames(none)
+		assert.ErrorContains(t, err, "names no engine", "%q", none)
+	}
+	_, err = liveNames("claude-code,grok")
+	assert.ErrorContains(t, err, `names "grok"`)
+	for _, n := range liveKnown {
+		_, ok := agents.Get(n)
+		assert.True(t, ok, n)
+	}
+	// With no engine named agy, nothing asks agy's updater for a version.
+	assert.Empty(t, liveEngines(t, []string{"claude-code", "codex"})["agy"].version)
+}
+
 func TestLiveAgents(t *testing.T) {
 	want := os.Getenv("KOJO_TEST_LIVE_AGENTS")
 	if want == "" {
 		t.Skip("KOJO_TEST_LIVE_AGENTS is not set: the live runs of the coding-agent CLIs did not run (they call the providers and cost money); name the engines, such as claude-code,codex,agy")
 	}
+	names, err := liveNames(want)
+	require.NoError(t, err)
 	bin := conformance.RequireDocker(t)
-	var names []string
-	for _, n := range strings.Split(want, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			names = append(names, n)
-		}
-	}
-	slices.Sort(names)
-	known := liveEngines(t)
-	for _, n := range names {
-		_, ok := known[n]
-		require.True(t, ok, "KOJO_TEST_LIVE_AGENTS names %q; the live test knows claude-code, codex and agy", n)
-	}
-	image := liveImage(t, bin, known)
+	known := liveEngines(t, names)
+	image := liveImage(t, bin, known, names)
 	debug := os.Getenv("KOJO_TEST_AGENTS_DEBUG_DIR")
 
 	for _, name := range names {
@@ -1340,6 +1450,10 @@ func TestLiveAgents(t *testing.T) {
 			}
 			cfg := le.cfg
 			cfg.Credential, cfg.Version, cfg.Timeout = le.credential, le.version, config.Duration(10*time.Minute)
+			// KOJO_TEST_LIVE_MODEL_<ENGINE> (CLAUDE_CODE, CODEX, AGY) names
+			// another model for one run. The price stays the listed
+			// model's, so kōjō's cost and the budget check below are by
+			// that price, not the named model's.
 			if extra := os.Getenv("KOJO_TEST_LIVE_MODEL_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))); extra != "" {
 				cfg.Model = extra
 			}
