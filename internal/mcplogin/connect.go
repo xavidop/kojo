@@ -139,8 +139,10 @@ type pendingLogin struct {
 	Expires            int64  `json:"exp,omitempty"`
 	TokenEndpoint      string `json:"token_endpoint"`
 	RevocationEndpoint string `json:"revocation_endpoint,omitempty"`
-	// Registration is how the client is known (store.MCPReg...).
+	// Registration is how the client is known (store.MCPReg...), and
+	// ClientID the client's ID: the client this attempt signs in as.
 	Registration string `json:"registration"`
+	ClientID     string `json:"client_id"`
 	// AuthStyle is how the client authenticates at the token endpoint:
 	// oauth2.AuthStyleInParams or AuthStyleInHeader, never auto-detected.
 	AuthStyle oauth2.AuthStyle `json:"auth_style"`
@@ -198,9 +200,18 @@ func noKey() error {
 // for the scopes discover found, with PKCE (S256) and the resource
 // parameter, and comes back to server.public_url's /mcp/oauth/callback.
 //
+// Two Begins of one server in one scope run one after the other (lockBegin),
+// from the read of the kept registration to the write of the pending part,
+// so the second reuses what the first registered.
+//
 // Without secrets.key it is NoKey; for a command server, a server that
 // signs in with a credential or none, or with client_credentials, it is
-// Refused, as is a resource, issuer or client ID over 512 bytes.
+// Refused, as is a server.public_url that is not https (outside dev mode)
+// and a resource, issuer or client ID over 512 bytes (those the entry
+// names, before any request; the client ID a registration gives, after
+// it). kōjō's own failures (its database, its random source, sealing, a
+// wait for another Begin that ended) are an Error of no Kind, whose cause
+// is logged.
 func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCPServer, who Person) (*Started, error) {
 	if r.d.Keys == nil {
 		return nil, noKey()
@@ -216,24 +227,40 @@ func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCP
 		return nil, refused("connecting the MCP server %s needs the admin who starts it", name)
 	case r.d.Store == nil:
 		return nil, refused("kōjō has no database to keep the sign-in of the MCP server %s in", name)
+	case !r.callbackAddress():
+		return nil, refused("server.public_url is not set or not https: the authorization server sends the sign-in's code back to kōjō there, so kōjō connects the MCP server %s only with an https one (or http in dev mode)", name)
 	}
+	known := [][2]string{{"address", srv.Resource()}, {"issuer", srv.OAuth.Issuer}, {"client ID", srv.OAuth.ClientID}}
+	if c := srv.OAuth.Client; c != "" {
+		if nc, ok := r.lookup(c); ok {
+			known = append(known, [2]string{"client ID", nc.ClientID})
+		}
+	}
+	if err := overLong(name, known...); err != nil {
+		return nil, err
+	}
+
+	unlock, err := r.lockBegin(ctx, scope, name)
+	if err != nil {
+		return nil, r.logged(scope, name, &Error{Msg: fmt.Sprintf("kōjō stopped waiting for another sign-in of the MCP server %s to begin", name), cause: err})
+	}
+	defer unlock()
+	kept := r.keptRegistration(ctx, scope, name, srv)
 	d, err := r.discover(ctx, name, srv)
 	if err != nil {
 		return nil, err
 	}
-	client, reg, err := r.clientFor(ctx, name, srv, d, r.keptRegistration(ctx, scope, name, srv))
+	client, reg, err := r.clientFor(ctx, name, srv, d, kept)
 	if err != nil {
 		return nil, err
 	}
-	for _, v := range []struct{ what, value string }{{"address", d.Resource}, {"issuer", d.Issuer}, {"client ID", client.ID}} {
-		if len(v.value) > maxFlowValue {
-			return nil, refused("the %s of the MCP server %s is %d bytes: kōjō signs in with one of at most %d", v.what, name, len(v.value), maxFlowValue)
-		}
+	if err := overLong(name, [2]string{"address", d.Resource}, [2]string{"issuer", d.Issuer}, [2]string{"client ID", client.ID}); err != nil {
+		return nil, err
 	}
 
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return nil, &Error{Kind: Upstream, Msg: "kōjō could not make the sign-in's state", cause: err}
+		return nil, r.logged(scope, name, &Error{Msg: "kōjō could not make the sign-in's state", cause: err})
 	}
 	state := base64.RawURLEncoding.EncodeToString(raw[:])
 	verifier := oauth2.GenerateVerifier()
@@ -242,16 +269,16 @@ func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCP
 	cookie, err := r.flowCookie(flow{State: state, Verifier: verifier, Scope: scope, Server: name,
 		Resource: d.Resource, Issuer: d.Issuer, ClientID: client.ID, Person: who256[:], Expires: expires})
 	if err != nil {
-		return nil, err
+		return nil, r.logged(scope, name, err)
 	}
 
 	state256 := sha256.Sum256([]byte(state))
 	pending, pendingKey, err := r.sealJSON(pendingLogin{State: state256[:], Expires: expires,
 		TokenEndpoint: d.TokenEndpoint, RevocationEndpoint: d.RevocationEndpoint,
-		Registration: client.Registration, AuthStyle: client.AuthStyle, Scopes: d.Scopes, Iss: d.SendsIss, Client: reg},
+		Registration: client.Registration, ClientID: client.ID, AuthStyle: client.AuthStyle, Scopes: d.Scopes, Iss: d.SendsIss, Client: reg},
 		pendingAAD(scope, name, d.Resource))
 	if err != nil {
-		return nil, err
+		return nil, r.logged(scope, name, err)
 	}
 	_, err = r.d.Store.UpdateMCPLogin(ctx, scope, name, func(l *store.MCPLogin) error {
 		l.Pending, l.PendingKeyID = pending, pendingKey
@@ -266,8 +293,7 @@ func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCP
 		return nil
 	})
 	if err != nil {
-		r.d.Log.Error("mcp login: the sign-in's state could not be stored", "server", name, "scope", scope, "err", err)
-		return nil, &Error{Kind: Upstream, Msg: fmt.Sprintf("kōjō could not store the sign-in of the MCP server %s in its database", name), cause: err}
+		return nil, r.logged(scope, name, &Error{Msg: fmt.Sprintf("kōjō could not store the sign-in of the MCP server %s in its database", name), cause: err})
 	}
 
 	cfg := oauth2.Config{
@@ -280,6 +306,55 @@ func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCP
 	host := hostOfAddress(d.AuthorizationEndpoint)
 	r.d.Log.Info("mcp login: a sign-in began", "server", name, "scope", scope, "host", host, "registration", client.Registration)
 	return &Started{AuthorizeURL: authorize, Host: host, Issuer: d.Issuer, Cookie: cookie}, nil
+}
+
+// callbackAddress reports whether server.public_url is an address the
+// authorization server may send a sign-in's code back to: https with a
+// host, or in dev mode http with a host.
+func (r *Resolver) callbackAddress() bool {
+	u, err := url.Parse(r.d.PublicURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "https" || r.d.Dev && u.Scheme == "http"
+}
+
+// overLong refuses the first of values, each what it is and its value,
+// that is over maxFlowValue bytes.
+func overLong(name string, values ...[2]string) error {
+	for _, v := range values {
+		if len(v[1]) > maxFlowValue {
+			return refused("the %s of the MCP server %s is %d bytes: kōjō signs in with one of at most %d", v[0], name, len(v[1]), maxFlowValue)
+		}
+	}
+	return nil
+}
+
+// lockBegin takes the lock of scope's server, which Begin holds from the
+// read of the kept registration to the write of the pending part: two
+// Begins at once would otherwise both find none and register twice. It
+// waits for the Begin that holds it, or for ctx to end. The entry of a
+// lock is dropped when its last holder or waiter leaves, so the locks are
+// as many as the Begins under way. One kōjō server's Begins wait for each
+// other; another server's do not.
+func (r *Resolver) lockBegin(ctx context.Context, scope, name string) (func(), error) {
+	key := scope + "\n" + name
+	if unlock, ok := r.begins.TryLock(key); ok {
+		return unlock, nil
+	}
+	if r.beginWait != nil {
+		r.beginWait()
+	}
+	return r.begins.Lock(ctx, key)
+}
+
+// logged logs the cause of err when err is kōjō's own failure (an Error of
+// no Kind), and returns err.
+func (r *Resolver) logged(scope, name string, err error) error {
+	if KindOf(err) == 0 {
+		r.d.Log.Error("mcp login: "+Message(err), "server", name, "scope", scope, "err", errors.Unwrap(err))
+	}
+	return err
 }
 
 // keptRegistration is the dynamic registration an earlier Connect of the
@@ -310,7 +385,7 @@ func (r *Resolver) flowCookie(f flow) (string, error) {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(f); err != nil {
-		return "", &Error{Kind: Refused, Msg: "kōjō could not write the sign-in's state", cause: err}
+		return "", &Error{Msg: "kōjō could not write the sign-in's state", cause: err}
 	}
 	sealed, keyID, err := r.d.Keys.Seal(bytes.TrimSuffix(b.Bytes(), []byte("\n")), flowAAD)
 	if err != nil {
@@ -349,7 +424,7 @@ func (r *Resolver) openFlow(cookie string) (flow, bool) {
 func (r *Resolver) sealJSON(v any, aad []byte) ([]byte, string, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return nil, "", &Error{Kind: Refused, Msg: "kōjō could not write a login's sealed part", cause: err}
+		return nil, "", &Error{Msg: "kōjō could not write a login's sealed part", cause: err}
 	}
 	sealed, keyID, err := r.d.Keys.Seal(b, aad)
 	if err != nil {
@@ -367,12 +442,13 @@ func (r *Resolver) openJSON(sealed, aad []byte, keyID string, v any) error {
 	return json.Unmarshal(plain, v)
 }
 
-// sealFailed is the error of a Seal: NoKey without secrets.key.
+// sealFailed is the error of a Seal: NoKey without secrets.key, else
+// kōjō's own failure (no Kind).
 func sealFailed(err error) error {
 	if errors.Is(err, secrets.ErrNoKey) {
 		return noKey()
 	}
-	return &Error{Kind: Refused, Msg: "kōjō could not seal a sign-in's state", cause: err}
+	return &Error{Msg: "kōjō could not seal a sign-in's state", cause: err}
 }
 
 // Finish is the callback of a Connect: the flow cookie, the query the
@@ -390,7 +466,8 @@ func sealFailed(err error) error {
 // of the sign-in (Matches); then the code is exchanged at the token
 // endpoint, outside the row's lock, with the PKCE verifier and the
 // resource; then, holding the row again, the login is written (connected)
-// and audited as mcp.login by the person. A login in use is replaced only
+// onto a row that still holds the attempt's registration (storeLogin,
+// else state) and audited as mcp.login by the person. A login in use is replaced only
 // there: a refusal at any step leaves its status and its sealed tokens as
 // they were.
 func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, who Person, entry func(scope, server string) (config.MCPServer, bool)) Finished {
@@ -440,8 +517,8 @@ func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, 
 	if !ok {
 		return done(ResultExchange)
 	}
-	if !r.storeLogin(ctx, f, p, tok, who) {
-		return done(ResultExchange)
+	if result := r.storeLogin(ctx, f, p, tok, who); result != "" {
+		return done(result)
 	}
 	return done(ResultConnected)
 }
@@ -596,14 +673,43 @@ func tokenValue(t string) bool {
 	return true
 }
 
-// storeLogin writes the login tok makes, holding the row: connected, for
-// f's resource, issuer and client, with the scopes granted (the answer's
+// errNotHeld ends storeLogin's update without writing: the row no longer
+// holds the attempt's registration.
+var errNotHeld = errors.New("mcplogin: the row no longer holds the sign-in's registration")
+
+// holds reports whether the row l still holds the registration of the
+// attempt f, whose pending part was p: l has a pending part that opens
+// with pendingAAD of f's scope, server and resource (so the resource is
+// f's), for the same kind of registration and the same client ID, and for
+// a dynamic registration the same registered client. A newer attempt with
+// that client holds it too; a Disconnect that deletes the row or clears
+// its pending part, and a newer attempt with another client, do not.
+func (r *Resolver) holds(l *store.MCPLogin, f flow, p pendingLogin) bool {
+	var now pendingLogin
+	if len(l.Pending) == 0 || r.openJSON(l.Pending, pendingAAD(f.Scope, f.Server, f.Resource), l.PendingKeyID, &now) != nil {
+		return false
+	}
+	if now.Registration != p.Registration || now.ClientID != f.ClientID {
+		return false
+	}
+	if p.Registration == store.MCPRegDynamic {
+		return now.Client != nil && p.Client != nil && now.Client.ClientID == p.Client.ClientID
+	}
+	return true
+}
+
+// storeLogin writes the login tok makes, holding the row, when the row
+// still holds the attempt's registration (holds): connected, for f's
+// resource, issuer and client, with the scopes granted (the answer's
 // scope, else those asked), the expiry, who connected it and the account
 // its ID token names; the tokens and p's registration sealed with
 // loginAAD. The pending part is left as it is: a newer attempt's stays.
-// Then the audit entry, mcp.login by the person. False when the row could
-// not be written.
-func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *oauth2.Token, who Person) bool {
+// Then the audit entry, mcp.login by the person. It returns "" when the
+// login is written; state, with nothing written or audited, when the row
+// was deleted or its pending part cleared or replaced by another client's
+// while the code was exchanged (UpdateMCPLogin would make a deleted row
+// anew); exchange when the row could not be written.
+func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *oauth2.Token, who Person) string {
 	style := p.AuthStyle
 	if style != oauth2.AuthStyleInHeader {
 		style = oauth2.AuthStyleInParams
@@ -611,8 +717,8 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client},
 		loginAAD(f.Scope, f.Server, f.Resource))
 	if err != nil {
-		r.d.Log.Error("mcp login: the login could not be sealed", "server", f.Server, "scope", f.Scope)
-		return false
+		r.d.Log.Error("mcp login: the login could not be sealed", "server", f.Server, "scope", f.Scope, "err", errors.Unwrap(err))
+		return ResultExchange
 	}
 	now := r.d.Now()
 	var expiry time.Time
@@ -629,6 +735,9 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	idToken, _ := tok.Extra("id_token").(string)
 	account := accountOf(idToken)
 	_, err = r.d.Store.UpdateMCPLogin(ctx, f.Scope, f.Server, func(l *store.MCPLogin) error {
+		if !r.holds(l, f, p) {
+			return errNotHeld
+		}
 		l.Status = store.MCPLoginConnected
 		l.Resource, l.Issuer = f.Resource, f.Issuer
 		l.TokenEndpoint, l.RevocationEndpoint = p.TokenEndpoint, p.RevocationEndpoint
@@ -639,16 +748,20 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 		l.Sealed, l.KeyID = sealed, keyID
 		return nil
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errNotHeld):
+		r.d.Log.Warn("mcp login: the server's login was disconnected, or its sign-in replaced, while the code was exchanged", "server", f.Server, "scope", f.Scope)
+		return ResultState
+	case err != nil:
 		r.d.Log.Error("mcp login: the login could not be stored", "server", f.Server, "scope", f.Scope, "err", err)
-		return false
+		return ResultExchange
 	}
 	detail, _ := json.Marshal(map[string]any{"scope": f.Scope, "server": f.Server, "issuer": f.Issuer, "scopes": granted})
 	if err := r.d.Store.AppendAudit(ctx, store.AuditEntry{Actor: who.Actor, Action: "mcp.login", Target: f.Scope + "/" + f.Server, Detail: detail}); err != nil {
 		r.d.Log.Warn("mcp login: the audit entry could not be written", "server", f.Server, "scope", f.Scope, "err", err)
 	}
 	r.d.Log.Info("mcp login: connected", "server", f.Server, "scope", f.Scope, "host", hostOfAddress(f.Issuer))
-	return true
+	return ""
 }
 
 // accountOf is the account an ID token names, read without verifying the

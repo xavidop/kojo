@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/dashboard"
 	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/mcplogin/mcplogintest"
 	"github.com/xavidop/kojo/internal/store"
@@ -27,13 +29,19 @@ const flowCookie = "__Host-kojo_mcp_oauth"
 // The dashboard builds its resolver from kojo.yaml (Deps.Logins is nil).
 func loginEnv(t *testing.T, key bool) (*env, *mcplogintest.Server) {
 	t.Helper()
+	return loginEnvWith(t, key, nil)
+}
+
+// loginEnvWith is loginEnv with deps changing the dashboard's Deps.
+func loginEnvWith(t *testing.T, key bool, deps func(*dashboard.Deps)) (*env, *mcplogintest.Server) {
+	t.Helper()
 	fake := mcplogintest.New(t, mcplogintest.Options{})
-	e := newEnv(t, func(b *config.Boot) {
+	e := newEnvWith(t, func(b *config.Boot) {
 		b.Dev = true
 		if key {
 			b.Secrets.Key = strings.Repeat("k", 32)
 		}
-	})
+	}, deps)
 	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"tracker": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
 		"static":  {URL: fake.URL, Tools: []string{"*"}},
@@ -124,7 +132,7 @@ func TestConnectErrors(t *testing.T) {
 		{name: "a refusal", body: map[string]string{"server": "static"}, code: http.StatusBadRequest,
 			words: []string{"the MCP server static has no oauth block: there is nothing to connect"}},
 		{name: "a server whose entry is the org's, in a repository", body: map[string]string{"scope": "repo:forgejo/acme/api", "server": "tracker"},
-			code: http.StatusBadRequest, words: []string{"its entry is in the settings/mcp of org"}},
+			code: http.StatusBadRequest, words: []string{"its entry is in the settings/mcp of org, and is connected from there"}},
 		{name: "a server whose entry is a repository's, in the org", body: map[string]string{"scope": "org", "server": "wiki"},
 			code: http.StatusBadRequest, words: []string{"its entry is in the settings/mcp of repo:forgejo/acme/api"}},
 		{name: "an unknown server", body: map[string]string{"server": "nope"}, code: http.StatusNotFound},
@@ -245,4 +253,26 @@ func TestClientDocumentIsPublic(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "no public_url, no document")
+}
+
+// failingLogins is a store whose writes of a server's login fail.
+type failingLogins struct{ store.Store }
+
+func (failingLogins) UpdateMCPLogin(context.Context, string, string, func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	return nil, errors.New("the database is on fire")
+}
+
+// TestConnectWhenTheDatabaseFails: kōjō's own failure is neither a refusal
+// (400) nor the server's (502): 500 with fixed words and nothing of the
+// store's error.
+func TestConnectWhenTheDatabaseFails(t *testing.T) {
+	e, fake := loginEnvWith(t, true, func(d *dashboard.Deps) {
+		logins, err := mcplogin.FromBoot(d.Boot, failingLogins{d.Store}, d.Log)
+		require.NoError(t, err)
+		d.Logins = logins
+	})
+	resp, body := connectAs(t, e, "", map[string]string{"server": "tracker"})
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Equal(t, map[string]string{"error": "internal error"}, body)
+	assert.Positive(t, fake.Requests().Discovery, "the failure is the write after discovery")
 }

@@ -178,6 +178,8 @@ func TestARefusedHostOutsideASCIIIsRecordedEscaped(t *testing.T) {
 // the rest of the line around, so a name that is not printable ASCII is
 // recorded escaped (netguard.Printable). Printable ASCII, and the ID of a
 // sandbox that authenticated, which is kōjō's own, are recorded as they are.
+// The audit entry's actor is checked through the app's proxyAudit, in
+// internal/app (TestAProxyDenialIsAuditedUnderTheEscapedName).
 func TestAClaimedSandboxNameIsRecordedEscaped(t *testing.T) {
 	var logs strings.Builder
 	var logMu sync.Mutex
@@ -209,7 +211,6 @@ func TestAClaimedSandboxNameIsRecordedEscaped(t *testing.T) {
 		d := got[len(got)-1]
 		assert.Equal(t, c.reason, d.Reason, "%q", c.claimed)
 		assert.Equal(t, c.recorded, d.SandboxID, "the decision and the egress refused log line: %q", c.claimed)
-		assert.Equal(t, "sandbox:"+c.recorded, "sandbox:"+d.SandboxID, "the audit entry's actor: %q", c.claimed)
 		logMu.Lock()
 		logged := logs.String()
 		logMu.Unlock()

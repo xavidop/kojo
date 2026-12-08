@@ -534,8 +534,36 @@ func (r *Resolver) endpoints(name, issuer string, set bool, asm *oauthex.AuthSer
 		if d.AuthorizationEndpoint, err = need("authorization endpoint", asm.AuthorizationEndpoint); err != nil {
 			return nil, err
 		}
+		if err := ownParameters(name, d.AuthorizationEndpoint); err != nil {
+			return nil, err
+		}
 	}
 	d.RegistrationEndpoint = optional("registration endpoint", asm.RegistrationEndpoint)
 	d.RevocationEndpoint = optional("revocation endpoint", asm.RevocationEndpoint)
 	return d, nil
+}
+
+// authorizeParameters are the parameters of kōjō's authorization request.
+var authorizeParameters = []string{"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"}
+
+// ownParameters refuses an authorization endpoint whose query names one of
+// authorizeParameters, or does not parse. x/oauth2 adds kōjō's parameters
+// after the query the endpoint has, so a redirect_uri or a state there
+// would come first, and RFC 6749 allows each once. The refusal names the
+// parameter, never its value. Other parameters (a tenant) are kept.
+func ownParameters(name, endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return refused("the authorization endpoint of the MCP server %s is not an address", name)
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return refused("the query of the authorization endpoint of the MCP server %s does not parse", name)
+	}
+	for _, p := range authorizeParameters {
+		if q.Has(p) {
+			return refused("the authorization endpoint of the MCP server %s has %s in its query, a parameter kōjō sets itself: kōjō does not sign in there", name, p)
+		}
+	}
+	return nil
 }

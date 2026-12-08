@@ -69,7 +69,7 @@ func (s *Server) connectMCP(w http.ResponseWriter, r *http.Request) {
 	srv, ok := s.ownMCPServer(req.Scope, req.Server)
 	if !ok {
 		if where := s.mcpEntryScopes(req.Server); len(where) > 0 {
-			s.fail(w, r, bad(fmt.Sprintf("the settings/mcp of %s has no MCP server %s: its entry is in the settings/mcp of %s, and it is connected there",
+			s.fail(w, r, bad(fmt.Sprintf("the settings/mcp of %s has no MCP server %s: its entry is in the settings/mcp of %s, and is connected from there",
 				req.Scope, req.Server, strings.Join(where, ", "))))
 			return
 		}
@@ -88,7 +88,9 @@ func (s *Server) connectMCP(w http.ResponseWriter, r *http.Request) {
 // loginFailed answers an error of internal/mcplogin by its kind, with its
 // words, which are fixed words and names from configuration: no
 // secrets.key is 503, a refusal 400, a failure of a server kōjō asked 502,
-// a name nobody configured 404.
+// a name nobody configured 404. An error of no kind is kōjō's own failure
+// (its database, its random source, sealing), whose cause mcplogin logged:
+// 500 through fail, with fixed words.
 func (s *Server) loginFailed(w http.ResponseWriter, r *http.Request, err error) {
 	switch mcplogin.KindOf(err) {
 	case mcplogin.NoKey:

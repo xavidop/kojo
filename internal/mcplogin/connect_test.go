@@ -64,7 +64,7 @@ type connectEnv struct {
 	fake  *mcplogintest.Server
 	r     *Resolver
 	log   *bytes.Buffer
-	st    store.Store
+	st    *hookStore
 	clock *testClock
 
 	mu      sync.Mutex
@@ -75,7 +75,7 @@ func newConnect(t *testing.T, o mcplogintest.Options, oauth config.MCPOAuth, d D
 	t.Helper()
 	o.TLS = true
 	fake := mcplogintest.New(t, o)
-	e := &connectEnv{fake: fake, st: memory.New(), clock: newTestClock(),
+	e := &connectEnv{fake: fake, st: &hookStore{Store: memory.New()}, clock: newTestClock(),
 		entries: map[string]config.MCPServer{"org/tracker": oauthEntry(fake.URL, oauth)}}
 	d.Store, d.Keys, d.Now = e.st, testKeys(t), e.clock.Now
 	e.r, e.log = tlsResolver(fake, d)

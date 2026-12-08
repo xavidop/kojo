@@ -65,6 +65,12 @@ type Resolver struct {
 	// clouds is one identity per cloud credential name, its token or its
 	// AWS credentials kept between dials until they are due.
 	clouds map[string]*cloudEntry
+
+	// begins is one lock per scope and server, which Begin holds.
+	begins store.IDLocks
+	// beginWait, when set, is called when a Begin is about to wait for
+	// another of the same server. Only tests set it.
+	beginWait func()
 }
 
 // New returns the resolver of d.
