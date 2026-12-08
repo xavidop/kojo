@@ -124,6 +124,20 @@ type Skill struct {
 	Files map[string]string `json:"files"`
 }
 
+// FromFactory reports whether the skill comes from a repository's .factory
+// directory: the repository's layer, and not a revision written in kōjō.
+// Whoever can change that repository's default branch wrote it.
+func (s *Skill) FromFactory() bool {
+	return s.Layer == LayerRepo && s.Revision == ""
+}
+
+// MCPSkill is the skill as settings/mcp sees it. The core, when it gives a
+// run its servers, and doctor, when it warns about a server a skill does
+// not get, both ask config.MCPSettings with this.
+func (s *Skill) MCPSkill() config.MCPSkill {
+	return config.MCPSkill{Name: s.Name, Named: s.MCP, Factory: s.FromFactory()}
+}
+
 // Meta is the front matter of SKILL.md.
 type Meta struct {
 	Name        string `yaml:"name" json:"name"`

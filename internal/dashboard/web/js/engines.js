@@ -41,29 +41,39 @@ export async function engineOf(skill, repo) {
 // the repository's servers replacing the org's of the same name. A server
 // with a skills list goes to the skills it lists (or every skill, with '*')
 // and to no other; one without a list goes to the skills whose own front
-// matter names it. A server the front matter names without being listed is
-// in the answer too, marked refused, and so is a name no scope declares:
-// the skill gets neither. Empty when a scope's object cannot be read (a
-// repository with no object of its own is read as having none).
-export async function mcpOf(skill, own, repo) {
+// matter names it. A name on the list of an org's entry does not cover a
+// skill from the repository's .factory (factory: its layer is the
+// repository's and it is no revision written in kōjō): the name is the
+// repository's to take. The repository's own entry covers it by name.
+// A server the skill does not get because of a list is in the answer too,
+// marked refused, and so is a name no scope declares. Empty when a scope's
+// object cannot be read (a repository with no object of its own is read as
+// having none).
+export async function mcpOf(skill, own, repo, factory) {
   const read = (scope) => api.get('/config/object', { scope, object: 'settings/mcp' })
     .then((r) => r.revision?.content?.servers || {}).catch((err) => (err?.notFound ? {} : null));
   const [org, rep] = await Promise.all([read('org'), repo ? read(`repo:${repo}`) : {}]);
   if (!org || !rep) return [];
   const servers = { ...org, ...rep };
+  const notCovered = 'its list does not cover a .factory skill';
   const listOf = (name) => (Array.isArray(servers[name]?.skills) ? servers[name].skills : []);
-  const listed = (name) => listOf(name).includes('*') || listOf(name).includes(skill);
+  // The org's list and a .factory skill: only '*' gives it the server.
+  const orgs = (name) => !!factory && !Object.hasOwn(rep, name);
+  const listed = (name) => listOf(name).includes('*') || (!orgs(name) && listOf(name).includes(skill));
   const out = new Map();
   for (const name of own || []) {
     if (listed(name)) out.set(name, 'settings');
     else if (!servers[name]) out.set(name, 'not declared in settings');
-    else out.set(name, listOf(name).length > 0 ? 'not listed for this skill' : 'named by the skill');
+    else if (listOf(name).length === 0) out.set(name, 'named by the skill');
+    else out.set(name, orgs(name) ? notCovered : 'not listed for this skill');
   }
   for (const name of Object.keys(servers)) {
-    if (listed(name) && !out.has(name)) out.set(name, 'settings');
+    if (out.has(name)) continue;
+    if (listed(name)) out.set(name, 'settings');
+    else if (orgs(name) && listOf(name).includes(skill)) out.set(name, notCovered);
   }
   return [...out].map(([name, via]) => {
-    const refused = via === 'not listed for this skill' || via === 'not declared in settings';
+    const refused = via === 'not listed for this skill' || via === 'not declared in settings' || via === notCovered;
     return { name, via, refused, offered: !refused && Array.isArray(servers[name]?.tools) ? servers[name].tools : null };
   });
 }

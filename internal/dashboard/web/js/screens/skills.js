@@ -189,7 +189,7 @@ async function loadDetail(name, repo, row) {
   try {
     const sk = await api.get(`/skills/${encodeURIComponent(name)}`, { repo });
     // Neither lookup may keep the detail from showing.
-    const [engine, mcp] = await Promise.all([engineOf(name, repo), mcpOf(name, sk.mcp, repo).catch(() => [])]);
+    const [engine, mcp] = await Promise.all([engineOf(name, repo), mcpOf(name, sk.mcp, repo, sk.layer === 'repo' && !sk.revision).catch(() => [])]);
     row.dataset.loaded = '1';
     set(cell, skillDetail(sk, { engine, mcp }));
   } catch (err) {

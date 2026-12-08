@@ -73,3 +73,64 @@ console.log(JSON.stringify([
 		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
 	}, got[2])
 }
+
+// A skill from a repository's .factory is covered by no name on an
+// organisation's list (config.MCPSettings.ForSkill), and the Skills screen
+// says so: such a server is shown as refused whether the skill names it or
+// only has a name the list holds. The repository's own entry covers the
+// skill by name, and so do "*" and a server with no list.
+func TestTheSkillsScreenShowsAnOrgListDoesNotCoverAFactorySkill(t *testing.T) {
+	type server struct {
+		Name    string   `json:"name"`
+		Via     string   `json:"via"`
+		Refused bool     `json:"refused"`
+		Offered []string `json:"offered"`
+	}
+	var got [][]server
+	runJS(t, "engines.js's mcpOf", `const servers = {
+  org: {
+    linear: { url: 'https://l.example.com', tools: ['get_issue'], skills: ['triage'] },
+    sentry: { url: 'https://s.example.com', tools: ['*'], skills: ['*'] },
+    wiki: { url: 'https://w.example.com', tools: ['search'] },
+    notion: { url: 'https://n.example.com', tools: ['*'], skills: ['fix-bug'] },
+  },
+  'repo:forgejo/acme/api': {
+    linear: { url: 'https://l2.example.com', tools: ['*'], skills: ['fix-bug'] },
+  },
+};
+globalThis.fetch = async (url) => {
+  const scope = new URL(url, 'http://kojo.test').searchParams.get('scope');
+  if (!servers[scope]) return new Response(JSON.stringify({ error: 'no such object' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify({ revision: { content: { servers: servers[scope] } } }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } });
+};
+const { mcpOf } = await import('./engines.js');
+console.log(JSON.stringify([
+  await mcpOf('fix-bug', ['wiki'], 'forgejo/acme/api', true),
+  await mcpOf('triage', ['notion'], 'forgejo/acme/other', true),
+  await mcpOf('triage', ['linear'], 'forgejo/acme/api', true),
+  await mcpOf('triage', ['notion'], 'forgejo/acme/other', false),
+]));`, &got)
+	require.Len(t, got, 4)
+	const notCovered = "its list does not cover a .factory skill"
+	assert.Equal(t, []server{
+		{Name: "wiki", Via: "named by the skill", Offered: []string{"search"}},
+		{Name: "linear", Via: "settings", Offered: []string{"*"}},
+		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
+		{Name: "notion", Via: notCovered, Refused: true},
+	}, got[0], "the repository's own entry lists the skill; the organisation's list holds its name and does not cover it")
+	assert.Equal(t, []server{
+		{Name: "notion", Via: notCovered, Refused: true},
+		{Name: "linear", Via: notCovered, Refused: true},
+		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
+	}, got[1], "a server it names and one whose list holds its name, both the organisation's")
+	assert.Equal(t, []server{
+		{Name: "linear", Via: "not listed for this skill", Refused: true},
+		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
+	}, got[2], "the repository's own list leaves it out, as it would any skill")
+	assert.Equal(t, []server{
+		{Name: "notion", Via: "not listed for this skill", Refused: true},
+		{Name: "linear", Via: "settings", Offered: []string{"get_issue"}},
+		{Name: "sentry", Via: "settings", Offered: []string{"*"}},
+	}, got[3], "a skill written in kōjō is covered by name")
+}

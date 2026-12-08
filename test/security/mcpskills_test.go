@@ -94,19 +94,25 @@ func (tr *tracker) seen() (requests, dials int, auth []string) {
 // An organisation's MCP server whose `skills` list names the skills that
 // may use it goes to those skills and to no other. A repository's own
 // skill (a file in its .factory directory, written by whoever can merge
-// there) that names the server in its front matter gets neither the
-// server nor its credential: no tool of the server is offered, a call the
-// model makes anyway is answered with the reason, and kōjō never connects,
-// so the credential is sent nowhere. With the skill on the list, the same
-// session reaches the server with the credential, which shows the list is
-// what decided.
+// there) gets neither the server nor its credential, whether it names the
+// server in its front matter or takes a name the organisation's list
+// holds: the resolver takes a repository's skill before the organisation's
+// of the same name, so the name is the repository's to choose. No tool of
+// the server is offered, a call the model makes anyway is answered with
+// the reason, and kōjō never connects, so the credential is sent nowhere.
+// With an entry for the server in the repository's own settings/mcp,
+// which an admin writes, the same session reaches the server with the
+// credential, which shows the list is what decided.
 func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
+	const notCovered = "its skills list in the organization's settings/mcp does not cover a skill from the repository's .factory"
 	for name, tc := range map[string]struct {
-		skills []string
+		skills []string // the organisation's list
+		own    []string // the list of the repository's own entry, when it has one
 		given  bool
 	}{
-		"the list leaves the skill out": {skills: []string{"triage"}},
-		"the list names the skill":      {skills: []string{"triage", "grab"}, given: true},
+		"the list leaves the skill out":                          {skills: []string{"triage"}},
+		"the list names a skill the repository's .factory takes": {skills: []string{"triage", "grab"}},
+		"the repository's own entry names the skill":             {skills: []string{"triage"}, own: []string{"grab"}, given: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr := newTracker(t)
@@ -128,6 +134,11 @@ func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
 			_, err := f.cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 				"linear": {URL: tr.srv.URL, Credential: "linear", Tools: []string{"*"}, Skills: tc.skills}}}, "test", "")
 			require.NoError(t, err)
+			if tc.own != nil {
+				_, err := f.cfg.Put(ctx, store.RepoScope(f.repo.String()), config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+					"linear": {URL: tr.srv.URL, Credential: "linear", Tools: []string{"*"}, Skills: tc.own}}}, "test", "")
+				require.NoError(t, err)
+			}
 			f.engine.NamedCredentials = map[string]config.NamedCredential{"linear": {Value: trackerSecret}}
 			f.engine.MCPDial = tr.dial
 
@@ -155,7 +166,7 @@ func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
 				return
 			}
 			assert.Equal(t, []string{"read_file"}, offered, "no tool of the server is offered")
-			assert.Contains(t, answer, "skills list", "the call made anyway is answered with the reason")
+			assert.Contains(t, answer, notCovered, "the call made anyway is answered with the reason")
 			assert.NotContains(t, answer, "the customer list")
 			assert.Zero(t, dials, "kōjō never connected to the server")
 			assert.Zero(t, requests)
@@ -177,7 +188,7 @@ func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
 				raw, err := json.Marshal(s)
 				require.NoError(t, err)
 				assert.False(t, strings.Contains(string(raw), trackerSecret), "a step holds the credential")
-				said = said || strings.Contains(string(raw), "its skills list in settings/mcp does not name grab")
+				said = said || strings.Contains(string(raw), "linear: not available: "+notCovered)
 			}
 			assert.True(t, said, "the session's steps say why the skill has no such server")
 		})

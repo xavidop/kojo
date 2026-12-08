@@ -1171,8 +1171,10 @@ func TestAServersSkillsListIsALimit(t *testing.T) {
 }
 
 // The limit holds for a skill a repository brings in .factory/skills/:
-// whoever can push there writes its front matter, and naming an org server
-// kept to other skills gets them nothing.
+// whoever can push there writes its front matter and chooses its name, and
+// neither naming an org server kept to other skills nor having a name the
+// org's list holds gets them anything. An admin gives a repository's skill
+// a server with an entry in the repository's own settings/mcp.
 func TestARepositorysSkillDoesNotGetAServerKeptToOtherSkills(t *testing.T) {
 	l := newLinearServer(t)
 	f, _ := newForgeWith(t, map[string]string{
@@ -1185,8 +1187,8 @@ func TestARepositorysSkillDoesNotGetAServerKeptToOtherSkills(t *testing.T) {
 	enableRepo(t, h, config.RepoEntry{})
 	h.engine.NamedCredentials = map[string]config.NamedCredential{"linear": {Value: linearSecret}}
 	h.engine.MCPDial = l.dial
-	put := func(skills []string) {
-		_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+	put := func(scope string, skills []string) {
+		_, err := h.cfg.Put(context.Background(), scope, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 			"linear": {URL: l.srv.URL, Credential: "linear", Tools: []string{"get_issue"}, Skills: skills}}}, "test", "")
 		require.NoError(t, err)
 	}
@@ -1199,16 +1201,27 @@ func TestARepositorysSkillDoesNotGetAServerKeptToOtherSkills(t *testing.T) {
 		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
 		return ses.ID
 	}
+	const note = "linear: not available: " + notCovered
 
-	put([]string{"triage"})
+	put(store.ScopeOrg, []string{"triage"})
 	id := submit()
 	assertNotOffered(t, h, mw, l, id)
 	list := toolSteps(h, id, "mcp tools")
 	require.Len(t, list, 1)
-	assert.Contains(t, string(list[0].Output), notListed)
+	assert.Contains(t, string(list[0].Output), note)
 
-	// The admin lists the repository's skill, and it has the server.
-	put([]string{"triage", "read-linear"})
+	// The org's list names the repository's skill, and it still has no
+	// server: the name is the repository's to take.
+	put(store.ScopeOrg, []string{"triage", "read-linear"})
+	id = submit()
+	assertNotOffered(t, h, mw, l, id)
+	list = toolSteps(h, id, "mcp tools")
+	require.Len(t, list, 1)
+	assert.Contains(t, string(list[0].Output), note)
+
+	// An admin gives the repository an entry of its own, and its skill
+	// has the server.
+	put(store.RepoScope(repoID), []string{"read-linear"})
 	id = submit()
 	assert.Equal(t, 1, l.called("get_issue"))
 	list = toolSteps(h, id, "mcp tools")

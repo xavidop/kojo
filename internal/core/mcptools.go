@@ -74,10 +74,10 @@ type mcpSet struct {
 	a       *agent
 	servers []config.NamedMCPServer
 	byName  map[string]config.NamedMCPServer
-	// refused are the servers the skill's front matter names and does not
-	// get, because their skills list leaves the skill out. They are never
+	// refused are the servers the skill does not get because their skills
+	// list does not cover it (config.MCPSettings.Refused). They are never
 	// dialed; the listing and a call say why.
-	refused []string
+	refused []config.MCPRefusal
 	// dry is a dry run's set: it never dials, and answers from the eval
 	// fixture's canned answers (FixtureMCP).
 	dry bool
@@ -141,21 +141,27 @@ func (r *run) mcpServers(sk *skills.Skill) []config.NamedMCPServer {
 	if r.snap == nil || !r.ses.Request.Actor.Trusted {
 		return nil
 	}
-	return r.snap.MCP.ForSkill(sk.Name, sk.MCP)
+	return r.snap.MCP.ForSkill(sk.MCPSkill())
 }
 
-// mcpNotListed are the servers sk's front matter names that it does not
-// get (config.MCPSettings.Refused).
-func (r *run) mcpNotListed(sk *skills.Skill) []string {
+// mcpNotListed are the servers sk does not get because of their skills
+// list (config.MCPSettings.Refused).
+func (r *run) mcpNotListed(sk *skills.Skill) []config.MCPRefusal {
 	if r.snap == nil || !r.ses.Request.Actor.Trusted {
 		return nil
 	}
-	return r.snap.MCP.Refused(sk.Name, sk.MCP)
+	return r.snap.MCP.Refused(sk.MCPSkill())
 }
 
-// notListed is why a skill does not get a server its front matter names.
-func (m *mcpSet) notListed() string {
-	return "its skills list in settings/mcp does not name " + m.a.sk.Name
+// notListed is why the skill does not get the server, when its skills
+// list is why.
+func (m *mcpSet) notListed(server string) (string, bool) {
+	for _, ref := range m.refused {
+		if ref.Server == server {
+			return ref.Reason(m.a.sk.Name), true
+		}
+	}
+	return "", false
 }
 
 // offers reports whether the run has a server at all: a set may hold
@@ -294,8 +300,8 @@ func (m *mcpSet) offered(ctx context.Context, server, tool, name string) bool {
 func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 	var defs []models.ToolDef
 	var notes []string
-	for _, name := range m.refused {
-		notes = append(notes, fmt.Sprintf("%s: not available: %s", name, m.notListed()))
+	for _, ref := range m.refused {
+		notes = append(notes, fmt.Sprintf("%s: not available: %s", ref.Server, ref.Reason(m.a.sk.Name)))
 	}
 	for _, srv := range m.servers {
 		var tools []mcpclient.Tool
@@ -528,9 +534,10 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		outcome string
 		err     error
 	)
+	why, refused := m.notListed(server)
 	switch {
-	case !known && slices.Contains(m.refused, server):
-		err = fmt.Errorf("tool %s is not available to the %s skill: the MCP server %s is not, %s", name, m.a.sk.Name, server, m.notListed())
+	case !known && refused:
+		err = fmt.Errorf("tool %s is not available to the %s skill: the MCP server %s is not, %s", name, m.a.sk.Name, server, why)
 	case !known || tool == "":
 		err = fmt.Errorf("tool %s is not available to the %s skill", name, m.a.sk.Name)
 	case !srv.Allows(tool):

@@ -61,7 +61,28 @@ Which skills may use a server depends on whether the server has a `skills` list:
 - **With a `skills` list**, the server goes to the skills the list names, or to every skill when it is `["*"]`, and to no other.
 - **Without one**, the server goes to the skills whose `SKILL.md` front matter names it, with `mcp: [linear]` ([SKILL.md](/docs/skills/skill-md/)).
 
-**`skills` is a limit.** A server with `skills: [triage]` is offered to `triage` only. A skill that names the server in its own front matter without being on the list does not get it: none of the server's tools is offered, a call made anyway is refused, the server is never contacted, and the subagent's `mcp tools` step says `linear: not available: its skills list in settings/mcp does not name <skill>`. That holds for any skill of the scope, a repository's `.factory/skills/` skill included, so whoever can change a `SKILL.md` there cannot give the skill a server an admin kept to other skills. [`kojo doctor`](/docs/security/#what-kojo-doctor-checks) warns about each such skill and server (`mcp <server> skill <skill>`), since the skill otherwise just runs without the tools: add the skill to the list, or take the server out of the skill's `mcp`. A server without a `skills` list has no such limit: every skill that names it gets its listed tools, which the server answers with its credential. Give a server a list unless that is what you want. A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
+**`skills` is a limit.** A server with `skills: [triage]` is offered to `triage` only. A skill that names the server in its own front matter without being on the list does not get it: none of the server's tools is offered, a call made anyway is refused, the server is never contacted, a local server is never started and brings no credential or host into the sandbox, and the subagent's `mcp tools` step says `linear: not available: its skills list in settings/mcp does not name <skill>`. [`kojo doctor`](/docs/security/#what-kojo-doctor-checks) warns about each such skill and server (`mcp <server> skill <skill>`), since the skill otherwise just runs without the tools: add the skill to the list, or take the server out of the skill's `mcp`.
+
+**A list in the org's object does not cover a repository's `.factory` skills.** A skill in a repository's `.factory/skills/` is written by whoever can change that repository's default branch, and it can have any name: a repository's skill is taken before the org's skill of the same name ([how skills are resolved](/docs/skills/#resolution-order)). So a name on the list of a server in the org's `settings/mcp` gives the server to the skill of that name that was written in kōjō (in the dashboard, for the org or for a repository), that comes from the org's skills repository, or that is built in, and not to a `.factory` skill of that name. The `.factory` skill is refused the server like any skill the list leaves out, and its `mcp tools` step says `linear: not available: its skills list in the organization's settings/mcp does not cover a skill from the repository's .factory`. Whoever can change a `SKILL.md` there therefore cannot give a skill a server an admin kept to named skills, neither by naming the server nor by naming the skill after one on the list. That includes sessions on the org's skills repository itself, where its skills are that repository's `.factory` skills.
+
+To give a repository's `.factory` skill a server, an admin writes an entry for the server in that repository's own `settings/mcp` with the skill on its `skills` list. A repository's entry replaces the org's entry of the same name whole, and its list covers the repository's skills by name, `.factory` ones included:
+
+```yaml
+# settings/mcp of one repository
+version: 1
+objects:
+  - scope: repo:github/acme/api
+    object: settings/mcp
+    content:
+      servers:
+        linear:
+          url: https://mcp.example.com/mcp
+          credential: linear
+          tools: [get_issue]
+          skills: [release-notes]
+```
+
+Two kinds of entry are open to a `.factory` skill without that: a server whose list is `["*"]`, which every skill gets, and a server without a `skills` list, which every skill that names it in `mcp:` gets, with the server's credential behind its tools. Give a server a list of names unless that is what you want. A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
 
 `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 

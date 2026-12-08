@@ -44,10 +44,19 @@ func skillNaming(name, layer string, servers ...string) *skills.Skill {
 	return &skills.Skill{Meta: skills.Meta{Name: name, MCP: servers}, Layer: layer}
 }
 
+// dashboardSkill is the skill as a revision written in kōjō.
+func dashboardSkill(sk *skills.Skill) *skills.Skill {
+	sk.Revision = "rev_1"
+	return sk
+}
+
 // A server's skills list is a limit, so a skill whose front matter names a
 // server whose list leaves it out runs without that server's tools. Doctor
 // warns about each such skill and server, for the org's skills and for each
-// enabled repository's where they differ, and never fails for it.
+// enabled repository's where they differ, and never fails for it. A skill
+// from a repository's .factory (the repository's layer, no revision) is
+// covered by no name on the org's list, its own name included: doctor
+// warns about that too, and says what does give it the server.
 func TestDoctorWarnsForASkillAServersListLeavesOut(t *testing.T) {
 	const api, web, broken = "forgejo/acme/api", "forgejo/acme/web", "forgejo/acme/broken"
 	local := func(skills ...string) config.MCPServer {
@@ -75,9 +84,11 @@ func TestDoctorWarnsForASkillAServersListLeavesOut(t *testing.T) {
 	}
 	resolver := scopedResolver{
 		"": org,
-		// api adds a skill of its own that names the org's server, and its
-		// fix-bug is its own copy.
-		api:                {org[0], skillNaming("fix-bug", skills.LayerRepo, "linear"), org[2], skillNaming("ship", skills.LayerRepo, "linear", "nowhere")},
+		// api's .factory has a triage of its own, which takes the name the
+		// org's list holds without naming the server, and a fix-bug that
+		// names it. Its ship was written in the dashboard.
+		api: {skillNaming("triage", skills.LayerRepo), skillNaming("fix-bug", skills.LayerRepo, "linear"), org[2],
+			dashboardSkill(skillNaming("ship", skills.LayerRepo, "linear", "nowhere"))},
 		web:                org,
 		"forgejo/acme/off": {skillNaming("ghost", skills.LayerRepo, "linear")},
 	}
@@ -94,6 +105,7 @@ func TestDoctorWarnsForASkillAServersListLeavesOut(t *testing.T) {
 		"mcp linear skill fix-bug",        // the org's fix-bug
 		"mcp linear skill fix-bug " + api, // api's own copy of it
 		"mcp linear skill ship " + api,    // api's own skill
+		"mcp linear skill triage " + api,  // api's .factory skill of the listed name
 		"mcp linear skill triage " + web,  // web's linear lists fix-bug only
 	}, got, "one warning per skill and server, a repository's only where it differs from the org's")
 
@@ -102,6 +114,19 @@ func TestDoctorWarnsForASkillAServersListLeavesOut(t *testing.T) {
 	assert.Contains(t, d, "linear")
 	assert.Contains(t, d, "adds fix-bug to the server's skills")
 	assert.Contains(t, d, "takes linear out of its mcp list")
+	assert.Contains(t, detail(r, "mcp linear skill ship "+api), "adds ship to the server's skills", "a skill written in kōjō is covered by name")
+
+	// A .factory skill: adding its name to the org's list would change
+	// nothing, so the advice is the repository's own entry.
+	for _, name := range []string{"mcp linear skill triage " + api, "mcp linear skill fix-bug " + api} {
+		d := detail(r, name)
+		assert.Contains(t, d, "comes from the repository's .factory", name)
+		assert.Contains(t, d, "the organization's settings/mcp", name)
+		assert.Contains(t, d, "an entry for linear in the repository's own settings/mcp", name)
+		assert.NotContains(t, d, "to the server's skills", name)
+	}
+	assert.NotContains(t, detail(r, "mcp linear skill triage "+api), "mcp list", "the skill's front matter does not name the server")
+	assert.Contains(t, detail(r, "mcp linear skill fix-bug "+api), "takes linear out of its mcp list")
 
 	// Without a resolver nothing is said, and nothing fails.
 	r = doctor.Run(context.Background(), doctor.Deps{Boot: &config.Boot{}, Config: cfg})

@@ -205,20 +205,70 @@ func TestForSkill(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"alpha", "zeta"}, names(s.ForSkill("triage", nil)), "by the server's skills and *, sorted")
-	assert.Equal(t, []string{"alpha", "mid", "zeta"}, names(s.ForSkill("triage", []string{"mid", "nope"})),
+	sk := func(name string, named ...string) config.MCPSkill { return config.MCPSkill{Name: name, Named: named} }
+	assert.Equal(t, []string{"alpha", "zeta"}, names(s.ForSkill(sk("triage"))), "by the server's skills and *, sorted")
+	assert.Equal(t, []string{"alpha", "mid", "zeta"}, names(s.ForSkill(sk("triage", "mid", "nope"))),
 		"a server with no skills list goes to the skill whose front matter names it")
-	assert.Equal(t, []string{"alpha"}, names(s.ForSkill("review-pr", nil)))
-	assert.Equal(t, []string{"alpha"}, names(s.ForSkill("review-pr", []string{"other", "zeta", "alpha"})),
+	assert.Equal(t, []string{"alpha"}, names(s.ForSkill(sk("review-pr"))))
+	assert.Equal(t, []string{"alpha"}, names(s.ForSkill(sk("review-pr", "other", "zeta", "alpha"))),
 		"a server with a skills list goes to the skills it names only, whatever a skill's front matter says")
-	assert.Equal(t, []string{"alpha", "other"}, names(s.ForSkill("fix-bug", []string{"other"})), "listed and named")
+	assert.Equal(t, []string{"alpha", "other"}, names(s.ForSkill(sk("fix-bug", "other"))), "listed and named")
 
-	assert.Equal(t, []string{"other", "zeta"}, s.Refused("review-pr", []string{"zeta", "other", "alpha", "mid", "nope"}),
+	assert.Equal(t, []config.MCPRefusal{{Server: "other"}, {Server: "zeta"}}, s.Refused(sk("review-pr", "zeta", "other", "alpha", "mid", "nope")),
 		"named and not listed: the servers with a list that leaves the skill out, sorted")
-	assert.Empty(t, s.Refused("review-pr", nil), "a server the skill does not name is not refused, it is not asked for")
-	assert.Empty(t, s.Refused("triage", []string{"zeta", "alpha", "mid"}))
-	got := s.ForSkill("triage", nil)
+	assert.Empty(t, s.Refused(sk("review-pr")), "a server the skill does not name is not refused, it is not asked for")
+	assert.Empty(t, s.Refused(sk("triage", "zeta", "alpha", "mid")))
+	assert.Equal(t, "its skills list in settings/mcp does not name review-pr", config.MCPRefusal{Server: "zeta"}.Reason("review-pr"))
+	got := s.ForSkill(sk("triage"))
 	assert.Equal(t, "https://a.example.com", got[0].URL, "the server is embedded")
+}
+
+// A skill from a repository's .factory directory can take any name, so a
+// name on the list of an organization's entry does not cover it. An entry
+// of the repository's own object does, and so do "*" and a server with no
+// list that the skill names.
+func TestForSkillFromAFactory(t *testing.T) {
+	srv := func(skills ...string) config.MCPServer {
+		return config.MCPServer{URL: "https://x.example.com", Tools: []string{"*"}, Skills: skills}
+	}
+	org := config.MCPSettings{Servers: map[string]config.MCPServer{
+		"listed": srv("triage"), "other": srv("fix-bug"), "star": srv("*"), "open": srv(), "both": srv("triage"), "empty": {URL: "https://x.example.com", Tools: []string{"*"}, Skills: []string{}},
+	}}
+	names := func(l []config.NamedMCPServer) []string {
+		out := []string{}
+		for _, n := range l {
+			out = append(out, n.Name)
+		}
+		return out
+	}
+	factory := config.MCPSkill{Name: "triage", Named: []string{"open", "other", "empty"}, Factory: true}
+	written := config.MCPSkill{Name: "triage", Named: []string{"open", "other", "empty"}}
+	const none = config.MCPNotCovered
+
+	// The organization's servers alone, as a session without a repository
+	// and one of a repository with no object of its own read them.
+	for name, s := range map[string]config.MCPSettings{"the org's": org, "merged with nothing": config.MergeMCP(org, config.MCPSettings{})} {
+		assert.Equal(t, []string{"empty", "open", "star"}, names(s.ForSkill(factory)), "%s: no name on an organization's list covers it", name)
+		assert.Equal(t, []config.MCPRefusal{{Server: "both", Factory: true}, {Server: "listed", Factory: true}, {Server: "other", Factory: true}},
+			s.Refused(factory), "%s: the lists that hold its name, and the one it names", name)
+		assert.Equal(t, []string{"both", "empty", "listed", "open", "star"}, names(s.ForSkill(written)), "%s: a skill written in kōjō is covered by name", name)
+		assert.Equal(t, []config.MCPRefusal{{Server: "other"}}, s.Refused(written), name)
+	}
+	assert.Equal(t, none, config.MCPRefusal{Server: "listed", Factory: true}.Reason("triage"))
+
+	// The repository's own object replaces "both" and "other" and adds "mine".
+	merged := config.MergeMCP(org, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"both": srv("triage"), "other": srv("review-pr"), "mine": srv("triage"), "theirs": srv("fix-bug"),
+	}})
+	assert.Equal(t, []string{"both", "empty", "mine", "open", "star"}, names(merged.ForSkill(factory)),
+		"an entry of the repository's own object covers the repository's skill by name")
+	assert.Equal(t, []config.MCPRefusal{{Server: "listed", Factory: true}, {Server: "other"}}, merged.Refused(factory),
+		"the repository's own list that leaves it out says so as for any skill")
+	assert.Nil(t, org.Servers["mine"].Tools, "the org's settings are not changed")
+
+	// A repository's object that names no server leaves every entry the organization's.
+	again := config.MergeMCP(org, config.MCPSettings{Servers: map[string]config.MCPServer{}})
+	assert.Equal(t, []string{"empty", "open", "star"}, names(again.ForSkill(factory)))
 }
 
 func TestAllows(t *testing.T) {

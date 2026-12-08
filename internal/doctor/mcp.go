@@ -51,9 +51,13 @@ func checkMCP(ctx context.Context, d Deps, add func(name, status, format string,
 	}, add)
 }
 
-// checkMCPSkills warns about each skill whose front matter names a server
-// whose skills list in settings/mcp leaves the skill out: the list is a
-// limit, so the skill runs without that server's tools, and only its
+// checkMCPSkills warns about each skill that does not get a server because
+// of the server's skills list in settings/mcp (config.MCPSettings.Refused,
+// asked as the core asks it, with skills.Skill.MCPSkill): a skill whose
+// front matter names a server whose list leaves it out, and a skill from a
+// repository's .factory that names, or has a name on the list of, a server
+// whose list is the organization's, which covers no such skill. The list is
+// a limit, so the skill runs without that server's tools, and only its
 // "mcp tools" step says so. The org's skills are looked at with the org's
 // servers, named "mcp <server> skill <skill>", then each enabled
 // repository's with its own, named with the repository as well; a
@@ -66,49 +70,63 @@ func checkMCPSkills(ctx context.Context, d Deps, add func(name, status, format s
 		return
 	}
 	type pair struct{ server, skill string }
-	leftOut := func(repo string, snap *config.Snapshot) (pairs []pair, own map[pair]bool) {
+	type found struct {
+		pair
+		own     bool // the skill is of the repository's layer
+		factory bool // config.MCPRefusal.Factory
+		named   bool // the skill's front matter names the server
+	}
+	leftOut := func(repo string, snap *config.Snapshot) (out []found) {
 		set, err := d.Skills.Resolve(ctx, repo, snap)
 		if err != nil || set == nil {
-			return nil, nil
+			return nil
 		}
-		own = map[pair]bool{}
 		for _, name := range sortedKeys(set.Skills) {
 			sk := set.Skills[name]
 			if sk == nil {
 				continue
 			}
-			for _, server := range snap.MCP.Refused(sk.Name, sk.MCP) {
-				p := pair{server, sk.Name}
-				pairs = append(pairs, p)
-				own[p] = sk.Layer == skills.LayerRepo
+			for _, ref := range snap.MCP.Refused(sk.MCPSkill()) {
+				out = append(out, found{pair: pair{ref.Server, sk.Name}, own: sk.Layer == skills.LayerRepo,
+					factory: ref.Factory, named: slices.Contains(sk.MCP, ref.Server)})
 			}
 		}
-		slices.SortFunc(pairs, func(a, b pair) int {
+		slices.SortFunc(out, func(a, b found) int {
 			return cmp.Or(strings.Compare(a.server, b.server), strings.Compare(a.skill, b.skill))
 		})
-		return pairs, own
+		return out
 	}
-	warn := func(p pair, repo string) {
-		name := "mcp " + p.server + " skill " + p.skill
+	warn := func(f found, repo string) {
+		name := "mcp " + f.server + " skill " + f.skill
 		if repo != "" {
 			name += " " + repo
 		}
-		add(name, Warn, "the skill %s names the MCP server %s in its front matter, but the server's skills list in settings/mcp does not name the skill, so it gets none of the server's tools: an admin adds %s to the server's skills, or the skill takes %s out of its mcp list",
-			clip(p.skill), clip(p.server), clip(p.skill), clip(p.server))
+		skill, server := clip(f.skill), clip(f.server)
+		switch {
+		case f.factory && f.named:
+			add(name, Warn, "the skill %s comes from the repository's .factory and names the MCP server %s in its front matter, but the server's skills list is in the organization's settings/mcp, which covers no skill from a repository's .factory, whatever its name, so it gets none of the server's tools: an admin writes an entry for %s in the repository's own settings/mcp whose skills name %s, or the skill takes %s out of its mcp list",
+				skill, server, server, skill, server)
+		case f.factory:
+			add(name, Warn, "the skill %s comes from the repository's .factory, and the skills list of the MCP server %s, which names %s, is in the organization's settings/mcp, which covers no skill from a repository's .factory, whatever its name, so it gets none of the server's tools: an admin writes an entry for %s in the repository's own settings/mcp whose skills name %s",
+				skill, server, skill, server, skill)
+		default:
+			add(name, Warn, "the skill %s names the MCP server %s in its front matter, but the server's skills list in settings/mcp does not name the skill, so it gets none of the server's tools: an admin adds %s to the server's skills, or the skill takes %s out of its mcp list",
+				skill, server, skill, server)
+		}
 	}
 	org := d.Config.Snapshot("")
-	orgPairs, _ := leftOut("", org)
-	for _, p := range orgPairs {
-		warn(p, "")
+	var orgPairs []pair
+	for _, f := range leftOut("", org) {
+		orgPairs = append(orgPairs, f.pair)
+		warn(f, "")
 	}
 	for _, id := range enabledRepos(d) {
 		snap := d.Config.Snapshot(id)
-		pairs, own := leftOut(id, snap)
-		for _, p := range pairs {
-			if !own[p] && slices.Contains(orgPairs, p) && reflect.DeepEqual(org.MCP.Servers[p.server], snap.MCP.Servers[p.server]) {
+		for _, f := range leftOut(id, snap) {
+			if !f.own && slices.Contains(orgPairs, f.pair) && reflect.DeepEqual(org.MCP.Servers[f.server], snap.MCP.Servers[f.server]) {
 				continue
 			}
-			warn(p, id)
+			warn(f, id)
 		}
 	}
 }

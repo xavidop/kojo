@@ -238,3 +238,60 @@ func TestSyncRepoAppliesFactoryFilesWithinLimits(t *testing.T) {
 	sync()
 	assert.Equal(t, []string{"weekly"}, schedules())
 }
+
+// settings/mcp tells a skill from a repository's .factory directory from
+// every other (config.MCPSettings.ForSkill): only that one is written by
+// whoever can change the repository's default branch. The resolver's
+// layers say which is which.
+func TestFromFactory(t *testing.T) {
+	skill := func(name string) string {
+		return "---\nname: " + name + "\ndescription: d\ntools: [get_issue]\nmcp: [linear]\n---\nbody"
+	}
+	r, cfg, _, f, repo := newResolver(t, map[string]string{
+		".factory/skills/own/SKILL.md":        skill("own"),
+		".factory/skills/customised/SKILL.md": skill("customised"),
+	})
+	ctx := context.Background()
+	skillsRepo := f.AddRepo("acme/skills", "main", map[string]string{
+		".factory/skills/shared/SKILL.md": skill("shared"),
+	})
+	put := func(scope, object string, v any) {
+		t.Helper()
+		_, err := cfg.Put(ctx, scope, object, v, "ana", "")
+		require.NoError(t, err)
+	}
+	put(store.ScopeOrg, config.ObjSkillsSource, config.SkillsSourceSetting{Org: "git", Repo: "git", SkillsRepo: skillsRepo.String()})
+	files := func(name string) config.SkillFiles {
+		return config.SkillFiles{Files: map[string]string{"SKILL.md": skill(name)}}
+	}
+	put(store.ScopeOrg, config.ObjSkillPrefix+"org-made", files("org-made"))
+	put(store.RepoScope(repo.String()), config.ObjSkillPrefix+"repo-made", files("repo-made"))
+	put(store.RepoScope(repo.String()), config.ObjSkillPrefix+"customised", files("customised"))
+
+	set, err := r.Resolve(ctx, repo.String(), cfg.Snapshot(repo.String()))
+	require.NoError(t, err)
+	for name, want := range map[string]bool{
+		"own":        true,  // the repository's .factory
+		"customised": false, // its dashboard copy, written in kōjō, shadows the .factory one
+		"repo-made":  false, // the dashboard's, for the repository
+		"org-made":   false, // the dashboard's, for the org
+		"shared":     false, // the org's skills repository, through the org's layer
+		"triage":     false, // built in
+	} {
+		require.Contains(t, set.Skills, name)
+		sk := set.Skills[name]
+		assert.Equal(t, want, sk.FromFactory(), "%s (layer %s)", name, sk.Layer)
+		assert.Equal(t, config.MCPSkill{Name: name, Named: sk.MCP, Factory: want}, sk.MCPSkill(), name)
+	}
+	assert.Equal(t, []string{"linear"}, set.Skills["own"].MCPSkill().Named)
+
+	// In the skills repository's own sessions its skills are that
+	// repository's .factory skills.
+	set, err = r.Resolve(ctx, skillsRepo.String(), cfg.Snapshot(skillsRepo.String()))
+	require.NoError(t, err)
+	require.Contains(t, set.Skills, "shared")
+	assert.True(t, set.Skills["shared"].FromFactory())
+
+	// A draft is not a repository's skill: the core gives it the layer "draft".
+	assert.False(t, (&skills.Skill{Layer: "draft", Revision: "draft_1"}).FromFactory())
+}

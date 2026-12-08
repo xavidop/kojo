@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -45,6 +46,10 @@ var (
 // MCPSettings lists MCP servers by name.
 type MCPSettings struct {
 	Servers map[string]MCPServer `json:"servers,omitempty" yaml:"servers,omitempty"`
+	// repo names the servers whose entry comes from the repository's own
+	// object, in the settings a repository's sessions read (MergeMCP sets
+	// it). Every other entry is the organization's.
+	repo map[string]bool
 }
 
 // MCPServer is one server. Exactly one of URL (a remote server kōjō
@@ -64,7 +69,8 @@ type MCPServer struct {
 	Tools []string `json:"tools" yaml:"tools"`
 	// Skills names the skills that may use the server, or "*", and no
 	// other skill may. Without it, the server goes to the skills whose own
-	// front matter names it.
+	// front matter names it. A name in the organization's object does not
+	// cover a skill from a repository's .factory directory (ForSkill).
 	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
 	// Timeout bounds one call (default 60s, at most 10m).
 	Timeout Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
@@ -296,51 +302,114 @@ func (s MCPServer) validate() error {
 }
 
 // MergeMCP lays a repository's servers over the org's: each is added, or
-// replaces the org's server of that name whole.
+// replaces the org's server of that name whole. The result knows which
+// entries are the repository's own.
 func MergeMCP(org, repo MCPSettings) MCPSettings {
 	if len(org.Servers)+len(repo.Servers) == 0 {
 		return MCPSettings{}
 	}
 	out := MCPSettings{Servers: map[string]MCPServer{}}
-	for _, m := range []map[string]MCPServer{org.Servers, repo.Servers} {
-		for k, v := range m {
-			out.Servers[k] = v
+	maps.Copy(out.Servers, org.Servers)
+	for k, v := range repo.Servers {
+		out.Servers[k] = v
+		if out.repo == nil {
+			out.repo = map[string]bool{}
 		}
+		out.repo[k] = true
 	}
 	return out
+}
+
+// MCPSkill is what settings/mcp asks of a skill to say which servers it
+// may use (skills.Skill.MCPSkill builds it).
+type MCPSkill struct {
+	Name string
+	// Named are the servers its front matter names (mcp:).
+	Named []string
+	// Factory says the skill comes from a repository's .factory directory.
+	// Whoever can change that repository's default branch wrote it and
+	// chose its name, and the resolver takes it before the organization's
+	// skill of the same name.
+	Factory bool
+}
+
+// MCPRefusal is a server a skill does not get because of the server's
+// skills list.
+type MCPRefusal struct {
+	Server string
+	// Factory says the list is the organization's and the skill comes
+	// from a repository's .factory directory, which no name on that list
+	// covers. Otherwise the list does not name the skill.
+	Factory bool
+}
+
+// MCPNotCovered is why a skill from a repository's .factory directory does
+// not get a server whose skills list is the organization's.
+const MCPNotCovered = "its skills list in the organization's settings/mcp does not cover a skill from the repository's .factory"
+
+// Reason says, in fixed words but for the skill's name, why the skill does
+// not get the server.
+func (r MCPRefusal) Reason(skill string) string {
+	if r.Factory {
+		return MCPNotCovered
+	}
+	return "its skills list in settings/mcp does not name " + skill
 }
 
 // ForSkill lists the servers a skill may use, sorted by name. A server's
 // Skills list is a limit: a server with one goes to the skills it names, or
 // to every skill with "*", and to no other, whatever a skill's front matter
 // says. A server without one goes to the skills whose front matter names
-// it (named).
-func (s MCPSettings) ForSkill(skill string, named []string) []NamedMCPServer {
+// it.
+//
+// A name on the list of an organization's entry does not cover a skill
+// from a repository's .factory directory: that name is the repository's to
+// take, so the list would be no limit for whoever can change its default
+// branch. Such a skill gets an organization's server with "*", or without a
+// list when its front matter names it. An entry of the repository's own
+// object, which an admin wrote for that repository, covers the
+// repository's skills by name, .factory ones included.
+func (s MCPSettings) ForSkill(sk MCPSkill) []NamedMCPServer {
 	var out []NamedMCPServer
 	for _, name := range s.sortedServerNames() {
 		srv := s.Servers[name]
-		if srv.lists(skill) || len(srv.Skills) == 0 && slices.Contains(named, name) {
+		if s.covers(name, sk) || len(srv.Skills) == 0 && slices.Contains(sk.Named, name) {
 			out = append(out, NamedMCPServer{Name: name, MCPServer: srv})
 		}
 	}
 	return out
 }
 
-// Refused lists, sorted, the servers a skill's front matter names (named)
-// that it does not get: those whose Skills list does not name it.
-func (s MCPSettings) Refused(skill string, named []string) []string {
-	var out []string
+// Refused lists, sorted by server, the servers a skill does not get
+// because of their Skills list: those its front matter names whose list
+// does not cover it, and those whose list holds its name without covering
+// it (a skill from a repository's .factory and an organization's list).
+func (s MCPSettings) Refused(sk MCPSkill) []MCPRefusal {
+	var out []MCPRefusal
 	for _, name := range s.sortedServerNames() {
-		if srv := s.Servers[name]; len(srv.Skills) > 0 && !srv.lists(skill) && slices.Contains(named, name) {
-			out = append(out, name)
+		srv := s.Servers[name]
+		if len(srv.Skills) == 0 || s.covers(name, sk) {
+			continue
+		}
+		factory := sk.Factory && !s.repo[name]
+		if slices.Contains(sk.Named, name) || factory && slices.Contains(srv.Skills, sk.Name) {
+			out = append(out, MCPRefusal{Server: name, Factory: factory})
 		}
 	}
 	return out
 }
 
-// lists reports whether the server's Skills names the skill, or every skill.
-func (s MCPServer) lists(skill string) bool {
-	return slices.Contains(s.Skills, skill) || slices.Contains(s.Skills, "*")
+// covers reports whether the Skills list of the server called name gives
+// the server to the skill.
+func (s MCPSettings) covers(name string, sk MCPSkill) bool {
+	list := s.Servers[name].Skills
+	if slices.Contains(list, "*") {
+		return true
+	}
+	if sk.Factory && !s.repo[name] {
+		return false
+	}
+	return slices.Contains(list, sk.Name)
 }
 
 // TimeoutOrDefault is the bound of one call.
