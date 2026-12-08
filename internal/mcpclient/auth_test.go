@@ -24,12 +24,15 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // tokenAuth is a Refresher and a ScopeWatcher: it sends token, which
-// Unauthorized replaces with next.
+// Unauthorized replaces with next, or fails with fail when that is set.
 type tokenAuth struct {
 	mu         sync.Mutex
 	token      string
 	next       string
+	fail       error
 	challenges [][]string
+	// refused is each request Unauthorized was given.
+	refused []*http.Request
 
 	authorized atomic.Int32
 	refreshes  atomic.Int32
@@ -43,10 +46,14 @@ func (a *tokenAuth) Authorize(r *http.Request) error {
 	return nil
 }
 
-func (a *tokenAuth) Unauthorized(context.Context) error {
+func (a *tokenAuth) Unauthorized(_ context.Context, refused *http.Request) error {
 	a.refreshes.Add(1)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.refused = append(a.refused, refused)
+	if a.fail != nil {
+		return a.fail
+	}
 	a.token = a.next
 	return nil
 }
@@ -137,11 +144,16 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 		assert.Contains(t, err.Error(), "a=b", "the error reports the address, so the key's absence means something")
 	})
 
+	// The Location is the server's to choose, and here it repeats the query
+	// it was sent, the key included: a refused redirect is reported alone.
 	t.Run("a redirect to another origin", func(t *testing.T) {
 		other := newServerWith(t, nil, nil)
+		away := func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+"/mcp?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+		}
 		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-			if _, tool := message(r); tool == "echo" {
-				http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+			if method, tool := message(r); method == "tools/list" || tool == "echo" {
+				away(w, r)
 				return true
 			}
 			return false
@@ -149,14 +161,21 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = c.Close() })
+		var re *RedirectError
+
+		_, err = c.Tools(context.Background())
+		noKey(t, err)
+		assert.ErrorAs(t, err, &re)
+		assert.Contains(t, err.Error(), "mcp list tools")
+
 		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
 		noKey(t, err)
-		var re *RedirectError
 		assert.ErrorAs(t, err, &re)
+		assert.Contains(t, err.Error(), "mcp call echo")
 
 		// Refused at connecting, the redirect is reported alone.
 		moved := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-			http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+			away(w, r)
 			return true
 		})
 		_, err = DialURL(context.Background(), moved.URL+"/mcp?a=b", opts(moved, o))
@@ -228,6 +247,53 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 		require.Len(t, after, 1, "the redirect was followed")
 		assert.Equal(t, []string{key}, after[0]["key"])
 	})
+
+	// Go's ServeMux, and many frameworks, keep the query when they redirect
+	// to a cleaned path: net/http builds the next hop from that Location, the
+	// key included, and names the hop's address when the hop fails.
+	for _, answered := range []bool{false, true} {
+		name := "a redirect on the same origin that keeps the query, the hop dropped"
+		if answered {
+			name = "a redirect on the same origin that keeps the query, the hop answered"
+		}
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var hops []url.Values
+			srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+				if _, tool := message(r); tool != "echo" {
+					return false
+				}
+				if r.URL.Path == "/mcp" {
+					http.Redirect(w, r, "/mcp/?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+					return true
+				}
+				mu.Lock()
+				hops = append(hops, r.URL.Query())
+				mu.Unlock()
+				if !answered {
+					drop(t, w)
+					return true
+				}
+				return false
+			})
+			c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = c.Close() })
+			res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+			mu.Lock()
+			require.Len(t, hops, 1, "the redirect was followed")
+			assert.Equal(t, []string{key}, hops[0]["key"], "the hop carried the key once")
+			assert.Equal(t, []string{"b"}, hops[0]["a"])
+			mu.Unlock()
+			if answered {
+				require.NoError(t, err)
+				assert.Equal(t, "hi", res.Text)
+				return
+			}
+			noKey(t, err)
+			assert.Contains(t, err.Error(), "/mcp/?a=b", "the error names the hop's address, so the key's absence means something")
+		})
+	}
 }
 
 func TestAuthIsNotSentToAnotherOrigin(t *testing.T) {
@@ -313,14 +379,20 @@ func TestUnauthorizedRefreshesOnceAndReplaysTheBody(t *testing.T) {
 	require.NotEmpty(t, refused)
 	assert.Equal(t, refused, retried, "the second POST's body is the first's")
 	mu.Unlock()
+	auth.mu.Lock()
+	require.Len(t, auth.refused, 1)
+	assert.Equal(t, "Bearer old", auth.refused[0].Header.Get("Authorization"), "Unauthorized is told which credential was refused")
+	auth.mu.Unlock()
 
 	// The transport called directly: net/http's own transport rewinds a body
 	// through GetBody when a write fails, which would hide a retry that
 	// sent the spent body.
 	direct := &tokenAuth{token: "old", next: "new"}
 	var bodies []string
+	var copies []*http.Request
 	tr := authTransport{
 		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			copies = append(copies, r)
 			b, _ := io.ReadAll(r.Body)
 			_ = r.Body.Close()
 			bodies = append(bodies, string(b))
@@ -342,6 +414,11 @@ func TestUnauthorizedRefreshesOnceAndReplaysTheBody(t *testing.T) {
 	assert.Equal(t, []string{sent, sent}, bodies)
 	assert.EqualValues(t, 1, direct.refreshes.Load())
 	assert.Same(t, req, resp.Request)
+	require.Len(t, direct.refused, 1)
+	require.Len(t, copies, 2)
+	assert.Same(t, copies[0], direct.refused[0], "the refused request is the copy as it was sent")
+	assert.Equal(t, "Bearer old", direct.refused[0].Header.Get("Authorization"))
+	assert.Empty(t, req.Header.Get("Authorization"), "the request it was given carries no credential")
 }
 
 func TestASecond401IsTheAnswer(t *testing.T) {
@@ -361,6 +438,53 @@ func TestASecond401IsTheAnswer(t *testing.T) {
 	var se *StatusError
 	require.ErrorAs(t, err, &se)
 	assert.Equal(t, http.StatusUnauthorized, se.Code)
+}
+
+func TestAFailedRefreshLeavesTheFirst401(t *testing.T) {
+	auth := &tokenAuth{token: "old", next: "new", fail: errors.New("the refresh failed")}
+	var calls atomic.Int32
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if _, tool := message(r); tool == "echo" {
+			calls.Add(1)
+			http.Error(w, "no", http.StatusUnauthorized)
+			return true
+		}
+		return false
+	})
+	c := dialTest(t, srv, Options{Auth: auth})
+	_, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.Error(t, err)
+	assert.EqualValues(t, 1, auth.refreshes.Load())
+	assert.EqualValues(t, 1, calls.Load(), "no second send")
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusUnauthorized, se.Code)
+	assert.NotContains(t, err.Error(), "the refresh failed", "the 401 is the answer")
+
+	// The transport called directly: the 401 it returns is the first one,
+	// unread.
+	sent := 0
+	tr := authTransport{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sent++
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = r.Body.Close()
+			return reply(r, http.StatusUnauthorized), nil
+		}),
+		auth:   auth,
+		origin: "https://mcp.example:443",
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	assert.Equal(t, 1, sent)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "no", string(body), "the answer's body was not discarded")
+	assert.Same(t, req, resp.Request)
 }
 
 func TestARequestWithoutGetBodyIsNotRetried(t *testing.T) {

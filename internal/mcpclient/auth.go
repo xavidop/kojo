@@ -24,11 +24,18 @@ type Auth interface {
 // the server's origin the transport calls Unauthorized once; nil means the
 // request is authorized again and sent once more, and that answer, a
 // second 401 included, is the answer. An error leaves the 401 as the
-// answer. A request with a body it cannot read again (no GetBody) is not
-// sent again, and Unauthorized is not called for it.
+// answer, and nothing is sent again. A request with a body it cannot read
+// again (no GetBody) is not sent again, and Unauthorized is not called for
+// it.
+//
+// refused is the transport's own copy of the request as it was sent, with
+// the credential Authorize put on it, so that of several requests refused
+// at once for one credential only the first renews it: the others find
+// that the credential they were refused with is no longer the current one.
+// Its body has been read. It must not be changed or sent.
 type Refresher interface {
 	Auth
-	Unauthorized(ctx context.Context) error
+	Unauthorized(ctx context.Context, refused *http.Request) error
 }
 
 // ScopeWatcher is told of each 403 from the server's origin, with the
@@ -50,24 +57,41 @@ func (h headerAuth) Authorize(r *http.Request) error {
 
 // QueryAuth adds param=value to the query of every request, in place of a
 // param the address already has. The rest of the query is kept as written.
-func QueryAuth(param, value string) Auth { return queryAuth{param: param, value: value} }
+// DialURL also takes param out of the address of a redirect it follows, so
+// a Location that repeats the query does not put the key into the address
+// net/http reports.
+func QueryAuth(param, value string) Auth { return queryAuth{name: param, value: value} }
 
-type queryAuth struct{ param, value string }
+type queryAuth struct{ name, value string }
 
 func (q queryAuth) Authorize(r *http.Request) error {
-	var kept []string
-	if r.URL.RawQuery != "" {
-		for _, part := range strings.Split(r.URL.RawQuery, "&") {
-			name, _, _ := strings.Cut(part, "=")
-			if n, err := url.QueryUnescape(name); err == nil && n == q.param {
-				continue
-			}
-			kept = append(kept, part)
-		}
+	kept := withoutParam(r.URL.RawQuery, q.name)
+	if kept != "" {
+		kept += "&"
 	}
-	kept = append(kept, url.QueryEscape(q.param)+"="+url.QueryEscape(q.value))
-	r.URL.RawQuery = strings.Join(kept, "&")
+	r.URL.RawQuery = kept + url.QueryEscape(q.name) + "=" + url.QueryEscape(q.value)
 	return nil
+}
+
+// queryParam names the parameter that holds the key, for DialURL's
+// CheckRedirect.
+func (q queryAuth) queryParam() string { return q.name }
+
+// withoutParam is rawQuery without its param parameters (compared after
+// unescaping their names), the rest kept as written.
+func withoutParam(rawQuery, param string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	var kept []string
+	for _, part := range strings.Split(rawQuery, "&") {
+		name, _, _ := strings.Cut(part, "=")
+		if n, err := url.QueryUnescape(name); err == nil && n == param {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
 }
 
 // TokenSource gives a token and when it expires (zero when that is not
@@ -156,12 +180,12 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if a.auth == nil || originOf(r.URL) != a.origin {
 		return a.next.RoundTrip(r)
 	}
-	resp, err := a.send(r, r.Body)
+	sent, resp, err := a.send(r, r.Body)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		if ref, ok := a.auth.(Refresher); ok && replayable(r) && ref.Unauthorized(r.Context()) == nil {
+		if ref, ok := a.auth.(Refresher); ok && replayable(r) && ref.Unauthorized(r.Context(), sent) == nil {
 			discard(resp)
 			body := r.Body
 			if body != nil && body != http.NoBody {
@@ -169,7 +193,7 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 					return nil, err
 				}
 			}
-			if resp, err = a.send(r, body); err != nil {
+			if _, resp, err = a.send(r, body); err != nil {
 				return nil, err
 			}
 		}
@@ -184,17 +208,19 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// send authorizes a copy of r that carries body, and sends it.
-func (a authTransport) send(r *http.Request, body io.ReadCloser) (*http.Response, error) {
+// send authorizes a copy of r that carries body, and sends it. It returns
+// the copy as it was sent.
+func (a authTransport) send(r *http.Request, body io.ReadCloser) (*http.Request, *http.Response, error) {
 	c := r.Clone(r.Context())
 	c.Body = body
 	if err := a.auth.Authorize(c); err != nil {
 		if body != nil {
 			_ = body.Close()
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return a.next.RoundTrip(c)
+	resp, err := a.next.RoundTrip(c)
+	return c, resp, err
 }
 
 // replayable reports whether r can be sent again: it has no body, or a

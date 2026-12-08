@@ -222,6 +222,19 @@ func withStatus(a *noted, err error) error {
 	return err
 }
 
+// failed is the error of a call (what) that failed with err. A redirect
+// CheckRedirect refused is reported alone: net/http's error names the
+// Location, which the server chose and which can hold the query it was
+// sent, a query key included, and userinfo. Otherwise err keeps the
+// status its call noted (withStatus).
+func failed(note *noted, what string, err error) error {
+	var re *RedirectError
+	if errors.As(err, &re) {
+		return fmt.Errorf("%s: %w", what, re)
+	}
+	return withStatus(note, fmt.Errorf("%s: %w", what, err))
+}
+
 var errBodyTooLarge = fmt.Errorf("the server's answer is over %d MiB", maxBody>>20)
 
 // boundedBody reads at most left bytes and fails when there are more.
@@ -311,6 +324,11 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		tr.TLSClientConfig = cfg
 	}
 	origin := originOf(u)
+	// A query key's parameter, which a redirect's Location can repeat.
+	keyParam := ""
+	if q, ok := auth.(interface{ queryParam() string }); ok {
+		keyParam = q.queryParam()
+	}
 	hc := &http.Client{
 		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin}},
 		// A redirect stays on the configured origin; the target's query
@@ -321,6 +339,13 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 			}
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
+			}
+			// net/http names this hop's address when the hop fails, and
+			// puts it in the next hop's Referer: the key comes off it here,
+			// before the hop is sent, and QueryAuth puts it back on the
+			// transport's copy.
+			if keyParam != "" {
+				req.URL.RawQuery = withoutParam(req.URL.RawQuery, keyParam)
 			}
 			return nil
 		},
@@ -335,13 +360,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		DisableStandaloneSSE: true}, nil)
 	if err != nil {
 		tr.CloseIdleConnections()
-		// The transport's error repeats the redirect's URL, query and
-		// userinfo included; report the redirect alone.
-		var re *RedirectError
-		if errors.As(err, &re) {
-			return nil, fmt.Errorf("mcp connect: %w", re)
-		}
-		return nil, withStatus(note, fmt.Errorf("mcp connect: %w", err))
+		return nil, failed(note, "mcp connect", err)
 	}
 	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
 }
@@ -369,7 +388,7 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 		pctx, note := noting(ctx)
 		res, err := c.session.ListTools(pctx, &sdk.ListToolsParams{Cursor: cursor})
 		if err != nil {
-			return nil, withStatus(note, fmt.Errorf("mcp list tools: %w", err))
+			return nil, failed(note, "mcp list tools", err)
 		}
 		for _, t := range res.Tools {
 			schema, err := json.Marshal(t.InputSchema)
@@ -414,7 +433,7 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 	ctx, note := noting(ctx)
 	res, err := c.session.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: a})
 	if err != nil {
-		return Result{}, withStatus(note, fmt.Errorf("mcp call %s: %w", tool, err))
+		return Result{}, failed(note, "mcp call "+tool, err)
 	}
 	var parts []string
 	for _, ct := range res.Content {
