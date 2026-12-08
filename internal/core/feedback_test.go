@@ -355,12 +355,12 @@ const sameReviewRecordings = `
 `
 
 // The curator merged the lessons of a review comment into one with other
-// words, and retired them. When that comment comes back (a redelivery, a
-// feedback session run again), the merged lesson's origins say it was
-// learned already, however far back the merged lesson is: nothing is saved
-// twice. A comment the forge gave no link cannot be told apart from the
-// reviewer's other comments on the pull request, so an origin without a
-// link holds nothing back.
+// words, and retired them; a person has since deleted the retired row. When
+// that comment comes back (a redelivery, a feedback session run again), the
+// merged lesson's origins say it was learned already, however far back the
+// merged lesson is: nothing is saved twice. A comment the forge gave no link
+// cannot be told apart from the reviewer's other comments on the pull
+// request, so an origin without a link holds nothing back.
 func TestTheSameReviewIsNotLearnedAgain(t *testing.T) {
 	f, repo := newForge(t)
 	h := newHarness(t, sameReviewRecordings, map[string]forge.Forge{"forgejo": f}, nil)
@@ -378,6 +378,7 @@ func TestTheSameReviewIsNotLearnedAgain(t *testing.T) {
 		Origins: []store.MemoryOrigin{{Source: replaced.Source, URL: url, At: at}}}
 	require.NoError(t, h.store.AddMemory(ctx, curated))
 	require.NoError(t, h.store.RetireMemory(ctx, replaced.ID, curated.ID))
+	require.NoError(t, h.store.DeleteMemory(ctx, replaced.ID))
 	// Many lessons were learned since: the merged one is not among the
 	// newest the model is shown.
 	for i := range 45 {
@@ -432,4 +433,117 @@ func TestThreeLessonsOfOneCommentAreAllSaved(t *testing.T) {
 		assert.Equal(t, url, l.URL)
 	}
 	assert.Len(t, audits(t, h, "memory.learn"), 3)
+}
+
+// prPage is the pull request's own page: the link Forgejo gives a review
+// summary, and Bitbucket a comment without a link of its own.
+const prPage = "https://forge.test/acme/adder/pulls/5"
+
+const twoSummariesRecordings = `
+- purpose: lessons
+  match: "Every script needs set -eu"
+  turns:
+    - json:
+        lessons:
+          - { topic: style, lesson: "Every script starts with set -eu so that a failing command stops it." }
+        reason: "A rule about the repository's scripts."
+` + sameReviewRecordings
+
+// Forgejo gives every review summary the pull request's own page for a
+// link, and its delivery names no review. Two summaries of one reviewer on
+// one pull request then share their source and their link, which names
+// neither: the curator having merged the first one's lesson does not keep
+// the second one's from being learned.
+func TestTwoReviewSummariesOfOneReviewerAreBothLearned(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, twoSummariesRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	summary := func(text, delivery string) *forge.Event {
+		ev := reviewed(t, h, f, repo, text, prPage, delivery)
+		ev.Kind, ev.CommentID, ev.Path, ev.Line, ev.ReviewState = forge.EventPRReview, "", "", 0, forge.ReviewChangesRequested
+		return ev
+	}
+
+	first := learnFrom(t, h, f, summary("Shell tests here must check the exit status.", "r-1"))
+	require.Equal(t, "lessons_learned", first.Result.Outcome)
+	lessons := learned(t, h)
+	require.Len(t, lessons, 1)
+	merged := lessons[0]
+	require.Equal(t, prPage, merged.URL, "the summary's link is the pull request's page")
+	curated := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.CuratorSource("cur_1"),
+		Content: "Judge a test run by its exit code, never by its printed output.",
+		Origins: []store.MemoryOrigin{{Source: merged.Source, URL: merged.URL, At: merged.CreatedAt}}}
+	require.NoError(t, h.store.AddMemory(ctx, curated))
+	require.NoError(t, h.store.RetireMemory(ctx, merged.ID, curated.ID))
+
+	second := learnFrom(t, h, f, summary("Every script needs set -eu at the top.", "r-2"))
+	assert.Equal(t, "lessons_learned", second.Result.Outcome, second.Result.Summary)
+	var saved []string
+	for _, l := range learned(t, h) {
+		if l.Source == store.ReviewSource(5, "ana") {
+			saved = append(saved, l.Content)
+		}
+	}
+	assert.Equal(t, []string{"Every script starts with set -eu so that a failing command stops it."}, saved)
+}
+
+// In git mode the curator folds lessons into a .factory/memory file and
+// retires their rows: no live lesson keeps the comment in its origins. The
+// retired rows still have the comment's source and link, so the comment is
+// not learned again.
+func TestACommentFoldedIntoTheRepositoryIsNotLearnedAgain(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, sameReviewRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	const url = "https://forge.test/acme/adder/pulls/5#issuecomment-77"
+	ev := reviewed(t, h, f, repo, "Shell tests here must check the exit status.", url, "r-1")
+	folded := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.ReviewSource(5, "ana"),
+		URL: url, Content: "Look at what test.sh exits with, not at what it prints."}
+	require.NoError(t, h.store.AddMemory(ctx, folded))
+	require.NoError(t, h.store.RetireMemory(ctx, folded.ID, store.SupersededGit+".factory/memory/testing.md"))
+
+	ses := learnFrom(t, h, f, ev)
+	assert.Equal(t, "nothing_learned", ses.Result.Outcome, ses.Result.Summary)
+	assert.Empty(t, learned(t, h))
+	assert.Empty(t, audits(t, h, "memory.learn"))
+}
+
+// A retired lesson of another comment by the same reviewer on the same pull
+// request has the new comment's source but another link: it does not stop
+// the new comment's lesson.
+func TestAnotherCommentOfTheSameReviewerIsLearned(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, sameReviewRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	earlier := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "style", Source: store.ReviewSource(5, "ana"),
+		URL: "https://forge.test/acme/adder/pulls/5#issuecomment-76", Content: "Keep each function under forty lines."}
+	require.NoError(t, h.store.AddMemory(ctx, earlier))
+	require.NoError(t, h.store.RetireMemory(ctx, earlier.ID, store.SupersededGit+".factory/memory/style.md"))
+
+	ses := learnFrom(t, h, f, reviewed(t, h, f, repo, "Shell tests here must check the exit status.",
+		"https://forge.test/acme/adder/pulls/5#issuecomment-77", "r-1"))
+	assert.Equal(t, "lessons_learned", ses.Result.Outcome, ses.Result.Summary)
+	assert.Len(t, learned(t, h), 1)
+}
+
+// With an embedder, a lesson that means the same as one the curator wrote
+// (its source is the curator's, not a review's) is not saved.
+func TestANearDuplicateOfACuratedLessonIsNotSaved(t *testing.T) {
+	f, repo := newForge(t)
+	h := newHarness(t, sameReviewRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	const near = "Shell tests must check the exit status of the script and not only what it prints."
+	vecs, err := h.engine.Models.Embed(ctx, []string{near})
+	require.NoError(t, err)
+	require.NoError(t, h.store.AddMemory(ctx, &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing",
+		Source: store.CuratorSource("cur_1"), Content: near, Embedding: vecs[0]}))
+
+	ses := learnFrom(t, h, f, reviewed(t, h, f, repo, "Shell tests here must check the exit status.",
+		"https://forge.test/acme/adder/pulls/5#issuecomment-77", "r-1"))
+	assert.Equal(t, "nothing_learned", ses.Result.Outcome, ses.Result.Summary)
+	assert.Len(t, learned(t, h), 1, "only the curated lesson")
 }

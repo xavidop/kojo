@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -43,7 +44,8 @@ const (
 	// checkedLessons is how many of the repository's live lessons, newest
 	// first, a new one is compared with: by their words, and by the review
 	// comments a lesson the curator wrote replaced (its origins), which
-	// may be older than every lesson the model is shown.
+	// may be older than every lesson the model is shown. It also bounds the
+	// retired lessons read of the new one's reviewer on its pull request.
 	checkedLessons = 1000
 	// duplicateSimilarity is the cosine similarity from which a new lesson
 	// is the same as a stored one.
@@ -394,13 +396,17 @@ func normalizeLesson(s string) string {
 // lessonKnown reports whether a lesson is already stored for the
 // repository: the same words, or, when an embedder is configured, a stored
 // lesson that means the same, or a lesson the curator wrote from the very
-// comment it comes from (learnedFrom).
+// comment it comes from (learnedFrom), or a retired lesson of that comment
+// (retiredFrom).
 func (r *run) lessonKnown(ctx context.Context, m *store.Memory, known []store.Memory) bool {
 	want := normalizeLesson(m.Content)
 	for _, k := range known {
 		if normalizeLesson(k.Content) == want || learnedFrom(&k, m) {
 			return true
 		}
+	}
+	if r.retiredFrom(ctx, m) {
+		return true
 	}
 	// A search by words catches a duplicate older than the ones listed.
 	hits, err := r.e.Store.SearchMemory(ctx, store.MemoryQuery{Repo: m.Repo, Text: m.Content, K: 10})
@@ -426,20 +432,57 @@ func (r *run) lessonKnown(ctx context.Context, m *store.Memory, known []store.Me
 	return false
 }
 
-// learnedFrom reports whether the stored lesson k replaced a lesson of the
+// learnedFrom reports whether the live lesson k replaced a lesson of the
 // comment m comes from: one of k's origins has m's source and link. The
 // curator retires the lessons it merges or rewords, so their own rows are
 // no longer listed and only the origins remember the comment. k's own
-// source and link are not compared: the lessons of one comment share them.
-// An origin without a link does not say which of the reviewer's comments
-// on the pull request it was, so it matches nothing.
+// source and link are not compared: the live lessons of one comment share
+// them. A link that names no single comment (namesOneComment) matches
+// nothing.
 func learnedFrom(k, m *store.Memory) bool {
-	if m.URL == "" {
+	if !namesOneComment(m.URL) {
 		return false
 	}
 	return slices.ContainsFunc(k.Origins, func(o store.MemoryOrigin) bool {
 		return o.Source == m.Source && o.URL == m.URL
 	})
+}
+
+// retiredFrom reports whether the comment m comes from taught lessons that
+// were retired since: merged or reworded by the curator, folded into a
+// .factory/memory file in git mode (where no live row keeps their origins),
+// or retired by hand, which keeps the comment from being taught again too.
+// A retired row keeps its source and link, and they are the comment's
+// alone when the link names one comment (namesOneComment). Live rows with
+// them are not read here: they are the comment's other lessons, which share
+// both.
+func (r *run) retiredFrom(ctx context.Context, m *store.Memory) bool {
+	if !namesOneComment(m.URL) {
+		return false
+	}
+	retired, err := r.e.Store.ListMemory(ctx, store.MemoryFilter{Repo: m.Repo, Kind: store.MemoryLesson, Source: m.Source,
+		Retired: store.RetiredOnly, Limit: checkedLessons})
+	if err != nil {
+		r.log.Warn("could not read the retired lessons of a review", "source", m.Source, "err", err)
+		return false
+	}
+	// A source that ends with ":" would be a prefix filter: compare here.
+	return slices.ContainsFunc(retired, func(k store.Memory) bool { return k.Source == m.Source && k.URL == m.URL })
+}
+
+// namesOneComment reports whether a review's link names one comment, so
+// that it tells that comment's lessons from those of the reviewer's other
+// comments on the pull request, which have the same source. A comment's
+// link is a page with a fragment for the comment: GitHub
+// #discussion_r…, #pullrequestreview-… and #issuecomment-…, GitLab
+// #note_…, Forgejo #issuecomment-…, Bitbucket #comment-…. Forgejo gives a
+// review summary the pull request's own page, its delivery naming no
+// review, and Bitbucket does for a comment without a link of its own: a
+// link without a fragment is the same for all of them, so it names none
+// and counts as no link.
+func namesOneComment(link string) bool {
+	u, err := url.Parse(link)
+	return err == nil && u.Fragment != ""
 }
 
 // fileHunk returns the part of a unified diff that is about path: the hunk

@@ -260,3 +260,22 @@ func TestLessonsPromptFencesWhatPeopleWrote(t *testing.T) {
 	assert.NotContains(t, got, "known-lessons")
 	assert.Contains(t, got, "<diff-")
 }
+
+// The search by words finds a lesson stored word for word that the listing
+// did not hold (none here): a lesson the curator wrote counts, whatever its
+// source; a fact with the same words is no lesson.
+func TestTheWordSearchKnowsACuratedLesson(t *testing.T) {
+	const repo = "github/acme/api"
+	r := testRun(t, store.Request{Surface: "github", Kind: store.KindFeedback, Repo: repo})
+	ctx := context.Background()
+	require.NoError(t, r.e.Store.AddMemory(ctx, &store.Memory{Repo: repo, Kind: store.MemoryLesson, Skill: "fix-bug",
+		Source: store.CuratorSource("cur_1"), Content: "Wrap every returned error with %w."}))
+	require.NoError(t, r.e.Store.AddMemory(ctx, &store.Memory{Repo: repo, Kind: store.MemoryFact, Source: "session:ses_1",
+		Content: "The release branch is main."}))
+	candidate := func(content string) *store.Memory {
+		return &store.Memory{Repo: repo, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(12, "ana"),
+			URL: "https://github.com/acme/api/pull/12#discussion_r1", Content: content}
+	}
+	assert.True(t, r.lessonKnown(ctx, candidate("wrap every returned error with %w"), nil), "the curated lesson's words")
+	assert.False(t, r.lessonKnown(ctx, candidate("The release branch is main."), nil), "a fact is no lesson")
+}
