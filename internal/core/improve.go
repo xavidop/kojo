@@ -460,9 +460,34 @@ func (e *Engine) ProposalApproved(ctx context.Context, id, by string, detail map
 		return p, err
 	}
 	e.dropDrafts(ctx, p)
+	e.useFlags(ctx, p, by)
 	e.Metrics.proposalOutcome(p.Scope, p.Skill, store.ProposalApproved)
 	e.auditProposal(ctx, by, "", "skill.proposal.approve", p, detail)
 	return p, nil
+}
+
+// useFlags marks used, by an approved proposal, the flags of its evidence
+// that its rationale cites. The others stay open for the next proposal. A
+// failure is logged: the approval stands.
+func (e *Engine) useFlags(ctx context.Context, p *store.Proposal, by string) {
+	cited := map[string]bool{}
+	for _, c := range p.Rationale {
+		for _, ref := range c.Evidence {
+			cited[ref] = true
+		}
+	}
+	var ids []string
+	for _, item := range p.Evidence {
+		if item.Kind == store.EvidenceFlag && item.FlagID != "" && cited[item.Ref] {
+			ids = append(ids, item.FlagID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if _, err := e.Store.DecideFlags(ctx, ids, store.FlagUsed, by, p.ID, ""); err != nil {
+		e.Log.Warn("mark the flags an approved proposal used", "proposal", p.ID, "err", err)
+	}
 }
 
 // RejectProposal closes a proposal a person turned down and deletes its

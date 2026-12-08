@@ -3,17 +3,22 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 )
 
 // The evidence a proposal is written from: what the goal critic rejected,
-// what maintainers taught in reviews, and what became of the pull requests a
-// skill produced. All of it is read from what the factory already stores.
+// what maintainers taught in reviews, what became of the pull requests a
+// skill produced, the knowledge its runs flagged, what people told it while
+// it worked or asked of its plans and pull requests, and where its runs
+// struggled. All of it is read from what the factory already stores.
 
 const (
 	// maxCriticEvidence, maxLessonEvidence and maxPREvidence bound how many
@@ -22,6 +27,34 @@ const (
 	maxCriticEvidence = 10
 	maxLessonEvidence = 20
 	maxPREvidence     = 10
+)
+
+// The same for the kinds read from flags, messages, follow-ups and the
+// skill's steps.
+const maxFlagEvidence, maxMessageEvidence, maxRevisionEvidence, maxFollowUpEvidence, maxTraceEvidence = 10, 10, 5, 10, 10
+
+// traceRuns is how many of the skill's newest runs the trace evidence reads
+// the steps and fallbacks of.
+const traceRuns = 20
+
+// evidenceChars bounds what the model is shown of a message or a follow-up,
+// in characters.
+const evidenceChars = 600
+
+// How a skill run's last attempt ended before it finished: the ended key of
+// its skill.run audit entry, empty when it finished.
+const (
+	endedStepLimit = "step_limit"
+	endedTimeout   = "timeout"
+)
+
+// A trace shows a command that failed this many times in one run, its first
+// traceCommandChars characters and the last line of its stderr, at most
+// traceLineChars.
+const (
+	traceFailures     = 3
+	traceCommandChars = 200
+	traceLineChars    = 300
 )
 
 // skillRun is one real run of a skill: a skill.run audit entry joined with
@@ -35,7 +68,10 @@ type skillRun struct {
 	Version  string
 	Passed   bool
 	Attempts int
-	At       time.Time
+	// Ended is endedStepLimit or endedTimeout when the last attempt stopped
+	// before it finished, empty otherwise.
+	Ended string
+	At    time.Time
 }
 
 // skillRuns lists the skill runs of real sessions since a time, newest
@@ -61,12 +97,13 @@ func (e *Engine) skillRuns(ctx context.Context, since time.Time) ([]skillRun, er
 			continue
 		}
 		var d struct {
-			Passed   bool `json:"passed"`
-			Attempts int  `json:"attempts"`
+			Passed   bool   `json:"passed"`
+			Attempts int    `json:"attempts"`
+			Ended    string `json:"ended"`
 		}
 		_ = json.Unmarshal(a.Detail, &d)
 		out = append(out, skillRun{Skill: a.Target, SessionID: a.SessionID, Repo: ses.Repo, Version: ses.SkillSHAs[a.Target],
-			Passed: d.Passed, Attempts: d.Attempts, At: a.At})
+			Passed: d.Passed, Attempts: d.Attempts, Ended: d.Ended, At: a.At})
 	}
 	return out, nil
 }
@@ -116,18 +153,23 @@ func (e *Engine) gather(ctx context.Context, runs []skillRun, scope string, sk *
 		ev.detail[item.Ref] = text
 	}
 
-	shown := 0
+	// The skill's runs in the scope and the window, newest first. A
+	// dashboard-managed or built-in skill is judged on the runs of the
+	// version in use. A git-backed one is identified by the commit of its
+	// repository, which moves with every push, so all its runs count.
+	var inScope []skillRun
 	for _, run := range runs {
 		if run.Skill != sk.Name || run.At.Before(from) || (repo != "" && run.Repo != repo) {
 			continue
 		}
-		// A dashboard-managed or built-in skill is judged on the runs of
-		// the version in use. A git-backed one is identified by the commit
-		// of its repository, which moves with every push, so all its runs
-		// count.
 		if sk.SHA == "" && run.Version != sk.Revision {
 			continue
 		}
+		inScope = append(inScope, run)
+	}
+
+	shown := 0
+	for _, run := range inScope {
 		ev.Runs++
 		if run.Passed {
 			ev.Accepted++
@@ -216,7 +258,392 @@ func (e *Engine) gather(ctx context.Context, runs []skillRun, scope string, sk *
 			At: at, Text: text}, shown, maxPREvidence, text)
 		shown++
 	}
+
+	// What follows came from people and from models that read outside
+	// text: it reaches the model only inside the evidence fence (text).
+	flags, err := e.flagEvidence(ctx, scope, sk.Name, from)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range flags {
+		add(store.Evidence{Kind: store.EvidenceFlag, FlagID: f.ID, SessionID: f.SessionID, Repo: f.Repo, At: f.CreatedAt,
+			Text: evidenceText(f.What, 300)}, i, maxFlagEvidence, flagDetail(f))
+	}
+
+	repoOf := map[string]string{}
+	var sessionIDs []string
+	for _, run := range inScope {
+		if _, ok := repoOf[run.SessionID]; !ok {
+			repoOf[run.SessionID] = run.Repo
+			sessionIDs = append(sessionIDs, run.SessionID)
+		}
+	}
+	atWork, toPlanner, err := e.messageEvidence(ctx, sessionIDs, sk.Name)
+	if err != nil {
+		return nil, err
+	}
+	for i, m := range atWork {
+		who := "a person told the skill while it worked"
+		if m.DeliveredTo == readerOrchestrator {
+			who = "a person told the session while the skill was at work in it"
+		}
+		add(store.Evidence{Kind: store.EvidenceMessage, SessionID: m.SessionID, Repo: repoOf[m.SessionID], At: m.CreatedAt,
+			Text: evidenceText(m.Text, 300)}, i, maxMessageEvidence, who+": "+evidenceText(m.Text, evidenceChars))
+	}
+	for i, m := range toPlanner {
+		add(store.Evidence{Kind: store.EvidencePlanRevision, SessionID: m.SessionID, Repo: repoOf[m.SessionID], At: m.CreatedAt,
+			Text: evidenceText(m.Text, 300)}, i, maxRevisionEvidence,
+			"a person asked for a revised plan before the skill ran: "+evidenceText(m.Text, evidenceChars))
+	}
+
+	followUps, err := e.followUpEvidence(ctx, repo, sk.Name, from)
+	if err != nil {
+		return nil, err
+	}
+	for i, s := range followUps {
+		n := s.Request.Number
+		add(store.Evidence{Kind: store.EvidenceFollowUp, SessionID: s.ID, Repo: s.Repo, Number: n, At: s.CreatedAt,
+			Text: evidenceText(s.Request.Text, 300)}, i, maxFollowUpEvidence,
+			fmt.Sprintf("after pull request #%d of %s opened, a person asked for more: %s", n, s.Repo, evidenceText(s.Request.Text, evidenceChars)))
+	}
+
+	traces, err := e.traceEvidence(ctx, inScope, sk.Name)
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range traces {
+		add(item, i, maxTraceEvidence, item.Text)
+	}
 	return ev, nil
+}
+
+// flagEvidence lists the open flags about a skill of a scope that its runs
+// raised since from, newest first. A flag's Scope is the scope the skill
+// resolved in when it was raised (flagScope), not the repository of the
+// session: a flag about an org skill raised in a repository's session is
+// evidence for the org's proposal.
+func (e *Engine) flagEvidence(ctx context.Context, scope, skill string, from time.Time) ([]store.Flag, error) {
+	const page = 200
+	var out []store.Flag
+	f := store.FlagFilter{Scope: scope, About: store.FlagAboutSkill, Skill: skill, Status: store.FlagOpen, Limit: page}
+	for {
+		list, err := e.Store.ListFlags(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		for _, fl := range list {
+			// Newest first: the rest are older still.
+			if fl.CreatedAt.Before(from) {
+				return out, nil
+			}
+			out = append(out, fl)
+		}
+		if len(list) < page {
+			return out, nil
+		}
+		f.Before = list[len(list)-1].ID
+	}
+}
+
+// flagDetail is what the model is shown of a flag: its kind, what it says,
+// the correction and how its run knew.
+func flagDetail(f store.Flag) string {
+	text := fmt.Sprintf("a run of the skill flagged knowledge in its instructions as %s: %s", f.Kind, evidenceText(f.What, maxFlagWhat))
+	if c := evidenceText(f.Correction, maxFlagCorrection); c != "" {
+		text += " What is right instead: " + c
+	}
+	if h := evidenceText(f.HowKnown, maxFlagHowKnown); h != "" {
+		text += " How it knew: " + h
+	}
+	return text
+}
+
+// messageEvidence reads what people told the sessions of a skill's runs:
+// atWork are the messages its subagent or the session's orchestrator read,
+// toPlanner the revisions asked of a plan for the skill. Both are newest
+// first. The store reads at most store.MaxMessageSessions sessions at once,
+// so the sessions are read in as many reads as they need.
+func (e *Engine) messageEvidence(ctx context.Context, sessionIDs []string, skill string) (atWork, toPlanner []store.SessionMessage, err error) {
+	ids := slices.Clone(sessionIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	var planner []store.SessionMessage
+	for len(ids) > 0 {
+		chunk := ids[:min(len(ids), store.MaxMessageSessions)]
+		ids = ids[len(chunk):]
+		list, err := e.Store.ListSessionMessagesOf(ctx, chunk)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, m := range list {
+			if m.Status != store.MessageDelivered {
+				continue
+			}
+			switch m.DeliveredTo {
+			case readerSubagent(skill), readerOrchestrator:
+				atWork = append(atWork, m)
+			case readerPlanner:
+				planner = append(planner, m)
+			}
+		}
+	}
+	// A session plans for one skill: its revisions are about the skill its
+	// plan.ask entries name.
+	plannedFor := map[string]bool{}
+	for _, m := range planner {
+		ok, seen := plannedFor[m.SessionID]
+		if !seen {
+			if ok, err = e.planAsked(ctx, m.SessionID, skill); err != nil {
+				return nil, nil, err
+			}
+			plannedFor[m.SessionID] = ok
+		}
+		if ok {
+			toPlanner = append(toPlanner, m)
+		}
+	}
+	newestMessagesFirst(atWork)
+	newestMessagesFirst(toPlanner)
+	return atWork, toPlanner, nil
+}
+
+// planAsked reports whether a session asked a person to approve a plan for
+// skill.
+func (e *Engine) planAsked(ctx context.Context, sessionID, skill string) (bool, error) {
+	entries, err := e.Store.ListAudit(ctx, store.AuditFilter{SessionID: sessionID, Action: "plan.ask", Limit: 100})
+	if err != nil {
+		return false, err
+	}
+	for _, a := range entries {
+		var d struct {
+			Skill string `json:"skill"`
+		}
+		if json.Unmarshal(a.Detail, &d) == nil && d.Skill == skill {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// newestMessagesFirst sorts messages by when they were written, newest
+// first: by session and then sequence where the times are equal.
+func newestMessagesFirst(list []store.SessionMessage) {
+	slices.SortStableFunc(list, func(a, b store.SessionMessage) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		if c := strings.Compare(b.SessionID, a.SessionID); c != 0 {
+			return c
+		}
+		return b.Seq - a.Seq
+	})
+}
+
+// followUpEvidence lists the follow-up sessions since from in which a
+// person's mention asked for more on a pull request of the skill, newest
+// first: in repo, or in every repository for an empty one. A failed check
+// is not a person asking, and a pull request the store does not record as
+// kōjō's is not the skill's.
+func (e *Engine) followUpEvidence(ctx context.Context, repo, skill string, from time.Time) ([]store.Session, error) {
+	list, err := e.Store.ListSessions(ctx, store.SessionFilter{Repo: repo, Since: from, FollowUps: true, WithoutDiff: true, Limit: 2000})
+	if err != nil {
+		return nil, err
+	}
+	type pull struct {
+		repo   string
+		number int
+	}
+	skillOf := map[pull]bool{}
+	var out []store.Session
+	for _, s := range list {
+		fu := s.Request.FollowUp
+		if fu == nil || fu.Trigger != store.FollowUpMention || s.Request.Number <= 0 || s.Request.DryRun {
+			continue
+		}
+		key := pull{s.Repo, s.Request.Number}
+		ok, seen := skillOf[key]
+		if !seen {
+			pr, err := e.Store.GetPullRequest(ctx, s.Repo, s.Request.Number)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			ok = pr != nil && (pr.Skill == skill || contains(pr.Skills, skill))
+			skillOf[key] = ok
+		}
+		if ok {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// traceEvidence reads where the skill's newest runs struggled, from their
+// steps and audit entries: each run that stopped before it finished, each
+// reason it ran on kōjō's agent instead of its engine with how often, and
+// in each run the command that failed most, when it failed traceFailures
+// times or more. runs are the skill's runs in the scope, newest first; the
+// items come newest first.
+func (e *Engine) traceEvidence(ctx context.Context, runs []skillRun, skill string) ([]store.Evidence, error) {
+	runs = runs[:min(len(runs), traceRuns)]
+	var out []store.Evidence
+	for _, run := range runs {
+		var text string
+		switch run.Ended {
+		case endedStepLimit:
+			text = "a run used all its steps without finishing"
+		case endedTimeout:
+			text = "a run on a coding-agent CLI took longer than its timeout without finishing"
+		default:
+			continue
+		}
+		out = append(out, store.Evidence{Kind: store.EvidenceTrace, SessionID: run.SessionID, Repo: run.Repo, At: run.At, Text: text})
+	}
+
+	// The sessions of the runs, once each.
+	var sessions []skillRun
+	seen := map[string]bool{}
+	for _, run := range runs {
+		if !seen[run.SessionID] {
+			seen[run.SessionID] = true
+			sessions = append(sessions, run)
+		}
+	}
+
+	type fallbacks struct {
+		count   int
+		engines []string
+		newest  store.AuditEntry
+		run     skillRun
+	}
+	byReason := map[string]*fallbacks{}
+	var reasons []string
+	for _, run := range sessions {
+		entries, err := e.Store.ListAudit(ctx, store.AuditFilter{SessionID: run.SessionID, Action: "agent.fallback", Target: skill, Limit: 100})
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range entries {
+			var d struct {
+				Engine string `json:"engine"`
+				Reason string `json:"reason"`
+			}
+			_ = json.Unmarshal(a.Detail, &d)
+			reason := evidenceText(d.Reason, traceLineChars)
+			if reason == "" {
+				continue
+			}
+			g := byReason[reason]
+			if g == nil {
+				g = &fallbacks{newest: a, run: run}
+				byReason[reason] = g
+				reasons = append(reasons, reason)
+			}
+			g.count++
+			if engine := evidenceText(d.Engine, 64); engine != "" && !contains(g.engines, engine) {
+				g.engines = append(g.engines, engine)
+			}
+			if a.At.After(g.newest.At) {
+				g.newest, g.run = a, run
+			}
+		}
+	}
+	for _, reason := range reasons {
+		g := byReason[reason]
+		engine := "its engine"
+		if len(g.engines) > 0 {
+			engine = strings.Join(g.engines, ", ")
+		}
+		out = append(out, store.Evidence{Kind: store.EvidenceTrace, SessionID: g.run.SessionID, Repo: g.run.Repo, At: g.newest.At,
+			Text: fmt.Sprintf("%d time(s) in its last %d run(s) it ran on kōjō's agent instead of %s: %s", g.count, len(runs), engine, reason)})
+	}
+
+	for _, run := range sessions {
+		steps, err := e.Store.ListSteps(ctx, run.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		for _, text := range failingCommands(steps, skill) {
+			out = append(out, store.Evidence{Kind: store.EvidenceTrace, SessionID: run.SessionID, Repo: run.Repo, At: run.At, Text: text})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b store.Evidence) int { return b.At.Compare(a.At) })
+	return out, nil
+}
+
+// failingCommands describes, for each run of skill in one session's steps,
+// the command of kōjō's exec tool that failed most in it, when it failed
+// traceFailures times or more: its first characters, the exit code and the
+// last line of the stderr of its last failure. A CLI's own shell tool is
+// left out: its steps are under the CLI's run, not the skill's.
+func failingCommands(steps []store.Step, skill string) []string {
+	type tally struct {
+		failed, exit int
+		stderr       string
+	}
+	runs := map[string]map[string]*tally{} // subagent step → command → failures
+	var order []string
+	commands := map[string][]string{} // subagent step → commands in order
+	for _, st := range steps {
+		if st.Kind == store.StepSubagent && st.Name == skill {
+			runs[st.ID] = map[string]*tally{}
+			order = append(order, st.ID)
+		}
+	}
+	for _, st := range steps {
+		byCommand := runs[st.ParentID]
+		if st.Kind != store.StepExec || st.Name != skills.ToolExec || byCommand == nil || len(st.Output) == 0 {
+			continue
+		}
+		var in struct {
+			Command string `json:"command"`
+		}
+		var out struct {
+			ExitCode int    `json:"exit_code"`
+			Stderr   string `json:"stderr"`
+		}
+		if json.Unmarshal(st.Input, &in) != nil || json.Unmarshal(st.Output, &out) != nil || out.ExitCode == 0 || strings.TrimSpace(in.Command) == "" {
+			continue
+		}
+		t := byCommand[in.Command]
+		if t == nil {
+			t = &tally{}
+			byCommand[in.Command] = t
+			commands[st.ParentID] = append(commands[st.ParentID], in.Command)
+		}
+		t.failed++
+		t.exit, t.stderr = out.ExitCode, out.Stderr
+	}
+	var texts []string
+	for _, id := range order {
+		var worst string
+		for _, cmd := range commands[id] {
+			if worst == "" || runs[id][cmd].failed > runs[id][worst].failed {
+				worst = cmd
+			}
+		}
+		t := runs[id][worst]
+		if t == nil || t.failed < traceFailures {
+			continue
+		}
+		text := fmt.Sprintf("in one run the command `%s` failed %d times, the last with exit %d", evidenceText(worst, traceCommandChars), t.failed, t.exit)
+		if line := lastLine(t.stderr); line != "" {
+			text += "; the last line of its stderr: " + evidenceText(line, traceLineChars)
+		}
+		texts = append(texts, text)
+	}
+	return texts
+}
+
+// evidenceText makes text from outside one line of at most n characters,
+// without control or format characters, and marks it when it was cut.
+func evidenceText(s string, n int) string {
+	// plainLine cuts at its limit; a text's byte length is at least its
+	// character count, so this only flattens it.
+	s = plainLine(s, len(s))
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
 }
 
 // criticFailures reads what the goal critic held against a skill's results in
@@ -273,12 +700,17 @@ func lastBytes(s string, n int) string {
 	return "…" + s
 }
 
-// text renders the evidence for the model: the numbers first, then one
-// paragraph per item under its reference.
+// evidenceKinds names each kind of evidence for the model.
+var evidenceKinds = map[string]string{store.EvidenceCritic: "goal critic", store.EvidenceLesson: "lesson", store.EvidencePullRequest: "pull request",
+	store.EvidenceFlag: "knowledge flag", store.EvidenceMessage: "message", store.EvidencePlanRevision: "plan revision",
+	store.EvidenceFollowUp: "follow-up", store.EvidenceTrace: "trace"}
+
+// text renders the evidence for the model: one paragraph per item under its
+// reference.
 func (ev *evidence) text() string {
 	var b strings.Builder
 	for _, item := range ev.Items {
-		kind := map[string]string{store.EvidenceCritic: "goal critic", store.EvidenceLesson: "lesson", store.EvidencePullRequest: "pull request"}[item.Kind]
+		kind := evidenceKinds[item.Kind]
 		fmt.Fprintf(&b, "%s (%s, %s", item.Ref, kind, item.At.UTC().Format("2006-01-02"))
 		if item.Repo != "" {
 			b.WriteString(", " + item.Repo)

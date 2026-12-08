@@ -714,6 +714,10 @@ func TestAgentRunStopsAtMaxSteps(t *testing.T) {
 	out := outputOf(t, runs[0])
 	assert.Equal(t, "step_limit", out["outcome"])
 	assert.EqualValues(t, 2, out["turns"])
+	// Self-improvement's trace evidence reads how the run ended.
+	ran := auditOf(t, x.h, id, "skill.run")
+	require.Len(t, ran, 1)
+	assert.Equal(t, "step_limit", detailOf(t, ran[0])["ended"])
 }
 
 // A CLI that exits before it reports fails the attempt with the end of its
