@@ -669,7 +669,7 @@
       "properties": {
         "value": {
           "type": "string",
-          "description": "Value is the secret, usually \"${ANTHROPIC_API_KEY}\"."
+          "description": "Value is the secret, usually \"${ANTHROPIC_API_KEY}\". At least 8\nbytes: kōjō takes the value out of what an MCP server answers, and a\nshorter one cannot be kept out of a text."
         },
         "header": {
           "type": "string",

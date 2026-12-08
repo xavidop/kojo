@@ -615,7 +615,7 @@ alerts:
 
 | Key | Type | Description |
 |---|---|---|
-| `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". **Required.** |
+| `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". At least 8 bytes: kōjō takes the value out of what an MCP server answers, and a shorter one cannot be kept out of a text. **Required.** |
 | `header` | string | Header is the request header the value goes in. Default "Authorization". |
 | `format` | string | Format is a printf format with one %s that turns the value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
 | `hosts` | list of strings | Hosts are the only hosts the credential may be sent to, written as egress entries: a hostname or "*.domain" for ports 443 and 80, or either with ":port" for that port only. An engine, an MCP server, a plugin or a kit that names the credential for another host is refused. Empty means any host the day-2 objects name. |

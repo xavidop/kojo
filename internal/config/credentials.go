@@ -12,7 +12,9 @@ import (
 // `credentials`. kojo-proxy sets it on requests to the hosts the kit
 // allows it for; a sandbox only ever sees a placeholder.
 type NamedCredential struct {
-	// Value is the secret, usually "${ANTHROPIC_API_KEY}".
+	// Value is the secret, usually "${ANTHROPIC_API_KEY}". At least 8
+	// bytes: kōjō takes the value out of what an MCP server answers, and a
+	// shorter one cannot be kept out of a text.
 	Value string `yaml:"value" json:"value" jsonschema:"required"`
 	// Header is the request header the value goes in. Default
 	// "Authorization".
@@ -71,6 +73,12 @@ func (c NamedCredential) HeaderValue() string {
 	return fmt.Sprintf(f, c.Value)
 }
 
+// minCredentialBytes is the shortest value a named credential may have. The
+// value is taken out, as text, of what an MCP server that was given it
+// answers (redact in internal/core/mcptools.go): one of a few bytes would
+// take ordinary text out of every answer, and is no secret either.
+const minCredentialBytes = 8
+
 var (
 	credentialNameRE = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 	headerTokenRE    = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -90,8 +98,12 @@ func (b *Boot) validateCredentials() []error {
 		if forges[name] {
 			bad("credentials.%s: the name belongs to the configured forge of that name", name)
 		}
-		if strings.TrimSpace(c.Value) == "" {
+		switch {
+		case strings.TrimSpace(c.Value) == "":
 			bad("credentials.%s.value is empty", name)
+		case len(c.Value) < minCredentialBytes:
+			// The value itself is not quoted.
+			bad("credentials.%s.value is %d bytes: a credential shorter than %d bytes cannot be kept out of what a server answers", name, len(c.Value), minCredentialBytes)
 		}
 		if strings.IndexFunc(c.Value, unicode.IsControl) >= 0 {
 			bad("credentials.%s.value contains a control character, which would inject a header", name)
