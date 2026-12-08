@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,9 +111,10 @@ type opsFixture struct {
 	e  *Engine
 	in curateInput
 	at func(h int) time.Time
-	// fact1 to gone are M1 to M10 of the set, lessonA1 also L1, note N1.
+	// fact1 to gone are M1 to M10 of the set, skilled M11, oldLesson M12;
+	// lessonA1 is also L1, note N1.
 	fact1, fact2, proc, legacy, big, lessonA1, lessonA2, lessonB, curated, gone, note *store.Memory
-	personal, other, org                                                              *store.Memory
+	skilled, oldLesson, personal, other, org                                          *store.Memory
 	flag1, flag2                                                                      *store.Flag
 	// d1 is the newest proposal a person decided, d3 the third newest.
 	d1, d3 *store.Curation
@@ -121,6 +123,17 @@ type opsFixture struct {
 const (
 	deployLink = "https://wiki.acme.test/@team/deploy"
 	reviewURL  = "https://forgejo.acme.test/acme/api/pulls/"
+)
+
+// Links S1's result held that an add may not carry: one with a zero-width
+// space, one with a bidi override, one with a space, one of 2,049 bytes;
+// and one of 2,048 bytes, which it may.
+var (
+	zeroWidthLink = "https://wiki.acme.test/dep" + string(rune(0x200b)) + "loy"
+	overrideLink  = "https://wiki.acme.test/" + string(rune(0x202e)) + "yolped"
+	spacedLink    = "https://wiki.acme.test/deploy page"
+	longestLink   = "https://wiki.acme.test/" + strings.Repeat("a", 2048-len("https://wiki.acme.test/"))
+	tooLongLink   = longestLink + "a"
 )
 
 func newOpsFixture(t *testing.T) *opsFixture {
@@ -161,8 +174,13 @@ func newOpsFixture(t *testing.T) *opsFixture {
 	f.other.Repo = "forgejo/acme/web"
 	f.org = mem(store.MemoryFact, "seed", "Every repository uses conventional commits.", 14)
 	f.org.Repo = ""
+	f.skilled = mem(store.MemoryFact, "session:ses_4", "Bug fixes keep the reproduction script in hack/.", 15)
+	f.skilled.Skill = "fix-bug"
+	// A review lesson an older replica saved without a kind.
+	f.oldLesson = lesson("fix-bug", store.ReviewSource(10, "ed"), reviewURL+"10#issuecomment-10", "Link the issue in a fix.", 16)
+	f.oldLesson.Kind = ""
 	addMemories(t, f.e, f.fact1, f.fact2, f.proc, f.legacy, f.big, f.lessonA1, f.lessonA2, f.lessonB, f.curated, f.gone, f.note,
-		f.personal, f.other, f.org)
+		f.personal, f.other, f.org, f.skilled, f.oldLesson)
 	scope := store.RepoScope(curateRepo)
 	f.flag1 = &store.Flag{Scope: scope, Repo: curateRepo, Kind: "wrong", About: store.FlagAboutMemory, Subject: f.fact1.ID, What: "moved"}
 	f.flag2 = &store.Flag{Scope: scope, Repo: curateRepo, Kind: "missing", About: store.FlagAboutOther, What: "no word on deploys"}
@@ -175,12 +193,13 @@ func newOpsFixture(t *testing.T) *opsFixture {
 	require.NoError(t, err)
 
 	ws := &workingSet{Flags: []store.Flag{*f.flag1, *f.flag2}, Lessons: []store.Memory{*f.lessonA1}, Notes: []store.Memory{*f.note}}
-	for _, m := range []*store.Memory{f.fact1, f.fact2, f.proc, f.legacy, f.big, f.lessonA1, f.lessonA2, f.lessonB, f.curated, f.gone} {
+	for _, m := range []*store.Memory{f.fact1, f.fact2, f.proc, f.legacy, f.big, f.lessonA1, f.lessonA2, f.lessonB, f.curated, f.gone,
+		f.skilled, f.oldLesson} {
 		ws.Memories = append(ws.Memories, *m)
 	}
 	ws.number()
 	for ref, id := range map[string]string{"F1": f.flag1.ID, "M1": f.fact1.ID, "M6": f.lessonA1.ID, "M10": f.gone.ID,
-		"L1": f.lessonA1.ID, "N1": f.note.ID} {
+		"M11": f.skilled.ID, "M12": f.oldLesson.ID, "L1": f.lessonA1.ID, "N1": f.note.ID} {
 		ev, ok := ws.ref(ref)
 		require.True(t, ok, ref)
 		require.Equal(t, id, ev.FlagID+ev.MemoryID, ref)
@@ -191,7 +210,7 @@ func newOpsFixture(t *testing.T) *opsFixture {
 		store.Evidence{Ref: "S1", Kind: store.EvidenceSource, Server: "linear"},
 		store.Evidence{Ref: "S2", Kind: store.EvidenceSource, Server: "linear"})
 	f.in = curateInput{Scope: scope, Set: ws, Refs: refs, SourceLinks: map[string][]string{
-		"S1": {deployLink},
+		"S1": {deployLink, zeroWidthLink, overrideLink, spacedLink, longestLink, tooLongLink},
 		"S2": {"https://docs.acme.test/build"},
 	}}
 
@@ -271,9 +290,19 @@ func TestCheckCuration(t *testing.T) {
 	}
 	long := func(n int) string { return strings.Repeat("y", n) }
 
+	many := func(n int) []string {
+		var ids []string
+		for i := range n {
+			ids = append(ids, fmt.Sprintf("mem_%03d", i))
+		}
+		return ids
+	}
+
 	for _, c := range []struct {
-		name    string
-		git     bool
+		name string
+		git  bool
+		// scope is the pass's scope when it is not the fixture's.
+		scope   string
 		ops     []store.CurationOp
 		kept    []store.CurationOp
 		dropped []string
@@ -325,12 +354,19 @@ func TestCheckCuration(t *testing.T) {
 		{name: "the organization's memory in a repository's pass",
 			ops:     []store.CurationOp{retire(f.org.ID, "stale", "M1")},
 			dropped: []string{"operation 1 (retire): " + f.org.ID + " is a memory of another scope"}},
+		{name: "a repository's memory in the organization's pass", scope: store.ScopeOrg,
+			ops:     []store.CurationOp{retire(f.fact1.ID, "stale", "M1")},
+			dropped: []string{"operation 1 (retire): " + f.fact1.ID + " is a memory of another scope"}},
 		{name: "an ID that names nothing",
 			ops:     []store.CurationOp{retire("mem_nothing", "stale", "M1"), retire("M77", "stale", "M1")},
 			dropped: []string{"operation 1 (retire): mem_nothing is not a memory", "operation 2 (retire): M77 is not a memory"}},
 		{name: "a merge of one",
 			ops:     []store.CurationOp{merge("x", ids("M1"), "M1"), merge("x", nil, "M1")},
 			dropped: []string{"operation 1 (merge): a merge needs two or more memories", "operation 2 (merge): a merge needs two or more memories"}},
+		{name: "a merge of more than 150",
+			ops: []store.CurationOp{merge("x", many(151), "M1"), merge("x", many(150), "M1")},
+			// 150 pass the count and are read; the first names nothing.
+			dropped: []string{"operation 1 (merge): it names more than 150 memories", "operation 2 (merge): mem_000 is not a memory"}},
 		{name: "two references to one memory",
 			ops: []store.CurationOp{merge("x", ids("M6", "L1"), "M6", "L1"), merge("x", ids("M1", f.fact1.ID), "M1"),
 				retire("M6", "superseded", "L1")},
@@ -385,8 +421,15 @@ func TestCheckCuration(t *testing.T) {
 				with(add("x", "M1"), func(o *store.CurationOp) { o.Topic = long(81) }),
 				with(add("Deploys go through ops/deploy.sh.", "M1"), func(o *store.CurationOp) { o.Topic = " " + long(80) + " " })},
 			kept: numbered(with(fact("Deploys go through ops/deploy.sh.", "M1"), func(o *store.CurationOp) { o.Topic = long(80) })),
-			dropped: []string{"operation 1 (add): its topic is not one line of at most 80 characters",
-				"operation 2 (add): its topic is not one line of at most 80 characters"}},
+			dropped: []string{"operation 1 (add): its topic is not one plain line of at most 80 characters",
+				"operation 2 (add): its topic is not one plain line of at most 80 characters"}},
+		{name: "a topic with an invisible character",
+			ops: []store.CurationOp{with(add("x", "M1"), func(o *store.CurationOp) { o.Topic = "dep\u200bloys" }),
+				with(add("y", "M1"), func(o *store.CurationOp) { o.Topic = "\u202esyolped" }),
+				with(add("z", "M1"), func(o *store.CurationOp) { o.Topic = "deploys\u00adnotes" })},
+			dropped: []string{"operation 1 (add): its topic is not one plain line of at most 80 characters",
+				"operation 2 (add): its topic is not one plain line of at most 80 characters",
+				"operation 3 (add): its topic is not one plain line of at most 80 characters"}},
 		{name: "kinds the model cannot write",
 			ops: []store.CurationOp{with(merge("x", ids("M1", "M2"), "M1"), func(o *store.CurationOp) { o.Kind = "source" }),
 				with(rewrite("M3", "x", "M3"), func(o *store.CurationOp) { o.Kind = "nonsense" }),
@@ -420,6 +463,22 @@ func TestCheckCuration(t *testing.T) {
 				with(add("Bugs come with a failing test.", "M6"), func(o *store.CurationOp) { o.Skill = "fix-bug" })},
 			kept:    numbered(with(fact("Bugs come with a failing test.", "M6"), func(o *store.CurationOp) { o.Skill = "fix-bug" })),
 			dropped: []string{"operation 1 (add): its skill is not a skill's name"}},
+		{name: "a merge or a rewrite keeps the skill its memories share",
+			ops: []store.CurationOp{
+				with(merge("Deploys use ops/deploy.sh and the vault's staging key.", ids("M1", "M2"), "M1"),
+					func(o *store.CurationOp) { o.Skill = "write-tests" }),
+				with(rewrite("M11", "Bug fixes keep the reproduction script in hack/repro.", "M11"),
+					func(o *store.CurationOp) { o.Skill = "write-tests" }),
+				with(merge("Releases are tagged from main; CI runs on self-hosted runners.", ids("M3", "M4"), "M3"),
+					func(o *store.CurationOp) { o.Skill = "Not A Skill!" }),
+			},
+			kept: numbered(
+				store.CurationOp{Op: store.OpMerge, IDs: ids(f.fact1.ID, f.fact2.ID), Content: "Deploys use ops/deploy.sh and the vault's staging key.",
+					Kind: store.MemoryFact, Evidence: ev("M1"), Origins: []store.MemoryOrigin{ownOrigin(f.fact1), ownOrigin(f.fact2)}},
+				store.CurationOp{Op: store.OpRewrite, IDs: ids(f.skilled.ID), Content: "Bug fixes keep the reproduction script in hack/repro.",
+					Kind: store.MemoryFact, Skill: "fix-bug", Evidence: ev("M11"), Origins: []store.MemoryOrigin{ownOrigin(f.skilled)}},
+				store.CurationOp{Op: store.OpMerge, IDs: ids(f.proc.ID, f.legacy.ID), Content: "Releases are tagged from main; CI runs on self-hosted runners.",
+					Kind: store.MemoryFact, Evidence: ev("M3"), Origins: []store.MemoryOrigin{ownOrigin(f.proc), ownOrigin(f.legacy)}})},
 
 		// 6. Lessons stay lessons.
 		{name: "a merge of lessons of two skills",
@@ -429,6 +488,11 @@ func TestCheckCuration(t *testing.T) {
 			ops: []store.CurationOp{merge("x", ids("M1", "L1"), "L1"), merge("x", ids("M6", "M2"), "M6")},
 			dropped: []string{"operation 1 (merge): it merges lessons with memories that are not lessons",
 				"operation 2 (merge): it merges lessons with memories that are not lessons"}},
+		{name: "a merge of a lesson and a review's row without a kind",
+			// Its kind decides, not its source: a row an older replica saved
+			// from a review without a kind is not a lesson.
+			ops:     []store.CurationOp{merge("Name the failing test and link the issue.", ids("M6", "M12"), "M6", "M12")},
+			dropped: []string{"operation 1 (merge): it merges lessons with memories that are not lessons"}},
 		{name: "a rewrite of a lesson with kind fact",
 			ops: []store.CurationOp{with(rewrite("M7", " Keep a fix to the lines the bug needs, and say why. ", "M7"),
 				func(o *store.CurationOp) { o.Kind, o.Skill, o.Topic = "fact", "write-tests", "fixes" })},
@@ -496,11 +560,24 @@ func TestCheckCuration(t *testing.T) {
 				with(add("The build is described in the docs.", "S2"), func(o *store.CurationOp) { o.URL = deployLink }),
 				with(add("Deploy steps are on the wiki page.", "M1", "S1"), func(o *store.CurationOp) { o.URL = " " + deployLink + " " })},
 			kept: numbered(fact("Deploys are described on the team wiki.", "M1"), fact("The build is described in the docs.", "S2"),
-				with(fact("Deploy steps are on the wiki page.", "M1", "S1"), func(o *store.CurationOp) {
-					o.URL = "https://wiki.acme.test/@\u200bteam/deploy"
-				})),
+				// As the source gave it, mention and all: what writes the link
+				// into a chat message or a pull request defuses it there.
+				with(fact("Deploy steps are on the wiki page.", "M1", "S1"), func(o *store.CurationOp) { o.URL = deployLink })),
 			dropped: []string{"operation 1 (add): kept without its url, which no source it cites gave",
 				"operation 2 (add): kept without its url, which no source it cites gave"}},
+		{name: "a url with an invisible character, white space or over 2,048 bytes",
+			ops: []store.CurationOp{with(add("Deploys are on the wiki.", "S1"), func(o *store.CurationOp) { o.URL = zeroWidthLink }),
+				with(add("Deploy steps are on the wiki.", "S1"), func(o *store.CurationOp) { o.URL = overrideLink }),
+				with(add("The deploy page is on the wiki.", "S1"), func(o *store.CurationOp) { o.URL = spacedLink }),
+				with(add("The wiki has a long deploy page.", "S1"), func(o *store.CurationOp) { o.URL = tooLongLink }),
+				with(add("The wiki has the longest deploy page.", "S1"), func(o *store.CurationOp) { o.URL = longestLink })},
+			kept: numbered(fact("Deploys are on the wiki.", "S1"), fact("Deploy steps are on the wiki.", "S1"),
+				fact("The deploy page is on the wiki.", "S1"), fact("The wiki has a long deploy page.", "S1"),
+				with(fact("The wiki has the longest deploy page.", "S1"), func(o *store.CurationOp) { o.URL = longestLink })),
+			dropped: []string{"operation 1 (add): kept without its url, which holds white space or a control or format character",
+				"operation 2 (add): kept without its url, which holds white space or a control or format character",
+				"operation 3 (add): kept without its url, which holds white space or a control or format character",
+				"operation 4 (add): kept without its url, which is longer than 2048 bytes"}},
 		{name: "javascript: as a url",
 			ops: []store.CurationOp{with(add("Deploys are on the wiki.", "S1"), func(o *store.CurationOp) { o.URL = "javascript:alert(1)" }),
 				with(add("The merge carries no link.", "M1", "M2"), func(o *store.CurationOp) { o.URL = "ftp://wiki.acme.test/deploy" })},
@@ -530,10 +607,19 @@ func TestCheckCuration(t *testing.T) {
 			dropped: []string{"operation 1 (merge): a person turned the same operation down in proposal " + f.d1.ID,
 				"operation 2 (dismiss): a person turned the same operation down in proposal " + f.d1.ID,
 				"operation 3 (add): a person turned the same operation down in proposal " + f.d3.ID}},
+		// After 10: an operation the hand-in has kept already.
+		{name: "an operation repeated in one hand-in",
+			ops: []store.CurationOp{add("Deploys go through ops/deploy.sh."), add("Deploys go through ops/deploy.sh.", "M1"),
+				add("  deploys go through OPS/deploy.sh", "M2"), add("Releases go through ops/deploy.sh.", "M3")},
+			kept: numbered(fact("Deploys go through ops/deploy.sh.", "M1"), fact("Releases go through ops/deploy.sh.", "M3")),
+			// The position is the hand-in's, as in every line.
+			dropped: []string{"operation 1 (add): it cites no evidence the pass was shown",
+				"operation 3 (add): it repeats operation 2"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := f.in
 			in.Git = c.git
+			in.Scope = cmp.Or(c.scope, in.Scope)
 			kept, dropped, err := f.e.checkCuration(context.Background(), in, c.ops)
 			require.NoError(t, err)
 			assert.Equal(t, c.kept, kept)

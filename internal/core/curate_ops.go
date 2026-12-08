@@ -36,6 +36,8 @@ const (
 	// retire or a dismiss.
 	curateTopicChars  = 80
 	curateReasonChars = 300
+	// curateURLBytes bounds the link an add keeps.
+	curateURLBytes = 2048
 	// curateDecided is how many of the scope's proposals a person decided
 	// are read for the operations they turned down.
 	curateDecided = 5
@@ -143,14 +145,14 @@ type curateInput struct {
 }
 
 // checkCuration checks the operations the curator handed in, in their
-// order, and keeps those that pass, numbered O1, O2, ... What it reads of
-// the store is read now: a memory retired or moved since the set was built
-// fails. dropped has one line for each operation that went, and one for
-// each part of a kept one that was left out (references nobody showed the
-// pass, a url): "operation <n> (<op>): <why>", n its position in the
-// hand-in. The reasons are fixed words that hold no more of the model's
-// text than a reference, an ID or a kind, made one short line. err is a
-// store failure only.
+// order, and keeps those that pass and do not repeat one it kept (the same
+// opKey), numbered O1, O2, ... What it reads of the store is read now: a
+// memory retired or moved since the set was built fails. dropped has one
+// line for each operation that went, and one for each part of a kept one
+// that was left out (references nobody showed the pass, a url):
+// "operation <n> (<op>): <why>", n its position in the hand-in. The reasons
+// are fixed words that hold no more of the model's text than a reference,
+// an ID or a kind, made one short line. err is a store failure only.
 func (e *Engine) checkCuration(ctx context.Context, in curateInput, ops []store.CurationOp) ([]store.CurationOp, []string, error) {
 	c := &opCheck{e: e, in: in, refs: map[string]store.Evidence{}, servers: map[string]bool{}, rows: map[string]*store.Memory{},
 		claimed: map[string]int{}, declined: map[string]string{}}
@@ -179,16 +181,26 @@ func (e *Engine) checkCuration(ctx context.Context, in curateInput, ops []store.
 	}
 	var kept []store.CurationOp
 	var dropped []string
+	// repeats is, by opKey, the position of the kept operation that has it.
+	repeats := map[string]int{}
 	for i, raw := range ops {
 		label := fmt.Sprintf("operation %d (%s)", i+1, cmp.Or(plainLine(strings.ToLower(strings.TrimSpace(raw.Op)), 32), "-"))
 		k, why, err := c.check(ctx, raw)
 		if err != nil {
 			return nil, nil, err
 		}
+		key := ""
+		if why == "" {
+			key = opKey(k.op)
+			if p := repeats[key]; p > 0 {
+				why = fmt.Sprintf("it repeats operation %d", p)
+			}
+		}
 		if why != "" {
 			dropped = append(dropped, label+": "+why)
 			continue
 		}
+		repeats[key] = i + 1
 		for _, claim := range k.claims {
 			c.claimed[claim] = i + 1
 		}
@@ -417,8 +429,9 @@ func (c *opCheck) row(ctx context.Context, id string) (*store.Memory, error) {
 // replacement is checks 5 and 6 for a merge or a rewrite. What replaces
 // lessons is a lesson of their one skill, whatever kind and skill the model
 // wrote; anything else is a fact or a procedure: the kind the model wrote,
-// else the one the replaced memories share, else fact. Either way it keeps
-// the origins of what it replaces.
+// else the one the replaced memories share, else fact. Its skill is the one
+// the replaced memories share, or none, never the model's. Either way it
+// keeps the origins of what it replaces.
 func (c *opCheck) replacement(k *candidate, raw store.CurationOp) string {
 	var why string
 	if k.op.Content, k.op.Topic, why = memoryText(raw.Content, raw.Topic); why != "" {
@@ -436,12 +449,8 @@ func (c *opCheck) replacement(k *candidate, raw store.CurationOp) string {
 		if why != "" {
 			return why
 		}
-		skill := strings.TrimSpace(raw.Skill)
-		if skill != "" && !config.SkillNameRE.MatchString(skill) {
-			return "its skill is not a skill's name"
-		}
 		k.op.Kind = cmp.Or(kind, shared(k.rows, func(m *store.Memory) string { return m.Kind }), store.MemoryFact)
-		k.op.Skill = cmp.Or(skill, shared(k.rows, func(m *store.Memory) string { return m.Skill }))
+		k.op.Skill = shared(k.rows, func(m *store.Memory) string { return m.Skill })
 	case lessons < len(k.rows):
 		return "it merges lessons with memories that are not lessons"
 	default:
@@ -457,8 +466,9 @@ func (c *opCheck) replacement(k *candidate, raw store.CurationOp) string {
 }
 
 // addition is checks 5 and 9 for an add: its text, a fact or a procedure
-// (fact when it names none), a skill's name, and a url only when a source
-// it cites gave that link.
+// (fact when it names none), a skill's name, and a url only when it is one
+// http or https link of at most curateURLBytes bytes with no white space,
+// control or format character, which a source it cites gave.
 func (c *opCheck) addition(k *candidate, raw store.CurationOp) string {
 	var why string
 	if k.op.Content, k.op.Topic, why = memoryText(raw.Content, raw.Topic); why != "" {
@@ -476,13 +486,24 @@ func (c *opCheck) addition(k *candidate, raw store.CurationOp) string {
 	if link == "" {
 		return ""
 	}
+	if strings.ContainsFunc(link, func(r rune) bool { return unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf) }) {
+		k.notes = append(k.notes, "kept without its url, which holds white space or a control or format character")
+		return ""
+	}
+	if len(link) > curateURLBytes {
+		k.notes = append(k.notes, fmt.Sprintf("kept without its url, which is longer than %d bytes", curateURLBytes))
+		return ""
+	}
 	if u, err := url.Parse(link); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		k.notes = append(k.notes, "kept without its url, which is not an http or https link")
 		return ""
 	}
 	for _, ref := range k.op.Evidence {
 		if slices.Contains(c.in.SourceLinks[ref], link) {
-			k.op.URL = defuseMentions(link)
+			// Stored as the source gave it. Mentions in it are defused by
+			// what writes it into a chat message or a pull request
+			// description, as every outside text is there.
+			k.op.URL = link
 			return ""
 		}
 	}
@@ -557,17 +578,18 @@ func (c *opCheck) decision(k *candidate, raw store.CurationOp) string {
 }
 
 // memoryText checks the text of a memory an operation writes: content of 1
-// to maxMemoryBytes bytes and a topic of one line of at most
-// curateTopicChars characters, each trimmed. why is empty when they pass.
+// to maxMemoryBytes bytes and a topic of one plain line (no control or
+// format character) of at most curateTopicChars characters, each trimmed.
+// why is empty when they pass.
 func memoryText(content, topic string) (string, string, string) {
 	content, topic = strings.TrimSpace(content), strings.TrimSpace(topic)
 	if why := textWhy("content", content); why != "" {
 		return "", "", why
 	}
 	if utf8.RuneCountInString(topic) > curateTopicChars || strings.ContainsFunc(topic, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+		return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 	}) {
-		return "", "", fmt.Sprintf("its topic is not one line of at most %d characters", curateTopicChars)
+		return "", "", fmt.Sprintf("its topic is not one plain line of at most %d characters", curateTopicChars)
 	}
 	return content, topic, ""
 }
