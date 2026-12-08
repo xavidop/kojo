@@ -528,14 +528,15 @@ func lastText(msgs []models.Message) string {
 }
 
 // system is the subagent's whole world: the skill's instructions, the rules
-// of its environment, what the repository says about itself, and the
-// memory found for the task.
+// of its environment, what the repository says about itself, the memory
+// found for the task, and the team's notes on the sources behind its MCP
+// tools.
 func (a *agent) system(ctx context.Context, task string) string {
-	return a.systemBase(ctx) + a.r.memoryContext(ctx, a.sk, task)
+	return a.systemBase(ctx) + a.r.memoryContext(ctx, a.sk, task) + a.sourceNotes(ctx)
 }
 
-// systemBase is system without the memory, which a CLI's run gets in its
-// task instead (cliPrompt).
+// systemBase is system without the memory and the notes on sources, which
+// a CLI's run gets in its task instead (cliPrompt).
 func (a *agent) systemBase(ctx context.Context) string {
 	r := a.r
 	var b strings.Builder

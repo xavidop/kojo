@@ -643,9 +643,9 @@ func cliToolsNote(tools []string) string {
 }
 
 // cliPrompt is the task a CLI's run is given: what a.prompt says, an
-// interrupted run's warning, the memory found for the task, the messages
-// people sent the session, and on a retry the previous report and the
-// critic's feedback.
+// interrupted run's warning, the memory found for the task, the team's
+// notes on the sources behind its MCP tools, the messages people sent the
+// session, and on a retry the previous report and the critic's feedback.
 func (a *agent) cliPrompt(ctx context.Context, task string, values map[string]string, feedback, previous string, interrupted bool) string {
 	var b strings.Builder
 	b.WriteString(a.prompt(task, values))
@@ -654,6 +654,9 @@ func (a *agent) cliPrompt(ctx context.Context, task string, values map[string]st
 	}
 	if mem := strings.TrimSpace(a.r.memoryContext(ctx, a.sk, task)); mem != "" {
 		b.WriteString("\n\n" + mem)
+	}
+	if notes := strings.TrimSpace(a.sourceNotes(ctx)); notes != "" {
+		b.WriteString("\n\n" + notes)
 	}
 	// Messages are read when a run starts; those that come during it reach
 	// the next model call kōjō makes (docs/design.md §17.10, 3.10).

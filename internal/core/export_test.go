@@ -29,6 +29,16 @@ func PolicyFor(repoID, cloneURL string, sk *skills.Skill) sandbox.Policy {
 // cancellation, every d instead of every lease/4.
 func SetHeartbeat(e *Engine, d time.Duration) { e.heartbeat = d }
 
+// SourceNotesBlock is what a run offered servers is told about them: the
+// organization's notes, the repository's and the repository's note files
+// (run.noteFiles), each by server.
+func SourceNotesBlock(servers []string, org, repo, files map[string]string) string {
+	return sourceNotesBlock(servers, org, repo, files)
+}
+
+// SourceNoteBytes bounds one note as a skill is given it.
+const SourceNoteBytes = sourceNoteBytes
+
 // The bounds on what a coding-agent CLI's event stream may make of a run
 // (agentrun.go).
 const (
