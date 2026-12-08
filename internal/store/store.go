@@ -581,6 +581,13 @@ const (
 	StepAgent        StepKind = "agent"        // a skill's run on a coding-agent CLI
 )
 
+// StepPluginsLoad is the name of kōjō's own exec step under a CLI's run
+// (a StepAgent): the commands that make the CLI load the engine's plugins.
+// The core records the step under this name and a report tells it by this
+// name from the CLI's own tools, which are steps there too, so both read
+// it here.
+const StepPluginsLoad = "agent plugins load"
+
 // Step is one recorded action of a session. Steps are append-only and form
 // a tree through ParentID.
 type Step struct {

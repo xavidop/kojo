@@ -213,11 +213,6 @@ func mcpTool(st *store.Step, parent store.StepKind) bool {
 	return st.Kind == store.StepTool || st.Kind == store.StepExec && parent == store.StepAgent
 }
 
-// pluginsLoad is the name of kōjō's own step under a CLI's run: the
-// commands that make the CLI load the engine's plugins (loadPlugins in
-// internal/core).
-const pluginsLoad = "agent plugins load"
-
 // cliTool reports whether a tool step is a coding-agent CLI's own tool: a
 // tool or exec step under a CLI's run that is not a tool the bridge offers.
 // Under a run step only those are kōjō's, called through the bridge and
@@ -236,7 +231,7 @@ func cliTool(st *store.Step, parent store.StepKind) bool {
 // could give a tool of its own; a report shows the name and a fixed note
 // either way, and nothing the step carries.
 func kojoUnderRun(st *store.Step) bool {
-	return st.Kind == store.StepExec && st.Name == pluginsLoad
+	return st.Kind == store.StepExec && st.Name == store.StepPluginsLoad
 }
 
 // forgeSurface reports whether a request came from the forge that hosts

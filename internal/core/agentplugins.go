@@ -276,7 +276,7 @@ func (c *cliRun) loadPlugins(cfg agents.Config) (err error) {
 		return nil
 	}
 	r, a := c.r, c.a
-	_, done := r.step(c.ctx, c.step, store.StepExec, "agent plugins load", map[string]any{"engine": c.ch.Name, "commands": cmds})
+	_, done := r.step(c.ctx, c.step, store.StepExec, store.StepPluginsLoad, map[string]any{"engine": c.ch.Name, "commands": cmds})
 	var out []map[string]any
 	defer func() { done(out, err) }()
 	env := maps.Clone(c.ch.Adapter.Env(cfg))
