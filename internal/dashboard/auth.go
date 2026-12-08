@@ -230,13 +230,14 @@ func (a *auth) localName(host string) bool {
 	case name == "":
 		return false
 	case netguard.LowerASCII(name) == "localhost":
+		// Compared with A to Z lower-cased and nothing else, here and with
+		// public_url's host below: strings.EqualFold takes "localhoſt"
+		// (the long s) for localhost.
 		return true
 	}
 	if ip := net.ParseIP(name); ip != nil {
 		return ip.IsLoopback()
 	}
-	// Compared with A to Z lower-cased and nothing else: strings.EqualFold
-	// takes "localhoſt" (the long s) for localhost.
 	u, err := url.Parse(a.s.d.Boot.Server.PublicURL)
 	return err == nil && u.Hostname() != "" && netguard.LowerASCII(name) == netguard.LowerASCII(u.Hostname())
 }

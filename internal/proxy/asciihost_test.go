@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,4 +107,77 @@ func TestARequestHostOutsideASCIIIsDenied(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, []string{"EVIL.KOJO-CI.EXAMPLE"}, resolved)
 	mu.Unlock()
+}
+
+// TestARefusedHostOutsideASCIIIsRecordedEscaped: a host kojo-proxy refuses
+// for holding a byte outside ASCII is recorded with each such byte as %XX
+// (netguard.Printable): in the Decision (whose Host is the standalone
+// proxy's "egress refused" log line and whose Target is the proxy.deny
+// audit entry's target), in the proxy's own log line and in the 403's
+// message. Raw, evil.kojo-cİ.example reads like the allowlisted
+// evil.kojo-ci.example, and U+202E turns the rest of the line around. A
+// host in ASCII is recorded as before.
+func TestARefusedHostOutsideASCIIIsRecordedEscaped(t *testing.T) {
+	var logs strings.Builder
+	var logMu sync.Mutex
+	f := newFixture(t, func(o *Options) {
+		o.Resolver = func(_ context.Context, host string) ([]net.IP, error) {
+			return nil, &net.DNSError{Err: "the test resolves nothing", Name: host, IsNotFound: true}
+		}
+		o.Logger = slog.New(slog.NewTextHandler(lockedWriter{&logMu, &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	f.set(Policy{SandboxID: "sb1", Token: "tok", EgressAllow: []string{"*.kojo-ci.example"},
+		Credentials: []sandbox.HostCredential{bearerCredential("*.kojo-ci.example")}})
+	for _, c := range []struct {
+		line, token          string
+		reason, host, target string
+		shown                string // the destination in the 403's message
+	}{
+		{"CONNECT evil.kojo-cİ.example:443 HTTP/1.1", "tok", ReasonDeniedHost,
+			"evil.kojo-c%C4%B0.example", "evil.kojo-c%C4%B0.example", `"evil.kojo-c%C4%B0.example:443"`},
+		{"CONNECT EVIL.KOJO-C%C4%B0.EXAMPLE:8443 HTTP/1.1", "tok", ReasonDeniedHost,
+			"evil.kojo-c%C4%B0.example", "evil.kojo-c%C4%B0.example:8443", `"evil.kojo-c%C4%B0.example:8443"`},
+		{"GET http://evil\u202e.kojo-ci.example/x HTTP/1.1", "tok", ReasonDeniedHost,
+			"evil%E2%80%AE.kojo-ci.example", "evil%E2%80%AE.kojo-ci.example", `"evil%E2%80%AE.kojo-ci.example:80"`},
+		{"GET http://evil.kojo-%E2%80%AEci.example/x HTTP/1.1", "wrong", ReasonUnauthenticated,
+			"evil.kojo-%E2%80%AEci.example", "evil.kojo-%E2%80%AEci.example", ""},
+		{"CONNECT Evil.Example:443 HTTP/1.1", "tok", ReasonDeniedHost,
+			"evil.example", "evil.example", `"evil.example:443"`},
+	} {
+		logMu.Lock()
+		logs.Reset()
+		logMu.Unlock()
+		before := len(f.decisions())
+		code, body := f.rawRequest(c.line, "sb1", c.token)
+		got := f.decisions()
+		require.Len(t, got, before+1, c.line)
+		d := got[len(got)-1]
+		assert.Equal(t, c.reason, d.Reason, c.line)
+		assert.Equal(t, c.host, d.Host, "the log line's host: %s", c.line)
+		assert.Equal(t, c.target, d.Target(), "the audit entry's target: %s", c.line)
+		if c.shown != "" {
+			assert.Equal(t, http.StatusForbidden, code, c.line)
+			assert.Contains(t, body, "egress to "+c.shown+" is not allowed", c.line)
+		}
+		logMu.Lock()
+		logged := logs.String()
+		logMu.Unlock()
+		assert.Contains(t, logged, "host="+c.host, c.line)
+		for what, text := range map[string]string{"host": d.Host, "target": d.Target(), "message": body, "log": logged} {
+			assert.False(t, strings.ContainsFunc(text, func(r rune) bool { return r >= 0x80 || unicode.Is(unicode.Cf, r) }),
+				"%s of %s holds a raw byte outside ASCII: %q", what, c.line, text)
+		}
+	}
+}
+
+// lockedWriter is a Writer for a log handler that the test reads too.
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *strings.Builder
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
 }

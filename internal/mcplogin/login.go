@@ -183,20 +183,18 @@ func serverHost(name, rawURL string) (string, error) {
 // '%' (netguard.ASCIIHost): net/http dials what IDNA makes of such a host,
 // which is not the name a credential's hosts and the address guard's lists
 // are matched against. Nothing is looked up or sent for it, whatever login
-// the entry names, and the host is shown escaped (printable). Validation
-// refuses such a url (config's asciiURLHost); this is for an object stored
-// before the rule. A url that does not parse is left to the caller.
+// the entry names, and the host is shown escaped (netguard.Printable).
+// Validation refuses such a url (config's asciiURLHost); this is for an
+// object stored before the rule. A url that does not parse is left to the
+// caller.
 func asciiServer(name, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || netguard.ASCIIHost(u.Hostname()) {
 		return nil
 	}
 	return refused("the url of the MCP server %s has the host %s, which holds a byte outside ASCII or a percent-escape: kōjō sends nothing there; %s",
-		name, printable(sandbox.EgressHost(u)), xnForm)
+		name, netguard.Printable(sandbox.EgressHost(u)), netguard.XNForm)
 }
-
-// xnForm ends every refusal of a host written outside ASCII.
-const xnForm = "write an internationalized name in its xn-- form"
 
 // clientCert is the certificate of the credential the entry names as its
 // client_cert, for the server's own host. One CertFiles is kept per

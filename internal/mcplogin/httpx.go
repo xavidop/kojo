@@ -159,13 +159,13 @@ func hostPort(u *url.URL) string {
 
 // shownHost is u's host as a message names it: its ASCII letters in lower
 // case (netguard.LowerASCII), every byte that is not printable ASCII
-// percent-escaped (printable), and its port unless it is the scheme's
-// default. url.Parse decodes the escapes of a host's bytes outside ASCII,
+// percent-escaped (netguard.Printable), and its port unless it is the
+// scheme's default. url.Parse decodes the escapes of a host's bytes outside ASCII,
 // so a host a server chose could otherwise put a line separator or a bidi
 // override into the message, or (lower-cased by Unicode's rules) an ASCII
 // host it did not name.
 func shownHost(u *url.URL) string {
-	h := printable(netguard.LowerASCII(u.Hostname()))
+	h := netguard.Printable(netguard.LowerASCII(u.Hostname()))
 	switch p := u.Port(); {
 	case p == "", p == "443" && u.Scheme == "https", p == "80" && u.Scheme == "http":
 		if strings.Contains(h, ":") {
@@ -177,33 +177,16 @@ func shownHost(u *url.URL) string {
 	}
 }
 
-// printable is s with each byte that is a control character, a space or
-// outside ASCII written as %XX.
-func printable(s string) string {
-	if !strings.ContainsFunc(s, notPrintable) {
-		return s
-	}
-	var b strings.Builder
-	for i := range len(s) {
-		if c := s[i]; c <= ' ' || c >= 0x7f {
-			fmt.Fprintf(&b, "%%%02X", c)
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
 // shownEgress is the host of the address raw as an egress entry
 // (sandbox.EgressHost: with its port unless that is 443 or 80), in the
 // words of a message: every byte that is not printable ASCII
-// percent-escaped (printable). "" when raw has no host.
+// percent-escaped (netguard.Printable). "" when raw has no host.
 func shownEgress(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
 		return ""
 	}
-	return printable(sandbox.EgressHost(u))
+	return netguard.Printable(sandbox.EgressHost(u))
 }
 
 // hostOfAddress is shownHost of raw, or "" when raw has no host.

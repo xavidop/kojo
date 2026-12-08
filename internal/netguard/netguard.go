@@ -1,11 +1,16 @@
 // Package netguard is what kojo-proxy and the MCP client share to keep
 // their outgoing connections off the host's own network: which addresses
 // are public, which are never allowed, and how a host matches a pattern.
-// Everything in kōjō that compares a host lower-cases it with LowerASCII
-// and refuses one outside ASCII with ASCIIHost.
+// It also holds what kōjō uses to take a host as it is written: LowerASCII
+// lower-cases A to Z and nothing else; ASCIIHost tells a host that holds a
+// byte outside ASCII or a '%', which kojo-proxy, the MCP client and the
+// resolver of named credentials match against no list and send no
+// credential; Printable shows such a host escaped; and XNForm is the end of
+// every refusal of one.
 package netguard
 
 import (
+	"fmt"
 	"net"
 	"strings"
 )
@@ -133,6 +138,36 @@ func ASCIIHost(host string) bool {
 	}
 	return true
 }
+
+// XNForm ends every refusal of a host written outside ASCII.
+const XNForm = "write an internationalized name in its xn-- form"
+
+// Printable is s with each byte that is a control character, a space or
+// outside ASCII written as %XX, and every other byte as it is: what a
+// message, a log line or an audit entry shows of a host kōjō did not
+// choose, so that a host written outside ASCII never reads like an ASCII
+// one (U+0130 beside an ASCII host) and cannot turn the text around
+// (U+202E). A '%' is left as it is, so a host that holds one reads like
+// one escaped here.
+func Printable(s string) string {
+	if !strings.ContainsFunc(s, notPrintable) {
+		return s
+	}
+	var b strings.Builder
+	for i := range len(s) {
+		if c := s[i]; c <= ' ' || c >= 0x7f {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// notPrintable is a character Printable escapes: a control character, a
+// space, or anything outside ASCII (a byte that is not UTF-8 reads as
+// U+FFFD).
+func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f }
 
 // NormalizeHost prepares a host for matching: A to Z lower-cased (nothing
 // else), no brackets, no trailing dot.

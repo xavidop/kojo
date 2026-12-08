@@ -150,10 +150,10 @@ func (r *Resolver) Credential(use sandbox.CredentialUse, name string, hosts ...s
 	for _, h := range hosts {
 		if !netguard.ASCIIHost(h) {
 			return config.NamedCredential{}, refused("the credential %s is not sent to %s: its host holds a byte outside ASCII or a percent-escape; %s",
-				name, printable(h), xnForm)
+				name, netguard.Printable(h), netguard.XNForm)
 		}
 		if !nc.AllowsHost(h) {
-			return config.NamedCredential{}, refused("%s", nc.HostsError(name, printable(h)).Error())
+			return config.NamedCredential{}, refused("%s", nc.HostsError(name, netguard.Printable(h)).Error())
 		}
 	}
 	return nc, nil

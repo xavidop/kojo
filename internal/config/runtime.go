@@ -979,13 +979,10 @@ func ValidHostPattern(h string) error {
 		return fmt.Errorf("egress host %q is not a hostname or *.domain pattern, with an optional :port", h)
 	}
 	if !netguard.ASCIIHost(rest) {
-		return fmt.Errorf("egress host %q holds a byte outside ASCII or a percent-escape: %s", h, xnForm)
+		return fmt.Errorf("egress host %q holds a byte outside ASCII or a percent-escape: %s", h, netguard.XNForm)
 	}
 	return nil
 }
-
-// xnForm ends every refusal of a host written outside ASCII.
-const xnForm = "write an internationalized name in its xn-- form"
 
 // asciiURLHost refuses a URL whose host, as url.Parse gives it (escapes
 // decoded), holds a byte outside ASCII or a '%': net/http dials what IDNA
@@ -997,7 +994,7 @@ func asciiURLHost(raw string) error {
 	if err != nil || netguard.ASCIIHost(u.Hostname()) {
 		return nil
 	}
-	return errors.New("its host holds a byte outside ASCII or a percent-escape: " + xnForm)
+	return errors.New("its host holds a byte outside ASCII or a percent-escape: " + netguard.XNForm)
 }
 
 // HostAllowed reports whether host, an egress entry with or without a

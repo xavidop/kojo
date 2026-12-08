@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 // Defaults for Options.
@@ -70,7 +72,10 @@ type Decision struct {
 	SandboxID string
 	// Method is the HTTP method, CONNECT for a tunnel.
 	Method string
-	// Host is the destination hostname, lower-cased, without a port.
+	// Host is the destination hostname, its letters A to Z lower-cased,
+	// without a port. A host that holds a byte outside ASCII or a '%' is
+	// written escaped (shownHost), so that, refused, it reads like no
+	// allowlisted name in a log line or an audit entry.
 	Host string
 	// Port is the destination port: the one named in the request, else 443
 	// for CONNECT and 80 for a plain HTTP request.
@@ -561,7 +566,20 @@ func (s *Server) release(sandboxID string) {
 }
 
 func denyMessage(host, port, sandboxID string) string {
-	return fmt.Sprintf("kojo-proxy: egress to %q is not allowed for sandbox %s: the host is not on its allowlist for that port (an entry without a port allows 443 and 80)", net.JoinHostPort(host, port), sandboxID)
+	return fmt.Sprintf("kojo-proxy: egress to %q is not allowed for sandbox %s: the host is not on its allowlist for that port (an entry without a port allows 443 and 80)", net.JoinHostPort(shownHost(host), port), sandboxID)
+}
+
+// shownHost is a request's host as a decision, a log line and a message
+// show it: as it is when it is in ASCII, else with each byte outside ASCII
+// (and each control character or space) written as %XX
+// (netguard.Printable). Raw, a refused evil.kojo-cİ.example would read
+// like the allowlisted evil.kojo-ci.example, and U+202E would turn the
+// rest of the line around.
+func shownHost(host string) string {
+	if netguard.ASCIIHost(host) {
+		return host
+	}
+	return netguard.Printable(host)
 }
 
 // target returns the destination of a proxy request: the hostname and port
@@ -618,6 +636,7 @@ func sameSecret(a, b string) bool {
 
 // decide records a decision: metric, log, hook.
 func (s *Server) decide(d Decision) {
+	d.Host = shownHost(d.Host)
 	d.Time = time.Now()
 	d.Allowed = d.Reason == ReasonAllowed
 	if s.requests != nil {

@@ -114,3 +114,22 @@ func TestMatchHostTakesNoHostOutsideASCII(t *testing.T) {
 	}
 	assert.True(t, MatchHost("*.kojo-ci.example", NormalizeHost("EVIL.KOJO-CI.EXAMPLE")))
 }
+
+// TestPrintable: each byte that is a control character, a space or outside
+// ASCII is written as %XX, everything else as it is ('%' included).
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"auth.example":              "auth.example",
+		"auth.example\u2028":        "auth.example%E2%80%A8",
+		"evil.kojo-c\u0130.example": "evil.kojo-c%C4%B0.example",
+		"evil\u202e.example":        "evil%E2%80%AE.example",
+		"\x07evil\n.example":        "%07evil%0A.example",
+		"evil .example":             "evil%20.example",
+		"del\x7f.example":           "del%7F.example",
+		"a%b.example":               "a%b.example",
+		"\xff.example":              "%FF.example",
+		"":                          "",
+	} {
+		assert.Equal(t, want, Printable(in), "%q", in)
+	}
+}

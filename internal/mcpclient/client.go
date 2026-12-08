@@ -330,7 +330,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	if !netguard.ASCIIHost(u.Hostname()) {
 		// net/http would dial what IDNA makes of the host, which is not
 		// the name the configuration holds and the guard's lists name.
-		return nil, errors.New("mcp url: the host holds a byte outside ASCII or a percent-escape: write an internationalized name in its xn-- form")
+		return nil, errors.New("mcp url: the host holds a byte outside ASCII or a percent-escape: " + netguard.XNForm)
 	}
 	auth := o.Auth
 	if o.Header != "" {

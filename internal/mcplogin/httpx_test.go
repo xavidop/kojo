@@ -318,7 +318,6 @@ func TestShownHost(t *testing.T) {
 	// Hosts no parse gives, set by hand.
 	assert.Equal(t, "%07evil%0A.example", shownHost(&url.URL{Scheme: "https", Host: "\x07evil\n.example"}))
 	assert.Equal(t, "evil%20.example", shownHost(&url.URL{Scheme: "https", Host: "evil .example"}))
-	assert.Equal(t, "auth.example%E2%80%A8", printable("auth.example\u2028"))
 }
 
 // TestHostsCompareByASCIICaseOnly: Go's strings.ToLower maps the Kelvin
