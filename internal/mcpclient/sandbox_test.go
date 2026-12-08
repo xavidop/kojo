@@ -295,8 +295,14 @@ func TestServerExitIsAnError(t *testing.T) {
 	t.Run("after the handshake", func(t *testing.T) {
 		_, sb, dir := localSandbox(t)
 		stop := filepath.Join(t.TempDir(), "stop")
-		// The server runs in the background until the file stop exists.
-		script := `"$0" mcp-server <&0 & pid=$!
+		// The server runs in the background until the file stop exists. It
+		// reads the script's stdin through a copy on descriptor 4: a sh
+		// without job control gives a background command /dev/null as its
+		// stdin before the command's own redirections (POSIX), so in dash,
+		// the sh of Debian and Ubuntu, "<&0 &" is /dev/null and the server
+		// ends at once. bash keeps the stdin there, and is the sh of macOS.
+		script := `exec 4<&0
+"$0" mcp-server <&4 4<&- & pid=$!
 while [ ! -e "$1" ]; do sleep 0.02; done
 kill "$pid"; wait "$pid"
 echo 'the server crashed' >&2; exit 3`
