@@ -787,8 +787,8 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = c.id, a.sb.ID(), sk.Name
 	r.save(ctx)
 	// Steps of kōjō's tools the CLI calls through the bridge nest under the
-	// run's step.
-	a.step = st.ID
+	// run's step, and a flag it raises names its engine.
+	a.step, a.engine = st.ID, ch.Name
 
 	final, res, err := func() (string, *sandbox.ExecResult, error) {
 		// A panic ends the run like any other exit: what is left of the CLI
@@ -1086,7 +1086,7 @@ func (c *cliRun) finish() error {
 	if c.bridge != nil {
 		c.bridge.Close()
 	}
-	a.step = c.prev
+	a.step, a.engine = c.prev, ""
 	if killErr == nil && c.ctx.Err() == nil {
 		r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
 		r.save(c.ctx)

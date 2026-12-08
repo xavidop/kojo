@@ -145,6 +145,7 @@ type Field struct {
 const (
 	noteModel   = "What the model read and wrote is not shown."
 	noteMemory  = "Memory is not shown."
+	noteFlag    = "A knowledge flag is not shown."
 	noteMessage = "A message a person sent was read here. Its text and its author are not shown."
 	noteKit     = "A kit's setup is not shown."
 	noteTool    = "The arguments and output of this tool are not shown."
@@ -389,6 +390,11 @@ func detail(s *Step, st *store.Step, parent store.StepKind, gitlab bool) {
 			s.Note = noteCLITool
 		case st.Name == skills.ToolMemorySearch || st.Name == skills.ToolMemorySave:
 			s.Note = noteMemory
+		case st.Name == skills.ToolFlagKnowledge:
+			// What a flag says, and whether it was recorded, are the
+			// flag: the orchestrator's, a subagent's and a CLI's
+			// through the bridge alike.
+			s.Note = noteFlag
 		case st.Name == "kit setup":
 			s.Note = noteKit
 		case st.Kind == store.StepExec && strings.HasPrefix(st.Name, "check: "):

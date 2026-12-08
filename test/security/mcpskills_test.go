@@ -165,7 +165,7 @@ func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
 				assert.Contains(t, auth, "Bearer "+trackerSecret, "the server got its credential")
 				return
 			}
-			assert.Equal(t, []string{"read_file"}, offered, "no tool of the server is offered")
+			assert.Equal(t, []string{"read_file", "flag_knowledge"}, offered, "no tool of the server is offered")
 			assert.Contains(t, answer, notCovered, "the call made anyway is answered with the reason")
 			assert.NotContains(t, answer, "the customer list")
 			assert.Zero(t, dials, "kōjō never connected to the server")

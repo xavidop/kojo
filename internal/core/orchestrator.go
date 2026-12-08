@@ -9,6 +9,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/models"
+	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -38,6 +39,9 @@ func (r *run) orchestratorTools() []models.ToolDef {
 			}, "skill", "task")},
 		{Name: "memory_search", Description: "Search team memory: conventions, past decisions and known pitfalls of this repository. When the person who asked has a personal memory, their own preferences are searched too; each result says whether it is team or personal.",
 			Schema: obj(map[string]any{"query": str("What to look for.")}, "query")},
+	}
+	if r.flagsOffered(nil) {
+		tools = append(tools, flagToolDef())
 	}
 	if r.person() != "" {
 		tools = append(tools, models.ToolDef{Name: "memory_save", Description: "Save a preference or a piece of context of the person who asked to their personal memory, when they ask you to remember something about how they want to work. Only their own later requests see it. It is not team memory: a fact about the repository is saved by a skill, not here.",
@@ -238,6 +242,16 @@ func (r *run) orchestratorTool(ctx context.Context, call models.ToolCall) (any, 
 		return map[string]any{"posted": true}, nil
 	case "propose_schedule":
 		return r.proposeSchedule(ctx, config.Schedule{Name: in.Name, Cron: in.Cron, Skill: in.Skill, Prompt: in.Prompt}, in.Repo)
+	case skills.ToolFlagKnowledge:
+		if !r.flagsOffered(nil) {
+			return nil, fmt.Errorf("tool %s is not available", call.Name)
+		}
+		// The orchestrator's own call is a step of its own, as a
+		// subagent's tool call is.
+		st, done := r.step(ctx, "", store.StepTool, call.Name, stepInput(call.Input))
+		out, err := r.flagKnowledge(ctx, flagCaller{step: st.ID}, call.Input)
+		done(out, err)
+		return out, err
 	}
 	return nil, fmt.Errorf("unknown tool %q", call.Name)
 }

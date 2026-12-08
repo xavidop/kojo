@@ -36,6 +36,7 @@ type Metrics struct {
 	mcpCalls       *prometheus.CounterVec
 	agentRuns      *prometheus.CounterVec
 	agentSeconds   *prometheus.HistogramVec
+	knowledgeFlags *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -94,14 +95,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		agentSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_agent_run_seconds",
 			Help: "Time a coding-agent CLI ran for one attempt of a skill, by engine.", Buckets: prometheus.ExponentialBuckets(5, 2, 12)},
 			[]string{"engine"}),
+		knowledgeFlags: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_flags_total",
+			Help: "Knowledge flags agents raised (flag_knowledge), by what the knowledge is (skill, memory, repository, source, other) and what is the matter with it (missing, wrong, outdated)."},
+			[]string{"about", "kind"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags)
 	}
 	return m
 }
+
+// flagRaised counts a knowledge flag (flags.go).
+func (m *Metrics) flagRaised(about, kind string) { m.knowledgeFlags.WithLabelValues(about, kind).Inc() }
 
 // configProposal counts a proposal of a repository's .factory/ setting:
 // opened, updated or refused (ProposeFactoryChange), by object (and move).

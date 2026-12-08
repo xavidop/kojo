@@ -69,20 +69,38 @@ var toolSchemas = map[string]map[string]any{
 		"number":      integer("Pull request whose head commit to read. Default: the pull request this session is about."),
 		"sha":         str("A commit to read instead of a pull request's head. Optional."),
 		"failed_only": map[string]any{"type": "boolean", "description": "Only the checks that failed."}}),
+	skills.ToolFlagKnowledge: obj(map[string]any{
+		"kind": map[string]any{"type": "string", "enum": store.FlagKinds,
+			"description": "missing: you looked for it and did not find it. wrong: it is not true. outdated: it was true once."},
+		"about": map[string]any{"type": "string", "enum": store.FlagAbouts,
+			"description": "Where the knowledge is: skill (your skill's instructions), memory (team memory), repository (AGENTS.md, .factory/memory or another file), source (an MCP server) or other."},
+		"subject":    str("What it names, when it names one: a memory's id, a file's path, a server's name. At most 200 characters."),
+		"what":       str("What you looked for and did not find, or what is wrong. At most 600 characters."),
+		"correction": str("What turned out to be right, when you know it. At most 1000 characters."),
+		"how_known":  str("How you know: the command that failed, the file that says otherwise. At most 300 characters."),
+	}, "kind", "about", "what"),
 }
 
-// tools are the tools this subagent has: the ones its skill lists, and in
-// a follow-up session the two that read the pull request's review and
-// checks (followup.go).
+// tools are the tools this subagent has: the ones its skill lists, in a
+// follow-up session the two that read the pull request's review and checks
+// (followup.go), and flag_knowledge when the core offers it (flags.go),
+// whether or not the skill lists it.
 func (a *agent) tools() []string {
-	if a.r.ses.Request.FollowUp == nil {
-		return a.sk.Tools
-	}
-	out := append([]string{}, a.sk.Tools...)
-	for _, t := range followUpTools {
-		if !contains(out, t) {
+	out := make([]string, 0, len(a.sk.Tools)+len(followUpTools)+1)
+	for _, t := range a.sk.Tools {
+		if t != skills.ToolFlagKnowledge {
 			out = append(out, t)
 		}
+	}
+	if a.r.ses.Request.FollowUp != nil {
+		for _, t := range followUpTools {
+			if !contains(out, t) {
+				out = append(out, t)
+			}
+		}
+	}
+	if a.r.flagsOffered(a.sk) {
+		out = append(out, skills.ToolFlagKnowledge)
 	}
 	return out
 }
@@ -160,6 +178,7 @@ func (a *agent) call(ctx context.Context, tc models.ToolCall, from caller) (any,
 		input = stepInput(tc.Input)
 	}
 	st, done := a.r.step(ctx, a.step, kind, tc.Name, input)
+	a.callStep = st.ID
 	out, err := a.dispatch(ctx, tc)
 	// A call that can change the workspace is followed by a snapshot that
 	// names its step (provenance.go). A write or an edit that failed
@@ -239,6 +258,8 @@ func (a *agent) dispatch(ctx context.Context, tc models.ToolCall) (any, error) {
 		return a.forgeTool(ctx, tc.Name, in)
 	case skills.ToolReviewComments, skills.ToolCheckRuns:
 		return a.r.reviewTool(ctx, tc.Name, in)
+	case skills.ToolFlagKnowledge:
+		return a.r.flagKnowledge(ctx, flagCaller{skill: a.sk.Name, engine: a.engine, step: a.callStep, made: &a.flags}, tc.Input)
 	}
 	return nil, fmt.Errorf("unknown tool %q", tc.Name)
 }

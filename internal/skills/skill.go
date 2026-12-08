@@ -37,8 +37,11 @@ const (
 	LayerBuiltin = "builtin"
 )
 
-// Tools a skill may list. A subagent gets exactly the tools its skill names,
-// plus the two a follow-up session adds (ToolReviewComments, ToolCheckRuns).
+// Tools a skill may list. A subagent gets the tools its skill names, plus
+// the two a follow-up session adds (ToolReviewComments, ToolCheckRuns).
+// ToolFlagKnowledge is the core's to give or withhold, whatever the skill
+// lists: every subagent of a trusted request gets it, and listing it gives
+// nothing the core withholds.
 const (
 	ToolReadFile     = "read_file"
 	ToolWriteFile    = "write_file"
@@ -61,6 +64,9 @@ const (
 	// gives them to every subagent, whatever its skill lists.
 	ToolReviewComments = "get_review_comments"
 	ToolCheckRuns      = "get_check_runs"
+	// ToolFlagKnowledge records that some knowledge was missing, wrong or
+	// outdated. It changes nothing a skill is judged on.
+	ToolFlagKnowledge = "flag_knowledge"
 )
 
 // ToolInfo describes one tool for the dashboard's picker and the docs.
@@ -93,6 +99,7 @@ var Tools = []ToolInfo{
 	{ToolReviewComments, "Read the review of a pull request: the comments on lines of its diff and the text of each review.", false, false},
 	{ToolCheckRuns, "Read the checks of a pull request's head, or of a commit, with their output where the forge keeps it.", false, false},
 	{ToolComment, "Post a comment on the issue or pull request being worked on.", false, false},
+	{ToolFlagKnowledge, "Report knowledge that is missing, wrong or outdated: something you looked for and did not find, or that turned out not to be true. It records a note for the people who maintain the team's knowledge and changes nothing in this task.", false, false},
 }
 
 // ToolByName finds a tool in the catalog.

@@ -144,6 +144,14 @@ type agent struct {
 	// mcp is the run's MCP servers (mcptools.go); nil when its skill may
 	// use none, for an untrusted request, and for a plan's reader.
 	mcp *mcpSet
+	// callStep is the step of the tool call being dispatched (call).
+	callStep string
+	// engine is the coding-agent CLI the run is on while it runs
+	// (runAgent), empty on kōjō's agent.
+	engine string
+	// flags counts the knowledge flags of this run, to bound them
+	// (flags.go).
+	flags int
 }
 
 // delegate runs a skill as a subagent with a fresh context, then has the

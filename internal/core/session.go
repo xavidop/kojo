@@ -114,6 +114,10 @@ type state struct {
 	// Interrupted is the skill whose CLI run was killed that way, until
 	// that skill's next attempt is told the run may have left changes.
 	Interrupted string `json:"agent_run_interrupted,omitempty"`
+	// FlagKeys are the knowledge flags the session raised, one hash of each
+	// flag's about, subject and what (flags.go): their count is the
+	// session's bound, and a flag made again is not recorded twice.
+	FlagKeys []string `json:"flag_keys,omitempty"`
 }
 
 type prRef struct {
