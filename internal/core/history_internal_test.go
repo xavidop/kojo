@@ -47,6 +47,16 @@ func TestHistoryPolicyLeavesTheForgeOut(t *testing.T) {
 	assert.Len(t, creds, 2, "the sandbox is created with the clone credential, for drivers that fix routes at creation")
 }
 
+// A host is matched as it is written, its ASCII letters in any case, and an
+// entry written outside ASCII is left out of a history session's policy
+// whatever it is: kōjō matches no such host (strings.ToLower took gİthub.com
+// for github.com), and what IDNA makes of it is a name nobody checked.
+func TestHistoryPolicyLeavesOutAHostOutsideASCII(t *testing.T) {
+	kit := sandbox.Policy{EgressAllow: []string{"gİthub.com", "gıthub.com", "GitHub.com", "*.GITHUBUSERCONTENT.com", "registry.npmjs.org", "a%b.example"}}
+	got := withoutForge(kit, "https://GitHub.com/acme/api.git", "github")
+	assert.Equal(t, []string{"registry.npmjs.org"}, got.EgressAllow)
+}
+
 // What the resolver read from the default branch as it is today is dropped
 // as soon as a history session loads: on a resume the sandbox is not cloned
 // again, so nothing would replace it.

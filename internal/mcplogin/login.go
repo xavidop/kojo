@@ -17,6 +17,7 @@ import (
 	"github.com/xavidop/kojo/internal/cloudid"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/sandbox"
 )
 
@@ -109,6 +110,9 @@ func (r *Resolver) Server(ctx context.Context, scope, name string, srv config.MC
 	if srv.URL == "" {
 		return &Login{Kind: "none"}, nil
 	}
+	if err := asciiServer(name, srv.URL); err != nil {
+		return nil, err
+	}
 	var cert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	if srv.ClientCert != "" {
 		var err error
@@ -161,14 +165,38 @@ func unknown(name string) error {
 }
 
 // serverHost is the host of the url server called name as an egress entry
-// (sandbox.EgressHost): what a credential's hosts are matched against.
+// (sandbox.EgressHost): what a credential's hosts are matched against. A
+// host outside ASCII is refused (asciiServer).
 func serverHost(name, rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
 		return "", refused("the url of the MCP server %s has no host", name)
 	}
+	if err := asciiServer(name, rawURL); err != nil {
+		return "", err
+	}
 	return sandbox.EgressHost(u), nil
 }
+
+// asciiServer refuses the url of the server called name when its host, as
+// url.Parse gives it (escapes decoded), holds a byte outside ASCII or a
+// '%' (netguard.ASCIIHost): net/http dials what IDNA makes of such a host,
+// which is not the name a credential's hosts and the address guard's lists
+// are matched against. Nothing is looked up or sent for it, whatever login
+// the entry names, and the host is shown escaped (printable). Validation
+// refuses such a url (config's asciiURLHost); this is for an object stored
+// before the rule. A url that does not parse is left to the caller.
+func asciiServer(name, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || netguard.ASCIIHost(u.Hostname()) {
+		return nil
+	}
+	return refused("the url of the MCP server %s has the host %s, which holds a byte outside ASCII or a percent-escape: kōjō sends nothing there; %s",
+		name, printable(sandbox.EgressHost(u)), xnForm)
+}
+
+// xnForm ends every refusal of a host written outside ASCII.
+const xnForm = "write an internationalized name in its xn-- form"
 
 // clientCert is the certificate of the credential the entry names as its
 // client_cert, for the server's own host. One CertFiles is kept per

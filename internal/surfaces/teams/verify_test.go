@@ -367,6 +367,10 @@ func TestTrustedServiceURLs(t *testing.T) {
 		"https://smba.trafficmanager.net/teams/?next=https://evil.example",
 		"https://webchat.botframework.com/",
 		"http://127.0.0.1:9/",
+		// strings.ToLower took U+0130 for i: net/http would send the token
+		// to what IDNA makes of the host, another name.
+		"https://smba.traffİcmanager.net/teams/",
+		"https://smba.%C4%B0nfra.gcc.teams.microsoft.com/teams",
 	} {
 		_, err := a.trusted(bad)
 		assert.Error(t, err, bad)

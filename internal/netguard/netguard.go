@@ -1,6 +1,8 @@
 // Package netguard is what kojo-proxy and the MCP client share to keep
 // their outgoing connections off the host's own network: which addresses
 // are public, which are never allowed, and how a host matches a pattern.
+// Everything in kōjō that compares a host lower-cases it with LowerASCII
+// and refuses one outside ASCII with ASCIIHost.
 package netguard
 
 import (
@@ -96,15 +98,55 @@ func Allowed(ip net.IP, private bool) bool {
 	return private || Public(ip)
 }
 
-// NormalizeHost prepares a host for matching: lower case, no brackets, no
-// trailing dot.
+// LowerASCII lower-cases the letters A to Z of s and changes nothing else.
+// A host is compared as it is written: strings.ToLower would also apply
+// Unicode's case rules, which take U+0130 for "i" and the Kelvin sign
+// (U+212A) for "k", so a host that names another domain once net/http has
+// mapped it to its xn-- form would match an entry written in ASCII.
+func LowerASCII(s string) string {
+	i := 0
+	for i < len(s) && (s[i] < 'A' || s[i] > 'Z') {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	b := []byte(s)
+	for ; i < len(b); i++ {
+		if c := b[i]; c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// ASCIIHost reports whether host, as url.Parse gives it (escapes decoded),
+// is one kōjō matches against a list or sends a credential to: it holds no
+// byte outside ASCII and no '%'. net/http maps a host outside ASCII to its
+// xn-- form before it dials, so such a host is not the name it is written
+// as; an internationalized name is written in its xn-- form.
+func ASCIIHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 || host[i] == '%' {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeHost prepares a host for matching: A to Z lower-cased (nothing
+// else), no brackets, no trailing dot.
 func NormalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	return strings.TrimSuffix(LowerASCII(strings.Trim(host, "[]")), ".")
 }
 
 // MatchHost reports whether host (normalized) matches pattern (normalized):
-// the same name, or any subdomain of example.com for "*.example.com".
+// the same name, or any subdomain of example.com for "*.example.com". A host
+// that holds a byte outside ASCII or a '%' matches nothing (ASCIIHost).
 func MatchHost(pattern, host string) bool {
+	if !ASCIIHost(host) {
+		return false
+	}
 	if pattern == host {
 		return true
 	}

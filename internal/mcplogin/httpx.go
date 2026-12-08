@@ -23,6 +23,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/netguard"
+	"github.com/xavidop/kojo/internal/sandbox"
 )
 
 // Bounds of the requests of an OAuth flow.
@@ -141,8 +142,8 @@ func origin(u *url.URL) string {
 }
 
 // hostPort is u's host and port: the host with its ASCII letters in lower
-// case (lowerASCII) and without a trailing dot, the port the scheme's
-// default when u names none.
+// case (netguard.LowerASCII) and without a trailing dot, the port the
+// scheme's default when u names none.
 func hostPort(u *url.URL) string {
 	port := u.Port()
 	if port == "" {
@@ -153,34 +154,18 @@ func hostPort(u *url.URL) string {
 			port = "80"
 		}
 	}
-	return net.JoinHostPort(strings.TrimSuffix(lowerASCII(u.Hostname()), "."), port)
-}
-
-// lowerASCII is s with its ASCII letters in lower case and every other byte
-// as it is. A host is never lower-cased with strings.ToLower or compared
-// with strings.EqualFold: Unicode's case rules take the Kelvin sign
-// (U+212A) for k, U+0130 for i and the long s (U+017F) for s, so a host a
-// server wrote would compare equal to, and be shown as, an ASCII host it
-// did not name.
-func lowerASCII(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
-	}
-	return string(b)
+	return net.JoinHostPort(strings.TrimSuffix(netguard.LowerASCII(u.Hostname()), "."), port)
 }
 
 // shownHost is u's host as a message names it: its ASCII letters in lower
-// case (lowerASCII), every byte that is not printable ASCII percent-escaped
-// (printable), and its port unless it is the scheme's default. url.Parse
-// decodes the escapes of a host's bytes outside ASCII, so a host a server
-// chose could otherwise put a line separator or a bidi override into the
-// message, or (lower-cased by Unicode's rules) an ASCII host it did not
-// name.
+// case (netguard.LowerASCII), every byte that is not printable ASCII
+// percent-escaped (printable), and its port unless it is the scheme's
+// default. url.Parse decodes the escapes of a host's bytes outside ASCII,
+// so a host a server chose could otherwise put a line separator or a bidi
+// override into the message, or (lower-cased by Unicode's rules) an ASCII
+// host it did not name.
 func shownHost(u *url.URL) string {
-	h := printable(lowerASCII(u.Hostname()))
+	h := printable(netguard.LowerASCII(u.Hostname()))
 	switch p := u.Port(); {
 	case p == "", p == "443" && u.Scheme == "https", p == "80" && u.Scheme == "http":
 		if strings.Contains(h, ":") {
@@ -209,24 +194,16 @@ func printable(s string) string {
 	return b.String()
 }
 
-// shownEgress is the host of the address raw as an egress entry (as
-// sandbox.EgressHost writes it: with its port unless that is 443 or 80),
-// in the words of a message: written as shownHost writes a host.
-// sandbox.EgressHost lower-cases with strings.ToLower, so what it gives is
-// compared with a credential's hosts but never shown. "" when raw has no
-// host.
+// shownEgress is the host of the address raw as an egress entry
+// (sandbox.EgressHost: with its port unless that is 443 or 80), in the
+// words of a message: every byte that is not printable ASCII
+// percent-escaped (printable). "" when raw has no host.
 func shownEgress(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
 		return ""
 	}
-	h := printable(lowerASCII(u.Hostname()))
-	switch p := u.Port(); p {
-	case "", "443", "80":
-		return h
-	default:
-		return net.JoinHostPort(h, p)
-	}
+	return printable(sandbox.EgressHost(u))
 }
 
 // hostOfAddress is shownHost of raw, or "" when raw has no host.
@@ -564,7 +541,7 @@ func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f }
 // loopback reports whether host is a loopback address or localhost (in any
 // ASCII case).
 func loopback(host string) bool {
-	if lowerASCII(strings.TrimSuffix(host, ".")) == "localhost" {
+	if netguard.LowerASCII(strings.TrimSuffix(host, ".")) == "localhost" {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)

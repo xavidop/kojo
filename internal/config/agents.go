@@ -236,6 +236,8 @@ func (e EngineConfig) validate() error {
 	if e.BaseURL != "" {
 		if u, err := url.Parse(e.BaseURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 			errs = append(errs, fmt.Errorf("base_url %q is not an http(s) URL", e.BaseURL))
+		} else if err := asciiURLHost(e.BaseURL); err != nil {
+			errs = append(errs, fmt.Errorf("base_url: %w", err))
 		}
 	}
 	if e.Version != "" && !cliVersionText.MatchString(e.Version) {
@@ -291,7 +293,9 @@ func (p AgentPlugin) Validate() error {
 	if !pluginName.MatchString(p.Name) {
 		errs = append(errs, fmt.Errorf("name %q is not a plugin name (letters, digits, dots, dashes and underscores, starting with a letter or digit)", p.Name))
 	}
-	if !validPluginSource(p.Source) {
+	if err := asciiURLHost(p.Source); err != nil {
+		errs = append(errs, fmt.Errorf("source: %w", err))
+	} else if !validPluginSource(p.Source) {
 		errs = append(errs, fmt.Errorf("source %q is neither github.com/<owner>/<repo> nor an https:// URL with a host and no user or password", p.Source))
 	}
 	if !fullSHA.MatchString(p.Ref) {

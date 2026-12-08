@@ -24,6 +24,8 @@ import (
 	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 const (
@@ -118,14 +120,17 @@ type Client struct {
 	tools []Tool
 }
 
-// originOf is the scheme and host:port of u, lowercase, with the scheme's
-// default port written out.
+// originOf is the scheme and host:port of u, with A to Z lower-cased and
+// nothing else changed (netguard.LowerASCII: Unicode's case rules would
+// take a host that net/http dials by another name for the configured one),
+// and with the scheme's default port written out.
 func originOf(u *url.URL) string {
+	scheme := netguard.LowerASCII(u.Scheme)
 	port := u.Port()
 	if port == "" {
-		port = map[string]string{"https": "443", "http": "80"}[strings.ToLower(u.Scheme)]
+		port = map[string]string{"https": "443", "http": "80"}[scheme]
 	}
-	return strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	return scheme + "://" + net.JoinHostPort(netguard.LowerASCII(u.Hostname()), port)
 }
 
 // RedirectError is a redirect to another origin, which DialURL refuses: the
@@ -321,6 +326,11 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	}
 	if u.Hostname() == "" {
 		return nil, errors.New("mcp url: no host")
+	}
+	if !netguard.ASCIIHost(u.Hostname()) {
+		// net/http would dial what IDNA makes of the host, which is not
+		// the name the configuration holds and the guard's lists name.
+		return nil, errors.New("mcp url: the host holds a byte outside ASCII or a percent-escape: write an internationalized name in its xn-- form")
 	}
 	auth := o.Auth
 	if o.Header != "" {

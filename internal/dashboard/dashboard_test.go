@@ -225,7 +225,10 @@ func TestDevModeAnswersLocalNamesOnly(t *testing.T) {
 		code, body := do("GET", "/api/v1/me", host, "")
 		assert.Equal(t, http.StatusOK, code, "%s: %s", host, body)
 	}
-	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", ""} {
+	// A name is compared by its ASCII letters' case only: strings.EqualFold
+	// takes the long s (U+017F) for s and the Kelvin sign for k.
+	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", "",
+		"localhoſt:8080", "Kojo.test"} {
 		code, body := do("GET", "/api/v1/me", host, "")
 		assert.Equal(t, http.StatusMisdirectedRequest, code, host)
 		assert.Contains(t, body, "public_url", host)

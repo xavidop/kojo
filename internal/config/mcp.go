@@ -380,6 +380,10 @@ func (s MCPServer) validateLogin(name string) []error {
 			bad("%s holds a user name or password, which an issuer does not have", at("oauth.issuer"))
 		case strings.ContainsAny(o.Issuer, "?#"):
 			bad("%s has a query or a fragment, which an issuer does not have", at("oauth.issuer"))
+		default:
+			if err := asciiURLHost(o.Issuer); err != nil {
+				bad("%s: %s", at("oauth.issuer"), err)
+			}
 		}
 	}
 	return errs
@@ -421,6 +425,8 @@ func (s MCPServer) validate() error {
 	if s.URL != "" {
 		if u, err := url.Parse(s.URL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 			errs = append(errs, fmt.Errorf("url %q is not an http(s) URL", s.URL))
+		} else if err := asciiURLHost(s.URL); err != nil {
+			errs = append(errs, fmt.Errorf("url: %w", err))
 		}
 		if len(s.Env) > 0 {
 			errs = append(errs, errors.New("env is for a command server"))

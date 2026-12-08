@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/surfaces/chat"
 )
 
@@ -310,7 +311,10 @@ func (a *Adapter) Check(ctx context.Context) error {
 
 // trusted checks that raw is a Bot Connector endpoint the bot's token may be
 // sent to, and returns it without a trailing slash. Teams' own hosts qualify
-// over HTTPS, and so does the host of the configured service URL.
+// over HTTPS, and so does the host of the configured service URL. A host is
+// compared with A to Z lower-cased and nothing else (netguard.LowerASCII):
+// Unicode's case rules would take smba.traffİcmanager.net for a Teams host,
+// which net/http dials as another name.
 func (a *Adapter) trusted(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -318,7 +322,7 @@ func (a *Adapter) trusted(raw string) (string, error) {
 	}
 	switch {
 	case u.Scheme+"://"+u.Host == a.trustedBase:
-	case u.Scheme == "https" && teamsHosts[strings.ToLower(u.Hostname())] && (u.Port() == "" || u.Port() == "443"):
+	case u.Scheme == "https" && teamsHosts[netguard.LowerASCII(u.Hostname())] && (u.Port() == "" || u.Port() == "443"):
 	default:
 		return "", fmt.Errorf("teams: %s://%s is not a Teams service URL; the bot's token is not sent there (chat.teams.service_url names another host to trust)", u.Scheme, u.Host)
 	}

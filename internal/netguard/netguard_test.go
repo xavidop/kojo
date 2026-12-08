@@ -67,4 +67,50 @@ func TestMatchHost(t *testing.T) {
 func TestNormalizeHost(t *testing.T) {
 	assert.Equal(t, "example.com", NormalizeHost("Example.COM."))
 	assert.Equal(t, "::1", NormalizeHost("[::1]"))
+	// Unicode's case rules take U+0130 for i and the Kelvin sign (U+212A)
+	// for k: a host keeps every byte outside ASCII as it is.
+	assert.Equal(t, "evil.kojo-cİ.example", NormalizeHost("EVIL.kojo-cİ.example"))
+	assert.Equal(t, "evil.kojo-Ki.example", NormalizeHost("evil.kojo-Ki.example."))
+	assert.Equal(t, "2001:db8::1", NormalizeHost("[2001:DB8::1]"))
+}
+
+// TestLowerASCII: only A to Z change, never by Unicode's case rules.
+func TestLowerASCII(t *testing.T) {
+	for in, want := range map[string]string{
+		"API.Example.COM":             "api.example.com",
+		"evil.kojo-cİ.example":        "evil.kojo-cİ.example",
+		"evil.kojo-Ki.example":        "evil.kojo-Ki.example",
+		"LOCALHOſT":                   "localhoſt",
+		"ÉVIL.example":                "Évil.example",
+		"2001:DB8::1":                 "2001:db8::1",
+		"":                            "",
+		"already.lower-case.example1": "already.lower-case.example1",
+	} {
+		assert.Equal(t, want, LowerASCII(in), in)
+	}
+}
+
+// TestASCIIHost: a host url.Parse gave (escapes decoded) is matched and
+// sent a credential only when it holds no byte outside ASCII and no '%'.
+func TestASCIIHost(t *testing.T) {
+	for _, h := range []string{"api.example.com", "API.Example.COM", "xn--kojo-ci-die.example", "10.0.0.1", "2001:db8::1", "forgejo:3000", "*.example.com", ""} {
+		assert.True(t, ASCIIHost(h), h)
+	}
+	for _, h := range []string{"evil.kojo-cİ.example", "evil.kojo-Ki.example", "localhoſt", "évil.example", "a%b.example", "fe80::1%en0", "evil .example"} {
+		assert.False(t, ASCIIHost(h), h)
+	}
+}
+
+// TestMatchHostTakesNoHostOutsideASCII: a host that holds a byte outside
+// ASCII or a '%' matches no pattern, not even one written the same way.
+func TestMatchHostTakesNoHostOutsideASCII(t *testing.T) {
+	for _, tc := range []struct{ pattern, host string }{
+		{"*.kojo-ci.example", NormalizeHost("evil.kojo-cİ.example")},
+		{"*.kojo-ki.example", NormalizeHost("evil.kojo-Ki.example")},
+		{"evil.kojo-cİ.example", "evil.kojo-cİ.example"},
+		{"a%b.example", "a%b.example"},
+	} {
+		assert.False(t, MatchHost(tc.pattern, tc.host), "%s vs %s", tc.pattern, tc.host)
+	}
+	assert.True(t, MatchHost("*.kojo-ci.example", NormalizeHost("EVIL.KOJO-CI.EXAMPLE")))
 }

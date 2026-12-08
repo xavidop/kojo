@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 // The types of a named credential (credentials.<name>.type): how what it
@@ -197,8 +199,13 @@ func (c NamedCredential) basicPair() string {
 // without them goes nowhere; one with Hosts goes only to a host one of them
 // covers, for the same port (HostAllowed). It is the one check every use of
 // a named credential makes: internal/mcplogin's resolver, which the core
-// and doctor's probes both ask.
+// and doctor's probes both ask. A host that holds a byte outside ASCII or a
+// '%' is allowed for no credential, a header credential without Hosts
+// included (netguard.ASCIIHost): net/http dials such a host by another name.
 func (c NamedCredential) AllowsHost(host string) bool {
+	if !netguard.ASCIIHost(host) {
+		return false
+	}
 	if len(c.Hosts) == 0 {
 		return c.Kind() == CredentialHeader
 	}

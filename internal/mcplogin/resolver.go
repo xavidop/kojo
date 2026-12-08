@@ -15,6 +15,7 @@ import (
 	"github.com/xavidop/kojo/internal/cloudid"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/secrets"
 	"github.com/xavidop/kojo/internal/store"
@@ -147,8 +148,12 @@ func (r *Resolver) Credential(use sandbox.CredentialUse, name string, hosts ...s
 		return config.NamedCredential{}, err
 	}
 	for _, h := range hosts {
+		if !netguard.ASCIIHost(h) {
+			return config.NamedCredential{}, refused("the credential %s is not sent to %s: its host holds a byte outside ASCII or a percent-escape; %s",
+				name, printable(h), xnForm)
+		}
 		if !nc.AllowsHost(h) {
-			return config.NamedCredential{}, refused("%s", nc.HostsError(name, h).Error())
+			return config.NamedCredential{}, refused("%s", nc.HostsError(name, printable(h)).Error())
 		}
 	}
 	return nc, nil

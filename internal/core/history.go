@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
@@ -135,7 +136,7 @@ func forgeDomains(cloneURL string) []string {
 	if err != nil || u.Hostname() == "" {
 		return nil
 	}
-	host := strings.ToLower(u.Hostname())
+	host := netguard.LowerASCII(u.Hostname())
 	out := []string{host}
 	if host == "github.com" {
 		out = append(out, "githubusercontent.com")
@@ -145,8 +146,14 @@ func forgeDomains(cloneURL string) []string {
 
 // reaches reports whether an egress allowlist entry ("host" or
 // "*.domain") lets a request through to domain or one of its subdomains.
+// Entries are compared with A to Z lower-cased (netguard.LowerASCII), and
+// one that holds a byte outside ASCII or a '%' counts as reaching it: it is
+// dropped rather than matched by a rule it was not written for.
 func reaches(entry, domain string) bool {
-	entry = strings.ToLower(strings.TrimSpace(entry))
+	entry = netguard.LowerASCII(strings.TrimSpace(entry))
+	if !netguard.ASCIIHost(entry) {
+		return true
+	}
 	if host, _, err := net.SplitHostPort(entry); err == nil {
 		entry = host // on any port
 	}

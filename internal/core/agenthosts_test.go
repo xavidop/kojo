@@ -19,6 +19,17 @@ func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
 	plain.BaseURL = "http://gateway.acme.example"
 	gateway := claudeEngine()
 	gateway.BaseURL = "https://gateway.acme.example:8443"
+	// Hosts written outside ASCII, in objects saved before validation
+	// refused them: strings.ToLower took U+0130 for i and the Kelvin sign
+	// for k, while the CLI's requests go to what IDNA makes of the host
+	// (evil.kojo-cİ.example is evil.xn--kojo-ci-die.example).
+	folded := func(base string) config.EngineConfig {
+		e := claudeEngine()
+		e.BaseURL = base
+		return e
+	}
+	escaped, raw, kelvin := folded("https://evil.kojo-c%C4%B0.example"), folded("https://evil.kojo-cİ.example"), folded("https://evil.kojo-Ki.example")
+	ascii := folded("https://EVIL.KOJO-CI.EXAMPLE")
 	on := func(cfg config.EngineConfig) *config.AgentSettings {
 		return &config.AgentSettings{Skills: map[string]string{"change": "claude-code"}, Engines: map[string]config.EngineConfig{"claude-code": cfg}}
 	}
@@ -28,6 +39,9 @@ func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
 		hosts  []string
 		dev    bool
 		reason string
+		// stored: the object is one saved before validation refused its
+		// base_url (cliSetup.unvalidated).
+		stored bool
 	}{
 		{name: "no hosts", engine: claudeEngine()},
 		{name: "its host", engine: claudeEngine(), hosts: []string{"api.anthropic.com"}},
@@ -37,10 +51,18 @@ func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
 		{name: "base_url with its port", engine: gateway, hosts: []string{"gateway.acme.example:8443"}},
 		{name: "plain http", engine: plain, reason: "base_url is not https"},
 		{name: "plain http in dev mode", engine: plain, dev: true},
+		{name: "U+0130 escaped where its fold is listed", engine: escaped, hosts: []string{"*.kojo-ci.example"}, stored: true,
+			reason: "credential anthropic does not resolve"},
+		{name: "U+0130 where its fold is listed", engine: raw, hosts: []string{"*.kojo-ci.example"}, stored: true,
+			reason: "credential anthropic does not resolve"},
+		{name: "the Kelvin sign where its fold is listed", engine: kelvin, hosts: []string{"*.kojo-ki.example"}, stored: true,
+			reason: "credential anthropic does not resolve"},
+		{name: "U+0130 and a credential without hosts", engine: escaped, stored: true, reason: "credential anthropic does not resolve"},
+		{name: "an ASCII host in upper case", engine: ascii, hosts: []string{"*.kojo-ci.example"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			x := newCLIFixture(t, cliSetup{agents: on(c.engine)})
+			x := newCLIFixture(t, cliSetup{agents: on(c.engine), unvalidated: c.stored})
 			x.h.engine.Dev = c.dev
 			x.h.engine.NamedCredentials = map[string]config.NamedCredential{"anthropic": {Value: cliSecret, Hosts: c.hosts}}
 			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
