@@ -3,10 +3,12 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,6 +230,68 @@ func TestAMessageForARunThatNeverStartedIsNotSaidToBeRead(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(said, "Keep README.md as it is."), "kōjō's agent is told the message, once")
 	assert.NotContains(t, said, "already read it while it worked", "no run read it")
 	assert.Len(t, stepsOfKind(x.h, id, store.StepMessage), 1, "delivered once")
+}
+
+// A CLI whose plugins do not load never starts, so it read no message.
+// The prompt, which takes the session's new messages, is made once
+// everything that can fail before the CLI starts is done: a message for a
+// run that never was is not marked delivered. When the failure is final it
+// is marked unread as the session ends; when the session is tried again,
+// the run that does start gets it as a new message.
+func TestAMessageForARunWhosePluginsDidNotLoadIsNotSaidToBeRead(t *testing.T) {
+	review, ref := pluginRepo(t, map[string]string{"plugin/plugin.json": `{"name":"review"}` + "\n"})
+	agy := config.EngineConfig{Credential: "gemini", Model: "gemini-3.8-flash-medium", Web: true, Price: &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 1},
+		Plugins: []config.AgentPlugin{{Name: "review", Source: "github.com/acme/review-plugin", Ref: ref, Path: "plugin"}}}
+	setup := func(t *testing.T, fail func(n int) (sandbox.ExecResult, error, bool)) (*cliFixture, string) {
+		x := newCLIFixture(t, cliSetup{agents: &config.AgentSettings{Skills: map[string]string{"change": "agy"}, Engines: map[string]config.EngineConfig{"agy": agy}}})
+		x.servePlugins(map[string]string{"https://github.com/acme/review-plugin.git": review})
+		serve := x.hooks.exec
+		var loads atomic.Int32
+		x.hooks.exec = func(sb sandbox.Sandbox, ctx context.Context, req sandbox.ExecRequest) (sandbox.ExecResult, error) {
+			if scriptName(req) == "kojo-agent-plugins-load" {
+				if res, err, failed := fail(int(loads.Add(1))); failed {
+					return res, err
+				}
+			}
+			return serve(sb, ctx, req)
+		}
+		x.runs(agyRun(meanRight, "Wrote the mean."))
+		id := x.submit(store.Request{})
+		x.sendMessage(id, "Keep README.md as it is.")
+		x.h.drain()
+		return x, id
+	}
+
+	t.Run("a load that exits non-zero ends the session", func(t *testing.T) {
+		x, id := setup(t, func(int) (sandbox.ExecResult, error, bool) {
+			return sandbox.ExecResult{ExitCode: 1, Stderr: "the plugin could not be copied"}, nil, true
+		})
+		got := x.h.session(id)
+		require.Equal(t, store.SessionFailed, got.Status)
+		require.Contains(t, got.Error, "load the plugins of agy: exit 1")
+		assert.NotContains(t, x.logText(), "run 1 ", "the CLI never started")
+		m := messagesOf(t, x.h, id)
+		require.Len(t, m, 1)
+		assert.Equal(t, store.MessageUnread, m[0].Status, "no run read it")
+		assert.Empty(t, m[0].DeliveredTo)
+		assert.Empty(t, stepsOfKind(x.h, id, store.StepMessage), "no delivery in the replay")
+	})
+
+	t.Run("a load that fails once is tried again", func(t *testing.T) {
+		x, id := setup(t, func(n int) (sandbox.ExecResult, error, bool) {
+			return sandbox.ExecResult{}, errors.New("the sandbox did not answer"), n == 1
+		})
+		require.Equal(t, store.SessionQueued, x.h.session(id).Status, "a transient failure: the session waits for its retry")
+		assert.Empty(t, stepsOfKind(x.h, id, store.StepMessage), "the attempt whose CLI never started read nothing")
+		x.h.store.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+		x.h.drain()
+		got := x.h.session(id)
+		require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+		prompt := x.promptOfRun(1)
+		assert.Equal(t, 1, strings.Count(prompt, "Keep README.md as it is."), prompt)
+		assert.NotContains(t, prompt, "already read it while it worked", "the run that never started read nothing")
+		assert.Len(t, stepsOfKind(x.h, id, store.StepMessage), 1, "delivered once, to the run that started")
+	})
 }
 
 func countTrue(bs []bool) int {

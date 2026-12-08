@@ -727,7 +727,7 @@ type cliTool struct {
 
 // runAgent runs one attempt of a's skill on the CLI ch names, with what
 // task returns as its prompt, and returns the CLI's report. task is asked
-// once the run is about to start: it takes the session's new messages
+// last before the CLI starts (execute): it takes the session's new messages
 // (cliPrompt), and an attempt that goes back to kōjō's agent before that,
 // or fails, has read none. turns counts the turns of the
 // attempt, which the skill's max_steps bounds. A step or skill limit
@@ -777,7 +777,6 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 		return "", err
 	}
 
-	prompt := task()
 	st, done := r.step(ctx, parent, store.StepAgent, ch.Name+" run", map[string]any{"engine": ch.Name, "version": version, "model": ch.Cfg.Model})
 	c := &cliRun{r: r, a: a, ch: ch, ctx: ctx, id: store.NewID("ar"), home: home, plugins: plugins,
 		step: st.ID, prev: a.step, purpose: purpose, turns: turns, steps: sk.Steps(), model: ch.Cfg.Model,
@@ -803,7 +802,7 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 				panic(p)
 			}
 		}()
-		return c.execute(prompt)
+		return c.execute(task)
 	}()
 	if ferr := c.finish(); ferr != nil && ctx.Err() == nil {
 		// The CLI may still be running, or the engine's key still in the
@@ -846,8 +845,11 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 }
 
 // execute does the run up to the CLI's end. res is the CLI's Exec, once it
-// ran.
-func (c *cliRun) execute(prompt string) (string, *sandbox.ExecResult, error) {
+// ran. task makes the prompt, and with it marks the session's new messages
+// as read by this run, so it is asked once the bridge, the files, the
+// plugins, the timeout and the policy are done: a run that fails on one of
+// them read no message.
+func (c *cliRun) execute(task func() string) (string, *sandbox.ExecResult, error) {
 	r, a, ch, ctx := c.r, c.a, c.ch, c.ctx
 	b, err := r.openBridge(ctx, a, path.Join(c.home, "mcp"))
 	if err != nil {
@@ -862,11 +864,6 @@ func (c *cliRun) execute(prompt string) (string, *sandbox.ExecResult, error) {
 	}()
 
 	system := a.systemBase(ctx) + cliToolsNote(b.tools)
-	// agy takes the system text and the prompt as one argument, which
-	// Linux bounds at about 128 KiB.
-	if ch.Name == "agy" && len(system)+len(prompt) > agents.MaxSystem {
-		return "", nil, permanent("the system text and the task are %d bytes; agy takes them in its command line, which is limited to %d bytes", len(system)+len(prompt), agents.MaxSystem)
-	}
 	key := ch.Adapter.Key(ch.Cfg.BaseURL)
 	cfg := agents.Config{Home: c.home, Workspace: sandbox.WorkspacePath, Model: ch.Cfg.Model, BaseURL: ch.Cfg.BaseURL,
 		KeyEnv: key.Env, KeyValue: sandbox.Placeholder(ch.Cfg.Credential), System: system,
@@ -878,7 +875,6 @@ func (c *cliRun) execute(prompt string) (string, *sandbox.ExecResult, error) {
 		return "", nil, permanent("%s: %v", ch.Name, err)
 	}
 	files["system.md"] = []byte(system)
-	files["prompt.md"] = []byte(prompt)
 	// The CLI's own configuration is made again for each run: an earlier
 	// run in this sandbox that could write files may have left the CLI
 	// user settings there (hooks, which run commands), and kōjō's files
@@ -906,6 +902,19 @@ func (c *cliRun) execute(prompt string) (string, *sandbox.ExecResult, error) {
 	c.widened = true
 	if err := a.applyRunPolicy(ctx, c.enginePolicy()); err != nil {
 		return "", nil, fmt.Errorf("apply the sandbox policy for the %s run: %w", ch.Name, err)
+	}
+
+	// From here the messages the prompt took count as read. What can still
+	// fail before the CLI starts is the size check, the write of the prompt
+	// and the Exec itself.
+	prompt := task()
+	// agy takes the system text and the prompt as one argument, which
+	// Linux bounds at about 128 KiB.
+	if ch.Name == "agy" && len(system)+len(prompt) > agents.MaxSystem {
+		return "", nil, permanent("the system text and the task are %d bytes; agy takes them in its command line, which is limited to %d bytes", len(system)+len(prompt), agents.MaxSystem)
+	}
+	if err := writeAgentFiles(ctx, a.sb, c.home, map[string][]byte{"prompt.md": []byte(prompt)}); err != nil {
+		return "", nil, err
 	}
 
 	env := map[string]string{}
