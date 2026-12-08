@@ -880,13 +880,64 @@ type Memory struct {
 	// from a review (ReviewSource).
 	Source string `json:"source,omitempty"`
 	// URL links to what the memory was learned from (the review comment).
-	URL       string    `json:"url,omitempty"`
-	Content   string    `json:"content"`
-	Embedding []float32 `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
+	URL     string `json:"url,omitempty"`
+	Content string `json:"content"`
+	// Kind is what the memory is: MemoryFact, MemoryProcedure, MemoryLesson,
+	// MemorySource, or empty for a memory saved before kinds existed.
+	Kind string `json:"kind,omitempty"`
+	// Server is the MCP server a MemorySource note is about.
+	Server string `json:"server,omitempty"`
+	// SupersededBy names what replaced a retired memory: the ID of the
+	// memory that took its place, or SupersededGit and the path of the
+	// .factory/memory file it was folded into.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// RetiredAt is set when the memory was retired. A retired memory is
+	// kept, and is left out of search and of listings that do not ask for
+	// it.
+	RetiredAt time.Time `json:"retired_at,omitzero"`
+	// ReviewedAt is when the curator last looked at the memory.
+	ReviewedAt time.Time `json:"reviewed_at,omitzero"`
+	// Origins are the sources and links of the memories this one replaced.
+	Origins   []MemoryOrigin `json:"origins,omitempty"`
+	Embedding []float32      `json:"-"`
+	CreatedAt time.Time      `json:"created_at"`
 	// Score is set by SearchMemory: higher is closer.
 	Score float64 `json:"score,omitempty"`
 }
+
+// Memory kinds.
+const (
+	MemoryFact      = "fact"
+	MemoryProcedure = "procedure"
+	MemoryLesson    = "lesson"
+	// MemorySource is a note on an MCP server: what lives there and how to
+	// query it. A scope has at most one live note per server. Search never
+	// returns one, and a listing holds one only when it asks for the kind.
+	MemorySource = "source"
+)
+
+// MemoryOrigin is what a memory replaced: its source and link, and when that
+// was learned.
+type MemoryOrigin struct {
+	Source string    `json:"source"`
+	URL    string    `json:"url,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// Retired reports whether the memory was retired.
+func (m *Memory) Retired() bool { return !m.RetiredAt.IsZero() }
+
+// SourceCurator prefixes the source of a memory the curator wrote:
+// curator:<proposal ID>.
+const SourceCurator = "curator:"
+
+// CuratorSource is the source of a memory written by the curator's proposal
+// curationID.
+func CuratorSource(curationID string) string { return SourceCurator + curationID }
+
+// SupersededGit prefixes the SupersededBy of a memory folded into a
+// .factory/memory file: git:<path>.
+const SupersededGit = "git:"
 
 // SourceReview prefixes the source of a lesson learned from a review.
 const SourceReview = "review:"
@@ -938,10 +989,14 @@ func SkillOfPurpose(purpose string) string {
 }
 
 // MemoryQuery searches memory. With an Embedding the search is by cosine
-// similarity; otherwise by full-text match on Text.
+// similarity; otherwise by full-text match on Text. Retired memories and
+// source notes are never returned.
 type MemoryQuery struct {
 	// Repo limits the search to a repository's memories plus org-wide ones.
 	Repo string
+	// Exact leaves the org-wide ones out: only Repo's memories, or with an
+	// empty Repo only the org-wide ones.
+	Exact bool
 	// Person adds one person's memories to the team's. Nobody else's
 	// personal memories are ever returned, and with an empty Person none
 	// are.
@@ -953,11 +1008,15 @@ type MemoryQuery struct {
 	K          int // default 5
 }
 
-// MemoryFilter narrows ListMemory. The zero filter lists team memory.
+// MemoryFilter narrows ListMemory. The zero filter lists live team memory
+// other than source notes.
 type MemoryFilter struct {
 	// Repo lists the memories of one repository. Empty means every
 	// repository and the org-wide ones.
 	Repo string
+	// Exact makes an empty Repo mean the org-wide memories only (rows with
+	// no repository).
+	Exact bool
 	// Person and PersonOnly work as in MemoryQuery.
 	Person     string
 	PersonOnly bool
@@ -966,7 +1025,37 @@ type MemoryFilter struct {
 	// Source matches exactly, or as a prefix when it ends with ":":
 	// "review:" lists every lesson learned from a review.
 	Source string
-	Limit  int // default 100
+	// Kind lists the memories of one kind. A source note is listed only
+	// when Kind is MemorySource: every other filter leaves them out.
+	Kind string
+	// Server lists the memories about one MCP server.
+	Server string
+	// Retired is "" for live memories only, RetiredOnly for retired ones
+	// only, RetiredAll for both.
+	Retired string
+	// Unreviewed lists the memories the curator has never looked at.
+	Unreviewed bool
+	// Since lists the memories created at or after it.
+	Since time.Time
+	// Order is "" for newest first, or OrderReview: never reviewed first,
+	// then the oldest ReviewedAt first, newest first among equals.
+	Order string
+	Limit int // default 100
+}
+
+// MemoryFilter.Retired values.
+const (
+	RetiredOnly = "only"
+	RetiredAll  = "all"
+)
+
+// OrderReview is the MemoryFilter.Order the curator reads in.
+const OrderReview = "review"
+
+// SourceNotes is the filter for the live source notes of one scope: a
+// repository's, or with an empty repo the org's.
+func SourceNotes(repo string) MemoryFilter {
+	return MemoryFilter{Repo: repo, Exact: true, Kind: MemorySource}
 }
 
 // MatchSource reports whether a memory's source matches a filter: an empty
@@ -1271,7 +1360,10 @@ type Store interface {
 	ReplaceSkillIndex(ctx context.Context, repo string, entries []SkillIndexEntry) error
 	ListSkillIndex(ctx context.Context, repo string) ([]SkillIndexEntry, error)
 
+	// AddMemory stores a memory. A second live team note of kind
+	// MemorySource for the same repository and server returns ErrConflict.
 	AddMemory(ctx context.Context, m *Memory) error
+	// GetMemory returns a memory, retired or not.
 	GetMemory(ctx context.Context, id string) (*Memory, error)
 	// SearchMemory returns team memories and, when the query names a
 	// person, that person's own. It never returns another person's.
@@ -1279,6 +1371,21 @@ type Store interface {
 	// ListMemory lists memories newest first, under the same rule.
 	ListMemory(ctx context.Context, f MemoryFilter) ([]Memory, error)
 	DeleteMemory(ctx context.Context, id string) error
+	// RetireMemory retires a memory, naming what replaced it (or nothing).
+	// It returns ErrNotFound for an unknown ID and ErrConflict for a memory
+	// already retired.
+	RetireMemory(ctx context.Context, id, supersededBy string) error
+	// RestoreMemory makes a retired memory live again, clearing RetiredAt
+	// and SupersededBy; a live one is left as it is. It returns ErrNotFound
+	// for an unknown ID, and ErrConflict for a source note whose scope and
+	// server have a live one.
+	RestoreMemory(ctx context.Context, id string) error
+	// MarkMemoryReviewed sets ReviewedAt on the memories ids names. IDs
+	// that do not exist are skipped.
+	MarkMemoryReviewed(ctx context.Context, ids []string, at time.Time) error
+	// SetMemoryEmbedding stores a memory's embedding (a store without
+	// vector search keeps none). It returns ErrNotFound for an unknown ID.
+	SetMemoryEmbedding(ctx context.Context, id string, v []float32) error
 
 	// RecordPullRequest stores a pull request a session opened. Recording
 	// one that is already there changes nothing.

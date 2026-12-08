@@ -287,6 +287,45 @@ ALTER TABLE skill_drafts ADD COLUMN editors jsonb;
 ALTER TABLE sessions ADD COLUMN person text NOT NULL DEFAULT '';
 CREATE INDEX sessions_person ON sessions (person, id DESC) WHERE person <> '';
 `,
+	// 8: knowledge kept current (flags, curator proposals, memory kinds).
+	`
+-- 8: knowledge kept current (flags, curator proposals, memory kinds).
+ALTER TABLE memories ADD COLUMN kind          text NOT NULL DEFAULT '';
+ALTER TABLE memories ADD COLUMN server        text NOT NULL DEFAULT '';
+ALTER TABLE memories ADD COLUMN retired_at    timestamptz;
+ALTER TABLE memories ADD COLUMN superseded_by text NOT NULL DEFAULT '';
+ALTER TABLE memories ADD COLUMN reviewed_at   timestamptz;
+ALTER TABLE memories ADD COLUMN origins       jsonb;
+UPDATE memories SET kind = 'lesson' WHERE source LIKE 'review:%';
+-- One live note per scope and server.
+CREATE UNIQUE INDEX memories_source_note ON memories (repo, server)
+    WHERE kind = 'source' AND retired_at IS NULL AND person = '';
+
+CREATE TABLE knowledge_flags (
+    id          text PRIMARY KEY,
+    repo        text NOT NULL DEFAULT '',
+    skill       text NOT NULL DEFAULT '',
+    status      text NOT NULL,
+    created_at  timestamptz NOT NULL,
+    body        jsonb NOT NULL
+);
+CREATE INDEX knowledge_flags_repo  ON knowledge_flags (repo, status, id DESC);
+CREATE INDEX knowledge_flags_scope ON knowledge_flags ((body->>'scope'), status, id DESC);
+
+CREATE TABLE knowledge_proposals (
+    id          text PRIMARY KEY,
+    scope       text NOT NULL,
+    status      text NOT NULL,
+    version     integer NOT NULL DEFAULT 1,
+    body        jsonb NOT NULL,
+    created_at  timestamptz NOT NULL,
+    updated_at  timestamptz NOT NULL
+);
+CREATE INDEX knowledge_proposals_scope ON knowledge_proposals (scope, id DESC);
+-- One open proposal per scope.
+CREATE UNIQUE INDEX knowledge_proposals_open ON knowledge_proposals (scope)
+    WHERE status IN ('proposing', 'ready', 'approved');
+`,
 }
 
 // vectorMigration adds the pgvector column of team memory. It is applied

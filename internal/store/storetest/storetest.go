@@ -31,6 +31,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"memory":    testMemory,
 		"personal":  testPersonalMemory,
 		"lessons":   testLessons,
+		"knowledge": testKnowledgeMemory,
 		"pulls":     testPullRequests,
 		"evals":     testEvals,
 		"approvals": testApprovals,
