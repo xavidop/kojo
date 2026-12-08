@@ -548,8 +548,10 @@ func testApplyCuration(t *testing.T, s store.Store) {
 		Source: store.CuratorSource(c.ID), Content: "Deploys go out with make ship.",
 		Origins: []store.MemoryOrigin{{Source: "session:ses_1", At: at}}}
 	ops := []store.CurationOp{
-		{ID: "op1", Op: store.OpRewrite, IDs: []string{old.ID}, Content: ship.Content, Evidence: []string{"F1"},
-			Decision: store.OpApplied, New: []string{ship.ID}},
+		{ID: "op1", Op: store.OpRewrite, IDs: []string{old.ID}, Content: ship.Content, Topic: ship.Topic, Evidence: []string{"F1"},
+			Decision: store.OpApplied, New: []string{ship.ID},
+			// A person's edit: kept with what the curator wrote.
+			EditedBy: "ana@acme.test", Original: "Deploys go out with make deploy.", OriginalTopic: "deploy"},
 		{ID: "op2", Op: store.OpDismiss, Flag: dismissed.ID, Reason: "CI moved to Forgejo Actions in 2025.",
 			Decision: store.OpApplied},
 	}

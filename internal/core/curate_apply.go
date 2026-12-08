@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,9 +28,25 @@ import (
 // proposal or dismissing a flag.
 const curateDecisionChars = 600
 
-// CurationEdit is a person's text for an operation they approve: the whole
-// content and topic, which replace the curator's. A for_people item has a
-// text and no topic.
+// curateEmbedTimeout bounds the embedding of the memories an approval
+// wrote. The store is written by then: an embedder that does not answer
+// must not hold the person's request.
+const curateEmbedTimeout = 30 * time.Second
+
+// embedDeadline is how long embedCurated waits for the embedder:
+// Engine.embedTimeout, else curateEmbedTimeout.
+func (e *Engine) embedDeadline() time.Duration {
+	if e.embedTimeout > 0 {
+		return e.embedTimeout
+	}
+	return curateEmbedTimeout
+}
+
+// CurationEdit is a person's text for an operation they approve. Content
+// and Topic replace the curator's; a field left empty (or white space)
+// keeps the curator's, so a topic alone can be changed, and a topic cannot
+// be cleared. An edit with both empty is refused. A for_people item's text
+// is Content; it has no topic, and an edit that gives one is refused.
 type CurationEdit struct {
 	Content string `json:"content"`
 	Topic   string `json:"topic,omitempty"`
@@ -100,6 +117,10 @@ func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel Curatio
 			// is there now.
 			continue
 		}
+		if errors.Is(err, store.ErrConflict) {
+			return nil, fmt.Errorf("%w: the proposal's memories changed again while it was being applied: approve it again",
+				store.ErrConflict)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("apply the proposal: %w", err)
 		}
@@ -140,12 +161,15 @@ func chosenOps(c *store.Curation, sel CurationSelection) (map[string]bool, error
 	return chosen, nil
 }
 
-// editOps writes a person's edits into the chosen operations of c, each
-// checked as the curator's own text was (rule 5 of the checks: memoryText,
-// textWhy), and returns the IDs of the operations they changed, in order.
-// An edit records its author and the curator's content (Original); one
-// that changes nothing is no edit. An edit of an operation that is not
-// chosen, or that has no text here, is refused and changes nothing.
+// editOps writes a person's edits into the chosen operations of c and
+// returns the IDs of the operations they changed, in order. A field an
+// edit leaves empty keeps the curator's, and what will be stored is
+// checked as the curator's own text was (rule 5 of the checks:
+// memoryText, textWhy). An edit records its author (EditedBy) and what the
+// curator wrote of what it changed: the content in Original, the topic in
+// OriginalTopic. One that changes nothing is no edit. An edit that gives
+// neither field, of an operation that is not chosen, or of one that has no
+// text here, is refused, and nothing changes.
 func editOps(c *store.Curation, chosen map[string]bool, edits map[string]CurationEdit, by string) ([]string, error) {
 	ids := make([]string, 0, len(edits))
 	for id := range edits {
@@ -166,18 +190,27 @@ func editOps(c *store.Curation, chosen map[string]bool, edits map[string]Curatio
 		if !chosen[id] {
 			return nil, fmt.Errorf("%w: %s is not among the operations approved: only those are edited", ErrRejected, id)
 		}
-		var content, topic, why string
+		content, topic := strings.TrimSpace(edit.Content), strings.TrimSpace(edit.Topic)
+		neither := fmt.Errorf("%w: the edit of %s gives neither a content nor a topic", ErrRejected, id)
+		var why string
 		switch {
 		case c.Git && (op.Op == store.OpFile || op.Op == store.OpRemoveFile || op.Op == store.OpNote):
 			return nil, fmt.Errorf("%w: %s is a %s, which a repository that keeps its knowledge in git edits in the pull request",
 				ErrRejected, id, op.Op)
 		case op.Op == store.OpMerge || op.Op == store.OpRewrite || op.Op == store.OpAdd || op.Op == store.OpNote:
-			content, topic, why = memoryText(edit.Content, edit.Topic)
+			if content == "" && topic == "" {
+				return nil, neither
+			}
+			// What will be stored: a field the edit leaves empty keeps the
+			// curator's.
+			content, topic, why = memoryText(cmp.Or(content, op.Content), cmp.Or(topic, op.Topic))
 		case op.Op == store.OpForPeople:
-			if strings.TrimSpace(edit.Topic) != "" {
+			if topic != "" {
 				return nil, fmt.Errorf("%w: %s is a for_people item, which has no topic", ErrRejected, id)
 			}
-			content = strings.TrimSpace(edit.Content)
+			if content == "" {
+				return nil, neither
+			}
 			why = textWhy("text", content)
 		default:
 			return nil, fmt.Errorf("%w: %s is a %s, which has no text to edit", ErrRejected, id, op.Op)
@@ -194,9 +227,13 @@ func editOps(c *store.Curation, chosen map[string]bool, edits map[string]Curatio
 	slices.SortFunc(changes, func(a, b change) int { return a.i - b.i })
 	edited := make([]string, 0, len(changes))
 	for _, ch := range changes {
+		// A ready proposal's operations hold what the curator wrote.
 		op := &c.Operations[ch.i]
-		if op.EditedBy == "" {
+		if ch.content != op.Content {
 			op.Original = op.Content
+		}
+		if ch.topic != op.Topic {
+			op.OriginalTopic = op.Topic
 		}
 		op.Content, op.Topic, op.EditedBy = ch.content, ch.topic, by
 		edited = append(edited, op.ID)
@@ -484,13 +521,16 @@ func nonNil(s []string) []string {
 }
 
 // embedCurated embeds the memories an approval wrote, once they are
-// stored, in one call. A failure is logged: a memory without an embedding
-// is still found by its words.
+// stored, in one call, within embedDeadline. A failure, the deadline
+// included, is logged: a memory without an embedding is still found by its
+// words.
 func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	ctx = context.WithoutCancel(ctx)
+	// The approval waits for this: bounded, whatever the gateway does.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.embedDeadline())
+	defer cancel()
 	texts := make([]string, 0, len(ids))
 	kept := make([]string, 0, len(ids))
 	for _, id := range ids {

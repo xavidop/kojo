@@ -709,15 +709,18 @@ func (e *Engine) decidedCurations(ctx context.Context, scope string) ([]store.Cu
 }
 
 // turnedDown returns the operations a person turned down in a proposal
-// they decided: every one of a rejected proposal, the declined ones of any
-// other.
+// they decided: every one of a rejected proposal, and of any other the
+// declined ones the person did not choose. One declined with a Note was
+// chosen, and declined because what it named had changed since it was
+// written (planApply): that is not a person's no, and the same operation
+// may be proposed again.
 func turnedDown(c store.Curation) []store.CurationOp {
 	if c.Status == store.CurationRejected {
 		return c.Operations
 	}
 	var out []store.CurationOp
 	for _, op := range c.Operations {
-		if op.Decision == store.OpDeclined {
+		if op.Decision == store.OpDeclined && op.Note == "" {
 			out = append(out, op)
 		}
 	}

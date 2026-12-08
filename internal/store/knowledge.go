@@ -167,10 +167,13 @@ type CurationOp struct {
 	// when an operation could not be applied.
 	Decision string `json:"decision,omitempty"`
 	Note     string `json:"note,omitempty"`
-	// EditedBy changed the text before approving it; Original is the
-	// curator's.
-	EditedBy string `json:"edited_by,omitempty"`
-	Original string `json:"original,omitempty"`
+	// EditedBy changed the text or the topic before approving it.
+	// Original is the curator's content, set when the edit changed the
+	// content; OriginalTopic the curator's topic, set when it changed the
+	// topic.
+	EditedBy      string `json:"edited_by,omitempty"`
+	Original      string `json:"original,omitempty"`
+	OriginalTopic string `json:"original_topic,omitempty"`
 	// New are the memories the operation added.
 	New []string `json:"new,omitempty"`
 }

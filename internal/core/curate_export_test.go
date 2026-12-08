@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/xavidop/kojo/internal/store"
 )
@@ -31,6 +32,11 @@ func (e *Engine) CurateSearch(ctx context.Context, scope, query string) (any, er
 	in, _ := json.Marshal(map[string]string{"query": query})
 	return e.curateSearch(ctx, scope, in)
 }
+
+// CurateEmbedTimeout is the deadline of the embedding after an approval;
+// SetCurateEmbedTimeout shortens it.
+func (e *Engine) CurateEmbedTimeout() time.Duration     { return e.embedDeadline() }
+func (e *Engine) SetCurateEmbedTimeout(d time.Duration) { e.embedTimeout = d }
 
 // MemorySearch is what a subagent's memory_search searches in a session on
 // repo that has no person: the team memory of the repository and of the

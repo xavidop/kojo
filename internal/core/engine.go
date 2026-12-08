@@ -114,6 +114,9 @@ type Engine struct {
 	// of self-improvement; curateNext the curator's (curate.go).
 	improveNext time.Time
 	curateNext  time.Time
+	// embedTimeout bounds the embedding of what an approval wrote; zero is
+	// curateEmbedTimeout (curate_apply.go). Only tests set it.
+	embedTimeout time.Duration
 
 	// spent, spentSkills and spentPeople keep the month's older spend, by
 	// repository, skill and person, for the monthly limits (limits.go).

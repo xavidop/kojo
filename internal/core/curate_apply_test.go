@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -349,8 +350,10 @@ func TestPartialApproval(t *testing.T) {
 }
 
 // An approver's edit is what is written, and the operation records who
-// changed it and what the curator wrote. An edit that breaks the curator's
-// own bound is refused, and nothing is applied.
+// changed it and what the curator wrote: its content in Original when the
+// edit changed the content, its topic in OriginalTopic when it changed the
+// topic. A field an edit leaves empty keeps the curator's. An edit that
+// breaks the curator's own bound is refused, and nothing is applied.
 func TestAnEditIsRecordedWithItsAuthor(t *testing.T) {
 	h, _ := applyHarness(t, curateNothing)
 	ctx := context.Background()
@@ -361,18 +364,25 @@ func TestAnEditIsRecordedWithItsAuthor(t *testing.T) {
 		store.CurationOp{Op: store.OpRewrite, IDs: []string{"mem_a"}, Kind: store.MemoryFact, Topic: "testing",
 			Content: "Run the tests with sh test.sh.", Evidence: []string{"M1"}},
 		store.CurationOp{Op: store.OpForPeople, Flag: f.ID, Content: "Say where the changelog is.", Evidence: []string{"F1"}},
-		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Topic: "lint", Content: "Lint with make lint.", Evidence: []string{"M1"}})
+		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Topic: "lint", Content: "Lint with make lint.", Evidence: []string{"M1"}},
+		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Topic: "release", Content: "Releases are tagged from main.",
+			Evidence: []string{"M1"}},
+		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Topic: "changelog", Content: "The changelog is CHANGES.md.",
+			Evidence: []string{"M1"}})
 
 	out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true, Edits: map[string]core.CurationEdit{
 		"O1": {Content: "  Run the tests with sh test.sh -v.  ", Topic: " tests "},
 		"O2": {Content: "Name the changelog in the README."},
 		"O3": {Content: "Lint with make lint.", Topic: "lint"},
+		"O4": {Topic: "releases"},
+		"O5": {Content: "The changelog is docs/CHANGES.md.", Topic: "  "},
 	}})
 	require.NoError(t, err)
 	assert.Equal(t, store.CurationApplied, out.Status)
 	o1 := operation(t, out, "O1")
 	assert.Equal(t, approver, o1.EditedBy)
 	assert.Equal(t, "Run the tests with sh test.sh.", o1.Original, "what the curator wrote")
+	assert.Equal(t, "testing", o1.OriginalTopic)
 	assert.Equal(t, "Run the tests with sh test.sh -v.", o1.Content)
 	assert.Equal(t, "tests", o1.Topic)
 	m := h.memory(o1.New[0])
@@ -381,30 +391,61 @@ func TestAnEditIsRecordedWithItsAuthor(t *testing.T) {
 	o2 := operation(t, out, "O2")
 	assert.Equal(t, approver, o2.EditedBy)
 	assert.Equal(t, "Say where the changelog is.", o2.Original)
+	assert.Empty(t, o2.OriginalTopic)
 	assert.Equal(t, "Name the changelog in the README.", o2.Content)
 	o3 := operation(t, out, "O3")
 	assert.Empty(t, o3.EditedBy, "an edit that changes nothing is no edit")
 	assert.Empty(t, o3.Original)
+	assert.Empty(t, o3.OriginalTopic)
+	o4 := operation(t, out, "O4")
+	assert.Equal(t, approver, o4.EditedBy, "a topic alone is an edit")
+	assert.Empty(t, o4.Original, "the content did not change")
+	assert.Equal(t, "release", o4.OriginalTopic)
+	assert.Equal(t, "Releases are tagged from main.", o4.Content, "an empty content keeps the curator's")
+	m = h.memory(o4.New[0])
+	assert.Equal(t, "Releases are tagged from main.", m.Content)
+	assert.Equal(t, "releases", m.Topic)
+	o5 := operation(t, out, "O5")
+	assert.Equal(t, approver, o5.EditedBy)
+	assert.Equal(t, "The changelog is CHANGES.md.", o5.Original)
+	assert.Empty(t, o5.OriginalTopic, "the topic did not change")
+	assert.Equal(t, "changelog", o5.Topic, "an empty topic keeps the curator's")
+	assert.Equal(t, "changelog", h.memory(o5.New[0]).Topic)
 	_, detail := h.auditDetail("knowledge.curate.approve")
-	assert.Equal(t, []any{"O1", "O2"}, detail["edited"])
+	assert.Equal(t, []any{"O1", "O2", "O4", "O5"}, detail["edited"])
 
-	// Over the bound.
+	// What an edit may not be.
 	c2 := h.readyCuration([]string{"mem_b"}, nil,
 		store.CurationOp{Op: store.OpRewrite, IDs: []string{"mem_b"}, Kind: store.MemoryFact, Topic: "lint",
 			Content: "Lint with golangci-lint.", Evidence: []string{"M1"}})
-	_, err = h.engine.ApproveCuration(ctx, c2.ID, approver, core.CurationSelection{All: true, Edits: map[string]core.CurationEdit{
-		"O1": {Content: strings.Repeat("x", 2001), Topic: "lint"},
-	}})
-	require.ErrorIs(t, err, core.ErrRejected)
-	assert.Contains(t, err.Error(), "O1: its content is 2001 bytes, more than 2000")
-	h.unchanged(c2)
-	assert.False(t, h.memory("mem_b").Retired())
+	for _, tc := range []struct {
+		name string
+		edit core.CurationEdit
+		want string
+	}{
+		{"over the bound", core.CurationEdit{Content: strings.Repeat("x", 2001), Topic: "lint"},
+			"O1: its content is 2001 bytes, more than 2000"},
+		{"a topic of two lines", core.CurationEdit{Content: "Lint with golangci-lint.", Topic: "two\nlines"},
+			"O1: its topic is not one plain line"},
+		{"a format character in the topic", core.CurationEdit{Topic: "lint\u200b"}, "O1: its topic is not one plain line"},
+		{"nothing", core.CurationEdit{}, "the edit of O1 gives neither a content nor a topic"},
+		{"white space only", core.CurationEdit{Content: "  ", Topic: "\t"}, "the edit of O1 gives neither a content nor a topic"},
+	} {
+		_, err = h.engine.ApproveCuration(ctx, c2.ID, approver, core.CurationSelection{All: true,
+			Edits: map[string]core.CurationEdit{"O1": tc.edit}})
+		require.ErrorIs(t, err, core.ErrRejected, tc.name)
+		assert.Contains(t, err.Error(), tc.want, tc.name)
+		h.unchanged(c2)
+		assert.False(t, h.memory("mem_b").Retired(), tc.name)
+	}
 
-	_, err = h.engine.ApproveCuration(ctx, c2.ID, approver, core.CurationSelection{All: true, Edits: map[string]core.CurationEdit{
-		"O1": {Content: "Lint with golangci-lint.", Topic: "two\nlines"},
-	}})
-	require.ErrorIs(t, err, core.ErrRejected, "a topic is checked again too")
-	h.unchanged(c2)
+	// Exactly the bound.
+	full := strings.Repeat("x", 2000)
+	out, err = h.engine.ApproveCuration(ctx, c2.ID, approver, core.CurationSelection{All: true,
+		Edits: map[string]core.CurationEdit{"O1": {Content: full}}})
+	require.NoError(t, err, "2000 bytes is within the bound")
+	assert.Equal(t, store.CurationApplied, out.Status)
+	assert.Equal(t, full, h.memory(operation(t, out, "O1").New[0]).Content)
 }
 
 // An edit names an operation with text that is approved: anything else is
@@ -476,9 +517,12 @@ func TestApproveWhenAMemoryChangedSince(t *testing.T) {
 		&store.Memory{ID: "mem_del", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test."},
 		&store.Memory{ID: "mem_ret", Repo: repoID, Kind: store.MemoryFact, Content: "The staging server is staging-1."},
 		&store.Memory{ID: "mem_other", Repo: "forgejo/acme/other", Kind: store.MemoryFact, Content: "Another repository's."},
-		&store.Memory{ID: "mem_live", Repo: repoID, Kind: store.MemoryFact, Content: "CI runs on Forgejo Actions."})
+		&store.Memory{ID: "mem_live", Repo: repoID, Kind: store.MemoryFact, Content: "CI runs on Forgejo Actions."},
+		&store.Memory{ID: "mem_m1", Repo: repoID, Kind: store.MemoryFact, Content: "Deploys go through the deploy job."},
+		&store.Memory{ID: "mem_m2", Repo: repoID, Kind: store.MemoryFact, Content: "The deploy job runs on main."},
+		&store.Memory{ID: "mem_pers", Repo: repoID, Kind: store.MemoryFact, Content: "Hotfixes need a second reviewer."})
 	f := h.teamFlag("flag_1", store.FlagAboutRepository, "README.md", time.Now())
-	c := h.readyCuration([]string{"mem_del", "mem_ret", "mem_live"}, []string{f.ID},
+	c := h.readyCuration([]string{"mem_del", "mem_ret", "mem_live", "mem_m1", "mem_m2", "mem_pers"}, []string{f.ID},
 		store.CurationOp{Op: store.OpRewrite, IDs: []string{"mem_del"}, Kind: store.MemoryFact, Content: "Run sh test.sh.",
 			Evidence: []string{"M1"}},
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_ret"}, Reason: "Shut down.", Evidence: []string{"M2"}},
@@ -486,9 +530,16 @@ func TestApproveWhenAMemoryChangedSince(t *testing.T) {
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_other"}, Reason: "Old.", Evidence: []string{"M3"}},
 		store.CurationOp{Op: store.OpNote, Kind: store.MemorySource, Server: "notion", Content: "Notion: the handbook.",
 			Evidence: []string{"M3"}},
-		store.CurationOp{Op: store.OpDismiss, Flag: f.ID, Reason: "Covered.", Evidence: []string{"F1"}})
+		store.CurationOp{Op: store.OpDismiss, Flag: f.ID, Reason: "Covered.", Evidence: []string{"F1"}},
+		store.CurationOp{Op: store.OpMerge, IDs: []string{"mem_m1", "mem_m2"}, Kind: store.MemoryProcedure,
+			Content: "Deploy with the deploy job, which runs on main.", Evidence: []string{"M4"}},
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_pers"}, Reason: "Not true any more.", Evidence: []string{"M6"}})
 	require.NoError(t, h.store.DeleteMemory(ctx, "mem_del"))
 	require.NoError(t, h.store.RetireMemory(ctx, "mem_ret", ""))
+	// One row of the merge is gone; a memory became someone's own.
+	require.NoError(t, h.store.DeleteMemory(ctx, "mem_m2"))
+	require.NoError(t, h.store.DeleteMemory(ctx, "mem_pers"))
+	h.remember(&store.Memory{ID: "mem_pers", Repo: repoID, Person: "email:" + approver, Content: "Hotfixes need a second reviewer."})
 	_, err := h.store.DecideFlags(ctx, []string{f.ID}, store.FlagDismissed, "bo@acme.test", "", "Not a problem.")
 	require.NoError(t, err)
 
@@ -501,6 +552,8 @@ func TestApproveWhenAMemoryChangedSince(t *testing.T) {
 		"O4": "mem_other is not a team memory of " + curateScope,
 		"O5": "the MCP server notion is no longer in settings/mcp",
 		"O6": "flag_1 is dismissed since the proposal was written",
+		"O7": "mem_m2 was deleted since the proposal was written",
+		"O8": "mem_pers is not a team memory of " + curateScope,
 	} {
 		op := operation(t, out, id)
 		assert.Equal(t, store.OpDeclined, op.Decision, id)
@@ -510,6 +563,11 @@ func TestApproveWhenAMemoryChangedSince(t *testing.T) {
 	assert.Equal(t, store.OpApplied, operation(t, out, "O3").Decision)
 	assert.Len(t, h.curated(c.ID), 1)
 	assert.False(t, h.memory("mem_other").Retired(), "another scope's memory is left alone")
+	assert.False(t, h.memory("mem_m1").Retired(), "a merge with a row gone is declined whole")
+	assert.False(t, h.memory("mem_pers").Retired(), "a personal memory is left alone")
+	for _, m := range h.curated(c.ID) {
+		assert.NotContains(t, m.Content, "deploy job", "nothing of the merge is written")
+	}
 	assert.Equal(t, "bo@acme.test", h.flag(f.ID).DismissedBy, "the flag keeps the decision made on it")
 
 	// Every operation stale.
@@ -1034,19 +1092,18 @@ func TestApprovalRefusals(t *testing.T) {
 	assert.Contains(t, err.Error(), "the proposal is proposing, not ready")
 }
 
-// racingStore runs before, once, just before the first ApplyCuration: what
-// someone else does between an approval's reading and its writing.
+// racingStore runs before just before each ApplyCuration, with the number
+// of the call: what someone else does between an approval's reading and its
+// writing.
 type racingStore struct {
 	store.Store
-	before func()
+	before func(call int)
 	calls  int
 }
 
 func (s *racingStore) ApplyCuration(ctx context.Context, a store.CurationApply) (*store.Curation, error) {
 	s.calls++
-	if s.calls == 1 {
-		s.before()
-	}
+	s.before(s.calls)
 	return s.Store.ApplyCuration(ctx, a)
 }
 
@@ -1062,8 +1119,10 @@ func TestAnApprovalDecidesAgainAfterAConflict(t *testing.T) {
 	c := h.readyCuration([]string{"mem_x", "mem_y"}, nil,
 		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Content: "Releases are cut on Tuesdays.", Evidence: []string{"M1"}},
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_x"}, Reason: "Releases are automated now.", Evidence: []string{"M1"}})
-	racing := &racingStore{Store: h.engine.Store, before: func() {
-		require.NoError(t, h.store.RetireMemory(ctx, "mem_x", ""))
+	racing := &racingStore{Store: h.engine.Store, before: func(call int) {
+		if call == 1 {
+			require.NoError(t, h.store.RetireMemory(ctx, "mem_x", ""))
+		}
 	}}
 	h.engine.Store = racing
 
@@ -1080,9 +1139,11 @@ func TestAnApprovalDecidesAgainAfterAConflict(t *testing.T) {
 	// Decided by someone else in between.
 	c2 := h.readyCuration([]string{"mem_y"}, nil,
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_y"}, Reason: "Not true any more.", Evidence: []string{"M1"}})
-	racing = &racingStore{Store: h.store, before: func() {
-		_, err := h.engine.RejectCuration(ctx, c2.ID, "bo@acme.test", "Hotfixes still need one.")
-		require.NoError(t, err)
+	racing = &racingStore{Store: h.store, before: func(call int) {
+		if call == 1 {
+			_, err := h.engine.RejectCuration(ctx, c2.ID, "bo@acme.test", "Hotfixes still need one.")
+			require.NoError(t, err)
+		}
 	}}
 	h.engine.Store = racing
 	_, err = h.engine.ApproveCuration(ctx, c2.ID, approver, core.CurationSelection{All: true})
@@ -1093,4 +1154,125 @@ func TestAnApprovalDecidesAgainAfterAConflict(t *testing.T) {
 	assert.Equal(t, store.CurationRejected, got.Status)
 	assert.Equal(t, "bo@acme.test", got.DecidedBy)
 	assert.False(t, h.memory("mem_y").Retired())
+
+	// Changed again before the second write: the person is told to approve
+	// again, and nothing is applied.
+	h.remember(&store.Memory{ID: "mem_p", Repo: repoID, Kind: store.MemoryFact, Content: "Deploys are on Fridays."},
+		&store.Memory{ID: "mem_q", Repo: repoID, Kind: store.MemoryFact, Content: "Deploys need a ticket."},
+		&store.Memory{ID: "mem_r", Repo: repoID, Kind: store.MemoryFact, Content: "Deploys are announced in #ops."})
+	c3 := h.readyCuration([]string{"mem_p", "mem_q", "mem_r"}, nil,
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_p"}, Reason: "Any day now.", Evidence: []string{"M1"}},
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_q"}, Reason: "No tickets now.", Evidence: []string{"M2"}},
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_r"}, Reason: "No announcements now.", Evidence: []string{"M3"}})
+	racing = &racingStore{Store: h.store, before: func(call int) {
+		require.NoError(t, h.store.RetireMemory(ctx, []string{"", "mem_p", "mem_q"}[call], ""))
+	}}
+	h.engine.Store = racing
+	_, err = h.engine.ApproveCuration(ctx, c3.ID, approver, core.CurationSelection{All: true})
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Equal(t, "store: conflict: the proposal's memories changed again while it was being applied: approve it again", err.Error())
+	assert.Equal(t, 2, racing.calls)
+	h.unchanged(c3)
+	assert.False(t, h.memory("mem_r").Retired())
+}
+
+const curateNoteAndAdd = `
+- purpose: curate
+  turns:
+    - tool_calls:
+        - name: submit_curation
+          input:
+            summary: "A note on Linear, and where the changelog is."
+            operations:
+              - { op: note, server: linear, topic: linear, content: "Linear holds the API team's issues: search them by label.", evidence: [M1] }
+              - { op: add, topic: changelog, content: "The changelog is CHANGES.md.", evidence: [M1] }
+`
+
+// An operation declined because what it named changed (here a server that
+// left settings/mcp) is not a person's no: once the server is back, the
+// next pass that hands in the same note keeps it. An operation the person
+// did not choose stays turned down (TestADeclinedOperationIsNotProposedAgain).
+func TestAStaleDeclineIsNotAPersonsNo(t *testing.T) {
+	h, _ := applyHarness(t, curateNoteAndAdd)
+	ctx := context.Background()
+	h.putLinear()
+	h.remember(&store.Memory{ID: "mem_a", Repo: repoID, Kind: store.MemoryFact, Content: "Issues are triaged on Mondays."})
+	c, _, err := h.engine.StartCuration(ctx, curateScope, "dashboard", store.Actor{ID: approver, Trusted: true})
+	require.NoError(t, err)
+	h.drain()
+	require.Len(t, h.curation(c.ID).Operations, 2, h.curation(c.ID).Note)
+
+	_, err = h.cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"docs": {URL: "https://mcp.docs.test/mcp", Tools: []string{"search"}},
+	}}, "test", "")
+	require.NoError(t, err)
+	out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
+	require.NoError(t, err)
+	note := operation(t, out, "O1")
+	require.Equal(t, store.OpDeclined, note.Decision)
+	require.Equal(t, "the MCP server linear is no longer in settings/mcp", note.Note)
+
+	h.putLinear()
+	next, _, err := h.engine.StartCuration(ctx, curateScope, "dashboard", store.Actor{ID: approver, Trusted: true})
+	require.NoError(t, err)
+	h.drain()
+	p := h.curation(next.ID)
+	require.Equal(t, store.CurationReady, p.Status, p.Note)
+	assert.NotContains(t, p.Note, "turned the same operation down")
+	assert.True(t, slices.ContainsFunc(p.Operations, func(op store.CurationOp) bool {
+		return op.Op == store.OpNote && op.Server == "linear"
+	}), "the note is proposed again")
+}
+
+// hangingEmbedder answers no embedding until its context ends.
+type hangingEmbedder struct {
+	models.Gateway
+	deadline time.Duration
+}
+
+func (g *hangingEmbedder) Embed(ctx context.Context, _ []string) ([][]float32, error) {
+	if d, ok := ctx.Deadline(); ok {
+		g.deadline = time.Until(d)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The embedding after an approval has a deadline: an embedder that never
+// answers does not hold the approval, which is applied, its memories found
+// by their words.
+func TestAnEmbedderThatHangsDoesNotHoldTheApproval(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	ctx := context.Background()
+	h.remember(&store.Memory{ID: "mem_a", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test."})
+	c := h.readyCuration([]string{"mem_a"}, nil,
+		store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Content: "The changelog is CHANGES.md.", Evidence: []string{"M1"}})
+	assert.Equal(t, 30*time.Second, h.engine.CurateEmbedTimeout(), "the deadline a server runs with")
+	h.engine.SetCurateEmbedTimeout(50 * time.Millisecond)
+	g := &hangingEmbedder{Gateway: h.engine.Models}
+	h.engine.Models = g
+
+	type result struct {
+		c   *store.Curation
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
+		done <- result{out, err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the approval waited for an embedder that never answers")
+	}
+	require.NoError(t, r.err)
+	assert.Equal(t, store.CurationApplied, r.c.Status)
+	assert.Positive(t, g.deadline)
+	assert.LessOrEqual(t, g.deadline, 50*time.Millisecond)
+	m := h.memory(operation(t, r.c, "O1").New[0])
+	assert.Empty(t, m.Embedding)
+	h.engine.Models = g.Gateway
+	assert.Contains(t, h.searched("changelog"), m.ID)
 }
