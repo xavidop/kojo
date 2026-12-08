@@ -1,13 +1,20 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
 )
 
 // runJS runs an ES module script in web/js with node and decodes the one
@@ -203,4 +210,101 @@ console.log(JSON.stringify(out));`, &got)
 	assert.Equal(t, map[string]any{"wiki": map[string]any{"url": "https://w.example.com", "tools": []any{"*"}}}, got[5])
 	assert.Equal(t, true, got[6], "the organisation's own form reads no other scope")
 	assert.Equal(t, map[string]any{}, got[7])
+}
+
+// settings/agents and settings/mcp are not seeded, so on a new install the
+// server has neither (404). Their pages used to show "Not found" then, at
+// the organisation's scope and at a repository's, whose fallback is the
+// organisation's object. An object nobody saved is an empty one: the page
+// opens with the role a save needs and nothing in it. A seeded object that
+// is missing, and any other failure, is still an error.
+func TestAnObjectNobodySavedOpensAsAnEmptyForm(t *testing.T) {
+	var got []any
+	runJS(t, "the settings pages' read", `let status = {};
+const asked = [];
+globalThis.fetch = async (url) => {
+  const u = new URL(url, 'http://kojo.test');
+  const json = (st, body) => new Response(JSON.stringify(body), { status: st, headers: { 'Content-Type': 'application/json' } });
+  const scope = u.searchParams.get('scope');
+  asked.push(scope);
+  const st = status[scope] || 404;
+  if (st === 200) return json(200, { role: 'admin', revision: { id: 'rev-' + scope, content: { from: scope } } });
+  return json(st, { error: st === 404 ? 'not found' : 'boom' });
+};
+const { readObject } = await import('./settings/object.js');
+const agents = (await import('./settings/agents.js')).meta;
+const mcp = (await import('./settings/mcp.js')).meta;
+const egress = (await import('./settings/egress.js')).meta;
+const repo = 'repo:forgejo/acme/api';
+const out = [];
+const read = async (scope, meta, st) => {
+  status = st; asked.length = 0;
+  try { return { ...(await readObject(scope, meta)), asked: [...asked] }; } catch (err) { return { error: err.status, asked: [...asked] }; }
+};
+for (const meta of [agents, mcp]) {
+  out.push(await read('org', meta, {}));
+  out.push(await read(repo, meta, {}));
+  out.push(await read(repo, meta, { org: 200 }));
+  out.push(await read('org', meta, { org: 500 }));
+  out.push(await read(repo, meta, { [repo]: 500, org: 200 }));
+  out.push(await read(repo, meta, { org: 500 }));
+}
+out.push(await read('org', egress, {}));
+out.push(await read(repo, egress, {}));
+console.log(JSON.stringify(out));`, &got)
+	require.Len(t, got, 14)
+	repo := "repo:forgejo/acme/api"
+	absent := map[string]any{"role": "admin", "absent": true}
+	for i, object := range []string{config.ObjAgents, config.ObjMCP} {
+		rows := got[i*6 : i*6+6]
+		assert.Equal(t, map[string]any{"current": absent, "inherited": false, "asked": []any{"org"}}, rows[0], "%s: nobody saved the organisation's", object)
+		assert.Equal(t, map[string]any{"current": absent, "inherited": true, "asked": []any{repo, "org"}}, rows[1], "%s: neither the repository's nor the organisation's", object)
+		assert.Equal(t, map[string]any{"current": map[string]any{"role": "admin", "revision": map[string]any{"id": "rev-org", "content": map[string]any{"from": "org"}}},
+			"inherited": true, "asked": []any{repo, "org"}}, rows[2], "%s: a repository without its own shows the organisation's", object)
+		assert.Equal(t, map[string]any{"error": float64(500), "asked": []any{"org"}}, rows[3], "%s: an object that could not be read is not an empty one", object)
+		assert.Equal(t, map[string]any{"error": float64(500), "asked": []any{repo}}, rows[4], "%s: nor is a repository's", object)
+		assert.Equal(t, map[string]any{"error": float64(500), "asked": []any{repo, "org"}}, rows[5], "%s: nor the organisation's behind a repository", object)
+	}
+	assert.Equal(t, map[string]any{"error": float64(404), "asked": []any{"org"}}, got[12], "a seeded object that is missing is an error")
+	assert.Equal(t, map[string]any{"error": float64(404), "asked": []any{repo, "org"}}, got[13])
+}
+
+// Every settings page opens on a new install: its object is one kōjō seeds,
+// or its form says it is not (meta.unseeded) and names the role the server
+// asks for a save, which the answer to a read would otherwise carry.
+func TestEverySettingsPageOpensOnANewInstall(t *testing.T) {
+	var metas []struct {
+		File     string `json:"file"`
+		Object   string `json:"object"`
+		Unseeded string `json:"unseeded"`
+	}
+	runJS(t, "the settings pages' objects", `import { readdirSync } from 'node:fs';
+const out = [];
+for (const file of readdirSync('./settings').filter((n) => n.endsWith('.js')).sort()) {
+  const { meta } = await import('./settings/' + file);
+  if (meta) out.push({ file, object: meta.object, unseeded: meta.unseeded || '' });
+}
+console.log(JSON.stringify(out));`, &metas)
+	require.GreaterOrEqual(t, len(metas), 14)
+
+	ctx := context.Background()
+	cfg := config.NewManager(memory.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, cfg.Load(ctx))
+	tier := config.Tier{Provider: "mock", Model: "replay"}
+	boot := &config.Boot{Models: config.Models{Tiers: map[string]config.Tier{"fast": tier, "strong": tier}}}
+	boot.ApplyDefaults()
+	require.NoError(t, cfg.Seed(ctx, boot, nil))
+
+	var unseeded []string
+	for _, m := range metas {
+		_, seeded := cfg.Active(store.ScopeOrg, m.Object)
+		if m.Unseeded == "" {
+			assert.True(t, seeded, "%s: %s is not seeded and its form does not say so, so its page shows Not found on a new install", m.File, m.Object)
+			continue
+		}
+		assert.False(t, seeded, "%s says %s is not seeded, and it is", m.File, m.Object)
+		assert.Equal(t, objectRole(m.Object), m.Unseeded, "%s: the role a save of %s needs", m.File, m.Object)
+		unseeded = append(unseeded, m.Object)
+	}
+	assert.Equal(t, []string{config.ObjAgents, config.ObjMCP}, unseeded)
 }

@@ -14,6 +14,9 @@ export const meta = {
   // A repository's servers are added to the organisation's, so a repository
   // with none of its own has nothing to save until one is declared.
   merged: true,
+  // kōjō does not seed this object: until someone saves it there is none,
+  // and the page opens empty. The value is the role a save needs.
+  unseeded: 'admin',
   intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that may use the server. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
 };
 

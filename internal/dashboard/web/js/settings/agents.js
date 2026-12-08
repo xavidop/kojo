@@ -14,6 +14,9 @@ export const meta = {
   // A repository's object adds to the organisation's, so a repository
   // with none of its own has nothing to save until something is entered.
   merged: true,
+  // kōjō does not seed this object: until someone saves it there is none,
+  // and the page opens empty. The value is the role a save needs.
+  unseeded: 'admin',
   intro: 'A skill’s subagent runs on kōjō’s own loop or on a coding-agent CLI inside its sandbox. Choose the engine per skill here, and set up each CLI: its credential by name, model, price and the hosts it may reach. A repository’s entries are added to the organisation’s, each skill and each engine replaced whole.',
 };
 

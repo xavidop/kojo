@@ -163,7 +163,7 @@ CI runs the scenarios on every pull request, against the compose stack in the `d
 | In-memory store | `internal/store/memory` | Unit tests and `kojo eval --local`. Nothing is persisted. |
 | Slack mock | `test/slackmock` | Serves the part of the Slack Web API the adapter calls under `/api/`, plays users, and has a control API under `/mock/`. |
 | Sentry mock | `test/sentrymock` | Serves the two calls of Sentry's API that kōjō makes, the organization and an issue, for one organization and token. Every numeric issue ID exists, unresolved, with 3 events from 2 users and the short ID `E2E-<id>`. |
-| Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address. |
+| Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address; `-no-agents` leaves `settings/agents` and `settings/mcp` unwritten, as on a new install. |
 | Mock model provider | `internal/models` | Replays recordings. See below. |
 | Cloud model APIs | `internal/models/modelstest` | HTTP fakes of Azure OpenAI's v1 API, Bedrock's Converse and InvokeModel, and Vertex AI's generateContent with a token endpoint for a generated service account key, for the tests of the `azure`, `bedrock` and `vertexai` providers and their doctor checks. |
 

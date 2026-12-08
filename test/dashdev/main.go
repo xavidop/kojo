@@ -53,8 +53,13 @@ const recordings = `
     - json: { propose: false, summary: "", skill_md: "", goals_yaml: "", changes: [], reason: "The demo stack has no model: nothing is proposed." }
 `
 
+// noAgents leaves settings/agents and settings/mcp unwritten. kōjō does not
+// seed them, so this is how their pages look on a new install.
+var noAgents bool
+
 func main() {
 	listen := flag.String("listen", "localhost:8088", "address to serve the dashboard on")
+	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents and settings/mcp unwritten, as on a new install")
 	flag.Parse()
 	if err := run(*listen); err != nil {
 		fmt.Fprintln(os.Stderr, "dashdev:", err)
@@ -181,8 +186,10 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	if err := seedPlan(ctx, st, cfg, repo); err != nil {
 		return err
 	}
-	if err := seedAgents(ctx, cfg); err != nil {
-		return err
+	if !noAgents {
+		if err := seedAgents(ctx, cfg); err != nil {
+			return err
+		}
 	}
 
 	type demo struct {

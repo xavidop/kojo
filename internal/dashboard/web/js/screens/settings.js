@@ -13,6 +13,7 @@ import { toast } from '../components/toast.js';
 import { history } from '../components/history.js';
 import { gitBanner, proposalToast } from '../components/factory.js';
 import { stableJson } from '../components/json.js';
+import { readObject } from '../settings/object.js';
 import notFound from './notfound.js';
 
 const PAGES = {
@@ -44,16 +45,7 @@ export default function settings({ params, query }) {
   const body = loader(async () => {
     const mod = await PAGES[slug]();
     const meta = mod.meta;
-    let current = null;
-    let inherited = false;
-    try {
-      current = await api.get('/config/object', { scope, object: meta.object });
-    } catch (err) {
-      // A repository without its own value uses the organisation's.
-      if (!(err.notFound && scope !== 'org')) throw err;
-      current = await api.get('/config/object', { scope: 'org', object: meta.object });
-      inherited = true;
-    }
+    const { current, inherited } = await readObject(scope, meta);
     const extra = mod.load ? await mod.load(scope) : null;
     return { mod, meta, current, inherited, extra };
   }, ({ mod, meta, current, inherited, extra }) => {
@@ -77,8 +69,9 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   const gitManaged = !inherited && !!current.git_managed;
   const pending = gitManaged ? current.pending || null : null;
   // A repository that keeps the setting in .factory/ but has no revision
-  // yet starts from what its file holds.
-  const original = pending?.content ?? current.revision?.content ?? current.file;
+  // yet starts from what its file holds, and an object nobody saved yet
+  // from nothing: there is no change to save until something is entered.
+  const original = pending?.content ?? current.revision?.content ?? current.file ?? (current.absent ? {} : undefined);
   let message = '';
 
   const status = h('span', { class: 'faint', role: 'status' });
