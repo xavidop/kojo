@@ -196,34 +196,69 @@ func TestWorkingSetSize(t *testing.T) {
 	})
 }
 
-// The organization's set holds the organization's team memories and a
-// repository's its own: no other repository's, no personal memory, no
-// retired one and no source note, whatever the flags name or the search
-// finds. Notes and servers are the scope's.
+// The organization's set holds the organization's team memories, flags and
+// lessons, and a repository's its own: no other repository's, no personal
+// memory, no retired one and no source note, whatever the flags name or the
+// search finds, by vectors or by words. Notes and servers are the scope's.
 func TestWorkingSetKeepsToItsScope(t *testing.T) {
+	for name, vectors := range map[string]bool{"by words": false, "by vectors": true} {
+		t.Run(name, func(t *testing.T) { keepsToItsScope(t, vectors) })
+	}
+}
+
+func keepsToItsScope(t *testing.T, vectors bool) {
 	ctx := context.Background()
-	e := curateEngine(t, noEmbedder{})
-	const repoA, repoB = "forgejo/acme/a", "forgejo/acme/b"
-	const same = "Builds run on the self-hosted runners in the basement rack."
-	org := &store.Memory{Content: same}
-	a := &store.Memory{Repo: repoA, Content: same}
-	b := &store.Memory{Repo: repoB, Content: same}
-	personalOrg := &store.Memory{Person: "email:ana@acme.test", Content: same}
-	personalA := &store.Memory{Repo: repoA, Person: "email:ana@acme.test", Content: same}
-	retiredOrg := &store.Memory{Content: same}
-	retiredA := &store.Memory{Repo: repoA, Content: same}
-	noteOrg := &store.Memory{Kind: store.MemorySource, Server: "linear", Content: same}
-	noteA := &store.Memory{Repo: repoA, Kind: store.MemorySource, Server: "linear", Content: same}
-	addMemories(t, e, org, a, b, personalOrg, personalA, retiredOrg, retiredA, noteOrg, noteA)
-	require.NoError(t, e.Store.RetireMemory(ctx, retiredOrg.ID, org.ID))
-	require.NoError(t, e.Store.RetireMemory(ctx, retiredA.ID, a.ID))
-	flag := func(scope string, subjects ...string) {
-		for _, s := range subjects {
-			require.NoError(t, e.Store.AddFlag(ctx, &store.Flag{Scope: scope, Kind: "wrong", About: store.FlagAboutMemory, Subject: s, What: "wrong"}))
+	var gw models.Gateway = noEmbedder{}
+	embed := func(m *store.Memory) *store.Memory { return m }
+	if vectors {
+		// The same text, the same vector: every copy of a sentence is a
+		// near duplicate of the others.
+		chosen := &chosenVectors{of: map[string][]float32{}}
+		gw = chosen
+		embed = func(m *store.Memory) *store.Memory {
+			if _, ok := chosen.of[m.Content]; !ok {
+				v := make([]float32, 8)
+				v[len(chosen.of)] = 1
+				chosen.of[m.Content] = v
+			}
+			m.Embedding = chosen.of[m.Content]
+			return m
 		}
 	}
-	flag(store.ScopeOrg, personalOrg.ID, retiredOrg.ID, noteOrg.ID, a.ID, "mem_nothing")
-	flag(store.RepoScope(repoA), personalA.ID, retiredA.ID, noteA.ID, b.ID, org.ID)
+	e := curateEngine(t, gw)
+	const repoA, repoB = "forgejo/acme/a", "forgejo/acme/b"
+	const same = "Builds run on the self-hosted runners in the basement rack."
+	org := embed(&store.Memory{Content: same})
+	a := embed(&store.Memory{Repo: repoA, Content: same})
+	b := embed(&store.Memory{Repo: repoB, Content: same})
+	personalOrg := embed(&store.Memory{Person: "email:ana@acme.test", Content: same})
+	personalA := embed(&store.Memory{Repo: repoA, Person: "email:ana@acme.test", Content: same})
+	retiredOrg := embed(&store.Memory{Content: same})
+	retiredA := embed(&store.Memory{Repo: repoA, Content: same})
+	noteOrg := embed(&store.Memory{Kind: store.MemorySource, Server: "linear", Content: same})
+	noteA := embed(&store.Memory{Repo: repoA, Kind: store.MemorySource, Server: "linear", Content: same})
+	lesson := func(repo, content string) *store.Memory {
+		return embed(&store.Memory{Repo: repo, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(4, "bo"), Content: content})
+	}
+	lessonOrg, lessonA := lesson("", "Tag releases from the main branch only."), lesson(repoA, "Name the failing test in the commit.")
+	lessonB := lesson(repoB, "Keep the changelog in the same pull request.")
+	addMemories(t, e, org, a, b, personalOrg, personalA, retiredOrg, retiredA, noteOrg, noteA, lessonOrg, lessonA, lessonB)
+	require.NoError(t, e.Store.RetireMemory(ctx, retiredOrg.ID, org.ID))
+	require.NoError(t, e.Store.RetireMemory(ctx, retiredA.ID, a.ID))
+	flag := func(scope string, subjects ...string) []string {
+		var ids []string
+		for _, s := range subjects {
+			f := &store.Flag{Scope: scope, Kind: "wrong", About: store.FlagAboutMemory, Subject: s, What: "wrong"}
+			require.NoError(t, e.Store.AddFlag(ctx, f))
+			ids = append(ids, f.ID)
+		}
+		return ids
+	}
+	// Each scope's flags name memories of the others: had a pass read
+	// another scope's flags, the memory they name would come in flagged.
+	orgFlags := flag(store.ScopeOrg, personalOrg.ID, retiredOrg.ID, noteOrg.ID, a.ID, "mem_nothing")
+	aFlags := flag(store.RepoScope(repoA), personalA.ID, retiredA.ID, noteA.ID, b.ID, org.ID)
+	flag(store.RepoScope(repoB), a.ID, org.ID)
 
 	_, err := e.Config.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"linear": {URL: "https://mcp.linear.test/mcp", Tools: []string{"list_issues", "get_issue"}},
@@ -234,10 +269,20 @@ func TestWorkingSetKeepsToItsScope(t *testing.T) {
 		"sentry": {URL: "https://mcp.sentry.test/mcp", Tools: []string{"search_issues"}},
 	}}, "test", "")
 	require.NoError(t, err)
+	flagIDs := func(fs []store.Flag) []string {
+		ids := make([]string, len(fs))
+		for i, f := range fs {
+			ids[i] = f.ID
+		}
+		return ids
+	}
 
 	orgSet, err := e.curateSet(ctx, store.ScopeOrg, time.Time{})
 	require.NoError(t, err)
-	assert.Equal(t, []string{org.ID}, memoryIDs(orgSet.Memories))
+	assert.Equal(t, []string{lessonOrg.ID, org.ID}, memoryIDs(orgSet.Memories))
+	assert.Equal(t, map[string]string{lessonOrg.ID: "unreviewed", org.ID: "unreviewed"}, orgSet.Why)
+	assert.ElementsMatch(t, orgFlags, flagIDs(orgSet.Flags))
+	assert.Equal(t, []string{lessonOrg.ID}, memoryIDs(orgSet.Lessons))
 	assert.Equal(t, []string{noteOrg.ID}, memoryIDs(orgSet.Notes))
 	assert.Equal(t, []curateServer{
 		{Name: "docs", Tools: []string{"*"}},
@@ -246,7 +291,10 @@ func TestWorkingSetKeepsToItsScope(t *testing.T) {
 
 	aSet, err := e.curateSet(ctx, store.RepoScope(repoA), time.Time{})
 	require.NoError(t, err)
-	assert.Equal(t, []string{a.ID}, memoryIDs(aSet.Memories))
+	assert.Equal(t, []string{lessonA.ID, a.ID}, memoryIDs(aSet.Memories))
+	assert.Equal(t, map[string]string{lessonA.ID: "unreviewed", a.ID: "unreviewed"}, aSet.Why)
+	assert.ElementsMatch(t, aFlags, flagIDs(aSet.Flags))
+	assert.Equal(t, []string{lessonA.ID}, memoryIDs(aSet.Lessons))
 	assert.Equal(t, []string{noteA.ID}, memoryIDs(aSet.Notes))
 	assert.Equal(t, []curateServer{
 		{Name: "docs", Tools: []string{"*"}},
@@ -342,6 +390,43 @@ func TestNearDuplicatesWithoutAnEmbedder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The search by words ranks by shared words, not by nearness: a near
+// duplicate ranked below four memories that hold every word of the new
+// one and much else besides is still found.
+func TestNearDuplicatesBelowOtherWordHits(t *testing.T) {
+	ctx := context.Background()
+	e := curateEngine(t, noEmbedder{})
+	now := time.Now().UTC()
+	const sentence = "Run make lint before every push to the main branch."
+	old := func(content string) *store.Memory {
+		return &store.Memory{Repo: curateRepo, Content: content, CreatedAt: now.Add(-48 * time.Hour)}
+	}
+	var wider []*store.Memory
+	for _, rest := range []string{
+		"The release manager signs tags, writes notes, files tickets and pings reviewers.",
+		"Dashboards are updated weekly, keys rotated monthly, backups checked daily.",
+		"Access is audited each quarter and budgets reviewed with finance afterwards.",
+		"Staging mirrors production data nightly except customer payment records.",
+	} {
+		wider = append(wider, old(sentence+" "+rest))
+	}
+	near := old("run MAKE lint before EVERY push to the main branch")
+	fresh := &store.Memory{Repo: curateRepo, Content: sentence, CreatedAt: now.Add(-time.Hour)}
+	addMemories(t, e, append(append(wider, near), fresh)...)
+	for _, w := range wider {
+		require.False(t, nearText(sentence, w.Content), "every word of it, and many more")
+	}
+	hits, err := e.Store.SearchMemory(ctx, store.MemoryQuery{Repo: curateRepo, Exact: true, Text: sentence, K: 6})
+	require.NoError(t, err)
+	require.Len(t, hits, 6)
+	require.Equal(t, near.ID, hits[5].ID, "ranked below the four wider memories and the new one itself")
+
+	ws, err := e.curateSet(ctx, store.RepoScope(curateRepo), now.Add(-24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, "near duplicate of "+near.ID, ws.Why[fresh.ID])
+	assert.Equal(t, "near duplicate of "+fresh.ID, ws.Why[near.ID])
 }
 
 // A set shows the newest 40 open flags that are not about a skill, and each
@@ -449,9 +534,36 @@ func TestWorkingSetReferences(t *testing.T) {
 	assert.Contains(t, fenced(t, first, "source-notes"), "N1 id="+note.ID+" server=linear [tickets] Tickets of the API team are in the API project.")
 	assert.Contains(t, fenced(t, first, "memories"), "id="+fact.ID+" kind=fact skill=- [ci] CI runs on Forgejo Actions. (unreviewed)")
 	assert.NotContains(t, first, "memory-files", "no files were read")
+}
 
-	// A repository's .factory/memory files (Task 13 reads them): each under
-	// its path, its lines indented, so no line of one reads as a path.
-	ws.Files = map[string]string{".factory/memory/deploy.md": "# Deploys\r\n\r\n.factory/memory/ci.md:\n- ship on Tuesdays\n"}
-	assert.Equal(t, ".factory/memory/deploy.md:\n  # Deploys\n\n  .factory/memory/ci.md:\n  - ship on Tuesdays", fenced(t, ws.text(), "memory-files"))
+// A repository's .factory/memory files (Task 13 reads them) are written
+// each under its path, its lines indented: every line separator ends a
+// line, control and format characters are dropped, so nothing in a file
+// reads as a path; an ordinary Markdown file keeps its lines, indentation
+// and tabs.
+func TestWorkingSetFilesKeepTheirLines(t *testing.T) {
+	ws := &workingSet{Why: map[string]string{}, Files: map[string]string{
+		".factory/memory/deploy.md": "# Deploys\r\n\r\nShip on Tuesdays.\n\n- build\n\t- with a tab\n    indented code\n.factory/memory/ci.md:\n",
+		".factory/memory/hostile.md": "one\rtwo.md:\vthree.md:\ffour.md:\u0085.factory/memory/x.md:\u2028six\u2029seven " +
+			"\u202Eevil\u202C \u200Bzero\u0007bell\u001b[0m",
+	}}
+	assert.Equal(t, strings.Join([]string{
+		".factory/memory/deploy.md:",
+		"  # Deploys",
+		"",
+		"  Ship on Tuesdays.",
+		"",
+		"  - build",
+		"  \t- with a tab",
+		"      indented code",
+		"  .factory/memory/ci.md:",
+		".factory/memory/hostile.md:",
+		"  one",
+		"  two.md:",
+		"  three.md:",
+		"  four.md:",
+		"  .factory/memory/x.md:",
+		"  six",
+		"  seven evil zerobell[0m",
+	}, "\n"), fenced(t, ws.text(), "memory-files"))
 }

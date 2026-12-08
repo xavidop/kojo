@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/models"
@@ -43,9 +44,13 @@ const (
 	curateMaxLessons = 20
 )
 
-// curateNearHits is how many memories one search for a memory's near
-// duplicates returns; the memory itself is usually one of them.
-const curateNearHits = 4
+// curateNearHits is how many memories one search by vector for a memory's
+// near duplicates returns; the memory itself is usually one of them. The
+// search by words asks for curateNearWordHits: it ranks by shared words
+// (Postgres: an OR of every word, ranked by ts_rank with no stop words), so
+// long memories that hold many of the same common words can rank above a
+// near duplicate. nearText decides afterwards, so more hits cost little.
+const curateNearHits, curateNearWordHits = 4, 20
 
 // nearText compares the words of nearTextLetters characters or more, and
 // only for texts that have nearTextWords of them.
@@ -271,7 +276,7 @@ func (e *Engine) nearPairs(ctx context.Context, repo string, last time.Time) ([]
 			byVector = len(hits) > 0
 		}
 		if !byVector {
-			if hits, err = e.Store.SearchMemory(ctx, store.MemoryQuery{Repo: repo, Exact: true, Text: m.Content, K: curateNearHits}); err != nil {
+			if hits, err = e.Store.SearchMemory(ctx, store.MemoryQuery{Repo: repo, Exact: true, Text: m.Content, K: curateNearWordHits}); err != nil {
 				return nil, fmt.Errorf("search for near duplicates: %w", err)
 			}
 		}
@@ -486,7 +491,10 @@ func (ws *workingSet) serverLines() []string {
 }
 
 // fileLines writes each file under its path, its lines indented, so that no
-// line of a file reads as another file's path.
+// line of a file reads as another file's path. Every line separator ends a
+// line (fileLineBreak), not only the line feed, and each line loses its
+// control and format characters but the tab (fileLine), so nothing in a
+// file starts an unindented line or reorders the text around it.
 func (ws *workingSet) fileLines() []string {
 	paths := make([]string, 0, len(ws.Files))
 	for p := range ws.Files {
@@ -496,12 +504,41 @@ func (ws *workingSet) fileLines() []string {
 	var lines []string
 	for _, p := range paths {
 		lines = append(lines, curateLine(p)+":")
-		for _, line := range strings.Split(strings.TrimRight(strings.ReplaceAll(ws.Files[p], "\r\n", "\n"), "\n"), "\n") {
-			if line != "" {
-				line = "  " + line
+		text := strings.TrimRightFunc(strings.ReplaceAll(ws.Files[p], "\r\n", "\n"), fileLineBreak)
+		start := 0
+		for i, r := range text {
+			if fileLineBreak(r) {
+				lines = append(lines, fileLine(text[start:i]))
+				start = i + utf8.RuneLen(r)
 			}
-			lines = append(lines, line)
 		}
+		lines = append(lines, fileLine(text[start:]))
 	}
 	return lines
+}
+
+// fileLineBreak reports whether r ends a line of a file: a line feed,
+// carriage return, vertical tab, form feed, next line, line separator or
+// paragraph separator.
+func fileLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
+}
+
+// fileLine is one line of a file as the curator reads it: without control
+// or format characters but the tab, indented unless it is blank.
+func fileLine(line string) string {
+	line = strings.Map(func(r rune) rune {
+		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return -1
+		}
+		return r
+	}, line)
+	if line == "" {
+		return ""
+	}
+	return "  " + line
 }
