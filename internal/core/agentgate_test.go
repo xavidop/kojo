@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,14 @@ func meanFixture() fstest.MapFS {
 // the draft's; an empty one is an eval of the skill in use.
 func (x *cliFixture) evalDraft(scope string) string {
 	x.t.Helper()
+	id := x.submitEvalDraft(scope)
+	x.h.drain()
+	return id
+}
+
+// submitEvalDraft queues evalDraft's session and runs nothing.
+func (x *cliFixture) submitEvalDraft(scope string) string {
+	x.t.Helper()
 	ctx := context.Background()
 	x.h.engine.Fixtures = func(string) (fs.FS, error) { return meanFixture(), nil }
 	req := store.Request{Surface: "eval", Kind: store.KindEval, Skill: "change", Text: "Write lib/mean.sh.", DryRun: true,
@@ -39,7 +48,6 @@ func (x *cliFixture) evalDraft(scope string) string {
 	}
 	ses, err := x.h.engine.Submit(ctx, req)
 	require.NoError(x.t, err)
-	x.h.drain()
 	return ses.ID
 }
 
@@ -121,4 +129,53 @@ func TestAnEvalOfARepositorysDraftRunsOnTheRepositorysEngine(t *testing.T) {
 			assert.InDelta(t, 2500*3/1e6+300*15/1e6, got.CostUSD, 1e-9)
 		})
 	}
+}
+
+// Such an eval keeps the settings/agents it started with, the repository's
+// object included, as every session in flight keeps its revisions: kōjō
+// stops in the middle of the CLI's run, an admin takes the skill off the
+// engine in the repository's object, and the session that comes back still
+// runs the skill on the engine, and at the price, it pinned.
+func TestAnInterruptedEvalOfARepositorysDraftKeepsTheEngineItPinned(t *testing.T) {
+	ctx := context.Background()
+	scope := store.RepoScope(fuRepoID)
+	dear := claudeEngine()
+	dear.Price = &config.EnginePrice{InputPerMTok: 30, OutputPerMTok: 150}
+	x := newCLIFixture(t, cliSetup{
+		agents: &config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": claudeEngine()}},
+		repoAgents: &config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+			Engines: map[string]config.EngineConfig{"claude-code": dear}}})
+	crash := &crashBox{ended: make(chan time.Time, 1)}
+	x.hooks.exec = crash.exec
+	x.runs(
+		[]op{claudeInit(), claudeTurn("m1", "Writing half of it.", 10, 10), writeOp("lib/mean.sh", "# half\n"), op{"sleep": "30s"}},
+		writeMean(meanRight, "Wrote lib/mean.sh after the restart."),
+	)
+	id := x.submitEvalDraft(scope)
+	crashDuringTheRun(t, x, crash, id)
+	key := config.RevisionKey(scope, config.ObjAgents)
+	pinned := x.h.session(id).Revisions[key]
+	require.NotEmpty(t, pinned, "the repository's revision is pinned with the session's")
+
+	// While kōjō is down, the repository's object takes the skill off the
+	// engine: a session that starts now runs it on kōjō's agent.
+	rev, err := x.h.cfg.Put(ctx, scope, config.ObjAgents, config.AgentSettings{Skills: map[string]string{"change": config.EngineKojo}}, "test", "")
+	require.NoError(t, err)
+	require.NotEqual(t, pinned, rev.ID)
+
+	crash.set(false)
+	x.h.drain()
+	got := x.h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	res := skillResultOf(t, x.h, id, "change")
+	assert.Equal(t, "claude-code", res.Engine, "the engine of the revision the session pinned")
+	assert.Empty(t, res.Fallback)
+	assert.True(t, res.Passed, "%v", res.Failures)
+	assert.Equal(t, pinned, got.Revisions[key], "the session still names the revision it started with")
+	crash.mu.Lock()
+	assert.Equal(t, 2, crash.cli, "the CLI ran again after the restart")
+	crash.mu.Unlock()
+	// writeMean's turns after the restart: 1000 in and 200 out, then 1500
+	// in and 100 out, at the pinned entry's price.
+	assert.GreaterOrEqual(t, got.CostUSD, 2500*30/1e6+300*150/1e6, "priced by the entry the session pinned")
 }
