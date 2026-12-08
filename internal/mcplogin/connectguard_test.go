@@ -1,6 +1,7 @@
 package mcplogin
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -115,6 +116,8 @@ func TestAnAuthorizationEndpointWithKojosParametersIsRefused(t *testing.T) {
 		{"resource=chosen-elsewhere", "resource"},
 		{"code_challenge_method=plain", "code_challenge_method"},
 		{"%73cope=chosen-elsewhere", "scope"},
+		{"request=chosen-elsewhere", "request"},
+		{"tenant=x&request_uri=urn:chosen-elsewhere", "request_uri"},
 	} {
 		e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
 		authorize := e.fake.Issuer + "/authorize"
@@ -156,9 +159,12 @@ func TestAnAuthorizationEndpointWithKojosParametersIsRefused(t *testing.T) {
 // TestTwoBeginsAtOnceRegisterOnce: two Connects of one server at once (two
 // tabs, a double click) are taken one after the other, so the second reads
 // the registration the first kept: kōjō registers once, and the row's
-// pending part is the second's. The first Begin is held in its read of the
-// kept registration until the second waits for it (or, without the lock,
-// reads as well): nothing sleeps.
+// pending part is the one Begin's that wrote last, whose sign-in connects
+// while the other's is state. Which Begin that is does not depend on the
+// order their results arrive in (the holder sends its result only after
+// its deferred unlock). The first Begin is held in its read of the kept
+// registration until the second waits for it (or, without the lock, reads
+// as well): nothing sleeps.
 func TestTwoBeginsAtOnceRegisterOnce(t *testing.T) {
 	e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
 	arrived := make(chan struct{}, 8)
@@ -197,10 +203,19 @@ func TestTwoBeginsAtOnceRegisterOnce(t *testing.T) {
 	e.st.setGet(nil)
 
 	assert.Equal(t, 1, e.fake.Requests().Registration, "the second Begin reuses the first's registration")
-	later := sha256.Sum256([]byte(stateOf(t, started[1])))
-	assert.Equal(t, later[:], e.pendingState(t), "the row's pending part is the later Begin's")
-	assert.Equal(t, ResultState, e.finish(started[0], e.approve(t, started[0]), ana).Result)
-	assert.Equal(t, ResultConnected, e.finish(started[1], e.approve(t, started[1]), ana).Result)
+	pending := e.pendingState(t)
+	var later, earlier []*Started
+	for _, s := range started {
+		if h := sha256.Sum256([]byte(stateOf(t, s))); bytes.Equal(h[:], pending) {
+			later = append(later, s)
+		} else {
+			earlier = append(earlier, s)
+		}
+	}
+	require.Len(t, later, 1, "exactly one Begin's state is the row's pending one")
+	require.Len(t, earlier, 1)
+	assert.Equal(t, ResultState, e.finish(earlier[0], e.approve(t, earlier[0]), ana).Result)
+	assert.Equal(t, ResultConnected, e.finish(later[0], e.approve(t, later[0]), ana).Result)
 }
 
 // TestABeginWaitingForAnotherEndsWithItsContext: a Begin waiting for
