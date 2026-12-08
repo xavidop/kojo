@@ -404,6 +404,112 @@ func TestFlagFromTheOrchestratorAndThePlanner(t *testing.T) {
 	assert.ElementsMatch(t, []string{"orchestrator", "fix-add"}, targets)
 }
 
+// orchestrate submits a trusted request with no skill on the repository of
+// the forge, so the orchestrator answers it, and runs it.
+func orchestrate(t *testing.T, h *harness) *store.Session {
+	t.Helper()
+	ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Repo: repoID,
+		Text: "What is wrong with the skills?", Actor: store.Actor{ID: "ana", Trusted: true}})
+	require.NoError(t, err)
+	h.drain()
+	return h.session(ses.ID)
+}
+
+// The orchestrator has no skill of its own: its flag about a skill names
+// one of the session's skills in subject and is recorded as that skill's,
+// in the scope the skill resolves in, where self-improvement reads it for
+// that skill and no other.
+func TestAnOrchestratorsSkillFlagIsTheNamedSkills(t *testing.T) {
+	f, _ := newForge(t)
+	ownWhat := "fix-add's instructions do not say to run sh test.sh."
+	orgWhat := "triage's instructions name labels the repository does not have."
+	h := newHarness(t, recorded(t, models.Recording{Purpose: "orchestrator", Turns: []models.Turn{
+		flagTurn(
+			map[string]any{"kind": "missing", "about": "skill", "subject": "fix-add", "what": ownWhat},
+			map[string]any{"kind": "wrong", "about": "skill", "subject": "triage", "what": orgWhat}),
+		{Text: "Noted."},
+	}}), map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	gw := watch(h)
+	ctx := context.Background()
+	ses := orchestrate(t, h)
+
+	answers := lastResults(t, gw.requests("orchestrator"))
+	require.Len(t, answers, 2)
+	for _, a := range answers {
+		assert.JSONEq(t, flagged, string(a.Output))
+	}
+	bySkill := map[string]store.Flag{}
+	for _, fl := range flagsOf(t, h, ses.ID) {
+		bySkill[fl.Skill] = fl
+	}
+	require.Len(t, bySkill, 2)
+	own, org := store.RepoScope(repoID), store.ScopeOrg
+	assert.Equal(t, ownWhat, bySkill["fix-add"].What)
+	assert.Equal(t, own, bySkill["fix-add"].Scope, "the repository's own .factory skill")
+	assert.Equal(t, orgWhat, bySkill["triage"].What)
+	assert.Equal(t, org, bySkill["triage"].Scope, "a built-in skill resolves in the organization")
+	for _, fl := range bySkill {
+		assert.Equal(t, repoID, fl.Repo)
+		assert.Equal(t, store.FlagAboutSkill, fl.About)
+		assert.NotEmpty(t, fl.StepID, "the orchestrator's step says who raised it")
+	}
+	var targets []string
+	for _, e := range audits(t, h, "knowledge.flag") {
+		targets = append(targets, e.Target)
+	}
+	assert.ElementsMatch(t, []string{"fix-add", "triage"}, targets)
+
+	read := func(scope, skill string) []string {
+		list, err := h.engine.FlagEvidence(ctx, scope, skill, time.Time{})
+		require.NoError(t, err)
+		var whats []string
+		for _, fl := range list {
+			whats = append(whats, fl.What)
+		}
+		return whats
+	}
+	assert.Equal(t, []string{ownWhat}, read(own, "fix-add"))
+	assert.Empty(t, read(own, "triage"))
+	assert.Equal(t, []string{orgWhat}, read(org, "triage"))
+	assert.Empty(t, read(org, "fix-add"))
+}
+
+// An orchestrator's flag about a skill whose subject names none of the
+// session's skills, or nothing, records nothing and is answered with what
+// to do; it does not count, and a flag that names a skill goes through.
+func TestAnOrchestratorsSkillFlagMustNameASkill(t *testing.T) {
+	const refused = `{"flagged":false,"note":"nothing was recorded: a flag about a skill names the skill in subject, as you name it to delegate"}`
+	f, _ := newForge(t)
+	h := newHarness(t, recorded(t, models.Recording{Purpose: "orchestrator", Turns: []models.Turn{
+		flagTurn(
+			map[string]any{"kind": "wrong", "about": "skill", "subject": "no-such-skill", "what": "The skill is unclear."},
+			map[string]any{"kind": "wrong", "about": "skill", "what": "The skill is unclear."}),
+		flagTurn(map[string]any{"kind": "wrong", "about": "skill", "subject": "fix-add", "what": "The skill is unclear."}),
+		{Text: "Noted."},
+	}}), map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	gw := watch(h)
+	ses := orchestrate(t, h)
+
+	reqs := gw.requests("orchestrator")
+	require.Len(t, reqs, 3)
+	first := lastResults(t, reqs[:2])
+	require.Len(t, first, 2)
+	for _, a := range first {
+		assert.JSONEq(t, refused, string(a.Output))
+	}
+	then := lastResults(t, reqs)
+	require.Len(t, then, 1)
+	assert.JSONEq(t, flagged, string(then[0].Output))
+
+	flags := flagsOf(t, h, ses.ID)
+	require.Len(t, flags, 1, "the refused calls recorded nothing")
+	assert.Equal(t, "fix-add", flags[0].Skill)
+	assert.Len(t, audits(t, h, "knowledge.flag"), 1)
+	assert.Len(t, checkpointKeys(t, ses), 1, "only the recorded flag counts towards the session's bound")
+}
+
 // Five flags per skill run, twenty per session, and the same flag once. The
 // session's keys are in its checkpoint, so a restart keeps the count.
 func TestFlagBounds(t *testing.T) {

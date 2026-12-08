@@ -33,7 +33,10 @@ type Flag struct {
 	ID string `json:"id"`
 	// Repo is the repository of the session that raised the flag, empty
 	// for a session without one.
-	Repo  string `json:"repo,omitempty"`
+	Repo string `json:"repo,omitempty"`
+	// Skill is the skill whose run raised the flag, or, for a flag about a
+	// skill that the orchestrator raised, the skill it names; empty for the
+	// orchestrator's other flags. StepID says who raised it.
 	Skill string `json:"skill,omitempty"`
 	// Status is open, used, dismissed or expired.
 	Status    string    `json:"status"`

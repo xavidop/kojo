@@ -40,6 +40,10 @@ const (
 // flagTarget is the audit target of the orchestrator's flags.
 const flagTarget = "orchestrator"
 
+// noSkillNamed answers an orchestrator's flag about a skill whose subject
+// names no skill of the session.
+const noSkillNamed = "nothing was recorded: a flag about a skill names the skill in subject, as you name it to delegate"
+
 // flagsOffered reports whether a subagent of sk, or with a nil sk the
 // orchestrator, is given flag_knowledge. A flag is shown to every viewer and
 // feeds team memory, so only trusted work that is real and not confidential
@@ -103,9 +107,10 @@ type flagArgs struct {
 
 // flagKnowledge records one flag. An argument that is not one of its values
 // or is over its limit is an error for the model and records nothing; so is
-// a flag past the bounds or one the session already made, answered with
-// flagged false. The flag's text goes into the flag alone: the audit entry
-// and the metric carry its kind and what it is about.
+// a flag past the bounds, one the session already made, or the
+// orchestrator's flag about a skill that names none of the session's,
+// answered with flagged false. The flag's text goes into the flag alone:
+// the audit entry and the metric carry its kind and what it is about.
 func (r *run) flagKnowledge(ctx context.Context, by flagCaller, input json.RawMessage) (any, error) {
 	var in flagArgs
 	if len(input) > 0 {
@@ -138,6 +143,25 @@ func (r *run) flagKnowledge(ctx context.Context, by flagCaller, input json.RawMe
 	}
 	subject := plainLine(in.Subject, maxFlagSubject)
 
+	// A flag about a skill is that skill's: the caller's own, or, for the
+	// orchestrator, which has none, the skill of the session its subject
+	// names. One that names none records nothing and counts against no
+	// bound.
+	skill := by.skill
+	var sk *skills.Skill
+	if skill != "" && r.set != nil {
+		sk = r.set.Skills[skill]
+	}
+	if in.About == store.FlagAboutSkill && skill == "" {
+		if r.set != nil {
+			sk = r.set.Skills[subject]
+		}
+		if sk == nil {
+			return map[string]any{"flagged": false, "note": noSkillNamed}, nil
+		}
+		skill = sk.Name
+	}
+
 	// The session's keys so far: the checkpoint's, which nothing writes
 	// while a CLI runs, and the run's own through the bridge.
 	var pending []string
@@ -152,19 +176,15 @@ func (r *run) flagKnowledge(ctx context.Context, by flagCaller, input json.RawMe
 		return map[string]any{"flagged": false, "note": "already flagged in this session"}, nil
 	}
 
-	var sk *skills.Skill
-	if by.skill != "" && r.set != nil {
-		sk = r.set.Skills[by.skill]
-	}
 	req := r.ses.Request
-	fl := &store.Flag{Repo: r.ses.Repo, Skill: by.skill, SessionID: r.ses.ID, StepID: by.step, RequestKind: req.Kind,
+	fl := &store.Flag{Repo: r.ses.Repo, Skill: skill, SessionID: r.ses.ID, StepID: by.step, RequestKind: req.Kind,
 		Engine: cmp.Or(by.engine, config.EngineKojo), Status: store.FlagOpen, Scope: r.flagScope(ctx, sk, in.About, subject),
 		Kind: in.Kind, About: in.About, Subject: subject, What: what, Correction: correction, HowKnown: howKnown}
 	if err := r.e.Store.AddFlag(context.WithoutCancel(ctx), fl); err != nil {
-		r.log.Error("record a knowledge flag", "skill", by.skill, "err", err)
+		r.log.Error("record a knowledge flag", "skill", skill, "err", err)
 		return nil, errors.New("the flag could not be recorded")
 	}
-	r.audit(ctx, "knowledge.flag", cmp.Or(by.skill, flagTarget), map[string]any{"kind": fl.Kind, "about": fl.About, "subject": fl.Subject})
+	r.audit(ctx, "knowledge.flag", cmp.Or(skill, flagTarget), map[string]any{"kind": fl.Kind, "about": fl.About, "subject": fl.Subject})
 	r.e.Metrics.flagRaised(fl.About, fl.Kind)
 	if by.made != nil {
 		*by.made++
@@ -222,10 +242,6 @@ func (r *run) flagScope(ctx context.Context, sk *skills.Skill, about, subject st
 			return store.ScopeOrg
 		}
 	case store.FlagAboutSkill:
-		if sk == nil && r.set != nil {
-			// The orchestrator's flag names the skill.
-			sk = r.set.Skills[subject]
-		}
 		if sk != nil && sk.Layer != skills.LayerRepo {
 			return store.ScopeOrg
 		}
