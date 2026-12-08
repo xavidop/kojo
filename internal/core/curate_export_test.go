@@ -27,6 +27,12 @@ const (
 // CurateSystem is the curator's system text.
 func CurateSystem(git, sources bool) string { return curateSystem(git, sources) }
 
+// CurateSourceCalls bounds the source calls of one pass.
+const CurateSourceCalls = curateSourceCalls
+
+// LinksIn is the http and https links of a source's result.
+func LinksIn(text string) []string { return linksIn(text) }
+
 // CurateSearch is the curator's memory_search for scope.
 func (e *Engine) CurateSearch(ctx context.Context, scope, query string) (any, error) {
 	in, _ := json.Marshal(map[string]string{"query": query})

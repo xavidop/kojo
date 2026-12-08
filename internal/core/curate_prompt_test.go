@@ -3,12 +3,15 @@ package core
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -54,7 +57,7 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 	t.Run("a set within the bound is shown whole", func(t *testing.T) {
 		ws := promptSet([]store.Memory{{ID: "mem_a", Content: "Releases are tagged from main."}}, nil,
 			[]store.Flag{{ID: "flag_a", Kind: "missing", About: store.FlagAboutRepository, What: "Nothing says how to deploy."}}, nil, nil, nil)
-		prompt := curatePrompt(c, ws, nil)
+		prompt := curatePrompt(c, ws, nil, "")
 		assert.Empty(t, leftOutLine(prompt))
 		assert.Equal(t, []string{"F1", "M1"}, refsOf(ws))
 		assert.True(t, strings.HasPrefix(prompt, "This pass reviews the team memory of the repository forgejo/acme/adder.\n\n"))
@@ -75,7 +78,7 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 			[]store.Flag{{ID: "flag_a", Kind: "missing", About: store.FlagAboutRepository, What: "Nothing says how to deploy."}}, nil,
 			[]store.Memory{{ID: "mem_n", Server: "docs", Content: "The docs server holds the runbooks."}},
 			[]curateServer{{Name: "docs", URL: true, Tools: []string{"search", "fetch"}}})
-		prompt := curatePrompt(c, ws, earlier)
+		prompt := curatePrompt(c, ws, earlier, "")
 		require.LessOrEqual(t, len(prompt), curatePromptBytes)
 		shown := strings.Count(prompt, "declined: add t: P")
 		assert.Positive(t, shown)
@@ -115,7 +118,7 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 		servers := []curateServer{{Name: "docs", URL: true, Tools: tools}, {Name: "linear", URL: true, Tools: []string{"*"}}}
 		ws := promptSet(memories, why, flags, lessons, notes, servers)
 
-		prompt := curatePrompt(c, ws, nil)
+		prompt := curatePrompt(c, ws, nil, "")
 		require.LessOrEqual(t, len(prompt), curatePromptBytes)
 		kept := len(ws.Flags)
 		require.Positive(t, kept)
@@ -150,7 +153,7 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 		why := map[string]string{"mem_f": whyFlagged, "mem_c": whyNear + "mem_d", "mem_d": whyNear + "mem_c"}
 		lessons := []store.Memory{{ID: "les_a", Kind: store.MemoryLesson, Content: "Always run the tests."}}
 		ws := promptSet(memories, why, nil, lessons, nil, nil)
-		prompt := curatePrompt(c, ws, nil)
+		prompt := curatePrompt(c, ws, nil, "")
 		require.LessOrEqual(t, len(prompt), curatePromptBytes)
 		assert.Equal(t, []string{"mem_f", "mem_big"}, []string{ws.Memories[0].ID, ws.Memories[1].ID})
 		assert.Len(t, ws.Memories, 2)
@@ -164,12 +167,42 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 		memories[1].Content = strings.Repeat("b", 130<<10)
 		ws = promptSet(memories, map[string]string{"mem_f": whyFlagged, "mem_c": whyNear + "mem_d", "mem_d": whyNear + "mem_c"}, nil,
 			lessons, nil, nil)
-		prompt = curatePrompt(c, ws, nil)
+		prompt = curatePrompt(c, ws, nil, "")
 		require.LessOrEqual(t, len(prompt), curatePromptBytes)
 		require.Len(t, ws.Memories, 1)
 		assert.Equal(t, "mem_f", ws.Memories[0].ID)
 		assert.Len(t, ws.Lessons, 1)
 		assert.Equal(t, "3 memories", leftOutLine(prompt))
+	})
+
+	t.Run("the sources are counted and never left out", func(t *testing.T) {
+		// The most sources an object may hold, each described in the most
+		// characters, of four bytes each.
+		set := &mcpSet{}
+		var sources []config.CurateSource
+		var defs []models.ToolDef
+		for i := range config.MaxCurateSources {
+			name := fmt.Sprintf("source-%d", i)
+			sources = append(sources, config.CurateSource{Server: name, About: strings.Repeat(emoji, config.MaxSourceAbout)})
+			set.servers = append(set.servers, config.NamedMCPServer{Name: name})
+			defs = append(defs, models.ToolDef{Name: name + mcpSep + "search"})
+		}
+		text := sourcesText(set, sources, defs)
+		assert.Greater(t, len(text), 16000, "about 16 KB")
+		var flags []store.Flag
+		for i := range 40 {
+			flags = append(flags, store.Flag{ID: fmt.Sprintf("flag_%02d", i), Kind: "wrong", About: store.FlagAboutRepository,
+				What: strings.Repeat(emoji, maxFlagWhat), Correction: strings.Repeat(emoji, maxFlagCorrection)})
+		}
+		without := promptSet(nil, nil, slices.Clone(flags), nil, nil, nil)
+		require.LessOrEqual(t, len(curatePrompt(c, without, nil, "")), curatePromptBytes)
+
+		ws := promptSet(nil, nil, slices.Clone(flags), nil, nil, nil)
+		prompt := curatePrompt(c, ws, nil, text)
+		require.LessOrEqual(t, len(prompt), curatePromptBytes)
+		assert.Contains(t, prompt, text, "whole")
+		assert.Less(t, len(ws.Flags), len(without.Flags), "the sources take the room of flags")
+		assert.Equal(t, fmt.Sprintf("%d flags", 40-len(ws.Flags)), leftOutLine(prompt))
 	})
 
 	t.Run("lessons go before a memory a flag names", func(t *testing.T) {
@@ -182,7 +215,7 @@ func TestTheCuratorsPromptIsBounded(t *testing.T) {
 			lessons = append(lessons, store.Memory{ID: fmt.Sprintf("les_%02d", i), Kind: store.MemoryLesson, Content: strings.Repeat("l", 5<<10)})
 		}
 		ws := promptSet(memories, map[string]string{"mem_f": whyFlagged}, nil, lessons, nil, nil)
-		prompt := curatePrompt(c, ws, nil)
+		prompt := curatePrompt(c, ws, nil, "")
 		require.LessOrEqual(t, len(prompt), curatePromptBytes)
 		require.Len(t, ws.Memories, 1)
 		assert.Equal(t, "mem_f", ws.Memories[0].ID)
