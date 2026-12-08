@@ -88,7 +88,7 @@ kōjō finds these by comparing the two goals files, not by asking the model. A 
 
 ## How it is measured
 
-When the proposal passes those checks it becomes a draft whose author is `kojo`, and two evals start: one of the draft, and one of the version in use, run as a copy of it so the comparison is with exactly the files the scope resolves. For a repository's proposal both run on the engine that repository's `settings/agents` gives the skill ([Which engine runs a case](/docs/evals/#which-engine-runs-a-case)). An eval of the version in use with the same files from the last seven days is reused instead of running again. The proposal waits for both, for six hours at most.
+When the proposal passes those checks it becomes a draft whose author is `kojo`, and two evals start: one of the draft, and one of the version in use, run as a copy of it so the comparison is with exactly the files the scope resolves. For a repository's proposal both run on the engine that repository's `settings/agents` gives the skill ([Which engine runs a case](/docs/evals/#which-engine-runs-a-case)). An eval of the version in use with the same files from the last seven days is reused instead of running again, when it ran on the `settings/agents` the draft's eval reads: after an admin changes that object, in the org or in the proposal's repository, the version in use is evaluated again, so the two are never compared across engines. The proposal waits for both, for six hours at most.
 
 | Result | Status |
 |---|---|
@@ -177,7 +177,7 @@ kojo skills proposals --open
 ## What it costs
 
 - One model call on the `strong` tier per proposal. Its prompt carries the skill's `SKILL.md` (up to 24 KiB) and `goals.yaml` (up to 12 KiB), the evidence and the earlier proposals. The call is priced into the proposal's session like any other.
-- Two eval runs per proposal that passes the checks: the draft, and the version in use unless a run of the same files from the last seven days is reused. Each runs every fixture case of the skill as a dry-run session, with its model calls and sandboxes. That is usually most of the cost.
+- Two eval runs per proposal that passes the checks: the draft, and the version in use unless a run of the same files from the last seven days, on the same `settings/agents`, is reused. Each runs every fixture case of the skill as a dry-run session, with its model calls and sandboxes. That is usually most of the cost.
 - A proposal that is refused, has nothing to propose or repeats a rejected change costs the model call only.
 - While the daily budget of [`settings/models`](/docs/models/) is spent, a proposal waits like any session.
 
