@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,15 +58,15 @@ func (h headerAuth) Authorize(r *http.Request) error {
 
 // QueryAuth adds param=value to the query of every request, in place of a
 // param the address already has. The rest of the query is kept as written.
-// DialURL also takes param out of the address of a redirect it follows, so
-// a Location that repeats the query does not put the key into the address
-// net/http reports.
+// A redirect that repeats the query does not bring the key back into what
+// net/http sees: the transport takes it out of the answer's Location
+// (scrubLocation).
 func QueryAuth(param, value string) Auth { return queryAuth{name: param, value: value} }
 
 type queryAuth struct{ name, value string }
 
 func (q queryAuth) Authorize(r *http.Request) error {
-	kept := withoutParam(r.URL.RawQuery, q.name)
+	kept := withoutParams(r.URL.RawQuery, []string{q.name})
 	if kept != "" {
 		kept += "&"
 	}
@@ -73,25 +74,92 @@ func (q queryAuth) Authorize(r *http.Request) error {
 	return nil
 }
 
-// queryParam names the parameter that holds the key, for DialURL's
-// CheckRedirect.
-func (q queryAuth) queryParam() string { return q.name }
+// paramName is the name of one part (name=value) of a raw query,
+// unescaped, or as written when it does not unescape.
+func paramName(part string) string {
+	name, _, _ := strings.Cut(part, "=")
+	if n, err := url.QueryUnescape(name); err == nil {
+		return n
+	}
+	return name
+}
 
-// withoutParam is rawQuery without its param parameters (compared after
-// unescaping their names), the rest kept as written.
-func withoutParam(rawQuery, param string) string {
+// withoutParams is rawQuery without the parameters it holds under one of
+// names (by paramName), the rest kept as written.
+func withoutParams(rawQuery string, names []string) string {
 	if rawQuery == "" {
 		return ""
 	}
 	var kept []string
 	for _, part := range strings.Split(rawQuery, "&") {
-		name, _, _ := strings.Cut(part, "=")
-		if n, err := url.QueryUnescape(name); err == nil && n == param {
-			continue
+		if !slices.Contains(names, paramName(part)) {
+			kept = append(kept, part)
 		}
-		kept = append(kept, part)
 	}
 	return strings.Join(kept, "&")
+}
+
+// addedParams names the parameters of authorized, a request's query after
+// Authorize, that before, its query as the SDK or net/http made it, does
+// not have with the same values: what Authorize added or changed. It is
+// read from what Authorize did, not from the Auth's type, so an Auth that
+// wraps QueryAuth is covered as QueryAuth is.
+func addedParams(before, authorized string) []string {
+	if before == authorized {
+		return nil
+	}
+	was := queryValues(before)
+	var names []string
+	for name, values := range queryValues(authorized) {
+		if !slices.Equal(was[name], values) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// queryValues is a raw query's raw values by paramName.
+func queryValues(rawQuery string) map[string][]string {
+	values := map[string][]string{}
+	if rawQuery == "" {
+		return values
+	}
+	for _, part := range strings.Split(rawQuery, "&") {
+		_, value, _ := strings.Cut(part, "=")
+		values[paramName(part)] = append(values[paramName(part)], value)
+	}
+	return values
+}
+
+// scrubLocation takes the parameters names out of the query of each of the
+// answer's Location values. net/http builds the next hop's address from a
+// Location and names it in errors: the address of a hop that fails, the
+// Location itself after CheckRedirect refuses a redirect, and a Location it
+// cannot parse. A server that repeats the query it was sent there (a
+// trailing-slash redirect, a loop) would bring the key back into all three.
+// The rest of the Location is kept as written; it is split as url.Parse
+// splits it, the fragment at the first '#' and the query at the first '?'
+// before it, so a Location that does not parse is scrubbed too.
+func scrubLocation(resp *http.Response, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	locations := resp.Header.Values("Location")
+	for i, loc := range locations {
+		rest, fragment, hasFragment := strings.Cut(loc, "#")
+		path, query, hasQuery := strings.Cut(rest, "?")
+		if !hasQuery {
+			continue
+		}
+		loc = path
+		if query = withoutParams(query, names); query != "" {
+			loc += "?" + query
+		}
+		if hasFragment {
+			loc += "#" + fragment
+		}
+		locations[i] = loc
+	}
 }
 
 // TokenSource gives a token and when it expires (zero when that is not
@@ -193,7 +261,7 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 					return nil, err
 				}
 			}
-			if _, resp, err = a.send(r, body); err != nil {
+			if sent, resp, err = a.send(r, body); err != nil {
 				return nil, err
 			}
 		}
@@ -203,7 +271,9 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	// http.Client builds its url.Error from resp.Request.URL, and a reader
 	// of the answer takes resp.Request for what was sent: the copy's
-	// address would put a query key into both.
+	// address would put a query key into both. For the same reason a query
+	// key the server repeated in a Location comes out of it.
+	scrubLocation(resp, addedParams(r.URL.RawQuery, sent.URL.RawQuery))
 	resp.Request = r
 	return resp, nil
 }

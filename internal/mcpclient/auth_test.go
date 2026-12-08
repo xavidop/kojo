@@ -184,12 +184,13 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 	})
 
 	// net/http names the address of the request a redirect answered when it
-	// cannot read the redirect's Location: the request it was given, not the
-	// transport's copy.
+	// cannot read the redirect's Location (the request it was given, not the
+	// transport's copy), and quotes the Location, which here repeats the
+	// query it was sent.
 	t.Run("a redirect whose Location cannot be read", func(t *testing.T) {
 		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
 			if _, tool := message(r); tool == "echo" {
-				w.Header().Set("Location", "/%zz")
+				w.Header().Set("Location", "/%zz?"+r.URL.RawQuery)
 				w.WriteHeader(http.StatusTemporaryRedirect)
 				return true
 			}
@@ -250,49 +251,134 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 
 	// Go's ServeMux, and many frameworks, keep the query when they redirect
 	// to a cleaned path: net/http builds the next hop from that Location, the
-	// key included, and names the hop's address when the hop fails.
-	for _, answered := range []bool{false, true} {
-		name := "a redirect on the same origin that keeps the query, the hop dropped"
-		if answered {
-			name = "a redirect on the same origin that keeps the query, the hop answered"
-		}
-		t.Run(name, func(t *testing.T) {
-			var mu sync.Mutex
-			var hops []url.Values
-			srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-				if _, tool := message(r); tool != "echo" {
-					return false
-				}
-				if r.URL.Path == "/mcp" {
-					http.Redirect(w, r, "/mcp/?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
-					return true
-				}
-				mu.Lock()
-				hops = append(hops, r.URL.Query())
-				mu.Unlock()
-				if !answered {
-					drop(t, w)
-					return true
-				}
-				return false
-			})
-			c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = c.Close() })
-			res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
-			mu.Lock()
-			require.Len(t, hops, 1, "the redirect was followed")
-			assert.Equal(t, []string{key}, hops[0]["key"], "the hop carried the key once")
-			assert.Equal(t, []string{"b"}, hops[0]["a"])
-			mu.Unlock()
+	// key included, and names the hop's address when the hop fails. The key
+	// stays out of it whether QueryAuth is Options.Auth itself or is wrapped
+	// in another Auth.
+	for _, auth := range []struct {
+		name string
+		auth func() Auth
+	}{
+		{"QueryAuth", func() Auth { return QueryAuth("key", key) }},
+		{"a wrapped QueryAuth", func() Auth { return &countingAuth{Auth: QueryAuth("key", key)} }},
+	} {
+		for _, answered := range []bool{false, true} {
+			name := "a redirect on the same origin that keeps the query, the hop dropped, " + auth.name
 			if answered {
-				require.NoError(t, err)
-				assert.Equal(t, "hi", res.Text)
-				return
+				name = "a redirect on the same origin that keeps the query, the hop answered, " + auth.name
 			}
+			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
+				var hops []url.Values
+				srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+					if _, tool := message(r); tool != "echo" {
+						return false
+					}
+					if r.URL.Path == "/mcp" {
+						http.Redirect(w, r, "/mcp/?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+						return true
+					}
+					mu.Lock()
+					hops = append(hops, r.URL.Query())
+					mu.Unlock()
+					if !answered {
+						drop(t, w)
+						return true
+					}
+					return false
+				})
+				c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, Options{Auth: auth.auth(), Timeout: o.Timeout}))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = c.Close() })
+				res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+				mu.Lock()
+				require.Len(t, hops, 1, "the redirect was followed")
+				assert.Equal(t, []string{key}, hops[0]["key"], "the hop carried the key once")
+				assert.Equal(t, []string{"b"}, hops[0]["a"])
+				mu.Unlock()
+				if answered {
+					require.NoError(t, err)
+					assert.Equal(t, "hi", res.Text)
+					return
+				}
+				noKey(t, err)
+				assert.Contains(t, err.Error(), "/mcp/?a=b", "the error names the hop's address, so the key's absence means something")
+			})
+		}
+	}
+
+	// A server that redirects in a loop on its own origin and keeps the
+	// query (a proxy and an application that disagree about a trailing
+	// slash): the eleventh redirect is refused, and the refusal is reported
+	// alone, without the Location net/http would name.
+	t.Run("a redirect loop on the same origin that keeps the query", func(t *testing.T) {
+		loop := func(w http.ResponseWriter, r *http.Request) {
+			next := "/mcp/?"
+			if r.URL.Path == "/mcp/" {
+				next = "/mcp?"
+			}
+			http.Redirect(w, r, next+r.URL.RawQuery, http.StatusTemporaryRedirect)
+		}
+		limit := func(t *testing.T, err error, what string) {
+			t.Helper()
 			noKey(t, err)
-			assert.Contains(t, err.Error(), "/mcp/?a=b", "the error names the hop's address, so the key's absence means something")
+			assert.ErrorIs(t, err, ErrTooManyRedirects)
+			assert.Contains(t, err.Error(), what)
+			assert.NotContains(t, err.Error(), "a=b", "reported alone: no address, the Location's included")
+		}
+
+		always := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			loop(w, r)
+			return true
 		})
+		_, err := DialURL(context.Background(), always.URL+"/mcp?a=b", opts(always, o))
+		limit(t, err, "mcp connect")
+
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if method, tool := message(r); method == "tools/list" || tool == "echo" {
+				loop(w, r)
+				return true
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.Tools(context.Background())
+		limit(t, err, "mcp list tools")
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+		limit(t, err, "mcp call echo")
+	})
+}
+
+func TestQueryKeyComesOutOfALocation(t *testing.T) {
+	for _, c := range []struct{ before, authorized string }{
+		{"", "key=v"},
+		{"a=b", "a=b&key=v"},
+		{"a=b&key=old", "a=b&key=v"},
+		{"a=b&key=v", "a=b&key=v"},
+	} {
+		names := addedParams(c.before, c.authorized)
+		if c.before == c.authorized {
+			assert.Empty(t, names, "%q: nothing was added", c.before)
+		} else {
+			assert.Equal(t, []string{"key"}, names, "%q", c.before)
+		}
+	}
+	assert.ElementsMatch(t, []string{"key", "sig"}, addedParams("a=b", "a=b&key=v&sig=s"))
+
+	for loc, want := range map[string]string{
+		"/mcp/?a=b&key=v":        "/mcp/?a=b",
+		"/mcp/?key=v":            "/mcp/",
+		"/mcp/?k%65y=v&a=b":      "/mcp/?a=b",
+		"/mcp/?a=b&key=v#f?key=": "/mcp/?a=b#f?key=",
+		"/%zz?a=b&key=v":         "/%zz?a=b",
+		"https://h/mcp#key=v":    "https://h/mcp#key=v",
+		"/mcp/":                  "/mcp/",
+		"/mcp/?keys=v&mykey=v":   "/mcp/?keys=v&mykey=v",
+	} {
+		resp := &http.Response{Header: http.Header{"Location": {loc, loc}}}
+		scrubLocation(resp, []string{"key"})
+		assert.Equal(t, []string{want, want}, resp.Header.Values("Location"), loc)
 	}
 }
 

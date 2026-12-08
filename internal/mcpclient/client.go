@@ -136,6 +136,17 @@ func (e *RedirectError) Error() string {
 	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
 }
 
+// ErrTooManyRedirects is the refusal of an eleventh redirect.
+var ErrTooManyRedirects = errors.New("the server redirected more than 10 times: configure the server at its final address")
+
+// refusedRedirect is every refusal DialURL's CheckRedirect returns (a
+// RedirectError, ErrTooManyRedirects). net/http then reports the Location
+// it refused as the error's address; failed reports the refusal alone.
+type refusedRedirect struct{ err error }
+
+func (e *refusedRedirect) Error() string { return e.err.Error() }
+func (e *refusedRedirect) Unwrap() error { return e.err }
+
 // StatusError is a failure whose own request a url server answered with a
 // status of 400 or above: the answer to the call's last POST (see noted),
 // never that of a request before it or of another call. The SDK's own error names the status in
@@ -223,14 +234,14 @@ func withStatus(a *noted, err error) error {
 }
 
 // failed is the error of a call (what) that failed with err. A redirect
-// CheckRedirect refused is reported alone: net/http's error names the
-// Location, which the server chose and which can hold the query it was
-// sent, a query key included, and userinfo. Otherwise err keeps the
-// status its call noted (withStatus).
+// CheckRedirect refused, whichever refusal it was, is reported alone:
+// net/http's error names the refused Location, which the server chose and
+// which can hold the query it was sent and userinfo. Otherwise err keeps
+// the status its call noted (withStatus).
 func failed(note *noted, what string, err error) error {
-	var re *RedirectError
-	if errors.As(err, &re) {
-		return fmt.Errorf("%s: %w", what, re)
+	var refused *refusedRedirect
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%s: %w", what, refused.err)
 	}
 	return withStatus(note, fmt.Errorf("%s: %w", what, err))
 }
@@ -324,28 +335,18 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		tr.TLSClientConfig = cfg
 	}
 	origin := originOf(u)
-	// A query key's parameter, which a redirect's Location can repeat.
-	keyParam := ""
-	if q, ok := auth.(interface{ queryParam() string }); ok {
-		keyParam = q.queryParam()
-	}
 	hc := &http.Client{
 		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin}},
-		// A redirect stays on the configured origin; the target's query
-		// and userinfo are never reported.
+		// A redirect stays on the configured origin, for ten hops. A
+		// refusal is reported alone (failed), never the Location it
+		// refused. A query key the server repeats in a Location never
+		// reaches net/http: authTransport takes it out (scrubLocation).
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if originOf(req.URL) != origin {
-				return &RedirectError{Host: req.URL.Host}
+				return &refusedRedirect{&RedirectError{Host: req.URL.Host}}
 			}
 			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			// net/http names this hop's address when the hop fails, and
-			// puts it in the next hop's Referer: the key comes off it here,
-			// before the hop is sent, and QueryAuth puts it back on the
-			// transport's copy.
-			if keyParam != "" {
-				req.URL.RawQuery = withoutParam(req.URL.RawQuery, keyParam)
+				return &refusedRedirect{ErrTooManyRedirects}
 			}
 			return nil
 		},
