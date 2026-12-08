@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,11 @@ const probeTimeout = 15 * time.Second
 
 // probesAtOnce is how many engines or MCP servers doctor asks at once.
 const probesAtOnce = 8
+
+// Unexpected is the detail of a check that panicked: fixed words, since a
+// panic's own text may quote anything. The panic and its stack are in the
+// log.
+const Unexpected = "the check failed unexpectedly: see the server log"
 
 // inOrder runs fn on each job, at most probesAtOnce at a time, and returns
 // the results in the jobs' order: the report does not depend on which
@@ -57,7 +63,9 @@ type probed[C any] struct {
 
 // probeEach runs check once for each distinct entry (same name, equal
 // configuration) of entries, the distinct ones at the same time, and adds
-// every entry's line in the order given.
+// every entry's line in the order given. Each check runs in a goroutine of
+// its own, where a panic would end the process whoever called doctor: it
+// is logged with its stack, and the entry's line fails as Unexpected.
 func probeEach[C any](entries []probed[C], check func(name string, cfg C) (status, detail string), add func(name, status, format string, a ...any)) {
 	type result struct{ status, detail string }
 	var distinct []probed[C]
@@ -70,7 +78,13 @@ func probeEach[C any](entries []probed[C], check func(name string, cfg C) (statu
 		}
 		which[i] = j
 	}
-	results := inOrder(distinct, func(e probed[C]) result {
+	results := inOrder(distinct, func(e probed[C]) (r result) {
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("doctor: a check panicked", "check", e.check, "panic", p, "stack", string(debug.Stack()))
+				r = result{Fail, Unexpected}
+			}
+		}()
 		st, det := check(e.name, e.cfg)
 		return result{st, det}
 	})

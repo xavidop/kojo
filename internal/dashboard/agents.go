@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -25,6 +26,13 @@ const (
 	// maxLiveDescription bounds, in bytes, what is returned of one tool's
 	// description: the server's own text, shown as a hint in a form.
 	maxLiveDescription = 1024
+)
+
+// The checks behind the two routes, as variables so that a test can put a
+// check that panics in their place.
+var (
+	checkEngine  = doctor.CheckEngine
+	listMCPTools = doctor.ListMCPTools
 )
 
 // probeTimeout bounds the check of one engine or one MCP server. A
@@ -144,15 +152,17 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(names)
 	cli := make([]engineRow, len(names))
-	forEach(len(names), func(i int) {
+	row := func(i int, v verdict) {
 		n := names[i]
 		cfg := set.Engines[n]
 		cli[i] = engineRow{
 			Engine: n, Model: cfg.Model, Version: cfg.Version,
 			Skills: skillsOn(set, n), Default: def == n,
-			Doctor: s.engineVerdict(r.Context(), n, cfg),
+			Doctor: v,
 		}
-	})
+	}
+	s.forEach(len(names), func(i int) { row(i, s.engineVerdict(r.Context(), names[i], set.Engines[names[i]])) },
+		func(i int) { row(i, verdict{Status: doctor.Fail, Detail: doctor.Unexpected}) })
 	writeJSON(w, http.StatusOK, append(rows, cli...))
 }
 
@@ -179,7 +189,7 @@ func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.Engi
 		// has its own time limit.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 		defer cancel()
-		st, det := doctor.CheckEngine(ctx, s.d.Boot, name, cfg)
+		st, det := checkEngine(ctx, s.d.Boot, name, cfg)
 		return verdict{Status: st, Detail: det}
 	})
 }
@@ -198,8 +208,11 @@ func clipText(s string, max int) string {
 	return s[:cut] + mark
 }
 
-// forEach runs f for 0..n-1, probeWidth at a time, and waits.
-func forEach(n int, f func(i int)) {
+// forEach runs f for 0..n-1, probeWidth at a time, and waits. Each f runs
+// in a goroutine of its own, where net/http does not catch a panic and one
+// would end the process: it is logged with its stack, and panicked(i)
+// writes the row instead, in fixed words (doctor.Unexpected).
+func (s *Server) forEach(n int, f, panicked func(i int)) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, probeWidth)
 	for i := range n {
@@ -208,6 +221,12 @@ func forEach(n int, f func(i int)) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer func() {
+				if p := recover(); p != nil {
+					s.d.Log.Error("a check panicked", "panic", p, "stack", string(debug.Stack()))
+					panicked(i)
+				}
+			}()
 			f(i)
 		}()
 	}
@@ -263,15 +282,20 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(names)
 	rows := make([]serverRow, len(names))
-	forEach(len(names), func(i int) {
+	base := func(i int) serverRow {
 		n := names[i]
 		srv := servers[n]
-		row := serverRow{Name: n, URL: srv.URL, Command: srv.Command,
+		return serverRow{Name: n, URL: srv.URL, Command: srv.Command,
 			ToolsAllowed: nonNil(srv.Tools), Skills: nonNil(srv.Skills)}
+	}
+	s.forEach(len(names), func(i int) {
+		n := names[i]
+		srv := servers[n]
+		row := base(i)
 		if srv.URL != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
-			tools, failed := doctor.ListMCPTools(ctx, s.d.Boot, n, srv)
+			tools, failed := listMCPTools(ctx, s.d.Boot, n, srv)
 			if failed != "" {
 				row.Error = failed
 			} else {
@@ -282,6 +306,10 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		rows[i] = row
+	}, func(i int) {
+		row := base(i)
+		row.Error = doctor.Unexpected
 		rows[i] = row
 	})
 	writeJSON(w, http.StatusOK, rows)
