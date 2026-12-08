@@ -1286,9 +1286,13 @@ func liveNames(want string) ([]string, error) {
 
 // liveEngines are the engines the live test knows, each on the cheapest
 // current model of its provider that passes, at the provider's listed
-// price (looked up 2026-12-07). agy's version is read from its updater
-// only when names has agy, so a run of another engine needs no answer
-// from that host.
+// price (looked up 2026-12-07 and again 2026-12-08). gpt-6-luna's is the
+// standard rate of its model page
+// (https://developers.openai.com/api/docs/models/gpt-6-luna: input 0.10,
+// cached input 0.01, output 0.50); OpenAI's pricing page lists that model
+// in its Flex table only, at half of it, and kōjō's runs are not Flex.
+// agy's version is read from its updater only when names has agy, so a
+// run of another engine needs no answer from that host.
 func liveEngines(t *testing.T, names []string) map[string]liveEngine {
 	agy := ""
 	if slices.Contains(names, "agy") {
@@ -1303,7 +1307,7 @@ func liveEngines(t *testing.T, names []string) map[string]liveEngine {
 		// only for an engine with web on. agy names a model with its effort
 		// and offers no flash-lite; on `-medium` the same task took 31 turns
 		// where `-low` took 9. The price is Gemini 3.8 Flash's until
-		// 2026-12-31 (1.50 and 7.50 after).
+		// 2026-12-31 (1.50, 7.50 and 0.15 from 2027-01-01).
 		"agy": {key: "GEMINI_API_KEY", credential: "gemini", version: agy,
 			cfg: config.EngineConfig{Model: "gemini-3.8-flash-low", Web: true, Price: &config.EnginePrice{InputPerMTok: 0.75, OutputPerMTok: 3.75, CachedInputPerMTok: 0.075}}},
 	}
