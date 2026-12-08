@@ -40,7 +40,10 @@ func TestMCPSettingsValidate(t *testing.T) {
 		"an env name with a dash":         serverJSON("s", `"command":["x"],"env":{"A-B":"v"},"tools":["*"]`),
 		"a KOJO_ env name":                serverJSON("s", `"command":["x"],"env":{"KOJO_X":"v"},"tools":["*"]`),
 		"env with url":                    serverJSON("s", url+`,"env":{"A":"v"}`),
-		"an env entry with both":          serverJSON("s", `"command":["x"],"env":{"A":{"value":"v","credential":"c"}},"tools":["*"]`),
+		"an env object with a value key":  serverJSON("s", `"command":["x"],"env":{"A":{"value":"v","credential":"c"}},"tools":["*"]`),
+		"an env object with nothing in":   serverJSON("s", `"command":["x"],"env":{"A":{}},"tools":["*"]`),
+		"an env object without a name":    serverJSON("s", `"command":["x"],"env":{"A":{"credential":""}},"tools":["*"]`),
+		"an env object with hosts only":   serverJSON("s", `"command":["x"],"env":{"A":{"hosts":["api.example.com"]}},"egress":["api.example.com"],"tools":["*"]`),
 		"an env credential bad name":      serverJSON("s", `"command":["x"],"env":{"A":{"credential":"Bad Name"}},"tools":["*"]`),
 		"an empty command element":        serverJSON("s", `"command":["x",""],"tools":["*"]`),
 		"a timeout over 10m":              serverJSON("s", url+`,"timeout":"11m"`),
@@ -135,6 +138,40 @@ func TestMCPEnvDecodes(t *testing.T) {
 	// hosts nobody meant: both forms refuse it.
 	require.Error(t, json.Unmarshal([]byte(`{"env":{"A":{"credential":"c","host":["x"]}}}`), &j))
 	require.Error(t, yaml.Unmarshal([]byte("env:\n  A: {credential: c, host: [x]}\n"), &y))
+}
+
+// The object form of an env value names a credential. Empty, it would read
+// as an empty plain value and the variable would be set to nothing.
+func TestMCPEnvObjectNeedsACredential(t *testing.T) {
+	type holder struct {
+		Env map[string]config.MCPEnv `json:"env" yaml:"env"`
+	}
+	for _, body := range []string{`{"env":{"A":{}}}`, `{"env":{"A":{"credential":""}}}`, `{"env":{"A":{"hosts":["x"]}}}`} {
+		var j holder
+		err := json.Unmarshal([]byte(body), &j)
+		require.Error(t, err, body)
+		assert.Contains(t, err.Error(), "credential", body)
+	}
+	for _, body := range []string{"env:\n  A: {}\n", "env:\n  A: {credential: \"\"}\n", "env:\n  A: {hosts: [x]}\n"} {
+		var y holder
+		err := yaml.Unmarshal([]byte(body), &y)
+		require.Error(t, err, body)
+		assert.Contains(t, err.Error(), "credential", body)
+	}
+	// An empty plain value is still a value.
+	var j holder
+	require.NoError(t, json.Unmarshal([]byte(`{"env":{"A":""}}`), &j))
+	assert.Equal(t, config.MCPEnv{}, j.Env["A"])
+}
+
+// A value and a credential in one entry cannot be written in the object
+// (the object form has no value key): the rule is for a server built in Go.
+func TestMCPEnvBuiltWithBothIsRefused(t *testing.T) {
+	err := config.MCPSettings{Servers: map[string]config.MCPServer{"s": {Command: []string{"x"}, Tools: []string{"*"},
+		Egress: []string{"api.example.com"},
+		Env:    map[string]config.MCPEnv{"A": {Value: "v", Credential: "c", Hosts: []string{"api.example.com"}}}}}}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "a value or a credential, not both")
 }
 
 func TestMergeMCP(t *testing.T) {

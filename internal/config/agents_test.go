@@ -79,6 +79,74 @@ func TestAgentSettingsValidate(t *testing.T) {
 	assert.Equal(t, "codex", v.(config.AgentSettings).Skills["write-tests"])
 }
 
+// Validation walks maps, so it sorts their keys: the same object gives the
+// same errors in the same order every time.
+func TestAgentValidateErrorsAreDeterministic(t *testing.T) {
+	body := `{"skills":{"zz":"copilot","aa":"copilot","mm":"copilot","bb":"copilot"},
+		"engines":{"grok":{"model":"m"},"agy":{"model":"m"},"codex":{"model":"m"},"claude-code":{"model":"m"}}}`
+	_, first := config.DecodeObject(config.ObjAgents, []byte(body))
+	require.Error(t, first)
+	for range 20 {
+		_, err := config.DecodeObject(config.ObjAgents, []byte(body))
+		require.Equal(t, first.Error(), err.Error())
+	}
+	text := first.Error()
+	for _, pair := range [][2]string{{"skills.aa", "skills.bb"}, {"skills.mm", "skills.zz"}, {"engines.agy", "engines.claude-code"}, {"engines.codex", "engines.grok"}} {
+		assert.Less(t, strings.Index(text, pair[0]), strings.Index(text, pair[1]), "%s before %s", pair[0], pair[1])
+	}
+}
+
+// A skill is named as everywhere else (config.SkillNameRE): a key that no
+// skill can have would map nothing, without a word.
+func TestAgentSkillNamesAreSkillNames(t *testing.T) {
+	for _, name := range []string{"Fix-Bug", "fix_bug", "fix.bug", "-fix", "fix bug", "a/b", "", strings.Repeat("a", 64)} {
+		body, err := json.Marshal(map[string]any{"skills": map[string]string{name: "kojo"}})
+		require.NoError(t, err)
+		_, err = config.DecodeObject(config.ObjAgents, body)
+		require.Error(t, err, "%q", name)
+		assert.Contains(t, err.Error(), "is not a skill name", "%q", name)
+	}
+	for _, name := range []string{"fix-bug", "a", "7zip", strings.Repeat("a", 63)} {
+		body, err := json.Marshal(map[string]any{"skills": map[string]string{name: "kojo"}})
+		require.NoError(t, err)
+		_, err = config.DecodeObject(config.ObjAgents, body)
+		assert.NoError(t, err, "%q", name)
+	}
+}
+
+// A session keeps the revisions it started with, and there is none to keep
+// for an object that did not exist yet: one written later is read when the
+// session comes back, as with every day-2 object that is not seeded. A
+// scope that had its object keeps it.
+func TestASessionStartedBeforeAnAgentsObjectExistedReadsTheLaterOne(t *testing.T) {
+	ctx := context.Background()
+	m := config.NewManager(memory.New(), nil)
+	require.NoError(t, m.Load(ctx))
+	const repo = "github/acme/api"
+	price := &config.EnginePrice{InputPerMTok: 1, OutputPerMTok: 2}
+	put := func(scope string, a config.AgentSettings) {
+		_, err := m.Put(ctx, scope, config.ObjAgents, a, "admin", "")
+		require.NoError(t, err)
+	}
+	engines := map[string]config.EngineConfig{"codex": {Credential: "openai", Model: "a", Price: price}}
+
+	// No object anywhere when the session starts.
+	none := m.Snapshot(repo)
+	assert.Equal(t, "kojo", none.Agents.EngineFor("fix-bug"))
+	put(store.ScopeOrg, config.AgentSettings{Default: "codex", Engines: engines})
+	assert.Equal(t, "codex", m.SnapshotAt(ctx, repo, none.Revisions).Agents.EngineFor("fix-bug"),
+		"nothing was pinned, so the session reads the object written since")
+
+	// The org's object exists when the session starts, the repository's does not.
+	org := m.Snapshot(repo)
+	put(store.ScopeOrg, config.AgentSettings{Default: "kojo", Engines: engines})
+	put(store.RepoScope(repo), config.AgentSettings{Skills: map[string]string{"fix-bug": "codex"}})
+	back := m.SnapshotAt(ctx, repo, org.Revisions).Agents
+	assert.Equal(t, "codex", back.EngineFor("other"), "the org's object is the one the session started with")
+	assert.Equal(t, "codex", back.EngineFor("fix-bug"), "the repository's, written since, is read too")
+	assert.Equal(t, "kojo", m.Snapshot(repo).Agents.EngineFor("other"))
+}
+
 func TestMergeAgents(t *testing.T) {
 	price := &config.EnginePrice{InputPerMTok: 5, OutputPerMTok: 25}
 	org := config.AgentSettings{

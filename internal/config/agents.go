@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -194,22 +195,25 @@ func CheckEngineChoice(name string) error {
 	return fmt.Errorf("engine %q is not an engine (one of %s)", name, strings.Join(append([]string{EngineKojo}, CLIEngines...), ", "))
 }
 
-// Validate checks engine names, and every engine's setup.
+// Validate checks engine names, and every engine's setup, skills and
+// engines in name order.
 func (a AgentSettings) Validate() error {
 	var errs []error
 	list := strings.Join(append([]string{EngineKojo}, CLIEngines...), ", ")
 	if a.Default != "" && !validEngineName(a.Default) {
 		errs = append(errs, fmt.Errorf("default: %q is not an engine (one of %s)", a.Default, list))
 	}
-	for skill, engine := range a.Skills {
-		if skill == "" || strings.ContainsAny(skill, " \t/") {
-			errs = append(errs, fmt.Errorf("skills: %q is not a skill name", skill))
+	for _, skill := range slices.Sorted(maps.Keys(a.Skills)) {
+		engine := a.Skills[skill]
+		if !SkillNameRE.MatchString(skill) {
+			errs = append(errs, fmt.Errorf("skills: %q is not a skill name (lower case letters, digits and -)", skill))
 		}
 		if !validEngineName(engine) {
 			errs = append(errs, fmt.Errorf("skills.%s: %q is not an engine (one of %s)", skill, engine, list))
 		}
 	}
-	for name, e := range a.Engines {
+	for _, name := range slices.Sorted(maps.Keys(a.Engines)) {
+		e := a.Engines[name]
 		if !slices.Contains(CLIEngines, name) {
 			errs = append(errs, fmt.Errorf("engines: %q is not a configurable engine (one of %s); %s needs no entry", name, strings.Join(CLIEngines, ", "), EngineKojo))
 			continue
@@ -238,7 +242,7 @@ func (e EngineConfig) validate() error {
 		errs = append(errs, fmt.Errorf("version %q is not a version number", e.Version))
 	}
 	if e.Price == nil {
-		errs = append(errs, errors.New("price is required: every turn is priced so limits hold during a run"))
+		errs = append(errs, errors.New("price is required: a CLI's turns are priced with it, and budgets and limits count that cost"))
 	} else {
 		for _, key := range e.Price.missing {
 			errs = append(errs, fmt.Errorf("price.%s is required: write the rate in USD per million tokens (0 is allowed, and the tokens it prices then cost nothing and no budget or limit counts them)", key))

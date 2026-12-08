@@ -98,6 +98,7 @@ type mcpEnvObject struct {
 var mcpEnvKeys = []string{"credential", "hosts"}
 
 // UnmarshalJSON reads a string or {"credential": "<name>", "hosts": [...]}.
+// The object form without a credential is refused.
 func (e *MCPEnv) UnmarshalJSON(b []byte) error {
 	b = bytes.TrimSpace(b)
 	if len(b) > 0 && b[0] == '"' {
@@ -115,11 +116,18 @@ func (e *MCPEnv) UnmarshalJSON(b []byte) error {
 		if err := dec.Decode(&o); err != nil {
 			return err
 		}
+		if o.Credential == "" {
+			return errNoEnvCredential
+		}
 		*e = MCPEnv{Credential: o.Credential, Hosts: o.Hosts}
 		return nil
 	}
 	return errors.New("an env value is a string or {credential: <name>, hosts: [<host>, …]}")
 }
+
+// errNoEnvCredential refuses the object form without a credential's name:
+// decoded, it would be an empty plain value.
+var errNoEnvCredential = errors.New("an env value written as an object names a credential: {credential: <name>, hosts: [<host>, …]}")
 
 // MarshalJSON writes a plain value as a string and a credential as an object.
 func (e MCPEnv) MarshalJSON() ([]byte, error) {
@@ -150,6 +158,9 @@ func (e *MCPEnv) UnmarshalYAML(n *yaml.Node) error {
 		var o mcpEnvObject
 		if err := n.Decode(&o); err != nil {
 			return err
+		}
+		if o.Credential == "" {
+			return fmt.Errorf("line %d: %w", n.Line, errNoEnvCredential)
 		}
 		*e = MCPEnv{Credential: o.Credential, Hosts: o.Hosts}
 		return nil
