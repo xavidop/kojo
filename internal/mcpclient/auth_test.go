@@ -1,0 +1,549 @@
+package mcpclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// roundTripFunc is an http.RoundTripper made of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// tokenAuth is a Refresher and a ScopeWatcher: it sends token, which
+// Unauthorized replaces with next.
+type tokenAuth struct {
+	mu         sync.Mutex
+	token      string
+	next       string
+	challenges [][]string
+
+	authorized atomic.Int32
+	refreshes  atomic.Int32
+}
+
+func (a *tokenAuth) Authorize(r *http.Request) error {
+	a.authorized.Add(1)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r.Header.Set("Authorization", "Bearer "+a.token)
+	return nil
+}
+
+func (a *tokenAuth) Unauthorized(context.Context) error {
+	a.refreshes.Add(1)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.token = a.next
+	return nil
+}
+
+func (a *tokenAuth) Forbidden(_ context.Context, challenges []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.challenges = append(a.challenges, challenges)
+}
+
+// countingAuth counts the requests it authorizes.
+type countingAuth struct {
+	Auth
+	n atomic.Int32
+}
+
+func (c *countingAuth) Authorize(r *http.Request) error {
+	c.n.Add(1)
+	return c.Auth.Authorize(r)
+}
+
+func reply(r *http.Request, code int) *http.Response {
+	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("no")), Request: r}
+}
+
+func TestQueryKeyIsAddedToACopy(t *testing.T) {
+	var mu sync.Mutex
+	var queries []url.Values
+	srv := newServerWith(t, nil, func(_ http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		queries = append(queries, r.URL.Query())
+		mu.Unlock()
+		return false
+	})
+	// The address has a query of its own, and a key the credential replaces.
+	c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b&key=old", opts(srv, Options{Auth: QueryAuth("key", "s3cret")}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	tools, err := c.Tools(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, tools, 3)
+	res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "hi", res.Text)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, queries)
+	for i, q := range queries {
+		assert.Equal(t, []string{"s3cret"}, q["key"], "request %d", i)
+		assert.Equal(t, []string{"b"}, q["a"], "request %d", i)
+	}
+}
+
+func TestQueryKeyIsInNoErrorText(t *testing.T) {
+	const key = "k&y=1/2"
+	escaped := url.QueryEscape(key)
+	require.Equal(t, "k%26y%3D1%2F2", escaped)
+	noKey := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), key)
+		assert.NotContains(t, err.Error(), escaped)
+	}
+	o := Options{Auth: QueryAuth("key", key), Timeout: 10 * time.Second}
+
+	t.Run("a closed connection", func(t *testing.T) {
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if _, tool := message(r); tool == "echo" {
+				drop(t, w)
+				return true
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+		require.NoError(t, err, "only the call is dropped")
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+		noKey(t, err)
+		assert.Contains(t, err.Error(), "a=b", "the error reports the address, so the key's absence means something")
+
+		down := newServerWith(t, nil, func(w http.ResponseWriter, _ *http.Request) bool {
+			drop(t, w)
+			return true
+		})
+		_, err = DialURL(context.Background(), down.URL+"/mcp?a=b", opts(down, o))
+		noKey(t, err)
+		assert.Contains(t, err.Error(), "a=b", "the error reports the address, so the key's absence means something")
+	})
+
+	t.Run("a redirect to another origin", func(t *testing.T) {
+		other := newServerWith(t, nil, nil)
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if _, tool := message(r); tool == "echo" {
+				http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+				return true
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+		noKey(t, err)
+		var re *RedirectError
+		assert.ErrorAs(t, err, &re)
+
+		// Refused at connecting, the redirect is reported alone.
+		moved := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+			return true
+		})
+		_, err = DialURL(context.Background(), moved.URL+"/mcp?a=b", opts(moved, o))
+		noKey(t, err)
+		assert.ErrorAs(t, err, &re)
+	})
+
+	// net/http names the address of the request a redirect answered when it
+	// cannot read the redirect's Location: the request it was given, not the
+	// transport's copy.
+	t.Run("a redirect whose Location cannot be read", func(t *testing.T) {
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if _, tool := message(r); tool == "echo" {
+				w.Header().Set("Location", "/%zz")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return true
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+		noKey(t, err)
+		assert.Contains(t, err.Error(), "a=b", "the error reports the address, so the key's absence means something")
+	})
+
+	t.Run("a 500", func(t *testing.T) {
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if _, tool := message(r); tool == "echo" {
+				http.Error(w, "broken", http.StatusInternalServerError)
+				return true
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp?a=b", opts(srv, o))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+		noKey(t, err)
+		var se *StatusError
+		require.ErrorAs(t, err, &se)
+		assert.Equal(t, http.StatusInternalServerError, se.Code)
+	})
+
+	t.Run("a redirect on the same origin", func(t *testing.T) {
+		var redirected atomic.Bool
+		var mu sync.Mutex
+		var after []url.Values
+		srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/mcp" && !redirected.Load() {
+				redirected.Store(true)
+				http.Redirect(w, r, "/mcp/", http.StatusTemporaryRedirect)
+				return true
+			}
+			if r.URL.Path == "/mcp/" {
+				mu.Lock()
+				after = append(after, r.URL.Query())
+				mu.Unlock()
+			}
+			return false
+		})
+		c, err := DialURL(context.Background(), srv.URL+"/mcp", opts(srv, o))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		assert.True(t, redirected.Load())
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, after, 1, "the redirect was followed")
+		assert.Equal(t, []string{key}, after[0]["key"])
+	})
+}
+
+func TestAuthIsNotSentToAnotherOrigin(t *testing.T) {
+	for _, target := range []string{
+		"https://other.example/mcp",
+		"https://mcp.example:8443/mcp",
+		"http://mcp.example/mcp",
+	} {
+		t.Run(target, func(t *testing.T) {
+			auth := &tokenAuth{token: "old", next: "new"}
+			query := &countingAuth{Auth: QueryAuth("key", "s3cret")}
+			for _, a := range []Auth{auth, query} {
+				var seen []*http.Request
+				tr := authTransport{
+					next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						seen = append(seen, r)
+						return reply(r, http.StatusUnauthorized), nil
+					}),
+					auth:   a,
+					origin: "https://mcp.example:443",
+				}
+				req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(`{}`))
+				require.NoError(t, err)
+				resp, err := tr.RoundTrip(req)
+				require.NoError(t, err)
+				_ = resp.Body.Close()
+				require.Len(t, seen, 1, "sent once, not again after the 401")
+				assert.Empty(t, seen[0].Header.Get("Authorization"))
+				assert.Empty(t, seen[0].URL.Query().Get("key"))
+			}
+			assert.Zero(t, auth.authorized.Load())
+			assert.Zero(t, auth.refreshes.Load())
+			assert.Zero(t, query.n.Load())
+		})
+	}
+
+	// The configured origin, written another way, is the same origin.
+	query := &countingAuth{Auth: QueryAuth("key", "s3cret")}
+	var seen *http.Request
+	tr := authTransport{
+		next:   roundTripFunc(func(r *http.Request) (*http.Response, error) { seen = r; return reply(r, http.StatusOK), nil }),
+		auth:   query,
+		origin: "https://mcp.example:443",
+	}
+	req, err := http.NewRequest(http.MethodGet, "HTTPS://MCP.example:443/mcp", nil)
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, "s3cret", seen.URL.Query().Get("key"))
+	assert.Empty(t, req.URL.RawQuery, "the request it was given is not changed")
+	assert.Same(t, req, resp.Request, "the answer names the request it was given")
+}
+
+func TestUnauthorizedRefreshesOnceAndReplaysTheBody(t *testing.T) {
+	auth := &tokenAuth{token: "old", next: "new"}
+	var mu sync.Mutex
+	var refused, retried []byte
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer new" {
+			refused = body
+			http.Error(w, "no", http.StatusUnauthorized)
+			return true
+		}
+		if retried == nil {
+			retried = body
+		}
+		return false
+	})
+	c := dialTest(t, srv, Options{Auth: auth})
+	res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "hi", res.Text)
+	assert.EqualValues(t, 1, auth.refreshes.Load())
+	mu.Lock()
+	require.NotEmpty(t, refused)
+	assert.Equal(t, refused, retried, "the second POST's body is the first's")
+	mu.Unlock()
+
+	// The transport called directly: net/http's own transport rewinds a body
+	// through GetBody when a write fails, which would hide a retry that
+	// sent the spent body.
+	direct := &tokenAuth{token: "old", next: "new"}
+	var bodies []string
+	tr := authTransport{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			bodies = append(bodies, string(b))
+			if r.Header.Get("Authorization") != "Bearer new" {
+				return reply(r, http.StatusUnauthorized), nil
+			}
+			return reply(r, http.StatusOK), nil
+		}),
+		auth:   direct,
+		origin: "https://mcp.example:443",
+	}
+	const sent = `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`
+	req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", strings.NewReader(sent))
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []string{sent, sent}, bodies)
+	assert.EqualValues(t, 1, direct.refreshes.Load())
+	assert.Same(t, req, resp.Request)
+}
+
+func TestASecond401IsTheAnswer(t *testing.T) {
+	auth := &tokenAuth{token: "old", next: "new"}
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if _, tool := message(r); tool == "echo" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return true
+		}
+		return false
+	})
+	c := dialTest(t, srv, Options{Auth: auth})
+	require.Zero(t, auth.refreshes.Load(), "connecting was not refused")
+	_, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.Error(t, err)
+	assert.EqualValues(t, 1, auth.refreshes.Load())
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusUnauthorized, se.Code)
+}
+
+func TestARequestWithoutGetBodyIsNotRetried(t *testing.T) {
+	auth := &tokenAuth{token: "old", next: "new"}
+	sent := 0
+	tr := authTransport{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sent++
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = r.Body.Close()
+			return reply(r, http.StatusUnauthorized), nil
+		}),
+		auth:   auth,
+		origin: "https://mcp.example:443",
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", nil)
+	require.NoError(t, err)
+	req.Body = io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0"}`))
+	require.Nil(t, req.GetBody)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	assert.Equal(t, 1, sent)
+	assert.Zero(t, auth.refreshes.Load(), "nothing to refresh for")
+	assert.Same(t, req, resp.Request)
+}
+
+func TestForbiddenReportsTheChallenge(t *testing.T) {
+	const challenge = `Bearer error="insufficient_scope", scope="write"`
+	auth := &tokenAuth{token: "t"}
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if _, tool := message(r); tool == "echo" {
+			w.Header().Set("WWW-Authenticate", challenge)
+			http.Error(w, "no", http.StatusForbidden)
+			return true
+		}
+		return false
+	})
+	c := dialTest(t, srv, Options{Auth: auth})
+	_, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"hi"}`))
+	require.Error(t, err)
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusForbidden, se.Code)
+	assert.Zero(t, auth.refreshes.Load(), "a 403 is not a 401")
+	auth.mu.Lock()
+	defer auth.mu.Unlock()
+	assert.Equal(t, [][]string{{challenge}}, auth.challenges)
+}
+
+func TestAuthAndHeaderExcludeEachOther(t *testing.T) {
+	_, err := DialURL(context.Background(), "https://mcp.example/mcp", Options{
+		Header: "Authorization", Value: "Bearer k", Auth: QueryAuth("key", "v"),
+	})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "Bearer k")
+}
+
+func TestBearerAuthSendsTheSourcesToken(t *testing.T) {
+	var auth string
+	srv := newServer(t, &auth)
+	c := dialTest(t, srv, Options{Auth: BearerAuth(func(context.Context) (string, time.Time, error) {
+		return "tok", time.Time{}, nil
+	})})
+	_, err := c.Tools(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer tok", auth)
+
+	// A source that fails stops the request before it is sent.
+	sent := 0
+	tr := authTransport{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) { sent++; return reply(r, http.StatusOK), nil }),
+		auth: BearerAuth(func(context.Context) (string, time.Time, error) {
+			return "", time.Time{}, errors.New("no token today")
+		}),
+		origin: "https://mcp.example:443",
+	}
+	body := &closeCounter{Reader: strings.NewReader("{}")}
+	req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", body)
+	require.NoError(t, err)
+	_, err = tr.RoundTrip(req)
+	require.ErrorContains(t, err, "no token today")
+	assert.Zero(t, sent)
+	assert.EqualValues(t, 1, body.closed.Load(), "the body is closed, as RoundTrip must")
+}
+
+type closeCounter struct {
+	io.Reader
+	closed atomic.Int32
+}
+
+func (c *closeCounter) Close() error { c.closed.Add(1); return nil }
+
+func TestCachedTokenSource(t *testing.T) {
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := base
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	set := func(at time.Time) { mu.Lock(); now = at; mu.Unlock() }
+
+	var fetches atomic.Int32
+	src := Cached(func(context.Context) (string, time.Time, error) {
+		n := fetches.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		return fmt.Sprintf("t%d", n), base.Add(10 * time.Minute), nil
+	}, clock)
+
+	var wg sync.WaitGroup
+	tokens := make([]string, 100)
+	errs := make([]error, 100)
+	for i := range tokens {
+		wg.Go(func() { tokens[i], _, errs[i] = src(context.Background()) })
+	}
+	wg.Wait()
+	assert.EqualValues(t, 1, fetches.Load(), "one fetch for 100 callers")
+	for i := range tokens {
+		require.NoError(t, errs[i])
+		assert.Equal(t, "t1", tokens[i])
+	}
+
+	set(base.Add(9 * time.Minute)) // a minute left: still good
+	tok, _, err := src(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "t1", tok)
+	assert.EqualValues(t, 1, fetches.Load())
+
+	set(base.Add(9*time.Minute + time.Second)) // less than a minute left
+	tok, _, err = src(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "t2", tok)
+	assert.EqualValues(t, 2, fetches.Load())
+
+	t.Run("a zero expiry is kept", func(t *testing.T) {
+		var n atomic.Int32
+		src := Cached(func(context.Context) (string, time.Time, error) {
+			n.Add(1)
+			return "forever", time.Time{}, nil
+		}, clock)
+		for _, at := range []time.Time{base, base.Add(24 * time.Hour), base.Add(365 * 24 * time.Hour)} {
+			set(at)
+			tok, _, err := src(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, "forever", tok)
+		}
+		assert.EqualValues(t, 1, n.Load())
+	})
+
+	t.Run("an error is not kept", func(t *testing.T) {
+		var n atomic.Int32
+		src := Cached(func(context.Context) (string, time.Time, error) {
+			if n.Add(1) == 1 {
+				return "", time.Time{}, errors.New("not yet")
+			}
+			return "now", time.Time{}, nil
+		}, clock)
+		_, _, err := src(context.Background())
+		require.ErrorContains(t, err, "not yet")
+		tok, _, err := src(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "now", tok)
+		assert.EqualValues(t, 2, n.Load())
+	})
+
+	t.Run("a caller waiting for a fetch stops with its context", func(t *testing.T) {
+		release := make(chan struct{})
+		started := make(chan struct{})
+		src := Cached(func(context.Context) (string, time.Time, error) {
+			close(started)
+			<-release
+			return "slow", time.Time{}, nil
+		}, clock)
+		done := make(chan string)
+		go func() {
+			tok, _, _ := src(context.Background())
+			done <- tok
+		}()
+		<-started
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _, err := src(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		close(release)
+		assert.Equal(t, "slow", <-done)
+	})
+}

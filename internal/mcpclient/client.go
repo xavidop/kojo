@@ -60,7 +60,16 @@ type Result struct {
 type Options struct {
 	// Header and Value name one request header (such as Authorization) sent
 	// with every request to the server. Value is a secret: never logged.
+	// DialURL makes them HeaderAuth(Header, Value), and refuses them beside
+	// Auth.
 	Header, Value string
+	// Auth authorizes each request to the server's origin (see Auth).
+	Auth Auth
+	// ClientCert gives the certificate for the TLS handshake when the server
+	// asks for one (CertFiles.Certificate). DialURL presents it on its own
+	// connections, which reach the configured origin alone;
+	// GuardedTransport never does.
+	ClientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	// PrivateHosts name hosts (or *.domain patterns) allowed to resolve to
 	// non-public addresses.
 	PrivateHosts []string
@@ -107,14 +116,6 @@ type Client struct {
 
 	mu    sync.Mutex
 	tools []Tool
-}
-
-type headerTransport struct {
-	next          http.RoundTripper
-	header, value string
-	// origin is the configured URL's scheme and host:port; the header goes
-	// only on requests to it.
-	origin string
 }
 
 // originOf is the scheme and host:port of u, lowercase, with the scheme's
@@ -245,19 +246,13 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if h.header != "" && originOf(r.URL) == h.origin {
-		r = r.Clone(r.Context())
-		r.Header.Set(h.header, h.value)
-	}
-	return h.next.RoundTrip(r)
-}
-
 // GuardedTransport is an HTTP transport whose every connection goes through
 // the address guard, as an MCP server's does: for a request kōjō sends with
 // a credential from its own host to an address a day-2 object names
 // (doctor's probe of an engine's API). Only Dev, AllowPrivate, PrivateHosts
-// and TLSConfig of o count. No proxy from the environment is used.
+// and TLSConfig of o count: it presents no client certificate, which goes
+// to an MCP server's own origin only. No proxy from the environment is
+// used.
 func GuardedTransport(o Options) *http.Transport { return newTransport(o) }
 
 func newTransport(o Options) *http.Transport {
@@ -296,11 +291,28 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("mcp url: no host")
 	}
+	auth := o.Auth
+	if o.Header != "" {
+		if auth != nil {
+			return nil, errors.New("mcp options: Header and Auth are both set")
+		}
+		auth = HeaderAuth(o.Header, o.Value)
+	}
 	o = o.withDefaults()
 	tr := newTransport(o)
+	if o.ClientCert != nil {
+		// On this transport only, so on the configured origin only; the
+		// caller's configuration is left as it is.
+		cfg := &tls.Config{}
+		if o.TLSConfig != nil {
+			cfg = o.TLSConfig.Clone()
+		}
+		cfg.GetClientCertificate = o.ClientCert
+		tr.TLSClientConfig = cfg
+	}
 	origin := originOf(u)
 	hc := &http.Client{
-		Transport: headerTransport{next: boundedTransport{next: tr}, header: o.Header, value: o.Value, origin: origin},
+		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin}},
 		// A redirect stays on the configured origin; the target's query
 		// and userinfo are never reported.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
