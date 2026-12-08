@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +30,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
+	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -390,4 +393,163 @@ func TestACloudIdentityThatDoesNotResolveInASession(t *testing.T) {
 			assert.Contains(t, log.String(), coreMarker, "the cause is in the log")
 		})
 	}
+}
+
+// resolving is the fake driver resolving every credential of a sandbox's
+// policy, at Create and at ApplyPolicy, as the docker and sbx drivers do:
+// one reference that does not resolve fails the whole sandbox, or the
+// whole policy. It keeps the names of the references it was given.
+type resolving struct {
+	*fake.Driver
+	creds sandbox.CredentialSource
+	mu    sync.Mutex
+	names []string
+}
+
+func (d *resolving) check(ctx context.Context, session string, p sandbox.Policy) error {
+	for _, ref := range p.Credentials {
+		d.mu.Lock()
+		d.names = append(d.names, ref.Name)
+		d.mu.Unlock()
+		if _, err := d.creds.Resolve(ctx, session, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *resolving) given() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.names)
+}
+
+func (d *resolving) Create(ctx context.Context, spec sandbox.SandboxSpec) (sandbox.Sandbox, error) {
+	if err := d.check(ctx, spec.SessionID, spec.Policy); err != nil {
+		return nil, err
+	}
+	sb, err := d.Driver.Create(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return &resolvingBox{Sandbox: sb, d: d, session: spec.SessionID}, nil
+}
+
+func (d *resolving) Get(ctx context.Context, id string) (sandbox.Sandbox, error) {
+	sb, err := d.Driver.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &resolvingBox{Sandbox: sb, d: d}, nil
+}
+
+type resolvingBox struct {
+	sandbox.Sandbox
+	d       *resolving
+	session string
+}
+
+func (b *resolvingBox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
+	if err := b.d.check(ctx, b.session, p); err != nil {
+		return err
+	}
+	return b.Sandbox.ApplyPolicy(ctx, p)
+}
+
+// A command server whose env names a credential for a host kojo.yaml does
+// not list it for is not available, with the resolver's refusal as its
+// note, and its credential is no route of the sandbox: a driver that
+// resolves every route would otherwise refuse the whole sandbox, and with
+// it the skill's other servers.
+func TestAnEnvCredentialForAHostItDoesNotList(t *testing.T) {
+	const secret = "local-key-SECRET-42"
+	h, mw := localHarness(t, `
+- purpose: subagent:local-tools
+  turns:
+    - tool_calls:
+        - { name: plain__env, input: { name: MODE } }
+    - text: "The other server answered."
+`, secret)
+	bin := fakeagent(t)
+	h.engine.NamedCredentials = map[string]config.NamedCredential{
+		"local-key": {Value: secret, Hosts: []string{"api.example.com"}}}
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"local": {Command: []string{bin, "mcp-server"},
+			Env:    map[string]config.MCPEnv{"TOKEN": {Credential: "local-key", Hosts: []string{"registry.example.com"}}},
+			Egress: []string{"api.example.com", "registry.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"}},
+		"plain": {Command: []string{bin, "mcp-server"},
+			Env: map[string]config.MCPEnv{"MODE": {Value: "test"}}, Tools: []string{"*"}, Skills: []string{"local-tools"}},
+	}}, "test", "")
+	require.NoError(t, err)
+	d := &resolving{Driver: h.driver, creds: h.engine.Credentials()}
+	h.engine.Driver = d
+
+	id := submitLocal(t, h)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	assert.Equal(t, []string{"local: not available: the credential local-key may not be sent to registry.example.com: kojo.yaml lists the hosts it is for (credentials.local-key.hosts)"},
+		listingNotes(t, h, id))
+	assert.NotContains(t, d.given(), "local-key", "the sandbox was never given the route")
+	reqs := mw.requests("subagent:local-tools")
+	require.Len(t, reqs, 2)
+	assert.Contains(t, toolResult(reqs[1], "plain__env"), "test", "the skill's other server ran")
+	for _, e := range h.driver.Execs() {
+		assert.NotContains(t, strings.Join(e.Request.Command, " "), "/.kojo/mcp/local", "the server did not start")
+	}
+	assertNoSecret(t, h, id, secret)
+}
+
+// A cloud identity that resolves for the listing and fails at a later call
+// gives the model the fixed words for that identity as the call's result;
+// the identity service's own words are in the server log and nowhere in
+// the session.
+func TestACloudIdentityThatFailsAtACall(t *testing.T) {
+	var listed atomic.Bool
+	mark := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var msg struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(body, &msg)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			next.ServeHTTP(w, r)
+			if msg.Method == "tools/list" {
+				listed.Store(true)
+			}
+		})
+	}
+	l := newLoginServer(t, func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+coreCloudToken }, mark)
+	creds := map[string]config.NamedCredential{"graph": {Type: config.CredentialAzure, Scope: "api://0000/.default", Hosts: []string{l.host()}}}
+	h, mw := loginHarness(t, strings.ReplaceAll(whoamiRecording, "%s", "graph"), l, "graph", creds, config.MCPServer{Credential: "graph"})
+	// A token that is due in less than a minute is fetched again for every
+	// request, and once the tools are listed the identity service fails.
+	token := func(context.Context) (string, time.Time, error) {
+		if listed.Load() {
+			return "", time.Time{}, errors.New("token request failed: " + coreMarker)
+		}
+		return coreCloudToken, time.Now().Add(30 * time.Second), nil
+	}
+	var log bytes.Buffer
+	h.engine.Logins = mcplogin.New(mcplogin.Deps{Credentials: creds, Log: slog.New(slog.NewTextHandler(&log, nil)),
+		Cloud: cloudid.Sources{Azure: func(context.Context, string) (cloudid.Token, error) { return token, nil }}})
+
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.Empty(t, listingNotes(t, h, id), "the listing worked")
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 2)
+	var result struct{ Error string }
+	require.NoError(t, json.Unmarshal([]byte(toolResult(reqs[1], "graph__whoami")), &result))
+	assert.Equal(t, "the Azure identity did not resolve: see the server log", result.Error, "what the model is told")
+	steps := toolSteps(h, id, "graph__whoami")
+	require.Len(t, steps, 1)
+	assert.Equal(t, "the Azure identity did not resolve: see the server log", steps[0].Error)
+	assert.Equal(t, "failed", mcpAudit(t, h, id)[0]["outcome"])
+	assertNoSecret(t, h, id, coreMarker)
+	assertNoSecret(t, h, id, coreCloudToken)
+	assert.Contains(t, log.String(), coreMarker, "the cause is in the log")
+	assert.Zero(t, l.refused.Load(), "no request went out without the token")
 }

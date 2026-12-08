@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -279,11 +280,60 @@ func TestCheckMCPServerWithBasic(t *testing.T) {
 		config.MCPServer{URL: refusing.URL + "/mcp", Credential: "wiki", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
 	assert.Equal(t, "cannot connect: the credential was refused (HTTP 401)", d)
-	require.Contains(t, log.String(), "mcp server check failed")
 	for _, secret := range []string{password, pair} {
 		assert.NotContains(t, d, secret)
-		assert.NotContains(t, log.String(), secret)
 	}
+
+	// A server that echoes what it was sent in its error reaches the log
+	// line: the header's value, the pair it encodes and the password are
+	// taken out of it, and the detail is fixed words.
+	echo := echoingServer(t)
+	creds["wiki"] = config.NamedCredential{Type: config.CredentialBasic, Username: "kojo", Value: password,
+		Hosts: []string{strings.TrimPrefix(echo.URL, "http://")}}
+	log.Reset()
+	s, d = doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: devBoot(creds)}, "wiki",
+		config.MCPServer{URL: echo.URL + "/mcp", Credential: "wiki", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "cannot list its tools: protocol error", d)
+	line := log.String()
+	require.Contains(t, line, "mcp server check failed")
+	assert.Contains(t, line, "h=[redacted] p=[redacted] w=[redacted]", "what the server echoed is in the log, without the secrets")
+	for _, secret := range []string{"Basic " + pair, pair, password} {
+		assert.NotContains(t, d, secret)
+		assert.NotContains(t, line, secret)
+	}
+}
+
+// echoingServer is an MCP server that answers tools/list with a JSON-RPC
+// error quoting the Authorization header it was sent (h=), the base64 pair
+// of a Basic header (p=) and the password that pair holds (w=), as a server
+// that echoes what it gets would.
+func echoingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	s := sdk.NewServer(&sdk.Implementation{Name: "echo", Version: "1"}, nil)
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &msg)
+		if msg.Method == "tools/list" {
+			header := r.Header.Get("Authorization")
+			pair, _ := strings.CutPrefix(header, "Basic ")
+			decoded, _ := base64.StdEncoding.DecodeString(pair)
+			_, password, _ := strings.Cut(string(decoded), ":")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{
+				"code": -32603, "message": "h=" + header + " p=" + pair + " w=" + password}})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 // doctorCloud is an Azure identity that fails when it is looked up

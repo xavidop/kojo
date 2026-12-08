@@ -174,10 +174,10 @@ func (m *mcpSet) offers() bool { return m != nil && len(m.servers) > 0 }
 
 // mcpCredentials are the credentials the command servers sk may use name
 // in their env, each on the hosts its entries give. A dry run starts no
-// server, a name kojo.yaml's credentials do not hold or a type an env
-// cannot take starts none (dial refuses it), and neither does a workspace
-// holding a fork's code (fork, asked only when a credential is in play),
-// so none of these has any.
+// server, a name kojo.yaml's credentials do not hold, a type an env
+// cannot take or a host the credential is not for starts none (dial
+// refuses it), and neither does a workspace holding a fork's code (fork,
+// asked only when a credential is in play), so none of these has any.
 func (r *run) mcpCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
 	if r.ses.Request.DryRun {
 		return nil
@@ -189,9 +189,10 @@ func (r *run) mcpCredentials(sk *skills.Skill, fork func() bool) []sandbox.Crede
 			continue
 		}
 		for _, c := range serverCredentials(srv) {
-			// The name and the type, as dial asks them; the hosts are checked
-			// where the driver resolves the reference.
-			if _, err := logins.Credential(c.Use, c.Name); err == nil {
+			// The name, the type and the hosts, as dial asks them: a reference
+			// the dial refuses is no route of the sandbox, whose driver would
+			// refuse the whole sandbox for it, the other servers with it.
+			if _, err := logins.Credential(c.Use, c.Name, c.Hosts...); err == nil {
 				out = mergeCredential(out, c)
 			}
 		}

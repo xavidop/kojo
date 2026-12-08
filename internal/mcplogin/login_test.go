@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -328,6 +329,7 @@ func TestACloudIdentityThatDoesNotResolve(t *testing.T) {
 				assert.Equal(t, fixed, mcplogin.Message(err), "what a note, a tool result or doctor's detail shows")
 				assert.NotContains(t, err.Error(), marker, "the provider's words are not in the error")
 				assert.Contains(t, log.String(), marker, "they are in the log")
+				assert.Contains(t, log.String(), "level=WARN", "a real failure is a warning")
 				assert.Contains(t, log.String(), "server=docs")
 				assert.Zero(t, hits.Load(), "nothing reached the server")
 			})
@@ -367,4 +369,93 @@ func TestRedact(t *testing.T) {
 	assert.Equal(t, "raw [redacted] escaped [redacted] header [redacted] none",
 		mcplogin.Redact(text, []string{key, "Bearer " + key, ""}))
 	assert.Equal(t, text, mcplogin.Redact(text, nil))
+}
+
+// endedCloud is a cloudid.Sources whose lookups and fetches give the
+// context's own error once it has ended, as the cloud libraries do, and
+// otherwise a token.
+func endedCloud() cloudid.Sources {
+	token := func(ctx context.Context) (string, time.Time, error) {
+		if err := ctx.Err(); err != nil {
+			return "", time.Time{}, fmt.Errorf("token request: %w", err)
+		}
+		return azureToken, time.Now().Add(time.Hour), nil
+	}
+	source := func(ctx context.Context) (cloudid.Token, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("finding the identity: %w", err)
+		}
+		return token, nil
+	}
+	return cloudid.Sources{
+		AWS: func(ctx context.Context, _, _ string) (aws.CredentialsProvider, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("finding the identity: %w", err)
+			}
+			return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+				if err := ctx.Err(); err != nil {
+					return aws.Credentials{}, fmt.Errorf("sts: %w", err)
+				}
+				return aws.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: awsSecret, SessionToken: awsSession, Source: "fake"}, nil
+			}), nil
+		},
+		Google:   func(ctx context.Context, _ []string) (cloudid.Token, error) { return source(ctx) },
+		GoogleID: func(ctx context.Context, _ string) (cloudid.Token, error) { return source(ctx) },
+		Azure:    func(ctx context.Context, _ string) (cloudid.Token, error) { return source(ctx) },
+	}
+}
+
+// A context that was cancelled or ran out, at the lookup or at a request,
+// is no failure of the identity: nothing is logged above Debug, and the
+// caller can still tell the context's end by errors.Is.
+func TestAnEndedContextIsNoIdentityFailure(t *testing.T) {
+	ended := map[string]func() (context.Context, error){
+		"cancelled": func() (context.Context, error) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, context.Canceled
+		},
+		"timed out": func() (context.Context, error) {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			t.Cleanup(cancel)
+			return ctx, context.DeadlineExceeded
+		},
+	}
+	for _, c := range []struct {
+		identity string
+		cred     config.NamedCredential
+	}{
+		{"AWS", config.NamedCredential{Type: config.CredentialAWS, Region: "us-east-1", Service: "execute-api"}},
+		{"Google", config.NamedCredential{Type: config.CredentialGoogle, Audience: "https://tools.example"}},
+		{"Azure", config.NamedCredential{Type: config.CredentialAzure, Scope: "api://0000/.default"}},
+	} {
+		for _, point := range []string{"looked up", "request"} {
+			for how, end := range ended {
+				t.Run(c.identity+" "+point+" "+how, func(t *testing.T) {
+					var log bytes.Buffer
+					c.cred.Hosts = []string{"mcp.example"}
+					r := mcplogin.New(mcplogin.Deps{Cloud: endedCloud(),
+						Log:         slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+						Credentials: map[string]config.NamedCredential{"id": c.cred}})
+					server := config.MCPServer{URL: "https://mcp.example/mcp", Credential: "id", Tools: []string{"*"}}
+					ctx, want := end()
+
+					var err error
+					if point == "looked up" {
+						_, err = r.Server(ctx, store.ScopeOrg, "docs", server)
+					} else {
+						l, serr := r.Server(context.Background(), store.ScopeOrg, "docs", server)
+						require.NoError(t, serr)
+						o := l.Apply(mcpclient.Options{})
+						require.NotNil(t, o.Auth)
+						err = o.Auth.Authorize(httptest.NewRequest(http.MethodPost, server.URL, nil).WithContext(ctx))
+					}
+					require.Error(t, err)
+					assert.ErrorIs(t, err, want, "the caller sees the context's end")
+					assert.NotContains(t, log.String(), "level=WARN", "no warning for a context that ended")
+					assert.NotContains(t, log.String(), "level=ERROR")
+				})
+			}
+		}
+	}
 }

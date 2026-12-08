@@ -249,14 +249,20 @@ func (r *Resolver) cloudLogin(ctx context.Context, name, cred string, nc config.
 // identityFailed logs why the cloud identity of cred, of type kind, did
 // not resolve for the server called name, with secrets' values taken out
 // of the cause, and returns the error a caller shows: fixed words, the
-// cause kept for errors.Is and errors.As only.
+// cause kept for errors.Is and errors.As only. A context that was
+// cancelled or ran out (a session that ended, a probe's timeout) is no
+// failure of the identity: it is logged at Debug, not as a warning.
 func (r *Resolver) identityFailed(name, cred, kind string, secrets func() []string, err error) error {
 	text := err.Error()
 	if secrets != nil {
 		text = Redact(text, secrets())
 	}
 	identity := identityNames[kind]
-	r.d.Log.Warn("mcp login: the cloud identity did not resolve", "server", name, "credential", cred, "identity", identity, "err", text)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		r.d.Log.Debug("mcp login: the request ended before the cloud identity resolved", "server", name, "credential", cred, "identity", identity, "err", text)
+	} else {
+		r.d.Log.Warn("mcp login: the cloud identity did not resolve", "server", name, "credential", cred, "identity", identity, "err", text)
+	}
 	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the %s identity did not resolve: see the server log", identity), cause: err}
 }
 
