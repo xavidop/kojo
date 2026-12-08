@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,8 +50,11 @@ const (
 )
 
 // CurateTick is the curator's periodic check. It expires the flags open for
-// longer than flagTTL; then, for each scope the curator runs for, it closes
-// what is over (reapCurations) and queues a pass when the scope has no open
+// longer than flagTTL and closes what is over (reapCurations) in every
+// scope that holds an open proposal, whether or not the curator still runs
+// for it: a repository disabled or removed since, or a switch turned off,
+// leaves its proposal to expire or fail like any other. Then, for each
+// scope the curator runs for, it queues a pass when the scope has no open
 // proposal, its cooldown has passed since the last pass, and one of the
 // triggers holds (curateDue). It returns how many passes it queued. It does
 // nothing when another replica leads.
@@ -70,8 +74,10 @@ func (e *Engine) CurateTick(ctx context.Context, now time.Time) (int, error) {
 	} else if n > 0 {
 		e.Log.Info("knowledge flags expired", "flags", n)
 	}
+	scopes := e.Config.CurateScopes()
+	errs = append(errs, e.reapOtherScopes(ctx, scopes, now)...)
 	queued := 0
-	for _, scope := range e.Config.CurateScopes() {
+	for _, scope := range scopes {
 		set := e.Config.Knowledge(scopeRepo(scope)).Curate
 		earlier, err := e.reapCurations(ctx, scope, now)
 		if err != nil {
@@ -235,6 +241,35 @@ func (e *Engine) queueCuration(ctx context.Context, scope, trigger, why, surface
 	}
 	e.auditCuration(ctx, by.ID, ses.ID, "knowledge.curate.start", c, map[string]any{"trigger": trigger, "why": why})
 	return c, ses, nil
+}
+
+// curateOpenLimit bounds the open proposals one listing of every scope
+// reads; a scope holds at most one.
+const curateOpenLimit = 10000
+
+// reapOtherScopes reaps the scopes outside scopes (those the curator runs
+// for, which CurateTick reaps on its own) that hold an open proposal. The
+// organization and every repository can hold one, and so can a repository
+// no longer in repos, so it starts from the open proposals and not from the
+// configuration. A scope's expire is its own settings' (ExpireOrDefault
+// reads the defaults when the curator is off).
+func (e *Engine) reapOtherScopes(ctx context.Context, scopes []string, now time.Time) []error {
+	open, err := e.Store.ListCurations(ctx, store.CurationFilter{Open: true, Limit: curateOpenLimit})
+	if err != nil {
+		return []error{fmt.Errorf("list the open proposals: %w", err)}
+	}
+	var errs []error
+	seen := map[string]bool{}
+	for _, c := range open {
+		if seen[c.Scope] || slices.Contains(scopes, c.Scope) {
+			continue
+		}
+		seen[c.Scope] = true
+		if _, err := e.reapCurations(ctx, c.Scope, now); err != nil {
+			errs = append(errs, fmt.Errorf("curate %s: %w", c.Scope, err))
+		}
+	}
+	return errs
 }
 
 // reapCurations returns the proposals of a scope, newest first, after

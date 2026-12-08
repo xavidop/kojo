@@ -118,11 +118,22 @@ func (r *run) curateStep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if c.Status == store.CurationProposing {
+	switch {
+	case c.Status == store.CurationProposing:
 		return r.writeCuration(ctx, c)
+	case c.SessionID == r.ses.ID && (c.Status == store.CurationReady || c.Status == store.CurationNothing):
+		// This session moved it and stopped before it was done (a
+		// shutdown, a lost lock): what is left is finished from what the
+		// proposal stored.
+		return r.finishCuration(ctx, c)
 	}
-	// Written before a restart, or closed while the session waited.
-	return r.curationDone(c, outcomeCurationClosed, "The proposal is "+strings.ReplaceAll(c.Status, "_", " ")+".")
+	// Closed while the session waited, or decided since.
+	return r.curationDone(c, outcomeCurationClosed, proposalIs(c))
+}
+
+// proposalIs says where a proposal the session did not finish stands.
+func proposalIs(c *store.Curation) string {
+	return "The proposal is " + strings.ReplaceAll(c.Status, "_", " ") + "."
 }
 
 func (r *run) curationDone(c *store.Curation, outcome, summary string) error {
@@ -130,13 +141,67 @@ func (r *run) curationDone(c *store.Curation, outcome, summary string) error {
 	return nil
 }
 
-// endCuration closes the session's proposal with nothing to propose.
+// endCuration closes the session's proposal with nothing to propose before
+// the curator ran: note says why, and is the session's summary.
 func (r *run) endCuration(ctx context.Context, c *store.Curation, note string) error {
-	closed, _, err := r.e.closeCuration(ctx, c.ID, store.CurationProposing, store.CurationNothing, note)
+	closed, moved, err := r.e.closeCuration(ctx, c.ID, store.CurationProposing, store.CurationNothing, note)
 	if err != nil {
 		return err
 	}
-	return r.curationDone(closed, outcomeCurationClosed, note)
+	if !moved {
+		return r.curationDone(closed, outcomeCurationClosed, proposalIs(closed))
+	}
+	return r.finishCuration(ctx, closed)
+}
+
+// The first paragraph of the note of a pass that ran the curator and
+// proposes nothing.
+const (
+	curateNoOps    = "The curator handed in no operations."
+	curateNoneKept = "None of the operations the curator handed in passed the checks."
+)
+
+// finishCuration ends a pass once this session has moved its proposal to
+// ready or nothing_to_propose, from what the proposal stored, so a session
+// stopped after the move (curateStep) ends as an uninterrupted one does.
+// The flags shown are marked read and, with nothing to propose, the
+// memories shown reviewed, at the time the proposal was closed: doing it
+// again changes nothing. A ready proposal is audited and announced once,
+// under state.CurationAnnounced, as StackAnnounced is.
+func (r *run) finishCuration(ctx context.Context, c *store.Curation) error {
+	if c.Status == store.CurationNothing {
+		// Nothing to change is a review too: the working set comes round
+		// again only after every other memory.
+		if err := r.e.Store.MarkMemoryReviewed(ctx, c.WorkingSet, c.ClosedAt); err != nil {
+			return err
+		}
+	}
+	if err := r.e.Store.MarkFlagsRead(ctx, c.Flags, c.ID); err != nil {
+		return err
+	}
+	if c.Status == store.CurationNothing {
+		lead, _, _ := strings.Cut(c.Note, "\n\n")
+		if lead != curateNoOps && lead != curateNoneKept {
+			// Closed before the curator ran (endCuration).
+			return r.curationDone(c, outcomeCurationClosed, c.Note)
+		}
+		return r.curationDone(c, outcomeCurationClosed, "Nothing to propose: "+cmp.Or(c.Summary, lead))
+	}
+	if !r.st.CurationAnnounced {
+		if err := ctx.Err(); err != nil {
+			return err // shutting down: the session announces it when it comes back
+		}
+		counts := map[string]int{}
+		for _, op := range c.Operations {
+			counts[op.Op]++
+		}
+		r.e.auditCuration(ctx, "", r.ses.ID, "knowledge.curate.ready", c, map[string]any{"operations": counts})
+		r.announceCuration(ctx, c)
+		r.st.CurationAnnounced = true
+		r.save(ctx)
+	}
+	return r.curationDone(c, outcomeCurationReady, fmt.Sprintf("Proposed %d change(s) to the team memory of %s: %s\n\n"+
+		"A person approves or rejects it in the dashboard.", len(c.Operations), c.Scope, c.Summary))
 }
 
 // writeCuration is a pass: the working set, the conversation, the checks,
@@ -195,9 +260,9 @@ func (r *run) writeCuration(ctx context.Context, c *store.Curation) error {
 	}
 
 	if len(kept) == 0 {
-		lead := "The curator handed in no operations."
+		lead := curateNoOps
 		if len(ops) > 0 {
-			lead = "None of the operations the curator handed in passed the checks."
+			lead = curateNoneKept
 		}
 		closed, moved, err := r.e.moveCuration(ctx, c.ID, store.CurationProposing, store.CurationNothing, func(stored *store.Curation) {
 			shown(stored)
@@ -207,17 +272,9 @@ func (r *run) writeCuration(ctx context.Context, c *store.Curation) error {
 			return err
 		}
 		if !moved {
-			return r.curationDone(closed, outcomeCurationClosed, "The proposal is "+strings.ReplaceAll(closed.Status, "_", " ")+".")
+			return r.curationDone(closed, outcomeCurationClosed, proposalIs(closed))
 		}
-		// Nothing to change is a review too: the working set comes round
-		// again only after every other memory.
-		if err := r.e.Store.MarkMemoryReviewed(ctx, memories, r.e.now().UTC()); err != nil {
-			return err
-		}
-		if err := r.e.Store.MarkFlagsRead(ctx, flags, c.ID); err != nil {
-			return err
-		}
-		return r.curationDone(closed, outcomeCurationClosed, "Nothing to propose: "+cmp.Or(summary, lead))
+		return r.finishCuration(ctx, closed)
 	}
 
 	ready, moved, err := r.e.moveCuration(ctx, c.ID, store.CurationProposing, store.CurationReady, func(stored *store.Curation) {
@@ -229,19 +286,9 @@ func (r *run) writeCuration(ctx context.Context, c *store.Curation) error {
 		return err
 	}
 	if !moved {
-		return r.curationDone(ready, outcomeCurationClosed, "The proposal is "+strings.ReplaceAll(ready.Status, "_", " ")+".")
+		return r.curationDone(ready, outcomeCurationClosed, proposalIs(ready))
 	}
-	if err := r.e.Store.MarkFlagsRead(ctx, flags, c.ID); err != nil {
-		return err
-	}
-	counts := map[string]int{}
-	for _, op := range kept {
-		counts[op.Op]++
-	}
-	r.e.auditCuration(ctx, "", r.ses.ID, "knowledge.curate.ready", ready, map[string]any{"operations": counts})
-	r.announceCuration(ctx, ready)
-	return r.curationDone(ready, outcomeCurationReady, fmt.Sprintf("Proposed %d change(s) to the team memory of %s: %s\n\n"+
-		"A person approves or rejects it in the dashboard.", len(kept), ready.Scope, summary))
+	return r.finishCuration(ctx, ready)
 }
 
 // curationNote is what a person reads before deciding: lead, then each
@@ -427,11 +474,12 @@ const curatePromptBytes = 120 << 10
 // lists from the end (the servers stay, by name); the memories from the end
 // of the set, but those a flag names, with a near duplicate together with
 // the memory it names; the lessons from the end; the memories a flag names
-// from the end; and last the flags from the end. ws is cut to what is
-// shown, and its references numbered again, so what was left out is
-// neither cited nor marked as read or reviewed: a flag left out starts the
-// next pass. One line outside the fences says how many of each were left
-// out.
+// from the end; and last the flags from the end, which are the read ones
+// before the unread ones (openFlags). ws is cut to what is shown, and its
+// references numbered again, so what was left out is neither cited nor
+// marked as read or reviewed: an unread flag left out starts the next pass
+// and is among its first flags. One line outside the fences says how many
+// of each were left out.
 func curatePrompt(c *store.Curation, ws *workingSet, earlier []store.Curation) string {
 	var declined []store.CurationOp
 	for _, p := range earlier {

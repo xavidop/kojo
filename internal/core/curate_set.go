@@ -40,7 +40,7 @@ const (
 	// pass, newest first, are checked for near duplicates.
 	curateNewChecked = 50
 	// curateMaxFlags and curateMaxLessons bound the open flags and the
-	// lessons a set shows, newest first.
+	// lessons a set shows.
 	curateMaxFlags   = 40
 	curateMaxLessons = 20
 )
@@ -87,8 +87,9 @@ type workingSet struct {
 	// of <id>, unreviewed or due for review.
 	Memories []store.Memory
 	Why      map[string]string
-	// Flags are the scope's open flags, newest first, but those about a
-	// skill, which are self-improvement's.
+	// Flags are the scope's open flags, but those about a skill, which are
+	// self-improvement's: the unread ones first, then those a pass has
+	// shown, newest first within each (openFlags).
 	Flags []store.Flag
 	// Lessons are the lessons learned from reviews since the last pass,
 	// newest first; Notes the scope's notes on its sources.
@@ -116,10 +117,8 @@ func (e *Engine) curateSet(ctx context.Context, scope string, last time.Time, sn
 	repo := scopeRepo(scope)
 	ws := &workingSet{Why: map[string]string{}}
 	var err error
-	ws.Flags, err = e.Store.ListFlags(ctx, store.FlagFilter{Scope: scope, Status: store.FlagOpen, NotAbout: store.FlagAboutSkill,
-		Limit: curateMaxFlags})
-	if err != nil {
-		return nil, fmt.Errorf("list the open flags: %w", err)
+	if ws.Flags, err = e.openFlags(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	fill := &setFill{ws: ws}
@@ -228,6 +227,46 @@ func (f *setFill) take(picks ...setPick) {
 // memoryBytes is what a memory counts against curateMaxBytes: the bytes
 // of its topic and its content.
 func memoryBytes(m store.Memory) int { return len(m.Topic) + len(m.Content) }
+
+// openFlags lists the scope's open flags a pass shows, at most
+// curateMaxFlags: the unread ones first, newest first, then those an earlier
+// pass has shown, newest first. Every unread open flag starts a pass
+// (curateDue), so each must be shown by some pass: with the newest 40 alone,
+// a forty-first unread flag was never shown, never read, and started a pass
+// every cooldown. The prompt's cut takes flags from the end (curatePrompt),
+// so it leaves out read flags before unread ones, and an unread flag it
+// leaves out is among the first of the next pass. The store can list the
+// unread flags alone but not the read ones alone, so the second listing
+// takes every open flag and skips those the first took.
+func (e *Engine) openFlags(ctx context.Context, scope string) ([]store.Flag, error) {
+	by := store.FlagFilter{Scope: scope, Status: store.FlagOpen, NotAbout: store.FlagAboutSkill, Limit: curateMaxFlags}
+	unread := by
+	unread.Unread = true
+	flags, err := e.Store.ListFlags(ctx, unread)
+	if err != nil {
+		return nil, fmt.Errorf("list the unread flags: %w", err)
+	}
+	if len(flags) >= curateMaxFlags {
+		return flags[:curateMaxFlags], nil
+	}
+	all, err := e.Store.ListFlags(ctx, by)
+	if err != nil {
+		return nil, fmt.Errorf("list the open flags: %w", err)
+	}
+	taken := make(map[string]bool, len(flags))
+	for _, f := range flags {
+		taken[f.ID] = true
+	}
+	for _, f := range all {
+		if len(flags) == curateMaxFlags {
+			break
+		}
+		if !taken[f.ID] {
+			flags = append(flags, f)
+		}
+	}
+	return flags, nil
+}
 
 // flaggedMemories reads the memories the flags name, in the flags' order:
 // those about a memory whose subject is the ID of a live team memory of

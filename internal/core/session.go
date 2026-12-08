@@ -96,6 +96,9 @@ type state struct {
 	// StackAnnounced is set once a session that stacks on a person's pull
 	// request said why it does not commit to its branch (foreign.go).
 	StackAnnounced bool `json:"stack_announced,omitempty"`
+	// CurationAnnounced is set once a curator's session audited its ready
+	// proposal and told the scope's channel of it (curate_session.go).
+	CurationAnnounced bool `json:"curation_announced,omitempty"`
 	// Red is what a red default branch's fix found when it started
 	// (branchred.go).
 	Red *redState `json:"red,omitempty"`
