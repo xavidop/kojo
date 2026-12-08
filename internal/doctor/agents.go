@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -25,35 +26,74 @@ import (
 // hang doctor.
 const probeTimeout = 15 * time.Second
 
+// probesAtOnce is how many engines or MCP servers doctor asks at once.
+const probesAtOnce = 8
+
+// inOrder runs fn on each job, at most probesAtOnce at a time, and returns
+// the results in the jobs' order: the report does not depend on which
+// provider or server answered first.
+func inOrder[J, R any](jobs []J, fn func(J) R) []R {
+	out := make([]R, len(jobs))
+	sem := make(chan struct{}, probesAtOnce)
+	var wg sync.WaitGroup
+	for i, j := range jobs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[i] = fn(j)
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// probed is one line of the report about an entry of a day-2 object.
+type probed[C any] struct {
+	check, name string
+	cfg         C
+}
+
+// probeEach runs check once for each distinct entry (same name, equal
+// configuration) of entries, the distinct ones at the same time, and adds
+// every entry's line in the order given.
+func probeEach[C any](entries []probed[C], check func(name string, cfg C) (status, detail string), add func(name, status, format string, a ...any)) {
+	type result struct{ status, detail string }
+	var distinct []probed[C]
+	which := make([]int, len(entries))
+	for i, e := range entries {
+		j := slices.IndexFunc(distinct, func(d probed[C]) bool { return d.name == e.name && reflect.DeepEqual(d.cfg, e.cfg) })
+		if j < 0 {
+			j = len(distinct)
+			distinct = append(distinct, e)
+		}
+		which[i] = j
+	}
+	results := inOrder(distinct, func(e probed[C]) result {
+		st, det := check(e.name, e.cfg)
+		return result{st, det}
+	})
+	for i, e := range entries {
+		add(e.check, results[which[i]].status, "%s", results[which[i]].detail)
+	}
+}
+
 // checkAgents checks each engine of the org's settings/agents object
 // (CheckEngine), then each enabled repository's engine entries that differ
 // from the org's, named "agents <engine> <repo>". An entry equal to one
-// already checked is not probed again; its result is reused.
+// already checked is not probed again; its result is reused. The providers
+// are asked at the same time (probeEach). Without a configuration to read
+// it says that nothing was checked.
 func checkAgents(ctx context.Context, d Deps, add func(name, status, format string, a ...any)) {
 	if d.Config == nil {
+		add("agents", Skip, "no configuration loaded: the engines of settings/agents were not checked")
 		return
 	}
-	type result struct{ status, detail string }
-	type done struct {
-		engine string
-		cfg    config.EngineConfig
-		result
-	}
-	var seen []done
-	run := func(name string, cfg config.EngineConfig) result {
-		for _, s := range seen {
-			if s.engine == name && reflect.DeepEqual(s.cfg, cfg) {
-				return s.result
-			}
-		}
-		st, det := CheckEngine(ctx, d.Boot, name, cfg)
-		seen = append(seen, done{name, cfg, result{st, det}})
-		return result{st, det}
-	}
+	var entries []probed[config.EngineConfig]
 	org := d.Config.Snapshot("").Agents.Engines
 	for _, name := range sortedKeys(org) {
-		r := run(name, org[name])
-		add("agents "+name, r.status, "%s", r.detail)
+		entries = append(entries, probed[config.EngineConfig]{"agents " + name, name, org[name]})
 	}
 	for _, id := range enabledRepos(d) {
 		engines := d.Config.Snapshot(id).Agents.Engines
@@ -61,10 +101,12 @@ func checkAgents(ctx context.Context, d Deps, add func(name, status, format stri
 			if o, ok := org[name]; ok && reflect.DeepEqual(o, engines[name]) {
 				continue
 			}
-			r := run(name, engines[name])
-			add("agents "+name+" "+id, r.status, "%s", r.detail)
+			entries = append(entries, probed[config.EngineConfig]{"agents " + name + " " + id, name, engines[name]})
 		}
 	}
+	probeEach(entries, func(name string, cfg config.EngineConfig) (string, string) {
+		return CheckEngine(ctx, d.Boot, name, cfg)
+	}, add)
 }
 
 // enabledRepos are the enabled repositories, sorted.

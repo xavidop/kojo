@@ -79,8 +79,9 @@ type Deps struct {
 	DefaultImage string
 	// SkipProbe leaves out the checks that create a sandbox.
 	SkipProbe bool
-	// Skills resolves skill names for the limits check; nil leaves the
-	// names of settings/limits skills unchecked.
+	// Skills resolves each scope's skills, for the limits check and the
+	// check of skills an MCP server's list leaves out; nil leaves the names
+	// of settings/limits skills unchecked and that check out.
 	Skills SkillResolver
 }
 
@@ -336,6 +337,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	// Coding-agent engines and external MCP servers.
 	checkAgents(ctx, d, add)
 	checkMCP(ctx, d, add)
+	checkMCPSkills(ctx, d, add)
 	checkCredentialHosts(d, add)
 
 	// Sign-in.
