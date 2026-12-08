@@ -391,41 +391,56 @@ func TestMCPOAuthValidation(t *testing.T) {
 
 	// Each refusal and the field it names, followed by a space so that
 	// oauth.client is not found in oauth.client_id.
-	bad := []struct{ name, body, field string }{
-		{"oauth on a command server", serverJSON("s", `"command":["x"],"oauth":{},"tools":["*"]`), "servers.s.oauth"},
-		{"client_cert on a command server", serverJSON("s", `"command":["x"],"client_cert":"internal","tools":["*"]`), "servers.s.client_cert"},
-		{"client_cert that is not a credential name", serverJSON("s", url+`,"client_cert":"Bad Name"`), "servers.s.client_cert"},
-		{"credential beside oauth", serverJSON("s", url+`,"credential":"docs-key","oauth":{}`), "servers.s.credential"},
-		{"client beside client_id", oauth(`{"client":"crm-app","client_id":"abc"}`), "servers.s.oauth.client_id"},
-		{"client that is not a credential name", oauth(`{"client":"Bad Name"}`), "servers.s.oauth.client"},
-		{"client_credentials without client", oauth(`{"grant":"client_credentials"}`), "servers.s.oauth.client"},
-		{"client_credentials with client_id only", oauth(`{"grant":"client_credentials","client_id":"abc"}`), "servers.s.oauth.client"},
-		{"an unknown grant", oauth(`{"grant":"password"}`), "servers.s.oauth.grant"},
-		{"a grant in capitals", oauth(`{"grant":"AUTHORIZATION_CODE"}`), "servers.s.oauth.grant"},
-		{"an unknown registration", oauth(`{"registration":"manual"}`), "servers.s.oauth.registration"},
-		{"registration beside client", oauth(`{"client":"crm-app","registration":"document"}`), "servers.s.oauth.registration"},
-		{"registration beside client_id", oauth(`{"client_id":"abc","registration":"auto"}`), "servers.s.oauth.registration"},
-		{"a scope with a space", oauth(`{"scopes":["read write"]}`), "servers.s.oauth.scopes[0]"},
-		{"a scope with a quote", oauth(`{"scopes":["read","a\"b"]}`), "servers.s.oauth.scopes[1]"},
-		{"a scope with a control character", oauth(`{"scopes":["a\u0007b"]}`), "servers.s.oauth.scopes[0]"},
-		{"a scope with a tab", oauth(`{"scopes":["a\tb"]}`), "servers.s.oauth.scopes[0]"},
-		{"a scope with a backslash", oauth(`{"scopes":["a\\b"]}`), "servers.s.oauth.scopes[0]"},
-		{"an empty scope", oauth(`{"scopes":[""]}`), "servers.s.oauth.scopes[0]"},
-		{"a scope over 128 bytes", oauth(`{"scopes":["` + strings.Repeat("a", 129) + `"]}`), "servers.s.oauth.scopes[0]"},
-		{"an issuer that is not a URL", oauth(`{"issuer":"auth.example"}`), "servers.s.oauth.issuer"},
-		{"an issuer that is not http(s)", oauth(`{"issuer":"ftp://auth.example"}`), "servers.s.oauth.issuer"},
-		{"an issuer without a host", oauth(`{"issuer":"https://"}`), "servers.s.oauth.issuer"},
-		{"an issuer with a query", oauth(`{"issuer":"https://auth.example/?tenant=x"}`), "servers.s.oauth.issuer"},
-		{"an issuer with an empty query", oauth(`{"issuer":"https://auth.example/?"}`), "servers.s.oauth.issuer"},
-		{"an issuer with a fragment", oauth(`{"issuer":"https://auth.example/#x"}`), "servers.s.oauth.issuer"},
-		{"an issuer with an empty fragment", oauth(`{"issuer":"https://auth.example/#"}`), "servers.s.oauth.issuer"},
-		{"an issuer over 512 bytes", oauth(`{"issuer":"` + long("https://auth.example/", 513) + `"}`), "servers.s.oauth.issuer"},
-		{"a resource over 512 bytes", serverJSON("s", `"url":"`+long("https://mcp.example/", 513)+`?a=b","oauth":{},"tools":["*"]`), "servers.s.url"},
+	// hidden, when set, is a password the error must not quote.
+	bad := []struct{ name, body, field, hidden string }{
+		{"oauth on a command server", serverJSON("s", `"command":["x"],"oauth":{},"tools":["*"]`), "servers.s.oauth", ""},
+		{"client_cert on a command server", serverJSON("s", `"command":["x"],"client_cert":"internal","tools":["*"]`), "servers.s.client_cert", ""},
+		{"client_cert that is not a credential name", serverJSON("s", url+`,"client_cert":"Bad Name"`), "servers.s.client_cert", ""},
+		{"credential beside oauth", serverJSON("s", url+`,"credential":"docs-key","oauth":{}`), "servers.s.credential", ""},
+		{"client beside client_id", oauth(`{"client":"crm-app","client_id":"abc"}`), "servers.s.oauth.client_id", ""},
+		{"client that is not a credential name", oauth(`{"client":"Bad Name"}`), "servers.s.oauth.client", ""},
+		{"client_credentials without client", oauth(`{"grant":"client_credentials"}`), "servers.s.oauth.client", ""},
+		{"client_credentials with client_id only", oauth(`{"grant":"client_credentials","client_id":"abc"}`), "servers.s.oauth.client", ""},
+		{"an unknown grant", oauth(`{"grant":"password"}`), "servers.s.oauth.grant", ""},
+		{"a grant in capitals", oauth(`{"grant":"AUTHORIZATION_CODE"}`), "servers.s.oauth.grant", ""},
+		{"an unknown registration", oauth(`{"registration":"manual"}`), "servers.s.oauth.registration", ""},
+		{"registration beside client", oauth(`{"client":"crm-app","registration":"document"}`), "servers.s.oauth.registration", ""},
+		{"registration beside client_id", oauth(`{"client_id":"abc","registration":"auto"}`), "servers.s.oauth.registration", ""},
+		{"a scope with a space", oauth(`{"scopes":["read write"]}`), "servers.s.oauth.scopes[0]", ""},
+		{"a scope with a quote", oauth(`{"scopes":["read","a\"b"]}`), "servers.s.oauth.scopes[1]", ""},
+		{"a scope with a control character", oauth(`{"scopes":["a\u0007b"]}`), "servers.s.oauth.scopes[0]", ""},
+		{"a scope with a tab", oauth(`{"scopes":["a\tb"]}`), "servers.s.oauth.scopes[0]", ""},
+		{"a scope with a backslash", oauth(`{"scopes":["a\\b"]}`), "servers.s.oauth.scopes[0]", ""},
+		{"an empty scope", oauth(`{"scopes":[""]}`), "servers.s.oauth.scopes[0]", ""},
+		{"a scope over 128 bytes", oauth(`{"scopes":["` + strings.Repeat("a", 129) + `"]}`), "servers.s.oauth.scopes[0]", ""},
+		{"an issuer that is not a URL", oauth(`{"issuer":"auth.example"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer that is not http(s)", oauth(`{"issuer":"ftp://auth.example"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer without a host", oauth(`{"issuer":"https://"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer with a query", oauth(`{"issuer":"https://auth.example/?tenant=x"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer with an empty query", oauth(`{"issuer":"https://auth.example/?"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer with a fragment", oauth(`{"issuer":"https://auth.example/#x"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer with an empty fragment", oauth(`{"issuer":"https://auth.example/#"}`), "servers.s.oauth.issuer", ""},
+		{"an issuer over 512 bytes", oauth(`{"issuer":"` + long("https://auth.example/", 513) + `"}`), "servers.s.oauth.issuer", ""},
+		{"a resource over 512 bytes", serverJSON("s", `"url":"`+long("https://mcp.example/", 513)+`?a=b","oauth":{},"tools":["*"]`), "servers.s.url", ""},
+		{"a user and password in url with oauth", serverJSON("s", `"url":"https://kojo:s3cret-pw@mcp.example/mcp","oauth":{},"tools":["*"]`),
+			"servers.s.url", "s3cret-pw"},
+		{"a user in url with oauth", serverJSON("s", `"url":"https://kojo@mcp.example/mcp","oauth":{},"tools":["*"]`), "servers.s.url", ""},
+		{"a user and password in issuer", oauth(`{"issuer":"https://kojo:s3cret-pw@auth.example"}`), "servers.s.oauth.issuer", "s3cret-pw"},
+		{"a password in an issuer that does not parse", oauth(`{"issuer":"https://kojo:s3cret-pw@auth.example/%zz"}`),
+			"servers.s.oauth.issuer", "s3cret-pw"},
+		{"a password in an issuer with a query", oauth(`{"issuer":"https://kojo:s3cret-pw@auth.example/?a=b"}`),
+			"servers.s.oauth.issuer", "s3cret-pw"},
+		{"a client_id with a control character", oauth(`{"client_id":"ab\nc"}`), "servers.s.oauth.client_id", ""},
+		{"a client_id of only white space", oauth(`{"client_id":"  "}`), "servers.s.oauth.client_id", ""},
+		{"a client_id over 512 bytes", oauth(`{"client_id":"` + strings.Repeat("a", 513) + `"}`), "servers.s.oauth.client_id", ""},
 	}
 	for _, c := range bad {
 		_, err := config.DecodeObject(config.ObjMCP, []byte(c.body))
 		if assert.Error(t, err, c.name) {
 			assert.Contains(t, err.Error(), c.field+" ", c.name)
+			if c.hidden != "" {
+				assert.NotContains(t, err.Error(), c.hidden, c.name)
+			}
 		}
 	}
 
@@ -445,7 +460,9 @@ func TestMCPOAuthValidation(t *testing.T) {
 		"a resource of 512 bytes": serverJSON("s", `"url":"`+long("https://mcp.example/", 512)+`","oauth":{},"tools":["*"]`),
 		"a long query with oauth": serverJSON("s", `"url":"https://mcp.example/mcp?tenant=`+strings.Repeat("a", 600)+
 			`","oauth":{},"tools":["*"]`),
-		"a long url without oauth": serverJSON("s", `"url":"`+long("https://mcp.example/", 600)+`","tools":["*"]`),
+		"a long url without oauth":                 serverJSON("s", `"url":"`+long("https://mcp.example/", 600)+`","tools":["*"]`),
+		"a user and password in url without oauth": serverJSON("s", `"url":"https://kojo:s3cret-pw@mcp.example/mcp","tools":["*"]`),
+		"a client_id of 512 bytes":                 oauth(`{"client_id":"` + strings.Repeat("a", 512) + `"}`),
 	}
 	for name, body := range good {
 		_, err := config.DecodeObject(config.ObjMCP, []byte(body))

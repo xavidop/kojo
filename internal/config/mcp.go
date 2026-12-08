@@ -109,8 +109,9 @@ const (
 
 // Bounds of an oauth block.
 const (
-	// maxOAuthURL bounds the issuer and the resource a sign-in is for.
-	maxOAuthURL = 512
+	// maxOAuthValue bounds the issuer, a client ID and the resource a
+	// sign-in is for, which a sign-in's flow state carries.
+	maxOAuthValue = 512
 	// maxOAuthScope bounds one scope.
 	maxOAuthScope = 128
 )
@@ -324,8 +325,11 @@ func (s MCPServer) validateLogin(name string) []error {
 	if s.Credential != "" {
 		bad("%s and %s exclude each other: a server gets a credential or signs in with OAuth", at("credential"), at("oauth"))
 	}
-	if n := len(s.Resource()); n > maxOAuthURL {
-		bad("%s is %d bytes without its query and fragment, the address a sign-in is for: at most %d with oauth", at("url"), n, maxOAuthURL)
+	if n := len(s.Resource()); n > maxOAuthValue {
+		bad("%s is %d bytes without its query and fragment, the address a sign-in is for: at most %d with oauth", at("url"), n, maxOAuthValue)
+	}
+	if u, err := url.Parse(s.URL); err == nil && u.User != nil {
+		bad("%s holds a user name or password: with oauth it is the address a sign-in is for, which the authorization server is sent", at("url"))
 	}
 	switch o.GrantOrDefault() {
 	case GrantAuthorizationCode:
@@ -338,6 +342,15 @@ func (s MCPServer) validateLogin(name string) []error {
 	}
 	if o.Client != "" && !credentialNameRE.MatchString(o.Client) {
 		bad("%s %q is not a credential name", at("oauth.client"), o.Client)
+	}
+	switch id := o.ClientID; {
+	case id == "":
+	case strings.TrimSpace(id) == "":
+		bad("%s is only white space", at("oauth.client_id"))
+	case len(id) > maxOAuthValue:
+		bad("%s is %d bytes: at most %d", at("oauth.client_id"), len(id), maxOAuthValue)
+	case hasControl(id):
+		bad("%s contains a control character", at("oauth.client_id"))
 	}
 	if o.Client != "" && o.ClientID != "" {
 		bad("%s and %s exclude each other: client names a client with a secret in kojo.yaml, client_id a public one", at("oauth.client"), at("oauth.client_id"))
@@ -356,12 +369,17 @@ func (s MCPServer) validateLogin(name string) []error {
 		}
 	}
 	if o.Issuer != "" {
+		// The value is not quoted: it may hold a password.
 		u, err := url.Parse(o.Issuer)
 		switch {
-		case len(o.Issuer) > maxOAuthURL:
-			bad("%s is %d bytes: at most %d", at("oauth.issuer"), len(o.Issuer), maxOAuthURL)
-		case err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(o.Issuer, "?#"):
-			bad("%s %q is not an http(s) URL without query or fragment", at("oauth.issuer"), o.Issuer)
+		case len(o.Issuer) > maxOAuthValue:
+			bad("%s is %d bytes: at most %d", at("oauth.issuer"), len(o.Issuer), maxOAuthValue)
+		case err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http"):
+			bad("%s is not an http(s) URL", at("oauth.issuer"))
+		case u.User != nil:
+			bad("%s holds a user name or password, which an issuer does not have", at("oauth.issuer"))
+		case strings.ContainsAny(o.Issuer, "?#"):
+			bad("%s has a query or a fragment, which an issuer does not have", at("oauth.issuer"))
 		}
 	}
 	return errs
