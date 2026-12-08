@@ -42,7 +42,7 @@ kōjō reads `.factory/` at the repository's default branch on a push webhook to
 - `trigger_permission` in `factory.yaml` is ignored. Who may trigger work is set by an admin.
 - `mode: auto_merge` in `factory.yaml` only works on a repository an admin has opted in with `allow_auto_merge`.
 - A skill whose `kit.yaml` asks for hosts or credentials beyond the scope's `settings/egress` is dropped when skills are resolved and reported as a problem.
-- A skill in `.factory/skills/` does not get an [MCP server](/docs/mcp-servers/) that the org's `settings/mcp` keeps to named skills, whether its front matter names the server or the skill is named like one on the list. An admin gives it the server with an entry in the repository's own `settings/mcp`.
+- A skill in `.factory/skills/` does not get an [MCP server](/docs/mcp-servers/) that the org's `settings/mcp` keeps to named skills, whether its front matter names the server or the skill is named like one on the list. An admin gives it the server with an entry in the repository's own `settings/mcp`. The skills of the org's skills repository are the org's in every other repository's sessions, so a list covers them there.
 
 ## A broken file changes nothing
 

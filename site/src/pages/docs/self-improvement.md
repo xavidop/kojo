@@ -88,7 +88,7 @@ kōjō finds these by comparing the two goals files, not by asking the model. A 
 
 ## How it is measured
 
-When the proposal passes those checks it becomes a draft whose author is `kojo`, and two evals start: one of the draft, and one of the version in use, run as a copy of it so the comparison is with exactly the files the scope resolves. For a repository's proposal both run on the engine that repository's `settings/agents` gives the skill ([Which engine runs a case](/docs/evals/#which-engine-runs-a-case)). An eval of the version in use with the same files from the last seven days is reused instead of running again, when it ran on the `settings/agents` the draft's eval reads: after an admin changes that object, in the org or in the proposal's repository, the version in use is evaluated again, so the two are never compared across engines. The proposal waits for both, for six hours at most.
+When the proposal passes those checks it becomes a draft whose author is `kojo`, and two evals start: one of the draft, and one of the version in use, run as a copy of it so the comparison is with exactly the files the scope resolves. For a repository's proposal both run on the engine that repository's `settings/agents` gives the skill ([Which engine runs a case](/docs/evals/#which-engine-runs-a-case)). An eval of the version in use with the same files from the last seven days is reused instead of running again, when it ran on the `settings/agents` the draft's eval reads: after an admin changes that object, in the org or in the proposal's repository, the version in use is evaluated again, so both are measured on the same `settings/agents`. The proposal waits for both, for six hours at most.
 
 | Result | Status |
 |---|---|
