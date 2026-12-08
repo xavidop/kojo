@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
 )
 
 func TestAnswerCode(t *testing.T) {
@@ -230,9 +231,119 @@ func TestUnanswered(t *testing.T) {
 		{context.DeadlineExceeded, Upstream, "in time"},
 		{errors.New("dial tcp: marker"), Upstream, "could not be reached"},
 	} {
-		kind, words := unanswered(tc.err)
+		kind, words := unanswered(tc.err, false)
 		assert.Equal(t, tc.kind, kind, tc.words)
 		assert.Contains(t, words, tc.words)
 		assert.NotContains(t, words, "marker")
 	}
+}
+
+// TestABlockedAddressIsToldAsTheModeHasIt: outside dev mode the address
+// guard refuses every address that is not public, and mcp.private_hosts
+// opens the private ones but never a link-local or metadata address; in dev
+// mode it refuses only those two, which no setting opens.
+func TestABlockedAddressIsToldAsTheModeHasIt(t *testing.T) {
+	blocked := roundTripper(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("%w: 169.254.169.254", mcpclient.ErrBlockedAddress)
+	})
+	for _, tc := range []struct {
+		name  string
+		d     Deps
+		words []string
+		not   []string
+	}{
+		{name: "outside dev mode", words: []string{"not public", "mcp.private_hosts", "link-local or metadata address", "never"}},
+		{name: "in dev mode", d: Deps{Dev: true}, words: []string{"link-local or metadata address", "never"}, not: []string{"mcp.private_hosts", "not public"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := testResolver(tc.d)
+			c, a := noting(&http.Client{Transport: blocked, CheckRedirect: sameOriginRedirects}, 0)
+			_, err := c.Get("https://auth.example/token")
+			require.Error(t, err)
+			got := r.failed(context.Background(), "tracker", "reading the authorization server's metadata", "auth.example", a)
+			assert.Equal(t, Refused, KindOf(got))
+			msg := Message(got)
+			for _, w := range tc.words {
+				assert.Contains(t, msg, w)
+			}
+			for _, w := range tc.not {
+				assert.NotContains(t, msg, w)
+			}
+			assert.NotContains(t, msg, "169.254")
+
+			kind, words := unanswered(err, tc.d.Dev)
+			assert.Equal(t, Refused, kind)
+			assert.Contains(t, msg, words)
+		})
+	}
+}
+
+func TestShownHost(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"https://Auth.Example/token", "auth.example"},
+		{"https://auth.example:443/token", "auth.example"},
+		{"https://auth.example:8443/token", "auth.example:8443"},
+		{"http://auth.example:80/token", "auth.example"},
+		{"https://[::1]/token", "[::1]"},
+		{"https://[::1]:8443/token", "[::1]:8443"},
+		{"https://%E2%80%A8evil%E2%80%AE.example/token", "%E2%80%A8evil%E2%80%AE.example"},
+		{"https://%E2%80%A8evil.example:8443/token", "%E2%80%A8evil.example:8443"},
+		{"https://%C3%89vil.example/token", "%C3%A9vil.example"},
+		{"/token", ""},
+	} {
+		assert.Equal(t, tc.want, hostOfAddress(tc.raw), tc.raw)
+	}
+	// Hosts no parse gives, set by hand.
+	assert.Equal(t, "%07evil%0A.example", shownHost(&url.URL{Scheme: "https", Host: "\x07evil\n.example"}))
+	assert.Equal(t, "evil%20.example", shownHost(&url.URL{Scheme: "https", Host: "evil .example"}))
+	assert.Equal(t, "auth.example%E2%80%A8", printable("auth.example\u2028"))
+}
+
+func TestNoting(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the other origin was asked for %s", r.URL.Path)
+	}))
+	t.Cleanup(other.Close)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/moved":
+			http.Redirect(w, r, "/here", http.StatusTemporaryRedirect)
+		case "/away":
+			http.Redirect(w, r, other.URL+"/there", http.StatusTemporaryRedirect)
+		default:
+			_, _ = io.WriteString(w, "ok")
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	t.Run("a client with no transport and no redirect rule", func(t *testing.T) {
+		c, a := noting(&http.Client{}, 16)
+		resp, err := c.Get(ts.URL + "/moved")
+		require.NoError(t, err)
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		status, body, _, _ := a.result()
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, "ok", string(body))
+		assert.True(t, a.ok())
+	})
+
+	t.Run("a refused redirect is the last request's only", func(t *testing.T) {
+		c, a := noting(&http.Client{CheckRedirect: sameOriginRedirects}, 16)
+		resp, err := c.Get(ts.URL + "/away")
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		require.ErrorIs(t, err, errCrossOrigin)
+		_, _, _, redirect := a.result()
+		require.ErrorIs(t, redirect, errCrossOrigin)
+
+		resp, err = c.Get(ts.URL + "/here")
+		require.NoError(t, err)
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_, _, _, redirect = a.result()
+		assert.NoError(t, redirect)
+		assert.True(t, a.ok())
+	})
 }

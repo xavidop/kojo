@@ -58,10 +58,12 @@ const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pro
 // and what kōjō needs of it. The server's address, the entry's issuer and
 // its client_cert are checked before any request. Then one POST of an
 // initialize without a token reads the server's challenge; the protected
-// resource metadata comes from the challenge's resource_metadata, else
-// from RFC 9728's well-known address at the server's path and then at its
-// root; the issuer is the entry's, else the metadata's first authorization
-// server, else (no metadata) the server's own origin; and the
+// resource metadata is the first document that names its resource of the
+// challenge's resource_metadata, RFC 9728's well-known address at the
+// server's path and the one at its root (resourceMetadata; with the
+// entry's issuer set, none costs only its scopes); the issuer is the
+// entry's, else the metadata's first authorization server, else (no
+// metadata) the server's own origin; and the
 // authorization server's metadata comes from RFC 8414's addresses (and
 // OpenID's) for that issuer. Every address is checked by checkEndpoint
 // before the SDK's readers get it, and every request goes through
@@ -98,7 +100,7 @@ func (r *Resolver) discover(ctx context.Context, name string, srv config.MCPServ
 	if err != nil {
 		return nil, err
 	}
-	prm, err := r.resourceMetadata(ctx, name, meta, resource, ru, resourceMetadataURL(challenges))
+	prm, err := r.resourceMetadata(ctx, name, meta, resource, ru, resourceMetadataURL(challenges), o.Issuer != "")
 	if err != nil {
 		return nil, err
 	}
@@ -239,44 +241,114 @@ func originOf(u *url.URL) string {
 // resource the document there must name (RFC 9728 §3.3).
 type prmCandidate struct{ url, resource string }
 
-// resourceMetadata reads the server's protected resource metadata: from
-// fromChallenge, else from the well-known address at the server's path
-// (for the server's address) and then at its root (for its origin). An
-// address that answers 4xx is passed over; none found is no metadata (nil,
-// nil). A document that names another resource is refused, one that names
-// the same resource written another way (case of the scheme and host, a
-// default port, one trailing slash) is taken.
-func (r *Resolver) resourceMetadata(ctx context.Context, name string, meta *http.Client, resource string, ru *url.URL, fromChallenge string) (*oauthex.ProtectedResourceMetadata, error) {
+// prmRead is what became of one candidate of the protected resource
+// metadata.
+type prmRead int
+
+const (
+	// prmFound is a document that names the candidate's resource.
+	prmFound prmRead = iota
+	// prmMissing is an address that answered 4xx.
+	prmMissing
+	// prmPassed is a candidate that failed and is passed over: a redirect
+	// kōjō does not follow, a request that failed, an answer it cannot
+	// read.
+	prmPassed
+	// prmOther is a document that names another resource.
+	prmOther
+	// prmUnusable is a document that names the candidate's resource and
+	// cannot be used (it names an authorization server kōjō refuses).
+	prmUnusable
+	// prmEnded is a request that ended with the caller's context or ran
+	// out of time.
+	prmEnded
+)
+
+// resourceMetadata reads the server's protected resource metadata. The
+// candidates are fromChallenge and RFC 9728's well-known address at the
+// server's path, both for the server's address, then the well-known
+// address at its root, for its origin; each address is asked once for
+// each resource. The first document that names its candidate's resource
+// is taken (the same resource written another way counts: the case of the
+// scheme and the host, a default port, one trailing slash).
+//
+// A candidate is passed over when kōjō refuses its address (checkEndpoint),
+// when it answers 4xx, when it fails (a redirect kōjō does not follow, an
+// answer it cannot read) and when its document names another resource. A
+// document that names its resource and cannot be used ends the walk, and
+// so do the caller's context ending and a request running out of time.
+//
+// With issuerSet (the entry names its issuer), no document costs only its
+// scopes: discovery goes on (nil, nil), except after the caller's context
+// ended or a request ran out of time. Without it, a document that named
+// another resource is refused when none named this one, else the first
+// failure is returned; when every candidate answered 4xx there is no
+// metadata (nil, nil).
+func (r *Resolver) resourceMetadata(ctx context.Context, name string, meta *http.Client, resource string, ru *url.URL, fromChallenge string, issuerSet bool) (*oauthex.ProtectedResourceMetadata, error) {
 	root := originOf(ru)
-	var cands []prmCandidate
+	var (
+		cands        []prmCandidate
+		other, first error
+	)
 	if fromChallenge != "" {
 		if _, err := r.checkEndpoint(fromChallenge); err != nil {
-			return nil, about("the challenge's resource_metadata", err)
+			first = about("the challenge's resource_metadata", err)
+		} else {
+			cands = append(cands, prmCandidate{fromChallenge, resource})
 		}
-		cands = append(cands, prmCandidate{fromChallenge, resource})
 	}
 	if p := strings.TrimLeft(ru.EscapedPath(), "/"); p != "" {
 		cands = append(cands, prmCandidate{root + "/.well-known/oauth-protected-resource/" + p, resource})
 	}
 	cands = append(cands, prmCandidate{root + "/.well-known/oauth-protected-resource", root})
 
-	tried := map[string]bool{}
+	tried := map[prmCandidate]bool{}
 	for _, c := range cands {
-		if tried[c.url] {
+		if tried[c] {
 			continue
 		}
-		tried[c.url] = true
-		prm, found, err := r.readResourceMetadata(ctx, name, meta, c)
-		if err != nil || found {
-			return prm, err
+		tried[c] = true
+		prm, got, err := r.readResourceMetadata(ctx, name, meta, c)
+		switch got {
+		case prmFound:
+			return prm, nil
+		case prmEnded:
+			return nil, err
+		case prmUnusable:
+			return nil, r.withoutMetadata(name, issuerSet, err)
+		case prmOther:
+			if other == nil {
+				other = err
+			}
+		case prmPassed:
+			if first == nil {
+				first = err
+			}
 		}
+	}
+	if other != nil {
+		return nil, r.withoutMetadata(name, issuerSet, other)
+	}
+	if first != nil {
+		return nil, r.withoutMetadata(name, issuerSet, first)
 	}
 	return nil, nil
 }
 
-// readResourceMetadata reads the document at c. found is false when the
-// address answered 4xx.
-func (r *Resolver) readResourceMetadata(ctx context.Context, name string, meta *http.Client, c prmCandidate) (_ *oauthex.ProtectedResourceMetadata, found bool, _ error) {
+// withoutMetadata is err, why no protected resource metadata is used,
+// unless the entry names its issuer: then discovery goes on without it,
+// and the reason is logged.
+func (r *Resolver) withoutMetadata(name string, issuerSet bool, err error) error {
+	if !issuerSet {
+		return err
+	}
+	r.d.Log.Warn("mcp login: no protected resource metadata is used; discovery goes on with the entry's issuer, and the scopes come from the entry or the challenge", "server", name, "reason", Message(err))
+	return nil
+}
+
+// readResourceMetadata reads the document at c.
+func (r *Resolver) readResourceMetadata(ctx context.Context, name string, meta *http.Client, c prmCandidate) (*oauthex.ProtectedResourceMetadata, prmRead, error) {
+	const what = "reading the protected resource metadata"
 	host := hostOfAddress(c.url)
 	want := c.resource
 	// The second round asks with the resource as the document writes it,
@@ -285,27 +357,29 @@ func (r *Resolver) readResourceMetadata(ctx context.Context, name string, meta *
 		nc, a := noting(meta, maxMetadata)
 		prm, err := oauthex.GetProtectedResourceMetadata(ctx, c.url, want, nc)
 		if err == nil {
-			return prm, true, nil
+			return prm, prmFound, nil
 		}
 		status, body, terr, redirect := a.result()
-		if ctx.Err() != nil || terr != nil || redirect != nil || status != http.StatusOK {
-			if ctx.Err() == nil && terr == nil && redirect == nil && status >= 400 && status < 500 {
-				return nil, false, nil
-			}
-			return nil, true, r.failed(ctx, name, "reading the protected resource metadata", host, a)
+		switch {
+		case ctx.Err() != nil, a.timedOut():
+			return nil, prmEnded, r.failed(ctx, name, what, host, a)
+		case terr == nil && redirect == nil && status >= 400 && status < 500:
+			return nil, prmMissing, nil
+		case terr != nil, redirect != nil, status != http.StatusOK:
+			return nil, prmPassed, r.failed(ctx, name, what, host, a)
 		}
 		var doc oauthex.ProtectedResourceMetadata
 		if json.NewDecoder(bytes.NewReader(body)).Decode(&doc) != nil {
-			return nil, true, r.failed(ctx, name, "reading the protected resource metadata", host, a)
+			return nil, prmPassed, r.failed(ctx, name, what, host, a)
 		}
 		switch {
 		case !sameResource(doc.Resource, c.resource):
 			r.d.Log.Warn("mcp login: the protected resource metadata names another resource", "server", name, "host", host)
 			other := "another resource"
-			if s := shownAddress(doc.Resource); s != "" {
-				other = s
+			if h := resourceHost(doc.Resource); h != "" {
+				other = "a resource on " + h
 			}
-			return nil, true, refused("the protected resource metadata at %s is for %s, not for %s (the MCP server %s)", host, other, c.resource, name)
+			return nil, prmOther, refused("the protected resource metadata at %s is for %s, not for %s (the MCP server %s)", host, other, c.resource, name)
 		case doc.Resource != want:
 			want = doc.Resource
 			continue
@@ -314,12 +388,12 @@ func (r *Resolver) readResourceMetadata(ctx context.Context, name string, meta *
 		// authorization servers.
 		for _, as := range doc.AuthorizationServers {
 			if _, err := r.checkEndpoint(as); err != nil {
-				return nil, true, about("an authorization server the protected resource metadata names", err)
+				return nil, prmUnusable, about("an authorization server the protected resource metadata names", err)
 			}
 		}
-		return nil, true, r.failed(ctx, name, "reading the protected resource metadata", host, a)
+		return nil, prmUnusable, r.failed(ctx, name, what, host, a)
 	}
-	return nil, true, &Error{Kind: Upstream, Msg: fmt.Sprintf("reading the protected resource metadata at %s failed: it changed while kōjō read it", host)}
+	return nil, prmUnusable, &Error{Kind: Upstream, Msg: fmt.Sprintf("%s at %s failed: it changed while kōjō read it", what, host)}
 }
 
 // sameResource reports whether a and b name the same resource: the scheme
@@ -355,22 +429,21 @@ func resourceURL(raw string) (*url.URL, error) {
 
 var errNotResource = errors.New("mcplogin: not a resource")
 
-// shownAddress is raw without its query and fragment when it is an http or
-// https address that a message may name (printable ASCII, a host, no user,
-// at most 512 bytes), else "".
-func shownAddress(raw string) string {
-	if len(raw) > maxEndpoint || strings.ContainsFunc(raw, notPrintable) {
+// resourceHost is the host of the resource raw names, as shownHost writes
+// it, when raw is an http or https address of at most 512 bytes; else "".
+// A path the server chose is never shown.
+func resourceHost(raw string) string {
+	if len(raw) > maxEndpoint {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Hostname() == "" {
+	if err != nil || u.Opaque != "" || u.Hostname() == "" {
 		return ""
 	}
 	if s := strings.ToLower(u.Scheme); s != "https" && s != "http" {
 		return ""
 	}
-	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
-	return u.String()
+	return shownHost(u)
 }
 
 // serverMetadata reads the authorization server's metadata for issuer. The
@@ -432,7 +505,7 @@ func (r *Resolver) endpoints(name, issuer string, set bool, asm *oauthex.AuthSer
 			return "", about("the "+what, err)
 		}
 		if !set && hostPort(u) != ih {
-			return "", refused("the %s is on %s, not on %s, the host of the issuer the MCP server %s named: kōjō sends a person or a secret elsewhere only to an issuer kojo.yaml names (set issuer in the server's oauth block)", what, shownHost(u), shownHost(iu), name)
+			return "", refused("the %s is on %s, not on %s, the host of the issuer the MCP server %s named: kōjō sends a person or a secret elsewhere only to an issuer the server's entry names (set issuer in the server's oauth block)", what, shownHost(u), shownHost(iu), name)
 		}
 		return raw, nil
 	}

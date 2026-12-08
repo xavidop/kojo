@@ -109,6 +109,8 @@ func (r *Resolver) clientFor(ctx context.Context, name string, srv config.MCPSer
 		return r.dynamic(ctx, name, srv, d, kept)
 	case !public && (d.ClientDocuments || d.RegistrationEndpoint != ""):
 		return oauthClient{}, nil, refused("registering kōjō needs server.public_url, the address the authorization server sends a person back to, which is not set")
+	case d.ClientDocuments:
+		return oauthClient{}, nil, refused("the authorization server of the MCP server %s reads client ID metadata documents, which need an https server.public_url, and has no registration endpoint: make server.public_url https, or register a client by hand and set client_id", name)
 	}
 	return oauthClient{}, nil, refused("%s", noClient)
 }
@@ -130,14 +132,14 @@ func (r *Resolver) secretClient(name string, srv config.MCPServer, cred string, 
 		return oauthClient{}, err
 	}
 	if !nc.AllowsHost(host) {
-		return oauthClient{}, refused("%s", nc.HostsError(cred, host).Error())
+		return oauthClient{}, refused("%s", nc.HostsError(cred, printable(host)).Error())
 	}
 	tu, err := url.Parse(d.TokenEndpoint)
 	if err != nil || tu.Hostname() == "" {
 		return oauthClient{}, refused("the token endpoint of the MCP server %s is not known", name)
 	}
 	if th := sandbox.EgressHost(tu); !nc.AllowsTokenHost(th) {
-		return oauthClient{}, refused("the credential %s may not be sent to %s: kojo.yaml lists the token endpoints' hosts it is for (credentials.%s.token_hosts)", cred, th, cred)
+		return oauthClient{}, refused("the credential %s may not be sent to %s: kojo.yaml lists the token endpoints' hosts it is for (credentials.%s.token_hosts)", cred, printable(th), cred)
 	}
 	c := oauthClient{ID: nc.ClientID, Secret: nc.Value, Registration: store.MCPRegClient}
 	switch m := d.TokenAuthMethods; {

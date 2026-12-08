@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,6 +83,25 @@ func endpoints(s *mcplogintest.Server) []string {
 		out = append(out, r.Endpoint)
 	}
 	return out
+}
+
+// prmPaths are the paths of the protected resource metadata requests s saw,
+// in order.
+func prmPaths(s *mcplogintest.Server) []string {
+	var out []string
+	for _, r := range s.Seen() {
+		if r.Endpoint == "resource_metadata" {
+			out = append(out, r.Path)
+		}
+	}
+	return out
+}
+
+// unshowable is a character a message a person reads may not hold: a
+// control character, a format character (a bidi override among them), a
+// line or a paragraph separator.
+func unshowable(c rune) bool {
+	return unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func TestDiscover(t *testing.T) {
@@ -276,7 +296,9 @@ func TestDiscoveredIssuerEndpointsStayOnItsHost(t *testing.T) {
 			msg := Message(err)
 			assert.Contains(t, msg, hostOf(t, fake.Issuer))
 			assert.Contains(t, msg, hostOf(t, elsewhere.Issuer))
+			assert.Contains(t, msg, "an issuer the server's entry names")
 			assert.Contains(t, msg, "set issuer")
+			assert.NotContains(t, msg, "kojo.yaml", "the oauth block is in settings/mcp")
 
 			// The same metadata is accepted for an issuer the entry names.
 			d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{Issuer: fake.Issuer}))
@@ -378,6 +400,10 @@ func TestCheckEndpoint(t *testing.T) {
 		{name: "a private address in dev mode", d: Deps{Dev: true}, raw: "https://192.168.1.1/token", refused: true},
 		{name: "the metadata address", d: Deps{Dev: true}, raw: "https://169.254.169.254/token", refused: true},
 		{name: "a public address", raw: "https://203.0.114.1/token"},
+		{name: "a line separator escaped in the host", raw: "https://%E2%80%A8evil.example/token", refused: true},
+		{name: "a bidi override escaped in the host", raw: "https://evil%E2%80%AE.example/token", refused: true},
+		{name: "a letter outside ASCII escaped in the host", raw: "https://%C3%A9vil.example/token", refused: true},
+		{name: "a percent sign escaped in the host", raw: "https://evil%25.example/token", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := testResolver(tc.d)
@@ -390,8 +416,28 @@ func TestCheckEndpoint(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, Refused, KindOf(err))
 			assert.NotContains(t, Message(err), "pw-0123456789")
+			assert.False(t, strings.ContainsFunc(Message(err), unshowable), "%q", Message(err))
 		})
 	}
+}
+
+// TestAnUnprintableHostIsNeverShown: a host the authorization server chose
+// reaches a message a person reads, and url.Parse decodes the percent-escapes
+// of its bytes outside ASCII.
+func TestAnUnprintableHostIsNeverShown(t *testing.T) {
+	fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+	fake.SetMetadata(func(_, srv map[string]any) {
+		srv["token_endpoint"] = "https://%E2%80%A8evil%E2%80%AE.example/token"
+	})
+	r, log := tlsResolver(fake, Deps{})
+	_, err := r.discover(context.Background(), "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+	require.Error(t, err)
+	assert.Equal(t, Refused, KindOf(err))
+	msg := Message(err)
+	assert.Contains(t, msg, "the token endpoint")
+	assert.Contains(t, msg, "%E2%80%A8evil%E2%80%AE.example")
+	assert.False(t, strings.ContainsFunc(msg, unshowable), "%q", msg)
+	assert.False(t, strings.ContainsFunc(log.String(), unshowable), "%q", log.String())
 }
 
 func TestEndpointRules(t *testing.T) {
@@ -635,18 +681,28 @@ func TestSameResource(t *testing.T) {
 	}
 }
 
+// The well-known addresses of the fake's protected resource metadata.
+const (
+	prmPath = "/.well-known/oauth-protected-resource/mcp"
+	prmRoot = "/.well-known/oauth-protected-resource"
+)
+
 func TestResourceMetadataNamesTheServer(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("another resource is refused", func(t *testing.T) {
+	t.Run("another resource is refused, named by its host", func(t *testing.T) {
 		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
-		fake.SetMetadata(func(res, _ map[string]any) { res["resource"] = "https://mcp.other.example/mcp" })
-		r, _ := tlsResolver(fake, Deps{})
+		fake.SetMetadata(func(res, _ map[string]any) { res["resource"] = "https://mcp.other.example/marker-path-7c" })
+		r, log := tlsResolver(fake, Deps{})
 		_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
 		require.Error(t, err)
 		assert.Equal(t, Refused, KindOf(err))
-		assert.Contains(t, Message(err), "https://mcp.other.example/mcp")
-		assert.Contains(t, Message(err), fake.URL)
+		msg := Message(err)
+		assert.Contains(t, msg, "mcp.other.example")
+		assert.Contains(t, msg, "tracker")
+		assert.NotContains(t, msg, "marker-path-7c", "a path the server chose is not shown")
+		assert.NotContains(t, log.String(), "marker-path-7c")
+		assert.Equal(t, []string{prmPath, prmRoot}, prmPaths(fake), "every candidate is asked")
 		assert.NotContains(t, endpoints(fake), "server_metadata")
 	})
 
@@ -684,6 +740,174 @@ func TestResourceMetadataNamesTheServer(t *testing.T) {
 		d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{Issuer: fake.Issuer}))
 		require.NoError(t, err)
 		assert.Equal(t, fake.Issuer, d.Issuer)
+	})
+}
+
+func TestResourceMetadataCandidates(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the challenge's document names the origin: the root is asked for the origin", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		origin := strings.TrimSuffix(fake.URL, "/mcp")
+		fake.SetMetadata(func(res, _ map[string]any) { res["resource"] = origin })
+		r, _ := tlsResolver(fake, Deps{})
+		d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{prmPath, prmRoot}, prmPaths(fake))
+		assert.Equal(t, fake.Issuer, d.Issuer)
+		assert.Equal(t, fake.URL, d.Resource)
+	})
+
+	t.Run("a challenge that names the root: the root is asked again for the origin", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		origin := strings.TrimSuffix(fake.URL, "/mcp")
+		h := http.Header{}
+		h.Set("WWW-Authenticate", `Bearer resource_metadata="`+origin+prmRoot+`"`)
+		fake.Fail("mcp", http.StatusUnauthorized, h, "", 1)
+		fake.SetMetadata(func(res, _ map[string]any) {
+			if res["resource"] == fake.URL {
+				res["resource"] = "https://mcp.other.example/mcp"
+			}
+		})
+		r, _ := tlsResolver(fake, Deps{})
+		d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{prmRoot, prmPath, prmRoot}, prmPaths(fake))
+		assert.Equal(t, fake.Issuer, d.Issuer)
+	})
+
+	t.Run("a candidate that answers 500 is passed over", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		fake.Fail("resource_metadata", http.StatusInternalServerError, nil, `{"error":"server_error"}`, 1)
+		r, _ := tlsResolver(fake, Deps{})
+		d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{prmPath, prmRoot}, prmPaths(fake))
+		assert.Equal(t, fake.Issuer, d.Issuer)
+	})
+
+	t.Run("every candidate failing is the first failure", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		fake.Fail("resource_metadata", http.StatusInternalServerError, nil, `{"error":"server_error"}`, 1)
+		fake.Fail("metadata", http.StatusBadGateway, nil, "", 5)
+		r, _ := tlsResolver(fake, Deps{})
+		_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.Error(t, err)
+		assert.Equal(t, Upstream, KindOf(err))
+		assert.Contains(t, Message(err), "HTTP 500", "the first failure, not the root's 502")
+		assert.Equal(t, []string{prmPath, prmRoot}, prmPaths(fake))
+	})
+
+	t.Run("a challenge's address kōjō refuses is passed over", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		h := http.Header{}
+		h.Set("WWW-Authenticate", `Bearer resource_metadata="http://203.0.114.1/prm"`)
+		fake.Fail("mcp", http.StatusUnauthorized, h, "", 1)
+		r, _ := tlsResolver(fake, Deps{})
+		d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{prmPath}, prmPaths(fake))
+		assert.Equal(t, fake.Issuer, d.Issuer)
+
+		fake.Fail("mcp", http.StatusUnauthorized, h, "", 1)
+		fake.Fail("resource_metadata", http.StatusNotFound, nil, "", 2)
+		_, err = r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.Error(t, err)
+		assert.Equal(t, Refused, KindOf(err))
+		assert.Contains(t, Message(err), "the challenge's resource_metadata")
+	})
+
+	t.Run("a document for this resource that cannot be used ends the walk", func(t *testing.T) {
+		fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+		fake.SetMetadata(func(res, _ map[string]any) { res["authorization_servers"] = []string{"https://10.0.0.1"} })
+		r, _ := tlsResolver(fake, Deps{})
+		_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{}))
+		require.Error(t, err)
+		assert.Equal(t, Refused, KindOf(err))
+		assert.Contains(t, Message(err), "an authorization server the protected resource metadata names")
+		assert.Equal(t, []string{prmPath}, prmPaths(fake), "the root is not asked")
+	})
+
+	t.Run("with the entry's issuer, no usable resource metadata costs only its scopes", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			spoil  func(*mcplogintest.Server)
+			scopes []string
+			want   []string
+		}{
+			{name: "every candidate answers 500, the challenge's scope",
+				spoil: func(f *mcplogintest.Server) { f.Fail("resource_metadata", http.StatusInternalServerError, nil, "", 5) },
+				want:  []string{"read"}},
+			{name: "every candidate names another resource, the challenge's scope",
+				spoil: func(f *mcplogintest.Server) {
+					f.SetMetadata(func(res, _ map[string]any) { res["resource"] = "https://mcp.other.example/mcp" })
+				},
+				want: []string{"read"}},
+			{name: "a document that names an authorization server kōjō refuses, the entry's scopes",
+				spoil: func(f *mcplogintest.Server) {
+					f.SetMetadata(func(res, _ map[string]any) { res["authorization_servers"] = []string{"https://10.0.0.1"} })
+				},
+				scopes: []string{"write"}, want: []string{"write"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fake := mcplogintest.New(t, mcplogintest.Options{TLS: true, Scopes: []string{"read", "write"}, ChallengeScope: "read"})
+				tc.spoil(fake)
+				r, log := tlsResolver(fake, Deps{})
+				d, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{Issuer: fake.Issuer, Scopes: tc.scopes}))
+				require.NoError(t, err)
+				assert.Equal(t, fake.Issuer, d.Issuer)
+				assert.True(t, d.IssuerSet)
+				assert.Equal(t, tc.want, d.Scopes)
+				assert.Equal(t, fake.Issuer+"/token", d.TokenEndpoint)
+				assert.Contains(t, log.String(), "the entry's issuer")
+
+				// Without the entry's issuer the same metadata stops discovery.
+				_, err = r.discover(ctx, "tracker", oauthEntry(fake.URL, config.MCPOAuth{Scopes: tc.scopes}))
+				require.Error(t, err)
+			})
+		}
+	})
+
+	t.Run("a cancelled context ends the walk at the first candidate", func(t *testing.T) {
+		for _, issuer := range []bool{false, true} {
+			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+			fake.Delay("resource_metadata", 2*time.Second)
+			r, log := tlsResolver(fake, Deps{})
+			o := config.MCPOAuth{}
+			if issuer {
+				o.Issuer = fake.Issuer
+			}
+			cctx, cancel := context.WithCancel(ctx)
+			stop := time.AfterFunc(300*time.Millisecond, cancel)
+			_, err := r.discover(cctx, "tracker", oauthEntry(fake.URL, o))
+			stop.Stop()
+			cancel()
+			require.Error(t, err, "issuer %v", issuer)
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Contains(t, Message(err), "protected resource metadata")
+			assert.Equal(t, []string{prmPath}, prmPaths(fake))
+			assert.Equal(t, 1, strings.Count(log.String(), `request="reading the protected resource metadata"`), log.String())
+			assert.NotContains(t, endpoints(fake), "server_metadata")
+		}
+	})
+
+	t.Run("the resolver's timeout ends the walk at the first candidate", func(t *testing.T) {
+		for _, issuer := range []bool{false, true} {
+			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
+			fake.Delay("resource_metadata", 2*time.Second)
+			r, _ := tlsResolver(fake, Deps{})
+			r.timeout = 200 * time.Millisecond
+			o := config.MCPOAuth{}
+			if issuer {
+				o.Issuer = fake.Issuer
+			}
+			_, err := r.discover(ctx, "tracker", oauthEntry(fake.URL, o))
+			require.Error(t, err, "issuer %v", issuer)
+			assert.Equal(t, Upstream, KindOf(err))
+			assert.Contains(t, Message(err), "in time")
+			assert.Contains(t, Message(err), "protected resource metadata")
+			assert.Equal(t, []string{prmPath}, prmPaths(fake))
+		}
 	})
 }
 

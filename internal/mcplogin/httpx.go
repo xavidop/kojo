@@ -156,9 +156,12 @@ func hostPort(u *url.URL) string {
 }
 
 // shownHost is u's host as a message names it: in lower case, with its port
-// unless it is the scheme's default.
+// unless it is the scheme's default, and every byte that is not printable
+// ASCII percent-escaped (printable). url.Parse decodes the escapes of a
+// host's bytes outside ASCII, so a host a server chose could otherwise put
+// a line separator or a bidi override into the message.
 func shownHost(u *url.URL) string {
-	h := strings.ToLower(u.Hostname())
+	h := printable(strings.ToLower(u.Hostname()))
 	switch p := u.Port(); {
 	case p == "", p == "443" && u.Scheme == "https", p == "80" && u.Scheme == "http":
 		if strings.Contains(h, ":") {
@@ -168,6 +171,23 @@ func shownHost(u *url.URL) string {
 	default:
 		return net.JoinHostPort(h, p)
 	}
+}
+
+// printable is s with each byte that is a control character, a space or
+// outside ASCII written as %XX.
+func printable(s string) string {
+	if !strings.ContainsFunc(s, notPrintable) {
+		return s
+	}
+	var b strings.Builder
+	for i := range len(s) {
+		if c := s[i]; c <= ' ' || c >= 0x7f {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // hostOfAddress is shownHost of raw, or "" when raw has no host.
@@ -242,7 +262,7 @@ type answer struct {
 func (a *answer) start(resp *http.Response, err error, late bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.status, a.body, a.err, a.late = 0, nil, err, late
+	a.status, a.body, a.err, a.late, a.redirect = 0, nil, err, late, nil
 	if resp != nil {
 		a.status = resp.StatusCode
 	}
@@ -292,11 +312,19 @@ func (a *answer) ok() bool {
 }
 
 // noting is c, recording into the answer it returns what its requests
-// came back with: the status, up to keep bytes of the body, and the
-// transport's own failures.
+// came back with: the status, up to keep bytes of the body, the
+// transport's own failures and a redirect c's CheckRedirect refused. Each
+// request (each hop of a redirect) starts the record again, so it is the
+// last one's. c's nil Transport is http.DefaultTransport, as it is for c;
+// a nil CheckRedirect stays nil, so net/http's own rule (at most 10
+// redirects) applies, and a redirect it stops is not noted as refused (the
+// answer is then that redirect's status).
 func noting(c *http.Client, keep int) (*http.Client, *answer) {
 	a := &answer{keep: keep}
 	next, check := c.Transport, c.CheckRedirect
+	if next == nil {
+		next = http.DefaultTransport
+	}
 	nc := *c
 	nc.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
 		resp, err := next.RoundTrip(req)
@@ -307,12 +335,14 @@ func noting(c *http.Client, keep int) (*http.Client, *answer) {
 		resp.Body = &notedBody{ReadCloser: resp.Body, a: a, ctx: req.Context()}
 		return resp, nil
 	})
-	nc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		err := check(req, via)
-		if err != nil {
-			a.refused(err)
+	if check != nil {
+		nc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			err := check(req, via)
+			if err != nil {
+				a.refused(err)
+			}
+			return err
 		}
-		return err
 	}
 	return &nc, a
 }
@@ -335,8 +365,9 @@ func (b *notedBody) Read(p []byte) (int, error) {
 }
 
 // unanswered is the kind and the words of a request that got no answer kōjō
-// uses: fixed words, never err's text.
-func unanswered(err error) (Kind, string) {
+// uses: fixed words, never err's text. dev is dev mode, in which the address
+// guard refuses only link-local and metadata addresses.
+func unanswered(err error, dev bool) (Kind, string) {
 	var (
 		netErr    net.Error
 		verify    *tls.CertificateVerificationError
@@ -351,8 +382,10 @@ func unanswered(err error) (Kind, string) {
 		return Upstream, "it redirected more than 10 times"
 	case errors.Is(err, errAnswerTooLarge):
 		return Upstream, "its answer is over 64 KiB"
+	case errors.Is(err, mcpclient.ErrBlockedAddress) && dev:
+		return Refused, "its host resolves to a link-local or metadata address, which kōjō never reaches"
 	case errors.Is(err, mcpclient.ErrBlockedAddress):
-		return Refused, "its host resolves to an address that is not public, which kōjō reaches only for a host that mcp.private_hosts lists"
+		return Refused, "its host resolves to an address that is not public: kōjō reaches a private address only for a host that mcp.private_hosts lists, and a link-local or metadata address never"
 	case errors.Is(err, context.Canceled):
 		return Upstream, "the request was cancelled"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
@@ -384,18 +417,18 @@ func answered(status int, body []byte) string {
 func (r *Resolver) failed(ctx context.Context, name, what, host string, a *answer) error {
 	status, body, err, redirect := a.result()
 	if cerr := ctx.Err(); cerr != nil {
-		_, words := unanswered(cerr)
+		_, words := unanswered(cerr, r.d.Dev)
 		r.d.Log.Debug("mcp login: a request ended before it was answered", "server", name, "request", what, "host", host)
 		return &Error{Kind: Upstream, Msg: fmt.Sprintf("%s at %s failed: %s", what, host, words), cause: cerr}
 	}
 	kind, words := Upstream, ""
 	switch {
 	case redirect != nil:
-		kind, words = unanswered(redirect)
+		kind, words = unanswered(redirect, r.d.Dev)
 	case a.timedOut():
-		_, words = unanswered(context.DeadlineExceeded)
+		_, words = unanswered(context.DeadlineExceeded, r.d.Dev)
 	case err != nil:
-		kind, words = unanswered(err)
+		kind, words = unanswered(err, r.d.Dev)
 	case status == 0:
 		words = "it could not be reached"
 	case status != http.StatusOK && status != http.StatusCreated:
@@ -443,12 +476,14 @@ func retrieveError(err error) (status int, code string) {
 // checkEndpoint takes an address kōjō is to send a request to that it did
 // not make itself (an issuer, an endpoint from metadata, the server's own
 // url): https, or http to a loopback host in dev mode; at most 512 bytes of
-// printable ASCII; no user, no fragment; and when it names an IP address,
-// a loopback one only in dev mode or when mcp.private_hosts lists it, and
-// no other that is not public (the SDK's readers refuse those too; a host
-// name is checked by the address guard when it is dialled). A refusal is
-// Refused, its words start with "the address" (about puts a name there),
-// and they name the host, never a user or a password.
+// printable ASCII, and a host with no percent-escapes (url.Parse decodes
+// them into bytes outside ASCII); no user, no fragment; and when it names
+// an IP address, a loopback one only in dev mode or when mcp.private_hosts
+// lists it, and no other that is not public (the SDK's readers refuse
+// those too; a host name is checked by the address guard when it is
+// dialled). A refusal is Refused, its words start with "the address"
+// (about puts a name there), and they name the host (as shownHost writes
+// it), never a user or a password.
 func (r *Resolver) checkEndpoint(raw string) (*url.URL, error) {
 	if len(raw) > maxEndpoint {
 		return nil, refused("the address is %d bytes long, and kōjō takes one of at most %d", len(raw), maxEndpoint)
@@ -460,6 +495,8 @@ func (r *Resolver) checkEndpoint(raw string) (*url.URL, error) {
 	}
 	host := shownHost(u)
 	switch {
+	case strings.ContainsFunc(u.Hostname(), notPrintable), strings.Contains(u.Hostname(), "%"):
+		return nil, refused("the address on %s has a host kōjō does not take: a host is printable ASCII, with no percent-escapes", host)
 	case u.User != nil:
 		return nil, refused("the address on %s has a user name or password", host)
 	case strings.Contains(raw, "#"):
