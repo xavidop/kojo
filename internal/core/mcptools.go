@@ -6,19 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -66,7 +67,7 @@ func isMCPTool(name string) bool { return strings.Contains(name, mcpSep) }
 
 // mcpSet is the MCP servers of one subagent run: those of settings/mcp its
 // skill may use. A url server is reached from kōjō's process with its
-// credential's header; a command server runs in the run's sandbox, which
+// login (internal/mcplogin); a command server runs in the run's sandbox, which
 // only ever sees placeholders. Each is connected when the run first needs
 // it and kept for the run; close ends them. It is safe for concurrent use.
 type mcpSet struct {
@@ -112,10 +113,13 @@ type mcpSet struct {
 	unsure bool
 }
 
-// mcpConn is one server's connection; mu serializes dialing it.
+// mcpConn is one server's connection; mu serializes dialing it. login is
+// the url server's login once its dial resolved it: what redact takes out
+// of a text about the server, read without mu, which a dial holds.
 type mcpConn struct {
 	mu     sync.Mutex
 	client *mcpclient.Client
+	login  atomic.Pointer[mcplogin.Login]
 }
 
 // mcpFor returns the MCP servers a's skill may use, not yet connected. It is
@@ -170,20 +174,24 @@ func (m *mcpSet) offers() bool { return m != nil && len(m.servers) > 0 }
 
 // mcpCredentials are the credentials the command servers sk may use name
 // in their env, each on the hosts its entries give. A dry run starts no
-// server, a name kojo.yaml's credentials do not hold starts none (dial
-// refuses it), and neither does a workspace holding a fork's code (fork,
-// asked only when a credential is in play), so none of these has any.
+// server, a name kojo.yaml's credentials do not hold or a type an env
+// cannot take starts none (dial refuses it), and neither does a workspace
+// holding a fork's code (fork, asked only when a credential is in play),
+// so none of these has any.
 func (r *run) mcpCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
 	if r.ses.Request.DryRun {
 		return nil
 	}
 	var out []sandbox.CredentialRef
+	logins := r.e.logins()
 	for _, srv := range r.mcpServers(sk) {
 		if len(srv.Command) == 0 {
 			continue
 		}
 		for _, c := range serverCredentials(srv) {
-			if _, ok := r.e.NamedCredentials[c.Name]; ok {
+			// The name and the type, as dial asks them; the hosts are checked
+			// where the driver resolves the reference.
+			if _, err := logins.Credential(c.Use, c.Name); err == nil {
 				out = mergeCredential(out, c)
 			}
 		}
@@ -234,7 +242,7 @@ func serverCredentials(srv config.NamedMCPServer) []sandbox.CredentialRef {
 	var out []sandbox.CredentialRef
 	for _, n := range names {
 		if v := srv.Env[n]; v.Credential != "" {
-			out = mergeCredential(out, sandbox.CredentialRef{Name: v.Credential, Hosts: v.Hosts})
+			out = mergeCredential(out, sandbox.CredentialRef{Name: v.Credential, Hosts: v.Hosts, Use: sandbox.UseCommandEnv})
 		}
 	}
 	return out
@@ -317,7 +325,7 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 					m.unlisted = map[string]bool{}
 				}
 				m.unlisted[srv.Name] = true
-				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, err.Error())))
+				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, mcplogin.Message(err))))
 				if errors.Is(err, errForkCode) {
 					m.r.audit(ctx, "mcp.skip", srv.Name, map[string]any{"server": srv.Name, "skill": m.a.sk.Name, "reason": "fork"})
 				}
@@ -557,7 +565,7 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		m.r.e.Metrics.mcpCall(server, outcome)
 	}
 	if err != nil {
-		msg := m.redact(srv, err.Error())
+		msg := m.redact(srv, mcplogin.Message(err))
 		done(nil, errors.New(clipStep(msg)))
 		return nil, errors.New(msg)
 	}
@@ -659,7 +667,7 @@ func (m *mcpSet) client(ctx context.Context, name string) (*mcpclient.Client, er
 		return nil, errMCPClosed
 	}
 	if c.client == nil {
-		cl, err := m.dial(ctx, m.byName[name])
+		cl, err := m.dial(ctx, c, m.byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +691,7 @@ func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client
 	if c.client == dead {
 		_ = dead.Close()
 		c.client = nil
-		cl, err := m.dial(ctx, m.byName[name])
+		cl, err := m.dial(ctx, c, m.byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -692,19 +700,22 @@ func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client
 	return c.client, nil
 }
 
-// dial connects to a server.
-func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclient.Client, error) {
+// dial connects to a server, keeping a url server's login on c.
+func (m *mcpSet) dial(ctx context.Context, c *mcpConn, srv config.NamedMCPServer) (*mcpclient.Client, error) {
 	e := m.r.e
+	logins := e.logins()
 	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult()}
 	if srv.URL != "" {
 		o.PrivateHosts, o.Dev = e.MCPPrivateHosts, e.Dev
-		if srv.Credential != "" {
-			hc, err := m.urlCredential(ctx, srv)
-			if err != nil {
-				return nil, err
-			}
-			o.Header, o.Value = hc.Header, hc.Value
+		// The login is resolved in one place (internal/mcplogin), for the
+		// server's host: only kojo.yaml's credentials go to a server, never a
+		// forge's clone credential, and each only to a host it lists.
+		login, err := logins.Server(ctx, m.r.snap.MCP.LoginScope(srv.Name, m.r.ses.Repo), srv.Name, srv.MCPServer)
+		if err != nil {
+			return nil, err
 		}
+		c.login.Store(login)
+		o = login.Apply(o)
 		dial := e.MCPDial
 		if dial == nil {
 			dial = mcpclient.DialURL
@@ -723,10 +734,15 @@ func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclien
 			env[k] = v.Value
 			continue
 		}
-		if _, ok := e.NamedCredentials[v.Credential]; !ok {
+		// kojo-proxy sets it as a header on the hosts the entry names: a
+		// type it cannot set (a query key, a cloud identity) is refused.
+		_, err := logins.Credential(sandbox.UseCommandEnv, v.Credential, v.Hosts...)
+		switch {
+		case mcplogin.KindOf(err) == mcplogin.NotFound:
 			return nil, fmt.Errorf("env %s names the credential %s, which kojo.yaml's credentials do not hold", k, v.Credential)
-		}
-		if len(v.Hosts) == 0 {
+		case err != nil:
+			return nil, err
+		case len(v.Hosts) == 0:
 			return nil, fmt.Errorf("env %s names the credential %s with no hosts to set it on", k, v.Credential)
 		}
 		env[k] = sandbox.Placeholder(v.Credential)
@@ -739,29 +755,6 @@ func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclien
 		return nil, err
 	}
 	return mcpclient.DialSandbox(ctx, m.a.sb, path.Join(home, ".kojo", "mcp", srv.Name), srv.Command, env, o)
-}
-
-// urlCredential is the header a url server's credential gives, resolved
-// for the server's host. Only a credential of kojo.yaml's credentials
-// goes to a server: a forge's clone credential never does.
-func (m *mcpSet) urlCredential(ctx context.Context, srv config.NamedMCPServer) (sandbox.HostCredential, error) {
-	if _, ok := m.r.e.NamedCredentials[srv.Credential]; !ok {
-		return sandbox.HostCredential{}, fmt.Errorf("the credential %s is not one of kojo.yaml's credentials", srv.Credential)
-	}
-	u, err := url.Parse(srv.URL)
-	if err != nil || u.Hostname() == "" {
-		return sandbox.HostCredential{}, fmt.Errorf("the url of the MCP server %s has no host", srv.Name)
-	}
-	// The host as an egress entry, with its port when that is not 443 or
-	// 80: what the credential's own hosts in kojo.yaml are matched against.
-	hcs, err := m.r.e.Credentials().Resolve(ctx, m.r.ses.ID, sandbox.CredentialRef{Name: srv.Credential, Hosts: []string{sandbox.EgressHost(u)}})
-	if err != nil {
-		return sandbox.HostCredential{}, err
-	}
-	if len(hcs) == 0 {
-		return sandbox.HostCredential{}, fmt.Errorf("the credential %s gives no header for %s", srv.Credential, u.Hostname())
-	}
-	return hcs[0], nil
 }
 
 // widen adds a command server's egress, and its env credentials on the
@@ -952,27 +945,37 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 	return nil
 }
 
-// redact takes a server's credentials out of a text from or about it. A
-// url server's never reaches the sandbox, but the server could echo it. A
+// redact takes a server's secrets out of a text from or about it, each as
+// it is and escaped for a query: those of the credentials its entry names
+// (a url server's, its oauth block's client, its env's) and those of the
+// login its dial resolved, a cloud identity's tokens included. A url
+// server's never reach the sandbox, but the server could echo them. A
 // command server holds placeholders only, but kojo-proxy puts the real
 // value on its requests, and a host can send that back in its answer.
 func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
 	names := []string{srv.Credential}
+	if srv.OAuth != nil {
+		names = append(names, srv.OAuth.Client)
+	}
 	for _, key := range slices.Sorted(maps.Keys(srv.Env)) {
 		names = append(names, srv.Env[key].Credential)
 	}
-	for _, name := range names {
-		nc, ok := m.r.e.NamedCredentials[name]
-		if name == "" || !ok {
-			continue
-		}
-		for _, secret := range []string{nc.HeaderValue(), nc.Value} {
-			if secret != "" {
-				s = strings.ReplaceAll(s, secret, "[redacted]")
-			}
-		}
+	secrets := m.r.e.logins().Secrets(names...)
+	if c := m.loginOf(srv.Name); c != nil {
+		secrets = append(secrets, c.Secrets()...)
 	}
-	return s
+	return mcplogin.Redact(s, secrets)
+}
+
+// loginOf is the login the server's dial resolved, if any.
+func (m *mcpSet) loginOf(name string) *mcplogin.Login {
+	m.mu.Lock()
+	c := m.conns[name]
+	m.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.login.Load()
 }
 
 // stepInput is what a step records of a call's arguments.

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/doctor"
 	"github.com/xavidop/kojo/internal/mcpclient"
 )
 
@@ -26,7 +27,7 @@ const (
 // SetProbes puts other checks behind GET /agents and GET /mcp/servers for
 // a test (nil keeps the real one), and returns what puts them back.
 func SetProbes(engine func(context.Context, *config.Boot, string, config.EngineConfig) (string, string),
-	tools func(context.Context, *config.Boot, string, config.MCPServer) ([]mcpclient.Tool, string)) (restore func()) {
+	tools func(context.Context, doctor.MCPProbe, string, config.MCPServer) ([]mcpclient.Tool, string)) (restore func()) {
 	oldEngine, oldTools := checkEngine, listMCPTools
 	if engine != nil {
 		checkEngine = engine

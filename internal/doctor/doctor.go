@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -99,15 +100,15 @@ func (d Deps) logins() *mcplogin.Resolver {
 
 // bootLogins is the resolver of boot, for Deps without one and for the
 // checks the dashboard calls with the boot configuration alone
-// (CheckEngine, ListMCPTools). A secrets.key that makes no keyring, which
-// the loader refuses, leaves it without keys: the credentials resolve all
-// the same.
+// (CheckEngine, ListMCPTools). It logs where doctor's probes log
+// (slog.Default). A secrets.key that makes no keyring, which the loader
+// refuses, leaves it without keys: the credentials resolve all the same.
 func bootLogins(boot *config.Boot, st store.Store) *mcplogin.Resolver {
-	r, err := mcplogin.FromBoot(boot, st, nil)
+	r, err := mcplogin.FromBoot(boot, st, slog.Default())
 	if err != nil {
 		noKey := *boot
 		noKey.Secrets = config.Secrets{}
-		r, _ = mcplogin.FromBoot(&noKey, st, nil)
+		r, _ = mcplogin.FromBoot(&noKey, st, slog.Default())
 	}
 	return r
 }

@@ -120,8 +120,9 @@ func checkAgents(ctx context.Context, d Deps, add func(name, status, format stri
 			entries = append(entries, probed[config.EngineConfig]{"agents " + name + " " + id, name, engines[name]})
 		}
 	}
+	logins := d.logins()
 	probeEach(entries, func(name string, cfg config.EngineConfig) (string, string) {
-		return CheckEngine(ctx, d.Boot, name, cfg)
+		return checkEngine(ctx, d.Boot, logins, name, cfg)
 	}, add)
 }
 
@@ -154,8 +155,14 @@ func enabledRepos(d Deps) []string {
 //     no version; codex has no timeout.
 //
 // No key value appears in the detail, and the provider's answer is never
-// shown: only its status.
+// shown: only its status. The credential is resolved by the resolver of
+// boot; Run's check uses Deps.Logins.
 func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config.EngineConfig) (status, detail string) {
+	return checkEngine(ctx, boot, bootLogins(boot, nil), name, cfg)
+}
+
+// checkEngine is CheckEngine with the credential resolved by logins.
+func checkEngine(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolver, name string, cfg config.EngineConfig) (status, detail string) {
 	status = OK
 	var notes []string
 	note := func(s, text string) {
@@ -170,7 +177,6 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	}
 
 	var secret string
-	logins := bootLogins(boot, nil)
 	switch nc, err := logins.Credential(sandbox.UseEngine, cfg.Credential); {
 	case cfg.Credential == "":
 		note(Fail, "no credential is named")
@@ -342,6 +348,7 @@ func redact(s, secret string) string {
 // never digits found in the text, which holds addresses and ports.
 func failureKind(err error) string {
 	var redirect *mcpclient.RedirectError
+	var authErr *mcpclient.AuthError
 	var status *mcpclient.StatusError
 	var cert *tls.CertificateVerificationError
 	var tlsErr tls.RecordHeaderError
@@ -351,6 +358,10 @@ func failureKind(err error) string {
 	switch {
 	case errors.As(err, &redirect):
 		return "redirected to another host: configure the server at its final address"
+	case errors.As(err, &authErr):
+		// Fixed words: the cause, a token endpoint's or a cloud SDK's, is
+		// for the log.
+		return authErr.Error()
 	case errors.Is(err, mcpclient.ErrBlockedAddress):
 		return "refused: the host resolves to an address that is not public (a private host is named in kojo.yaml's private_hosts; link-local and metadata addresses are always refused)"
 	case errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):

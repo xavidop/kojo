@@ -3,6 +3,7 @@ package doctor
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
+	"github.com/xavidop/kojo/internal/store"
 )
 
 // mcpProbeTimeout bounds the dial and the tool listing of one server, so a
@@ -33,23 +35,50 @@ func checkMCP(ctx context.Context, d Deps, add func(name, status, format string,
 		add("mcp", Skip, "no configuration loaded: the servers of settings/mcp were not checked")
 		return
 	}
-	var entries []probed[config.MCPServer]
-	org := d.Config.Snapshot("").MCP.Servers
+	// An entry is checked with the login of its scope, so two entries alike
+	// but for whose login they sign in with are two probes.
+	type entry struct {
+		srv   config.MCPServer
+		scope string
+	}
+	var entries []probed[entry]
+	orgMCP := d.Config.Snapshot("").MCP
+	org := orgMCP.Servers
 	for _, name := range sortedKeys(org) {
-		entries = append(entries, probed[config.MCPServer]{"mcp " + name, name, org[name]})
+		entries = append(entries, probed[entry]{"mcp " + name, name, entry{org[name], orgMCP.LoginScope(name, "")}})
 	}
 	for _, id := range enabledRepos(d) {
-		servers := d.Config.Snapshot(id).MCP.Servers
-		for _, name := range sortedKeys(servers) {
-			if o, ok := org[name]; ok && reflect.DeepEqual(o, servers[name]) {
+		mcp := d.Config.Snapshot(id).MCP
+		for _, name := range sortedKeys(mcp.Servers) {
+			if o, ok := org[name]; ok && reflect.DeepEqual(o, mcp.Servers[name]) {
 				continue
 			}
-			entries = append(entries, probed[config.MCPServer]{"mcp " + name + " " + id, name, servers[name]})
+			entries = append(entries, probed[entry]{"mcp " + name + " " + id, name, entry{mcp.Servers[name], mcp.LoginScope(name, id)}})
 		}
 	}
-	probeEach(entries, func(name string, srv config.MCPServer) (string, string) {
-		return CheckMCPServer(ctx, d.Boot, name, srv)
+	logins := d.logins()
+	probeEach(entries, func(name string, e entry) (string, string) {
+		return CheckMCPServer(ctx, MCPProbe{Boot: d.Boot, Logins: logins, Scope: e.scope}, name, e.srv)
 	}, add)
+}
+
+// MCPProbe is what a probe of a url server needs besides the server: the
+// boot configuration (the address guard's private hosts, dev mode), the
+// resolver of the server's login, and the scope whose login it signs in
+// with (config.MCPSettings.LoginScope). A nil Logins is the resolver of
+// Boot, built at each probe; an empty Scope is the organization's.
+type MCPProbe struct {
+	Boot   *config.Boot
+	Logins *mcplogin.Resolver
+	Scope  string
+}
+
+// logins is p.Logins, or the resolver of p.Boot.
+func (p MCPProbe) logins() *mcplogin.Resolver {
+	if p.Logins != nil {
+		return p.Logins
+	}
+	return bootLogins(p.Boot, nil)
 }
 
 // checkMCPSkills warns about each skill that does not get a server because
@@ -133,16 +162,16 @@ func checkMCPSkills(ctx context.Context, d Deps, add func(name, status, format s
 }
 
 // CheckMCPServer checks one server. A url server is dialled from this host
-// with its credential's header and its tools are listed; a listed tool
-// (not "*") the server does not offer fails. A command server runs in a
-// session's sandbox, so it is checked at its first use, except that an env
-// credential kojo.yaml does not hold, whose type is not for a command
-// server's env, or that is not for the variable's hosts fails now, as it
-// would at first use.
-// The header's value never appears in the detail, and the server's own text
+// with its login, as a session dials it (mcplogin.Resolver.Server), and its
+// tools are listed; a listed tool (not "*") the server does not offer
+// fails. A command server runs in a session's sandbox, so it is checked at
+// its first use, except that an env credential kojo.yaml does not hold,
+// whose type is not for a command server's env, or that is not for the
+// variable's hosts fails now, as it would at first use.
+// No secret of the login appears in the detail, and the server's own text
 // is clipped.
-func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv config.MCPServer) (status, detail string) {
-	logins := bootLogins(boot, nil)
+func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (status, detail string) {
+	logins := p.logins()
 	if srv.URL == "" {
 		for _, n := range sortedKeys(srv.Env) {
 			if c := srv.Env[n].Credential; c != "" {
@@ -158,7 +187,8 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 		return OK, "a command server runs in the session's sandbox: checked at first use"
 	}
 
-	tools, failed := ListMCPTools(ctx, boot, name, srv)
+	p.Logins = logins
+	tools, secrets, failed := listMCPTools(ctx, p, name, srv)
 	if failed != "" {
 		return Fail, failed
 	}
@@ -166,14 +196,10 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 	for _, t := range tools {
 		have = append(have, t.Name)
 	}
-	var secret string
-	if nc, err := logins.Credential(sandbox.UseURLServer, srv.Credential); err == nil {
-		secret = nc.Value
-	}
 	var missing []string
 	for _, want := range srv.Tools {
 		if want != "*" && !slices.Contains(have, want) {
-			missing = append(missing, redact(clip(want), secret))
+			missing = append(missing, mcplogin.Redact(clip(want), secrets))
 		}
 	}
 	if len(missing) > 0 {
@@ -182,43 +208,36 @@ func CheckMCPServer(ctx context.Context, boot *config.Boot, name string, srv con
 	return OK, fmt.Sprintf("connected, %d tools offered", len(have))
 }
 
-// ListMCPTools dials a url server from this host with its credential's
-// header and lists its tools. When it cannot, tools is nil and failed says
-// why in fixed words: what kind of failure it was, never the server's own
-// text, the header's value or the host of a redirect (the raw error goes
-// to the log, with the key taken out). srv must be a url server.
-func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
+// ListMCPTools dials a url server from this host with its login, as a
+// session dials it (mcplogin.Resolver.Server), and lists its tools. When
+// it cannot, tools is nil and failed says why in fixed words: what kind of
+// failure it was, never the server's own text, a secret of the login or
+// the host of a redirect (the raw error goes to the log, with the login's
+// secrets taken out); a login that does not resolve, or whose cloud
+// identity does not, is said in the resolver's words (mcplogin.Message).
+// srv must be a url server.
+func ListMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
+	tools, _, failed = listMCPTools(ctx, p, name, srv)
+	return tools, failed
+}
+
+// listMCPTools is ListMCPTools that also gives the login's secrets as they
+// were at the end, for the caller's own text about the server.
+func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (tools []mcpclient.Tool, secrets []string, failed string) {
 	o := mcpclient.Options{Timeout: min(srv.TimeoutOrDefault(), mcpProbeTimeout)}
-	var secret string
-	if boot != nil {
-		o.PrivateHosts, o.Dev = boot.MCP.PrivateHosts, boot.Dev
+	if p.Boot != nil {
+		o.PrivateHosts, o.Dev = p.Boot.MCP.PrivateHosts, p.Boot.Dev
 	}
-	if srv.Credential != "" {
-		// Nothing is sent to a host the credential is not for, nor a
-		// credential of a type that is not sent as a header: the header is
-		// the one the resolver gives for the server's host.
-		logins := bootLogins(boot, nil)
-		ref := sandbox.CredentialRef{Name: srv.Credential, Use: sandbox.UseURLServer}
-		if u, err := url.Parse(srv.URL); err == nil && u.Hostname() != "" {
-			ref.Hosts = []string{sandbox.EgressHost(u)}
-		}
-		var hcs []sandbox.HostCredential
-		nc, err := logins.Credential(ref.Use, ref.Name)
-		if err == nil && len(ref.Hosts) > 0 {
-			// An address with no host is refused by the dial, which then
-			// sends nothing and needs no header.
-			hcs, err = logins.HostCredentials(ref)
-		}
-		switch {
-		case mcplogin.KindOf(err) == mcplogin.NotFound:
-			return nil, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(srv.Credential))
-		case err != nil:
-			return nil, err.Error()
-		}
-		if len(hcs) > 0 {
-			o.Header, o.Value = hcs[0].Header, hcs[0].Value
-		}
-		secret = nc.Value
+	logins := p.logins()
+	// The secrets of the credentials the entry names, and of the login once
+	// resolved: a cloud identity's token is among them once fetched.
+	names := []string{srv.Credential}
+	if srv.OAuth != nil {
+		names = append(names, srv.OAuth.Client)
+	}
+	var login *mcplogin.Login
+	secretsNow := func() []string {
+		return append(logins.Secrets(names...), login.Secrets()...)
 	}
 	// What the address itself holds besides the host (a key in its query,
 	// a user and password) is the admin's own secret: a transport's error
@@ -231,23 +250,34 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 			inURL = append(inURL, u.User.String(), pw)
 		}
 	}
-	// The header value holds the secret; so does anything built from it.
 	// This is for the log: the values are taken out as they are written,
 	// which a server that got them can get around (another case, another
 	// encoding), so nothing the server chose goes into the detail.
 	scrub := func(s string) string {
-		s = redact(s, o.Value)
-		s = redact(s, secret)
+		s = mcplogin.Redact(s, secretsNow())
 		for _, part := range inURL {
 			s = redact(s, part)
 		}
 		return s
 	}
 	// The detail is fixed words, so nothing is taken out of it.
-	fail := func(what string, err error) ([]mcpclient.Tool, string) {
+	fail := func(what string, err error) ([]mcpclient.Tool, []string, string) {
 		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", clip(scrub(err.Error())))
-		return nil, what + ": " + failureKind(err)
+		var le *mcplogin.Error
+		if errors.As(err, &le) {
+			// The login failed at a request: the resolver logged why.
+			return nil, secretsNow(), le.Msg
+		}
+		return nil, secretsNow(), what + ": " + failureKind(err)
 	}
+
+	// Nothing is sent to a host the login is not for: the resolver gives
+	// it for the server's host, or refuses in fixed words.
+	login, err := logins.Server(ctx, cmp.Or(p.Scope, store.ScopeOrg), name, srv)
+	if err != nil {
+		return nil, secretsNow(), mcplogin.Message(err)
+	}
+	o = login.Apply(o)
 
 	ctx, cancel := context.WithTimeout(ctx, mcpProbeTimeout)
 	defer cancel()
@@ -263,5 +293,5 @@ func ListMCPTools(ctx context.Context, boot *config.Boot, name string, srv confi
 	if tools == nil {
 		tools = []mcpclient.Tool{}
 	}
-	return tools, ""
+	return tools, secretsNow(), ""
 }

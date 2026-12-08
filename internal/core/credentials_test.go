@@ -104,6 +104,56 @@ func TestMergeCredentialKeepsTheEnginesHeader(t *testing.T) {
 	}
 }
 
+// A kit and a command server's env that name one credential become one
+// reference, which keeps the use of whichever came first. The two uses take
+// the same types (internal/mcplogin), so the merged reference resolves, or
+// is refused, as each would alone, in either order: the merge never sends a
+// credential a way one of them may not.
+func TestMergeCredentialAcrossAKitAndACommandServersEnv(t *testing.T) {
+	hosts := []string{"a.example", "b.example"}
+	creds := map[string]config.NamedCredential{
+		"header":   {Value: "header-value-0123", Hosts: hosts},
+		"basic":    {Type: config.CredentialBasic, Username: "kojo", Value: "basic-pass-0123", Hosts: hosts},
+		"query":    {Type: config.CredentialQuery, Param: "k", Value: "query-value-0123", Hosts: hosts},
+		"gateway":  {Type: config.CredentialAWS, Region: "us-east-1", Service: "execute-api", Hosts: hosts},
+		"tools":    {Type: config.CredentialGoogle, Audience: "https://tools.example", Hosts: hosts},
+		"graph":    {Type: config.CredentialAzure, Scope: "api://0000/.default", Hosts: hosts},
+		"internal": {Type: config.CredentialClientCert, CertFile: "/etc/kojo/tls.crt", KeyFile: "/etc/kojo/tls.key", Hosts: hosts},
+		"crm-app":  {Type: config.CredentialOAuthClient, ClientID: "abc", Value: "client-secret-0123", TokenHosts: []string{"auth.example"}, Hosts: hosts},
+	}
+	e := &Engine{NamedCredentials: creds}
+	resolve := func(ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
+		return e.Credentials().Resolve(context.Background(), "s1", ref)
+	}
+	for name := range creds {
+		t.Run(name, func(t *testing.T) {
+			kit := sandbox.CredentialRef{Name: name, Hosts: []string{"a.example"}}
+			env := sandbox.CredentialRef{Name: name, Hosts: []string{"b.example"}, Use: sandbox.UseCommandEnv}
+			_, kitErr := resolve(kit)
+			_, envErr := resolve(env)
+			require.Equal(t, kitErr == nil, envErr == nil, "a kit and a command server's env take the same types")
+			for _, order := range [][]sandbox.CredentialRef{{kit, env}, {env, kit}} {
+				var refs []sandbox.CredentialRef
+				for _, r := range order {
+					refs = mergeCredential(refs, r)
+				}
+				require.Len(t, refs, 1, "one reference")
+				assert.Equal(t, order[0].Use, refs[0].Use, "with the first one's use")
+				assert.ElementsMatch(t, hosts, refs[0].Hosts)
+				got, err := resolve(refs[0])
+				if kitErr != nil {
+					require.Error(t, err)
+					assert.Equal(t, mcplogin.Refused, mcplogin.KindOf(err))
+					assert.Empty(t, got)
+					continue
+				}
+				require.NoError(t, err)
+				assert.Len(t, got, 2, "set on both hosts, as each would be on its own")
+			}
+		})
+	}
+}
+
 // A credential that lists its hosts in kojo.yaml resolves for those hosts
 // only, however the reference came about: an engine's key (a header of its
 // own), a plugin's (git's fetch only), an MCP server's or a kit's.

@@ -275,7 +275,8 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 	if scope != store.ScopeOrg {
 		repo = scope[len("repo:"):]
 	}
-	servers := s.d.Config.Snapshot(repo).MCP.Servers
+	mcp := s.d.Config.Snapshot(repo).MCP
+	servers := mcp.Servers
 	names := make([]string, 0, len(servers))
 	for n := range servers {
 		names = append(names, n)
@@ -295,7 +296,10 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 		if srv.URL != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
-			tools, failed := listMCPTools(ctx, s.d.Boot, n, srv)
+			// The login of the scope the entry signs in with, resolved from
+			// kojo.yaml as doctor resolves it.
+			p := doctor.MCPProbe{Boot: s.d.Boot, Scope: mcp.LoginScope(n, repo)}
+			tools, failed := listMCPTools(ctx, p, n, srv)
 			if failed != "" {
 				row.Error = failed
 			} else {

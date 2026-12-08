@@ -9,16 +9,19 @@ package mcplogin
 import (
 	"crypto/tls"
 	"log/slog"
+	"sync"
 	"time"
 
+	"github.com/xavidop/kojo/internal/cloudid"
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/secrets"
 	"github.com/xavidop/kojo/internal/store"
 )
 
 // Deps is what a Resolver works with. Store, Keys, Log, OnRefresh and Now
-// may be nil.
+// may be nil, and Cloud may be its zero value.
 type Deps struct {
 	// Credentials are kojo.yaml's credentials, by name.
 	Credentials map[string]config.NamedCredential
@@ -41,11 +44,23 @@ type Deps struct {
 	OnRefresh func(server, outcome string)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Cloud gives the cloud identities an aws, google or azure credential
+	// stands for. Its zero value is cloudid.Default(), the process's own; a
+	// Sources with some of its fields set has no identity for the others.
+	Cloud cloudid.Sources
 }
 
 // Resolver resolves named credentials. Goroutines may share one.
 type Resolver struct {
 	d Deps
+
+	mu sync.Mutex
+	// certs is one client certificate per credential name, so a rotated
+	// file is read again by every server that names it.
+	certs map[string]*mcpclient.CertFiles
+	// clouds is one identity per cloud credential name, its token or its
+	// AWS credentials kept between dials until they are due.
+	clouds map[string]*cloudEntry
 }
 
 // New returns the resolver of d.
@@ -56,7 +71,10 @@ func New(d Deps) *Resolver {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Resolver{d: d}
+	if c := d.Cloud; c.AWS == nil && c.Google == nil && c.GoogleID == nil && c.Azure == nil {
+		d.Cloud = cloudid.Default()
+	}
+	return &Resolver{d: d, certs: map[string]*mcpclient.CertFiles{}, clouds: map[string]*cloudEntry{}}
 }
 
 // BootDeps is the Deps of boot: its credentials, the keyring of

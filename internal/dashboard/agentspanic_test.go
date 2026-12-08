@@ -38,7 +38,7 @@ func TestACheckThatPanicsFailsItsRowOnly(t *testing.T) {
 			}
 			return doctor.OK, "ready"
 		},
-		func(_ context.Context, _ *config.Boot, name string, _ config.MCPServer) ([]mcpclient.Tool, string) {
+		func(_ context.Context, _ doctor.MCPProbe, name string, _ config.MCPServer) ([]mcpclient.Tool, string) {
 			if name == "wiki" {
 				panic(secret)
 			}

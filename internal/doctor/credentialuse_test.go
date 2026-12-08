@@ -20,8 +20,8 @@ import (
 // Doctor's checks ask the credential's type for who names it, as the core
 // does and in its words, before anything is sent: an engine takes no cloud
 // credential and no basic one, a command server's variable no cloud
-// credential, and a url server dialled with a header no type that is not
-// sent as one.
+// credential, and a url server no client certificate as its credential
+// (a server names one as its client_cert).
 func TestDoctorRefusesACredentialTypeForItsUse(t *testing.T) {
 	var hits atomic.Int32
 	prov := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
@@ -31,6 +31,8 @@ func TestDoctorRefusesACredentialTypeForItsUse(t *testing.T) {
 	boot := devBoot(map[string]config.NamedCredential{
 		"gateway": {Type: config.CredentialAWS, Region: "us-east-1", Service: "execute-api", Hosts: []string{host, "api.example.com"}},
 		"wiki":    {Type: config.CredentialBasic, Username: "kojo", Value: testKey, Hosts: []string{host}},
+		"internal": {Type: config.CredentialClientCert, CertFile: "/etc/kojo/tls/tls.crt", KeyFile: "/etc/kojo/tls/tls.key",
+			Hosts: []string{host}},
 	})
 
 	engine := config.EngineConfig{Credential: "gateway", Model: "claude-opus-5-5", BaseURL: prov.URL, Price: price, Version: "1.0.0"}
@@ -47,13 +49,13 @@ func TestDoctorRefusesACredentialTypeForItsUse(t *testing.T) {
 
 	cmd := config.MCPServer{Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
 		Env: map[string]config.MCPEnv{"TOKEN": {Credential: "gateway", Hosts: []string{"api.example.com"}}}}
-	s, d = doctor.CheckMCPServer(ctx, boot, "local", cmd)
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot}, "local", cmd)
 	assert.Equal(t, doctor.Fail, s)
 	assert.Equal(t, "env TOKEN: credential gateway is of type aws, which only a url MCP server can use, not a command server's env", d)
 
-	s, d = doctor.CheckMCPServer(ctx, boot, "docs", config.MCPServer{URL: prov.URL, Credential: "gateway", Tools: []string{"*"}})
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot}, "docs", config.MCPServer{URL: prov.URL, Credential: "internal", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
-	assert.Equal(t, "credential gateway is of type aws, which is not sent as a header", d)
+	assert.Equal(t, "credential internal is of type client_cert: name it as the server's client_cert", d)
 
 	assert.Equal(t, int32(0), hits.Load(), "nothing was sent")
 }
