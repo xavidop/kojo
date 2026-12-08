@@ -192,7 +192,10 @@ func newOpsFixture(t *testing.T) *opsFixture {
 	}}, "test", "")
 	require.NoError(t, err)
 
-	ws := &workingSet{Flags: []store.Flag{*f.flag1, *f.flag2}, Lessons: []store.Memory{*f.lessonA1}, Notes: []store.Memory{*f.note}}
+	// The servers the pass was shown are those of the configuration above,
+	// as curateSet reads them from the session's snapshot.
+	ws := &workingSet{Flags: []store.Flag{*f.flag1, *f.flag2}, Lessons: []store.Memory{*f.lessonA1}, Notes: []store.Memory{*f.note},
+		Servers: []curateServer{{Name: "docs", Tools: []string{"*"}}, {Name: "linear", URL: true, Tools: []string{"list_issues"}}}}
 	for _, m := range []*store.Memory{f.fact1, f.fact2, f.proc, f.legacy, f.big, f.lessonA1, f.lessonA2, f.lessonB, f.curated, f.gone,
 		f.skilled, f.oldLesson} {
 		ws.Memories = append(ws.Memories, *m)

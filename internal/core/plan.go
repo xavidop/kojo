@@ -81,7 +81,7 @@ func (r *run) currentPlan() *store.Plan {
 func (r *run) planReason(ctx context.Context, sk *skills.Skill) string {
 	req := r.ses.Request
 	if !sk.Writes() || req.DryRun || !req.Actor.Trusted || req.Repo == "" || req.FollowUp != nil || req.History != nil ||
-		req.Kind == store.KindFeedback || req.Kind == store.KindImprove {
+		req.Kind == store.KindFeedback || req.Kind == store.KindImprove || req.Kind == store.KindCurate {
 		return ""
 	}
 	ps := r.snap.Plan

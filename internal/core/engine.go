@@ -111,8 +111,9 @@ type Engine struct {
 	health     sandbox.Health
 
 	// improveNext is when the scheduler loop next runs the periodic check
-	// of self-improvement.
+	// of self-improvement; curateNext the curator's (curate.go).
 	improveNext time.Time
+	curateNext  time.Time
 
 	// spent, spentSkills and spentPeople keep the month's older spend, by
 	// repository, skill and person, for the monthly limits (limits.go).

@@ -278,6 +278,11 @@ func (r *run) advance(ctx context.Context) error {
 		// A proposal for one of kōjō's own skills: no skill run either.
 		return r.improve(ctx)
 	}
+	if r.ses.Request.Kind == store.KindCurate {
+		// A curator's pass over a scope's team memory: no skill, no
+		// sandbox (curate_session.go).
+		return r.curate(ctx)
+	}
 	if h := r.ses.Request.History; h != nil && h.Check != nil {
 		// A check of a history eval: the test command, no model (history.go).
 		return r.historyCheck(ctx)

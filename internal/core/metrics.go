@@ -37,6 +37,7 @@ type Metrics struct {
 	agentRuns      *prometheus.CounterVec
 	agentSeconds   *prometheus.HistogramVec
 	knowledgeFlags *prometheus.CounterVec
+	curations      *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -98,17 +99,23 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		knowledgeFlags: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_flags_total",
 			Help: "Knowledge flags agents raised (flag_knowledge), by what the knowledge is (skill, memory, repository, source, other) and what is the matter with it (missing, wrong, outdated)."},
 			[]string{"about", "kind"}),
+		curations: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_proposals_total",
+			Help: "What became of the curator's proposals for team memory: ready (left for a person), nothing_to_propose, failed or expired, and what a person decided. A proposal counts under ready and again under how it ended."},
+			[]string{"outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags, m.curations)
 	}
 	return m
 }
 
 // flagRaised counts a knowledge flag (flags.go).
 func (m *Metrics) flagRaised(about, kind string) { m.knowledgeFlags.WithLabelValues(about, kind).Inc() }
+
+// curationOutcome counts what became of a curator's proposal (curate.go).
+func (m *Metrics) curationOutcome(outcome string) { m.curations.WithLabelValues(outcome).Inc() }
 
 // configProposal counts a proposal of a repository's .factory/ setting:
 // opened, updated or refused (ProposeFactoryChange), by object (and move).

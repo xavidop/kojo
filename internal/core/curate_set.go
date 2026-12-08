@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/store"
 )
@@ -70,10 +71,13 @@ const (
 // curateServer is an MCP server of the scope as the curator is told of it:
 // its name, whether it is a url server (only those can be its sources), and
 // the tools settings/mcp lists for it. Nothing is dialled to make it.
+// ToolsLeftOut says the prompt left its tool list out for room
+// (curatePrompt): the server is still shown, by name.
 type curateServer struct {
-	Name  string
-	URL   bool
-	Tools []string
+	Name         string
+	URL          bool
+	Tools        []string
+	ToolsLeftOut bool
 }
 
 // workingSet is what one curator's pass is shown.
@@ -105,7 +109,10 @@ type workingSet struct {
 // no repository, a repository's its own, and no read names a person, so no
 // personal memory is ever in it. No read of Memories names the source kind,
 // so no note on a source is among them: the notes come apart, as Notes.
-func (e *Engine) curateSet(ctx context.Context, scope string, last time.Time) (*workingSet, error) {
+// The servers are those of snap, the configuration the pass reads (its
+// session's, pinned when it first ran), so the servers a pass is shown are
+// the ones its checks accept; a nil snap shows none.
+func (e *Engine) curateSet(ctx context.Context, scope string, last time.Time, snap *config.Snapshot) (*workingSet, error) {
 	repo := scopeRepo(scope)
 	ws := &workingSet{Why: map[string]string{}}
 	var err error
@@ -162,8 +169,8 @@ func (e *Engine) curateSet(ctx context.Context, scope string, last time.Time) (*
 	if ws.Notes, err = e.Store.ListMemory(ctx, store.SourceNotes(repo)); err != nil {
 		return nil, fmt.Errorf("list the notes on sources: %w", err)
 	}
-	if e.Config != nil {
-		for name, s := range e.Config.Snapshot(repo).MCP.Servers {
+	if snap != nil {
+		for name, s := range snap.MCP.Servers {
 			ws.Servers = append(ws.Servers, curateServer{Name: name, URL: s.URL != "", Tools: slices.Clone(s.Tools)})
 		}
 		slices.SortFunc(ws.Servers, func(a, b curateServer) int { return cmp.Compare(a.Name, b.Name) })
@@ -436,58 +443,81 @@ func orDash(s string) string { return cmp.Or(curateLine(s), "-") }
 func (ws *workingSet) flagLines() []string {
 	lines := make([]string, len(ws.Flags))
 	for i, f := range ws.Flags {
-		lines[i] = fmt.Sprintf("%s kind=%s about=%s subject=%s request=%s what=%s correction=%s how_known=%s", curateRef("F", i),
-			orDash(f.Kind), orDash(f.About), orDash(f.Subject), orDash(f.RequestKind), cmp.Or(evidenceText(f.What, maxFlagWhat), "-"),
-			cmp.Or(evidenceText(f.Correction, maxFlagCorrection), "-"), cmp.Or(evidenceText(f.HowKnown, maxFlagHowKnown), "-"))
+		lines[i] = flagLine(i, f)
 	}
 	return lines
+}
+
+func flagLine(i int, f store.Flag) string {
+	return fmt.Sprintf("%s kind=%s about=%s subject=%s request=%s what=%s correction=%s how_known=%s", curateRef("F", i),
+		orDash(f.Kind), orDash(f.About), orDash(f.Subject), orDash(f.RequestKind), cmp.Or(evidenceText(f.What, maxFlagWhat), "-"),
+		cmp.Or(evidenceText(f.Correction, maxFlagCorrection), "-"), cmp.Or(evidenceText(f.HowKnown, maxFlagHowKnown), "-"))
 }
 
 func (ws *workingSet) memoryLines() []string {
 	lines := make([]string, len(ws.Memories))
 	for i, m := range ws.Memories {
-		lines[i] = fmt.Sprintf("%s id=%s kind=%s skill=%s [%s] %s (%s)", curateRef("M", i), curateLine(m.ID), orDash(m.Kind),
-			orDash(m.Skill), curateLine(m.Topic), curateLine(m.Content), ws.Why[m.ID])
+		lines[i] = ws.memoryLine(i, m)
 	}
 	return lines
+}
+
+func (ws *workingSet) memoryLine(i int, m store.Memory) string {
+	return fmt.Sprintf("%s id=%s kind=%s skill=%s [%s] %s (%s)", curateRef("M", i), curateLine(m.ID), orDash(m.Kind),
+		orDash(m.Skill), curateLine(m.Topic), curateLine(m.Content), ws.Why[m.ID])
 }
 
 func (ws *workingSet) lessonLines() []string {
 	lines := make([]string, len(ws.Lessons))
 	for i, m := range ws.Lessons {
-		lines[i] = fmt.Sprintf("%s id=%s skill=%s [%s] %s", curateRef("L", i), curateLine(m.ID), orDash(m.Skill),
-			curateLine(m.Topic), curateLine(m.Content))
+		lines[i] = lessonLine(i, m)
 	}
 	return lines
+}
+
+func lessonLine(i int, m store.Memory) string {
+	return fmt.Sprintf("%s id=%s skill=%s [%s] %s", curateRef("L", i), curateLine(m.ID), orDash(m.Skill),
+		curateLine(m.Topic), curateLine(m.Content))
 }
 
 func (ws *workingSet) noteLines() []string {
 	lines := make([]string, len(ws.Notes))
 	for i, m := range ws.Notes {
-		lines[i] = fmt.Sprintf("%s id=%s server=%s [%s] %s", curateRef("N", i), curateLine(m.ID), orDash(m.Server),
-			curateLine(m.Topic), curateLine(m.Content))
+		lines[i] = noteLine(i, m)
 	}
 	return lines
+}
+
+func noteLine(i int, m store.Memory) string {
+	return fmt.Sprintf("%s id=%s server=%s [%s] %s", curateRef("N", i), curateLine(m.ID), orDash(m.Server),
+		curateLine(m.Topic), curateLine(m.Content))
 }
 
 func (ws *workingSet) serverLines() []string {
 	lines := make([]string, len(ws.Servers))
 	for i, s := range ws.Servers {
-		kind := "command server"
-		if s.URL {
-			kind = "url server"
-		}
-		tools := make([]string, len(s.Tools))
-		for j, t := range s.Tools {
-			tools[j] = curateLine(t)
-		}
-		listed := strings.Join(tools, ", ")
-		if slices.Contains(s.Tools, "*") {
-			listed = "every tool"
-		}
-		lines[i] = fmt.Sprintf("%s (%s): %s", curateLine(s.Name), kind, cmp.Or(listed, "no tools"))
+		lines[i] = serverLine(s)
 	}
 	return lines
+}
+
+func serverLine(s curateServer) string {
+	kind := "command server"
+	if s.URL {
+		kind = "url server"
+	}
+	tools := make([]string, len(s.Tools))
+	for j, t := range s.Tools {
+		tools[j] = curateLine(t)
+	}
+	listed := strings.Join(tools, ", ")
+	switch {
+	case s.ToolsLeftOut:
+		listed = "its tools are left out for room"
+	case slices.Contains(s.Tools, "*"):
+		listed = "every tool"
+	}
+	return fmt.Sprintf("%s (%s): %s", curateLine(s.Name), kind, cmp.Or(listed, "no tools"))
 }
 
 // fileLines writes each file under its path, its lines indented, so that no

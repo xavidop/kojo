@@ -279,8 +279,10 @@ type subject struct{ repo, skill, person string }
 // countsSkills reports whether a request's sessions count toward skill
 // limits and are stopped by them. Dry runs (evals, skill tests, history
 // evals) and self-improvement do not, so a skill over its limit can still
-// be measured and improved.
-func countsSkills(req store.Request) bool { return !req.DryRun && req.Kind != store.KindImprove }
+// be measured and improved; nor does the curator, which runs no skill.
+func countsSkills(req store.Request) bool {
+	return !req.DryRun && req.Kind != store.KindImprove && req.Kind != store.KindCurate
+}
 
 // sessionSubject is what a session that has not started counts against:
 // its repository, the skill it asks for, its person.

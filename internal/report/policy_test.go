@@ -51,6 +51,16 @@ func TestDecideRefusesConfidential(t *testing.T) {
 	assert.Error(t, Decide(config.ReportSettings{Mode: config.ReportsAll}, Facts{Repo: "github/acme/api", Public: true, Kind: store.KindImprove}))
 }
 
+// A curator's session reads team memory and flags, whose text stays in
+// the dashboard, whatever the repository and the mode.
+func TestACurateSessionHasNoReport(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{config.ReportsAll, config.ReportsPublicRepos} {
+		err := Decide(config.ReportSettings{Mode: mode}, Facts{Repo: "github/acme/api", Public: true, Kind: store.KindCurate})
+		assert.ErrorContains(t, err, "curator session", mode)
+	}
+}
+
 func TestConfidentialSessions(t *testing.T) {
 	t.Parallel()
 	builtin := func(name string) bool { return name == "security-audit" }

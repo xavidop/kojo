@@ -134,7 +134,8 @@ type curateInput struct {
 	Scope string
 	Git   bool
 	// Set is the working set the pass was shown: its flags are the ones a
-	// dismiss or a for_people item may decide.
+	// dismiss or a for_people item may decide, and its servers (those of
+	// the session's configuration) the ones a note may name.
 	Set *workingSet
 	// Refs are every reference an operation may cite: the set's Evidence,
 	// then the S<n> of what the scope's sources answered.
@@ -161,9 +162,9 @@ func (e *Engine) checkCuration(ctx context.Context, in curateInput, ops []store.
 			c.refs[ev.Ref] = ev
 		}
 	}
-	if e.Config != nil {
-		for name := range e.Config.Snapshot(scopeRepo(in.Scope)).MCP.Servers {
-			c.servers[name] = true
+	if in.Set != nil {
+		for _, s := range in.Set.Servers {
+			c.servers[s.Name] = true
 		}
 	}
 	if len(ops) > 0 {

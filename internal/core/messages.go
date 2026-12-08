@@ -55,7 +55,7 @@ func MessagesClosed(s *store.Session) string {
 		return "the session finished its work and is waiting for an approval or for checks; no model reads messages any more"
 	case req.DryRun:
 		return "the session is a dry run (a skill test or an eval), which measures a skill as it is"
-	case req.Kind == store.KindFeedback || req.Kind == store.KindImprove:
+	case req.Kind == store.KindFeedback || req.Kind == store.KindImprove || req.Kind == store.KindCurate:
 		return "the session runs no skill"
 	case !req.Actor.Trusted:
 		return "the session is read-only: it answers someone who may not change code. Start a session of your own instead"
