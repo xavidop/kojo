@@ -100,10 +100,12 @@ type state struct {
 	// proposal and told the scope's channel of it (curate_session.go).
 	CurationAnnounced bool `json:"curation_announced,omitempty"`
 	// CurateSourceCalls counts the calls a curator's pass made to its
-	// sources, so a session that stops in the middle of its conversation
-	// and comes back to a new one has only what is left of the bound
+	// sources, and CurateSourceBytes the room their results took, so a
+	// session that stops in the middle of its conversation and comes back
+	// to a new one has only what is left of either bound
 	// (curate_sources.go).
 	CurateSourceCalls int `json:"curate_source_calls,omitempty"`
+	CurateSourceBytes int `json:"curate_source_bytes,omitempty"`
 	// Red is what a red default branch's fix found when it started
 	// (branchred.go).
 	Red *redState `json:"red,omitempty"`

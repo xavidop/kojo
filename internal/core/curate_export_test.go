@@ -27,11 +27,22 @@ const (
 // CurateSystem is the curator's system text.
 func CurateSystem(git, sources bool) string { return curateSystem(git, sources) }
 
-// CurateSourceCalls bounds the source calls of one pass.
-const CurateSourceCalls = curateSourceCalls
+// CurateSourceCalls bounds the source calls of one pass, and
+// CurateSourceBytes what their results give the model together.
+const (
+	CurateSourceCalls = curateSourceCalls
+	CurateSourceBytes = curateSourceBytes
+)
+
+// CurateURLBytes bounds an add's url.
+const CurateURLBytes = curateURLBytes
 
 // LinksIn is the http and https links of a source's result.
 func LinksIn(text string) []string { return linksIn(text) }
+
+// TrimLink takes off the end of a link what prose puts after one, and
+// reports false for a link longer than CurateURLBytes once trimmed.
+func TrimLink(s string) (string, bool) { return trimLink(s) }
 
 // CurateSearch is the curator's memory_search for scope.
 func (e *Engine) CurateSearch(ctx context.Context, scope, query string) (any, error) {

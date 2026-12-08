@@ -19,9 +19,11 @@ import (
 // about skills and is not consulted. A call goes through mcpSet.call, as a
 // skill's does: it is a step and an mcp.call audit entry, bounded by the
 // server's timeout and max_result_bytes, with its credential taken out of
-// the answer. What a source returns reaches the model as a tool result and
-// nowhere else, and is not stored on the proposal: an operation cites it by
-// its reference, S<n>, which names the server and the tool.
+// the answer. A pass makes at most curateSourceCalls calls, whose answers
+// give the model at most curateSourceBytes together. What a source returns
+// reaches the model as a tool result and nowhere else, and is not stored on
+// the proposal: an operation cites it by its reference, S<n>, which names
+// the server and the tool.
 
 // curateSourceCalls bounds the source calls of one pass, failed ones
 // included.
@@ -29,6 +31,18 @@ const curateSourceCalls = 40
 
 // curateSourceLinks bounds the links kept of one result.
 const curateSourceLinks = 50
+
+// curateSourceBytes bounds what the source calls of one pass give the model
+// together, results and errors, so that a pass that reads a lot does not
+// outgrow the model's context and fail at the provider with its work
+// lost. Forty results at the default max_result_bytes would be 2.5 MiB.
+const curateSourceBytes = 400 << 10
+
+// Answers to a source call that reaches no server and is not counted.
+const (
+	curateHandInTurn = "a source is not read in a turn that hands in the proposal: read it first, in a turn of its own"
+	curateUnrecorded = "this call was not made: the pass could not record it"
+)
 
 // curateSources is the MCP set of the curator's sources: for each of
 // sources (the scope's curate.sources, read once by the caller), the url
@@ -143,26 +157,19 @@ func sourcesText(set *mcpSet, sources []config.CurateSource, defs []models.ToolD
 }
 
 // sourceLog is what the curator's source calls gave in one conversation.
-// calls counts the pass's calls, those of a conversation the session
-// stopped in included (state.CurateSourceCalls); refs and links are this
-// conversation's results, which are all an operation may cite.
+// calls and bytes count the pass's calls and the room their answers took,
+// those of a conversation the session stopped in included
+// (state.CurateSourceCalls, CurateSourceBytes); refs and links are this
+// conversation's results, which are all an operation may cite once the
+// model has been shown them.
 type sourceLog struct {
-	calls int
-	refs  []store.Evidence
+	calls, bytes int
+	refs         []store.Evidence
 	// links are the links each result held, by its reference.
 	links map[string][]string
 }
 
-// take counts a call, and reports false when none is left.
-func (l *sourceLog) take() bool {
-	if l.calls >= curateSourceCalls {
-		return false
-	}
-	l.calls++
-	return true
-}
-
-// record keeps the result of the call take counted last, and returns its
+// record keeps the result of the call counted last, and returns its
 // reference: S<n> for the pass's n-th call. Its text is not kept, only the
 // server, the tool and the links the text held.
 func (l *sourceLog) record(server, tool, text string) (ref string) {
@@ -177,25 +184,60 @@ func (l *sourceLog) record(server, tool, text string) (ref string) {
 	return ref
 }
 
-// readSource runs the curator's call of a source's tool. The call is
-// counted, and the count saved, before it is made, so a session stopped
-// during it and resumed counts it still; past curateSourceCalls the call
-// reaches no server. A failed call is an error answer. A result is answered
-// with its reference.
+// readSource runs the curator's call of a source's tool. Past
+// curateSourceCalls, or once the pass's answers have filled
+// curateSourceBytes, the call reaches no server and is not counted.
+// Otherwise it is counted, and the count saved with the room its answer
+// may take (the server's max_result_bytes, or what is left if less),
+// before it is made: a session stopped during the call, or after it
+// before the next checkpoint, comes back with both still taken. When that
+// save fails the call is not made, and nothing is counted. A failed call
+// is an error answer; a result is answered with its reference. Either is
+// cut to that room, and what was given is the room taken: the model reads
+// the cut text, and the links an add may carry are read from it.
 func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *sourceLog, call models.ToolCall) any {
-	if !read.take() {
+	switch {
+	case read.calls >= curateSourceCalls:
 		return map[string]any{"error": fmt.Sprintf("no source calls are left in this pass (%d)", curateSourceCalls)}
+	case read.bytes >= curateSourceBytes:
+		return map[string]any{"error": fmt.Sprintf("no room is left for source results in this pass (%d KiB)", curateSourceBytes>>10)}
 	}
-	r.st.CurateSourceCalls = read.calls
-	r.save(ctx)
-	out, err := set.call(ctx, parent, call.Name, call.Input)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	res, _ := out.(map[string]any)
-	text, _ := res["content"].(string)
 	server, tool, _ := strings.Cut(call.Name, mcpSep)
+	room := curateSourceBytes - read.bytes
+	if srv, ok := set.byName[server]; ok {
+		room = min(room, srv.MaxResult())
+	}
+	r.st.CurateSourceCalls, r.st.CurateSourceBytes = read.calls+1, read.bytes+room
+	if err := r.saved(ctx); err != nil {
+		r.st.CurateSourceCalls, r.st.CurateSourceBytes = read.calls, read.bytes
+		r.log.Error("checkpoint the curator's source call: the call is not made", "err", err)
+		return map[string]any{"error": curateUnrecorded}
+	}
+	read.calls++
+	out, err := set.call(ctx, parent, call.Name, call.Input)
+	var text string
+	if err != nil {
+		text = err.Error()
+	} else {
+		res, _ := out.(map[string]any)
+		text, _ = res["content"].(string)
+	}
+	text = clipRoom(text, room)
+	read.bytes += len(text)
+	// The checkpoint holds the whole room until the next one is written.
+	r.st.CurateSourceBytes = read.bytes
+	if err != nil {
+		return map[string]any{"error": text}
+	}
 	return map[string]any{"content": text, "ref": read.record(server, tool, text)}
+}
+
+// clipRoom is clipBytes for a room that may be smaller than the mark.
+func clipRoom(s string, room int) string {
+	if out := clipBytes(s, room); len(out) <= room {
+		return out
+	}
+	return cutAt(s, room)
 }
 
 // linkRE finds an http or https link: what follows the scheme up to white
@@ -209,12 +251,14 @@ var linkRE = regexp.MustCompile(`(?i)\bhttps?://[^\s\p{Z}\p{Cc}\p{Cf}"'<>\x60\\{
 // ends a sentence, and a closing parenthesis or bracket without its
 // opening one, are not part of a link. A link longer than curateURLBytes,
 // which an add can never keep, is left out, and each link is copied, so
-// the result's text is not held for the rest of the pass.
+// the result's text is not held for the rest of the pass. The text is
+// whatever the source's editors wrote: linksIn is linear in its length
+// (the regular expression is, and trimLink is in each match's).
 func linksIn(text string) []string {
 	var out []string
 	for _, m := range linkRE.FindAllString(text, -1) {
-		link := trimLink(m)
-		if len(link) > curateURLBytes || slices.Contains(out, link) {
+		link, ok := trimLink(m)
+		if !ok || slices.Contains(out, link) {
 			continue
 		}
 		if u, err := url.Parse(link); err != nil || u.Host == "" {
@@ -227,18 +271,50 @@ func linksIn(text string) []string {
 	return out
 }
 
-// trimLink takes off the end of a link what prose puts after one.
-func trimLink(s string) string {
-	for s != "" {
-		last := s[len(s)-1]
-		switch {
-		case strings.IndexByte(".,;:!?*", last) >= 0:
-		case last == ')' && strings.Count(s, "(") < strings.Count(s, ")"):
-		case last == ']' && strings.Count(s, "[") < strings.Count(s, "]"):
-		default:
-			return s
-		}
-		s = s[:len(s)-1]
+// linkTrail is what trimLink may take off the end of a link.
+const linkTrail = ".,;:!?*)]"
+
+// trimLink takes off the end of a link what prose puts after one: from the
+// end, the punctuation that ends a sentence, and a closing parenthesis or
+// bracket while the link holds more of them than of their opening one. It
+// reports false, and trims nothing, for a link longer than curateURLBytes
+// once trimmed, which an add can never keep.
+//
+// It reads s once whatever it holds: a match runs to the end of a source's
+// text, and taking one character off at a time while counting the brackets
+// left was quadratic (1 MiB of ")" after a link took about 24 s). The part
+// before the trail is kept whole, and is at most curateURLBytes; in the
+// trail, which holds no opening bracket, a closing one is kept while the
+// part before has opened more than the closing ones up to it close, and
+// the link ends after the last one kept.
+func trimLink(s string) (string, bool) {
+	body := strings.TrimRight(s, linkTrail)
+	if len(body) > curateURLBytes {
+		return "", false
 	}
-	return s
+	paren := strings.Count(body, "(") - strings.Count(body, ")")
+	bracket := strings.Count(body, "[") - strings.Count(body, "]")
+	end := len(body)
+	for i := len(body); i < len(s) && (paren > 0 || bracket > 0); i++ {
+		if i == curateURLBytes {
+			// A bracket kept from here on makes the link too long.
+			if paren > 0 && strings.IndexByte(s[i:], ')') >= 0 || bracket > 0 && strings.IndexByte(s[i:], ']') >= 0 {
+				return "", false
+			}
+			break
+		}
+		switch s[i] {
+		case ')':
+			if paren > 0 {
+				end = i + 1
+			}
+			paren--
+		case ']':
+			if bracket > 0 {
+				end = i + 1
+			}
+			bracket--
+		}
+	}
+	return s[:end], true
 }

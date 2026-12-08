@@ -327,7 +327,8 @@ func curationNote(lead string, dropped []string) string {
 // references the checks accept: those of the working set as the prompt
 // showed it (curatePrompt leaves out what does not fit, and what it leaves
 // out cannot be cited), then the S<n> of what the sources answered in this
-// conversation; links are the links each of those held, by reference. The
+// conversation, in the turns before the hand-in (a turn that hands in reads
+// no source); links are the links each of those held, by reference. The
 // sources are read when the conversation starts and their connections
 // closed when it ends, whatever the outcome.
 func (r *run) curator(ctx context.Context, stepID string, c *store.Curation, ws *workingSet) (string, []store.CurationOp, []store.Evidence,
@@ -341,7 +342,7 @@ func (r *run) curator(ctx context.Context, stepID string, c *store.Curation, ws 
 	set, skipped := r.curateSources(a, sources)
 	defer set.close()
 	sourceDefs := a.sourceTools(ctx, set, skipped)
-	read := &sourceLog{calls: r.st.CurateSourceCalls}
+	read := &sourceLog{calls: r.st.CurateSourceCalls, bytes: r.st.CurateSourceBytes}
 
 	msgs := []models.Message{models.UserText(curatePrompt(c, ws, earlier, sourcesText(set, sources, sourceDefs)))}
 	refs := slices.Clone(ws.Evidence)
@@ -368,11 +369,17 @@ func (r *run) curator(ctx context.Context, stepID string, c *store.Curation, ws 
 			msgs = appendUserText(msgs, curateReminder)
 			continue
 		}
+		// A turn that hands in reads no source: its result would be citable
+		// without the model having read it. The hand-in is checked against
+		// what the turns before it were shown.
+		handIn := slices.ContainsFunc(resp.Message.ToolCalls, func(c models.ToolCall) bool { return c.Name == submitCuration.Name })
 		results := make([]models.ToolResult, 0, len(resp.Message.ToolCalls))
 		for _, call := range resp.Message.ToolCalls {
 			offered := slices.ContainsFunc(tools, func(d models.ToolDef) bool { return d.Name == call.Name })
 			var out any
 			switch {
+			case offered && handIn && isMCPTool(call.Name):
+				out = map[string]any{"error": curateHandInTurn}
 			case offered && call.Name == submitCuration.Name:
 				_, done := r.step(ctx, stepID, store.StepTool, submitCuration.Name, nil)
 				summary, ops, err := parseCuration(call.Input)

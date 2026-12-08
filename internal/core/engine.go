@@ -447,11 +447,17 @@ func (r *run) spendLimit(ctx context.Context, purpose string) error {
 // save writes the session with its checkpoint. It is called after every
 // completed step of the orchestrator, so a restart resumes from there.
 func (r *run) save(ctx context.Context) {
+	if err := r.saved(ctx); err != nil {
+		r.log.Error("checkpoint session", "err", err)
+	}
+}
+
+// saved is save for a step that must not go ahead unless the checkpoint is
+// written: it returns the store's error, and logs nothing.
+func (r *run) saved(ctx context.Context) error {
 	if r.st != nil {
 		r.ses.Checkpoint, _ = json.Marshal(r.st)
 		r.ses.Sandboxes = r.st.sandboxIDs()
 	}
-	if err := r.e.Store.UpdateSession(context.WithoutCancel(ctx), r.ses); err != nil {
-		r.log.Error("checkpoint session", "err", err)
-	}
+	return r.e.Store.UpdateSession(context.WithoutCancel(ctx), r.ses)
 }

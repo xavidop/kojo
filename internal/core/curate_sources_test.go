@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -320,7 +323,7 @@ func TestSourceThatFailsDoesNotEndThePass(t *testing.T) {
               - { op: dismiss, flag: F1, reason: "The README covers it.", evidence: [F1] }
 `, map[string]config.MCPServer{
 		"broken":  {URL: broken.srv.URL, Tools: []string{"*"}},
-		"slow":    {URL: slow.srv.URL, Tools: []string{"*"}, Timeout: config.Duration(time.Second)},
+		"slow":    {URL: slow.srv.URL, Tools: []string{"*"}, Timeout: config.Duration(150 * time.Millisecond)},
 		"big":     {URL: big.srv.URL, Tools: []string{"*"}, MaxResultBytes: 4096},
 		"down":    {URL: down.srv.URL, Tools: []string{"*"}},
 		"guarded": {URL: "https://127.0.0.1:9/mcp", Tools: []string{"*"}},
@@ -366,6 +369,16 @@ func TestSourceThatFailsDoesNotEndThePass(t *testing.T) {
 	}
 	assert.Equal(t, map[string]any{"broken": "failed", "slow": "failed", "big": "ok"}, outcomes)
 	assert.Equal(t, []string{"F1", "S3"}, refsIn(p), "only what a source answered is a reference")
+
+	// An error is given to the model as a result is, and takes room alike.
+	given := len(content)
+	for _, name := range []string{"broken__get_page", "slow__get_page"} {
+		msg, _ := answerOf(t, toolResult(reqs[1], name))["error"].(string)
+		given += len(msg)
+	}
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, given, checkpoint["curate_source_bytes"], 0)
 }
 
 func TestACommandServerIsNotASource(t *testing.T) {
@@ -569,6 +582,11 @@ func TestLinksIn(t *testing.T) {
 		{"other schemes and none", "ftp://a.test/x mailto:ana@acme.test https:// nohttps://a.test", nil},
 		{"a format character ends a link", "https://a.test/x\u200by", []string{"https://a.test/x"}},
 		{"too long to keep", "https://a.test/" + strings.Repeat("a", 2048), nil},
+		{"too long before what is trimmed", "https://a.test/" + strings.Repeat("a", 2048) + strings.Repeat(")", 1<<20), nil},
+		{"a closing bracket kept past punctuation", "https://a.test/(x.).)", []string{"https://a.test/(x.)"}},
+		{"brackets of two kinds", "https://a.test/[a](b)])", []string{"https://a.test/[a](b)"}},
+		{"punctuation trimmed past the bound", "https://a.test/(x" + strings.Repeat(".", 3000), []string{"https://a.test/(x"}},
+		{"a bracket kept past the bound", "https://a.test/(x" + strings.Repeat(".", 3000) + ")", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, core.LinksIn(tc.text))
@@ -579,4 +597,341 @@ func TestLinksIn(t *testing.T) {
 		many = append(many, fmt.Sprintf("https://a.test/%d", i))
 	}
 	assert.Equal(t, many[:50], core.LinksIn(strings.Join(many, " ")), "at most 50 per result")
+}
+
+// A source's text is anyone's who can edit what it returns, and a match
+// runs to its end: a megabyte of closing brackets after a link is read in
+// about the time a megabyte of letters is, which is linear. Trimming them
+// one at a time while counting the brackets left each time took 23.3 s
+// for ")" and 26.1 s for "]", against about 35 ms for the letters. The
+// bound is relative, so a loaded machine or the race detector (about 1 s
+// for either) slows both sides alike.
+func TestLinksInIsLinear(t *testing.T) {
+	timed := func(text string) ([]string, time.Duration) {
+		start := time.Now()
+		links := core.LinksIn(text)
+		return links, time.Since(start)
+	}
+	letters, base := timed("https://a.test/" + strings.Repeat("a", 1<<20))
+	require.Empty(t, letters, "a link longer than an add can keep")
+	for _, close := range []string{")", "]"} {
+		got, took := timed("https://a.test/" + strings.Repeat(close, 1<<20))
+		assert.Equal(t, []string{"https://a.test/"}, got, close)
+		assert.Less(t, took, 20*base+250*time.Millisecond, "1 MiB of %q took %s, 1 MiB of letters %s", close, took, base)
+		t.Logf("1 MiB of %q: %s (1 MiB of letters: %s)", close, took, base)
+	}
+}
+
+// trimReference is how a link's end was trimmed before trimLink was made
+// linear: one character at a time, counting the brackets left each time.
+// It is the meaning trimLink keeps.
+func trimReference(s string) string {
+	for s != "" {
+		last := s[len(s)-1]
+		switch {
+		case strings.IndexByte(".,;:!?*", last) >= 0:
+		case last == ')' && strings.Count(s, "(") < strings.Count(s, ")"):
+		case last == ']' && strings.Count(s, "[") < strings.Count(s, "]"):
+		default:
+			return s
+		}
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func TestTrimLinkKeepsItsMeaning(t *testing.T) {
+	rng := rand.New(rand.NewPCG(12, 8))
+	const alphabet = "a/()[].,;:!?*"
+	for i := range 3000 {
+		n := rng.IntN(40)
+		if i%10 == 0 {
+			n = 2030 + rng.IntN(60) // around the bound
+		}
+		b := []byte("https://a.test/")
+		for range n {
+			b = append(b, alphabet[rng.IntN(len(alphabet))])
+		}
+		s := string(b)
+		want := trimReference(s)
+		got, ok := core.TrimLink(s)
+		if len(want) > core.CurateURLBytes {
+			assert.False(t, ok, "%q", s)
+			continue
+		}
+		if assert.True(t, ok, "%q", s) {
+			assert.Equal(t, want, got, "%q", s)
+		}
+	}
+}
+
+// A turn that hands in the proposal reads no source: what the call
+// returned would be citable without the model having read it.
+func TestAHandInReadsNoSourceInItsTurn(t *testing.T) {
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: runbookAnswer}})
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+        - { name: linear__get_issue, input: { number: 7 } }
+        - { name: submit_curation, input: { summary: "Not yet.", operations: "none" } }
+    - tool_calls:
+        - { name: linear__get_issue, input: { number: 7 } }
+        - name: submit_curation
+          input:
+            summary: "The runbook covers the crash."
+            operations:
+              - { op: add, topic: runbooks, kind: fact, content: "The save crash has a runbook.", url: "`+runbookLink+`", evidence: [S1] }
+              - { op: dismiss, flag: F1, reason: "The runbook covers it.", evidence: [F1] }
+`, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationReady, p.Status, p.Note)
+
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 2)
+	assert.JSONEq(t, `{"error": "a source is not read in a turn that hands in the proposal: read it first, in a turn of its own"}`,
+		toolResult(reqs[1], "linear__get_issue"))
+	assert.Zero(t, l.called("get_issue"), "neither call reached the server")
+	assert.Empty(t, toolSteps(h, p.SessionID, "linear__get_issue"))
+	assert.Empty(t, mcpAudit(t, h, p.SessionID))
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.NotContains(t, checkpoint, "curate_source_calls", "neither call counts")
+
+	require.Len(t, p.Operations, 1)
+	assert.Equal(t, "dismiss", p.Operations[0].Op)
+	assert.Equal(t, []string{"F1"}, p.Operations[0].Evidence)
+	assert.Contains(t, p.Note, "operation 1 (add): it cites no evidence the pass was shown")
+	assert.Equal(t, []string{"F1"}, refsIn(p))
+}
+
+// failingCheckpoint is a store whose first write of a checkpoint that
+// counts a source call fails. It keeps every checkpoint it wrote.
+type failingCheckpoint struct {
+	store.Store
+	mu      sync.Mutex
+	failed  bool
+	written []map[string]any
+}
+
+func (f *failingCheckpoint) UpdateSession(ctx context.Context, s *store.Session) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var cp map[string]any
+	_ = json.Unmarshal(s.Checkpoint, &cp)
+	if _, counts := cp["curate_source_calls"]; counts && !f.failed {
+		f.failed = true
+		return errors.New("the database at db.internal:5432 is gone")
+	}
+	f.written = append(f.written, cp)
+	return f.Store.UpdateSession(ctx, s)
+}
+
+// A call the pass cannot record is not made: after a restart, a call made
+// without a durable count would be made again beyond the bound.
+func TestASourceCallIsMadeOnlyOnceRecorded(t *testing.T) {
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: runbookAnswer}})
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+        - { name: linear__get_issue, input: { number: 7 } }
+    - tool_calls:
+        - { name: linear__get_issue, input: { number: 7 } }
+    - tool_calls:
+        - name: submit_curation
+          input:
+            summary: "The runbook covers the crash."
+            operations:
+              - { op: add, topic: runbooks, kind: fact, content: "The save crash has a runbook.", url: "`+runbookLink+`", evidence: [S1] }
+`, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	st := &failingCheckpoint{Store: h.engine.Store}
+	h.engine.Store = st
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationReady, p.Status, p.Note)
+
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 3)
+	first := toolResult(reqs[1], "linear__get_issue")
+	assert.JSONEq(t, `{"error": "this call was not made: the pass could not record it"}`, first)
+	assert.NotContains(t, first, "db.internal", "the store's error is not the model's to read")
+	assert.Equal(t, map[string]any{"content": runbookAnswer, "ref": "S1"}, answerOf(t, string(lastResults(t, reqs)[0].Output)))
+	assert.Equal(t, 1, l.called("get_issue"), "the call that was not recorded reached no server")
+	assert.Len(t, toolSteps(h, p.SessionID, "linear__get_issue"), 1)
+
+	// The count saved before the call holds the room its result may take:
+	// the server's max_result_bytes (64 KiB). After it, what was given.
+	var before map[string]any
+	for _, cp := range st.written {
+		if cp["curate_source_calls"] != nil {
+			before = cp
+			break
+		}
+	}
+	require.NotNil(t, before)
+	assert.InDelta(t, 1, before["curate_source_calls"], 0)
+	assert.InDelta(t, config.DefaultMCPMaxResult, before["curate_source_bytes"], 0)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, 1, checkpoint["curate_source_calls"], 0)
+	assert.InDelta(t, len(runbookAnswer), checkpoint["curate_source_bytes"], 0)
+
+	require.Len(t, p.Operations, 1)
+	assert.Equal(t, runbookLink, p.Operations[0].URL)
+}
+
+// A session that stops after a call it could not record comes back with
+// that call not counted.
+func TestAnUnrecordedSourceCallIsNotCountedAfterARestart(t *testing.T) {
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: runbookAnswer}})
+	h, gw := sourceHarness(t, readOnce, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	h.engine.Store = &failingCheckpoint{Store: h.engine.Store}
+	now := time.Now()
+	h.repoFlag("flag_001", "Nothing says what to do when the app crashes on save.", now.Add(-time.Hour))
+	require.Equal(t, 1, h.tick(now))
+	c := h.curations(curateScope)[0]
+
+	runCtx, stop := context.WithCancel(context.Background())
+	seen := 0
+	gw.before = func(_ int, req models.Request) error {
+		if req.Purpose != core.CuratePurpose {
+			return nil
+		}
+		if seen++; seen == 2 {
+			stop()
+			return context.Canceled
+		}
+		return nil
+	}
+	ran, err := h.engine.RunOne(runCtx)
+	require.NoError(t, err)
+	require.True(t, ran)
+	require.Equal(t, store.SessionQueued, h.session(c.SessionID).Status)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(c.SessionID).Checkpoint, &checkpoint))
+	assert.NotContains(t, checkpoint, "curate_source_calls", "the call that was not made is not counted")
+	assert.NotContains(t, checkpoint, "curate_source_bytes")
+
+	gw.before = nil
+	h.drain()
+	require.Equal(t, store.CurationNothing, h.curation(c.ID).Status)
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 4)
+	assert.Equal(t, "S1", answerOf(t, string(lastResults(t, reqs)[0].Output))["ref"])
+	assert.Equal(t, 1, l.called("get_issue"))
+}
+
+// bigPage is a source's answer of 150 KiB of text that ends with a link.
+var bigPage = strings.Repeat("x", 150<<10) + " " + runbookLink
+
+func bigSource(t *testing.T) (*linearServer, map[string]config.MCPServer, []config.CurateSource) {
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: bigPage}})
+	return l, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}, MaxResultBytes: 200 << 10}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}
+}
+
+// A pass's source results together are at most 400 KiB of what the model
+// is given: the one that crosses the bound is cut, and a call after it
+// reaches no server and does not count.
+func TestSourceResultsAreBoundedForThePass(t *testing.T) {
+	l, servers, sources := bigSource(t)
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+`+sourceCalls(4)+`    - tool_calls:
+        - name: submit_curation
+          input:
+            summary: "The runbook covers the crash."
+            operations:
+              - { op: add, topic: runbooks, kind: fact, content: "The save crash has a runbook.", url: "`+runbookLink+`", evidence: [S1] }
+              - { op: add, topic: incidents, kind: fact, content: "The wiki holds the runbooks.", url: "`+runbookLink+`", evidence: [S3] }
+`, servers, sources, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationReady, p.Status, p.Note)
+
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 2)
+	results := lastResults(t, reqs)
+	require.Len(t, results, 4)
+	for i, r := range results[:2] {
+		whole := answerOf(t, string(r.Output))
+		assert.Equal(t, fmt.Sprintf("S%d", i+1), whole["ref"])
+		assert.True(t, whole["content"] == bigPage, "result %d is given whole", i+1)
+	}
+	cut := answerOf(t, string(results[2].Output))
+	assert.Equal(t, "S3", cut["ref"])
+	content, _ := cut["content"].(string)
+	assert.Equal(t, core.CurateSourceBytes-2*len(bigPage), len(content), "cut to the room left")
+	assert.True(t, strings.HasSuffix(content, "…"), "and marked as cut")
+	assert.False(t, strings.Contains(content, runbookLink), "the link was cut off")
+	assert.JSONEq(t, `{"error": "no room is left for source results in this pass (400 KiB)"}`, string(results[3].Output))
+	assert.Equal(t, 3, l.called("get_issue"), "the call past the bound reaches no server")
+	assert.Len(t, toolSteps(h, p.SessionID, "linear__get_issue"), 3)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, 3, checkpoint["curate_source_calls"], 0, "and does not count")
+	assert.InDelta(t, core.CurateSourceBytes, checkpoint["curate_source_bytes"], 0)
+
+	// The link the cut took off was never shown: an add citing only that
+	// result cannot carry it.
+	require.Len(t, p.Operations, 2)
+	assert.Equal(t, runbookLink, p.Operations[0].URL)
+	assert.Empty(t, p.Operations[1].URL)
+	assert.Contains(t, p.Note, "operation 2 (add): kept without its url, which no source it cites gave")
+}
+
+// A session that stops comes back with the room it had left, not a second
+// 400 KiB.
+func TestSourceRoomCountsAcrossARestart(t *testing.T) {
+	l, servers, sources := bigSource(t)
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+`+sourceCalls(2)+`    - tool_calls:
+        - { name: submit_curation, input: { summary: "Nothing needs to change.", operations: [] } }
+`, servers, sources, l)
+	now := time.Now()
+	h.repoFlag("flag_001", "Nothing says what to do when the app crashes on save.", now.Add(-time.Hour))
+	require.Equal(t, 1, h.tick(now))
+	c := h.curations(curateScope)[0]
+
+	runCtx, stop := context.WithCancel(context.Background())
+	seen := 0
+	gw.before = func(_ int, req models.Request) error {
+		if req.Purpose != core.CuratePurpose {
+			return nil
+		}
+		if seen++; seen == 2 {
+			stop()
+			return context.Canceled
+		}
+		return nil
+	}
+	ran, err := h.engine.RunOne(runCtx)
+	require.NoError(t, err)
+	require.True(t, ran)
+	require.Equal(t, store.SessionQueued, h.session(c.SessionID).Status)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(c.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, 2, checkpoint["curate_source_calls"], 0)
+	assert.InDelta(t, 2*len(bigPage), checkpoint["curate_source_bytes"], 0)
+
+	gw.before = nil
+	h.drain()
+	require.Equal(t, store.CurationNothing, h.curation(c.ID).Status)
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 4)
+	results := lastResults(t, reqs)
+	require.Len(t, results, 2)
+	again := answerOf(t, string(results[0].Output))
+	assert.Equal(t, "S3", again["ref"])
+	content, _ := again["content"].(string)
+	assert.Equal(t, core.CurateSourceBytes-2*len(bigPage), len(content), "the room that was left")
+	assert.JSONEq(t, `{"error": "no room is left for source results in this pass (400 KiB)"}`, string(results[1].Output))
+	assert.Equal(t, 3, l.called("get_issue"))
 }
