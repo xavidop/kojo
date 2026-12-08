@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a24b50-e865-7fc3-95c6-5e20b6850fe6"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll check the kojo tool’s response."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"kojo","tool":"kojo_note","arguments":{},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"kojo","tool":"kojo_note","arguments":{},"result":{"content":[{"type":"text","text":"pineapple"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"pineapple"}}
+{"type":"turn.completed","usage":{"input_tokens":47806,"cached_input_tokens":31778,"cache_write_input_tokens":16019,"output_tokens":77,"reasoning_output_tokens":0}}

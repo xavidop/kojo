@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -48,6 +49,10 @@ type Engine struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the configured issue trackers, by name (tickets.go).
 	Trackers map[string]tracker.Tracker
+	// NamedCredentials are the API keys of kojo.yaml's `credentials`, by
+	// name. Credentials() resolves a kit's reference to one into a host
+	// credential for kojo-proxy. Values are never logged.
+	NamedCredentials map[string]config.NamedCredential
 	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
 	Fixtures func(name string) (fs.FS, error)
 	// FixtureForge opens the forge an eval fixture seeds with issues, pull
@@ -55,6 +60,20 @@ type Engine struct {
 	// belong to. The forge tools of an eval session read it. Nil outside
 	// evals; forge.ErrNotFound for a fixture that seeds none.
 	FixtureForge func(name string) (forge.Forge, forge.Repo, error)
+	// FixtureMCP gives the canned answers an eval fixture gives the tools
+	// of settings/mcp's servers, by fixture name: server, then tool. A dry
+	// run never reaches a real server; a call the fixture gives no answer
+	// is "not available in a dry run". Nil outside evals.
+	FixtureMCP func(name string) (map[string]map[string]mcpclient.Canned, error)
+	// MCPPrivateHosts are kojo.yaml's mcp.private_hosts: hosts a url MCP
+	// server's address may resolve to a private address for.
+	MCPPrivateHosts []string
+	// Dev is kojo.yaml's dev: a url MCP server may then be http:// and at
+	// any address.
+	Dev bool
+	// MCPDial connects to a url MCP server. Nil is mcpclient.DialURL;
+	// tests replace it.
+	MCPDial func(ctx context.Context, url string, o mcpclient.Options) (*mcpclient.Client, error)
 	// Evals measures the proposals kōjō makes for its own skills. Without
 	// one a proposal is left for review unmeasured.
 	Evals Evaluator
@@ -72,6 +91,11 @@ type Engine struct {
 	Workers int
 	// KeepSandboxes leaves sandboxes running after a session, for debugging.
 	KeepSandboxes bool
+	// TestAgentPath is a directory put first on PATH for a coding-agent
+	// CLI's run, so tests can stand in for the CLIs. Only tests set it,
+	// in code: nothing reads it from kojo.yaml, a flag or the
+	// environment, and the scripts that run a CLI read no variable for it.
+	TestAgentPath string
 	// Reap removes sandboxes whose TTL has passed, when the driver can.
 	Reap func(ctx context.Context) error
 
@@ -119,6 +143,9 @@ type Engine struct {
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
+	// heartbeat is how often a running session's lock is renewed and its
+	// cancellation looked for; zero means lease/4. Tests shorten it.
+	heartbeat time.Duration
 }
 
 // dockerAvailable reports whether the driver's sandboxes can run their own
@@ -225,7 +252,11 @@ func (e *Engine) runClaimed(ctx context.Context, ses *store.Session) {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		t := time.NewTicker(lease / 4)
+		every := lease / 4
+		if e.heartbeat > 0 {
+			every = e.heartbeat
+		}
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -360,26 +391,8 @@ func (r *run) step(ctx context.Context, parent string, kind store.StepKind, name
 // generate is the only way the session calls a model: it enforces the
 // budgets first, records the turn as a step and adds its cost to the session.
 func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, req models.Request) (*models.Response, error) {
-	b := r.snap.Models.Budgets
-	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
-		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
-		return nil, fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
-	}
-	// The install's day and month, then the team's, the repository's, the
-	// skill's the call is made for, and the person's limits. A skill's
-	// limit stops only the subagent working on it (skillLimitError).
-	sub := subject{repo: r.ses.Repo, person: r.ses.Person}
-	if countsSkills(r.ses.Request) {
-		sub.skill = store.SkillOfPurpose(req.Purpose)
-	}
-	if h, err := r.e.overBudget(ctx, b, sub); err != nil {
+	if err := r.spendLimit(ctx, req.Purpose); err != nil {
 		return nil, err
-	} else if h != nil {
-		r.e.Metrics.budgetStop(h)
-		if h.Scope == "skill" {
-			return nil, &skillLimitError{hold: h}
-		}
-		return nil, fmt.Errorf("%w: %s", errBudget, h)
 	}
 	req.Settings, req.SessionID = r.snap.Models, r.ses.ID
 	st, done := r.step(ctx, parent, kind, req.Purpose, map[string]any{"tier": req.Tier, "messages": len(req.Messages)})
@@ -395,6 +408,36 @@ func (r *run) generate(ctx context.Context, parent string, kind store.StepKind, 
 	r.ses.TokensOut += resp.TokensOut
 	r.e.Metrics.modelCall(req.Tier, resp)
 	return resp, nil
+}
+
+// spendLimit is what a model call for purpose meets before it is made: the
+// session's own budget, then the install's day and month, the team's, the
+// repository's, the skill's the call is made for, and the person's limits.
+// A skill's limit stops only the subagent working on it (skillLimitError);
+// any other wraps errBudget, which stops the session. A coding-agent CLI's
+// run meets it before it starts and after each turn (agentrun.go).
+func (r *run) spendLimit(ctx context.Context, purpose string) error {
+	b := r.snap.Models.Budgets
+	if b.PerSessionUSD > 0 && r.ses.CostUSD >= b.PerSessionUSD {
+		r.e.Metrics.budgetStop(&BudgetHold{Scope: "session", Window: "session"})
+		return fmt.Errorf("%w: the session spent $%.2f of its $%.2f cap", errBudget, r.ses.CostUSD, b.PerSessionUSD)
+	}
+	sub := subject{repo: r.ses.Repo, person: r.ses.Person}
+	if countsSkills(r.ses.Request) {
+		sub.skill = store.SkillOfPurpose(purpose)
+	}
+	h, err := r.e.overBudget(ctx, b, sub)
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return nil
+	}
+	r.e.Metrics.budgetStop(h)
+	if h.Scope == "skill" {
+		return &skillLimitError{hold: h}
+	}
+	return fmt.Errorf("%w: %s", errBudget, h)
 }
 
 // save writes the session with its checkpoint. It is called after every

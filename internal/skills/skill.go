@@ -124,6 +124,20 @@ type Skill struct {
 	Files map[string]string `json:"files"`
 }
 
+// FromFactory reports whether the skill comes from a repository's .factory
+// directory: the repository's layer, and not a revision written in kōjō.
+// Whoever can change that repository's default branch wrote it.
+func (s *Skill) FromFactory() bool {
+	return s.Layer == LayerRepo && s.Revision == ""
+}
+
+// MCPSkill is the skill as settings/mcp sees it. The core, when it gives a
+// run its servers, and doctor, when it warns about a server a skill does
+// not get, both ask config.MCPSettings with this.
+func (s *Skill) MCPSkill() config.MCPSkill {
+	return config.MCPSkill{Name: s.Name, Named: s.MCP, Factory: s.FromFactory()}
+}
+
 // Meta is the front matter of SKILL.md.
 type Meta struct {
 	Name        string `yaml:"name" json:"name"`
@@ -146,6 +160,10 @@ type Meta struct {
 	// chat thread the request came from (that is the team's own space), and
 	// a confidential skill should not list the comment tool.
 	Confidential bool `yaml:"confidential,omitempty" json:"confidential,omitempty"`
+	// MCP names the MCP servers of settings/mcp the skill uses, besides
+	// the ones whose own skills list names it. Naming a server gets it only
+	// when the server has no skills list: a list is a limit.
+	MCP []string `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 }
 
 // Goals is goals.yaml: the acceptance criteria the goal critic enforces.
@@ -317,7 +335,7 @@ func (s *Skill) Policy() sandbox.Policy {
 }
 
 var (
-	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	nameRE   = config.SkillNameRE
 	outputRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	varRE    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 )
@@ -398,6 +416,13 @@ func (s *Skill) Validate() error {
 
 	if !nameRE.MatchString(s.Name) {
 		bad("name %q must be lowercase letters, digits and dashes", s.Name)
+	}
+	for i, n := range s.MCP {
+		if !config.MCPNameRE.MatchString(n) {
+			bad("mcp: %q is not an MCP server name (lowercase letters, digits and dashes, 1 to 20)", n)
+		} else if slices.Contains(s.MCP[:i], n) {
+			bad("mcp: %q is listed twice", n)
+		}
 	}
 	if strings.TrimSpace(s.Description) == "" {
 		bad("description is required: the orchestrator chooses skills by it")

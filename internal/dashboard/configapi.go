@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -159,6 +161,18 @@ func (s *Server) guard(ctx context.Context, id *Identity, scope, object string, 
 				if err := s.requireProtection(ctx, repo); err != nil {
 					return err
 				}
+			}
+		}
+	case config.ObjAgents:
+		// An engine's key goes to its base_url: https only outside dev
+		// mode, which the object's own validation cannot see.
+		var next config.AgentSettings
+		if json.Unmarshal(content, &next) != nil {
+			return nil
+		}
+		for _, name := range slices.Sorted(maps.Keys(next.Engines)) {
+			if err := next.Engines[name].CheckBaseURL(s.d.Boot.Dev); err != nil {
+				return bad(fmt.Sprintf("engines.%s: %v", name, err))
 			}
 		}
 	case config.ObjRBAC:

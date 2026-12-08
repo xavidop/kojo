@@ -116,14 +116,18 @@ type Options struct {
 	// Logger receives one line per decision at debug level and errors at
 	// warn level. Header values and tokens are never logged. Default: discard.
 	Logger *slog.Logger
-	// AllowPrivate lets the proxy connect to loopback, link-local and private
-	// addresses for every host. It disables the SSRF guard; PrivateHosts is
-	// the narrower way to reach a forge on a private network.
+	// AllowPrivate lets the proxy connect to loopback and private addresses
+	// for every host. It turns off the SSRF guard for those; PrivateHosts is
+	// the narrower way to reach a forge on a private network. Link-local
+	// addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24, and ff02::/16
+	// with any flag bits, ff12::/16 to fff2::/16) and the metadata
+	// addresses 100.100.100.200 and fd00:ec2::254 stay refused.
 	AllowPrivate bool
 	// PrivateHosts are hostnames, or "*.domain" patterns, that may resolve to
-	// loopback, link-local and private addresses: a forge on a private
-	// network. Every other host must resolve to public addresses only. The
-	// address checked is the address dialed, as for every host.
+	// loopback and private addresses: a forge on a private network. Every
+	// other host must resolve to public addresses only. Link-local and
+	// metadata addresses stay refused for these too. The address checked is
+	// the address dialed, as for every host.
 	PrivateHosts []string
 	// OnDecision is called for every decision, from the goroutine serving the
 	// request. It feeds the audit log and must not block.

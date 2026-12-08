@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -28,16 +29,21 @@ func (s *Server) startHistoryEval(w http.ResponseWriter, r *http.Request) {
 		TestCmd string `json:"test_cmd"`
 		Limit   int    `json:"limit"`
 		Since   string `json:"since"`
+		Engine  string `json:"engine"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if err := config.CheckEngineChoice(in.Engine); err != nil {
+		s.fail(w, r, bad(err.Error()))
 		return
 	}
 	if s.d.History == nil {
 		s.fail(w, r, bad("evals from a repository's history are not available in this process"))
 		return
 	}
-	spec := store.HistoryRun{Repo: in.Repo, TestCmd: in.TestCmd, Limit: in.Limit}
+	spec := store.HistoryRun{Repo: in.Repo, TestCmd: in.TestCmd, Limit: in.Limit, Engine: in.Engine}
 	if since := strings.TrimSpace(in.Since); since != "" {
 		t, err := parseSince(since)
 		if err != nil {

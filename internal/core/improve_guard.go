@@ -32,7 +32,8 @@ var tierRank = map[string]int{"fast": 0, "strong": 1}
 //
 // A proposal may rewrite the instructions, the description, the outputs and
 // the goals. Everything that decides what the skill can reach or spend is
-// fixed: its tools (it may drop some), its kit (image, resources, egress,
+// fixed: its tools (it may drop some), the MCP servers its front matter
+// names (it may drop some), its kit (image, resources, egress,
 // credentials, Docker, setup commands), its model tier (it may go down),
 // whether it may change the workspace and whether its report is
 // confidential. Files other than SKILL.md and goals.yaml, the kit file
@@ -48,6 +49,14 @@ func CompareSkills(cur, next *skills.Skill) SkillChange {
 	for _, t := range next.Tools {
 		if !slices.Contains(cur.Tools, t) {
 			widen("the tool %s is added", t)
+		}
+	}
+	// A server named in mcp: gives the skill that server's tools when the
+	// server has no skills list, and with them what the server's credential
+	// reaches (settings/mcp).
+	for _, name := range next.MCP {
+		if !slices.Contains(cur.MCP, name) {
+			widen("the MCP server %s is added", name)
 		}
 	}
 	if a, b := cur.Tier(), next.Tier(); a != b {

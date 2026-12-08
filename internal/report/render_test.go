@@ -249,3 +249,127 @@ func TestClip(t *testing.T) {
 	assert.True(t, strings.HasPrefix(got, "ü") && strings.HasSuffix(got, "ü"))
 	assert.Equal(t, "short", clip("short", 10))
 }
+
+// agentSession is a session whose skill ran on a coding-agent CLI: the
+// CLI's own tools, kōjō's tools through the bridge, and MCP tools of every
+// kind, with a change the CLI's Write wrote.
+func agentSession() (*store.Session, []store.Step) {
+	diff := "diff --git a/lib/mean.sh b/lib/mean.sh\n--- a/lib/mean.sh\n+++ b/lib/mean.sh\n@@ -1,1 +1,2 @@\n one\n+two\n" +
+		"diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1,1 +1,2 @@\n one\n+note\n"
+	ses := &store.Session{ID: "ses_3", Repo: "github/acme/api", Status: store.SessionSucceeded, Surface: "github",
+		Request: store.Request{Surface: "github", Repo: "github/acme/api", Number: 7, Title: "Add the mean", Actor: store.Actor{ID: "ana"}},
+		Result: &store.SessionResult{Outcome: "draft_pr_opened", Passed: true, Diff: diff, Provenance: &store.Provenance{
+			Repos: []store.RepoProvenance{{Files: []store.FileProvenance{
+				{Path: "lib/mean.sh", Status: "M", Added: []store.LineBlock{{Start: 2, End: 2, Step: "w"}}},
+				{Path: "notes.md", Status: "M", Added: []store.LineBlock{{Start: 2, End: 2, Step: "pm"}}},
+			}}},
+			Steps: map[string]store.ProvenanceStep{
+				"w":  {Seq: 4, Tool: "Write", Skill: "change"},
+				"pm": {Seq: 7, Tool: "mcp__notes-internal__append", Skill: "change"},
+			}}}}
+	steps := []store.Step{
+		{ID: "s", Seq: 1, Kind: store.StepSubagent, Name: "change", Status: "ok", Output: raw(map[string]any{"passed": true, "attempts": 1})},
+		{ID: "a", Seq: 2, ParentID: "s", Kind: store.StepAgent, Name: "claude-code run", Status: "ok",
+			Input:  raw(map[string]any{"engine": "claude-code", "model": "claude-opus-5-5"}),
+			Output: raw(map[string]any{"outcome": "ok", "result": "CLI RESULT TEXT"})},
+		{ID: "m", Seq: 3, ParentID: "a", Kind: store.StepModel, Name: "subagent:change", Status: "ok", Model: "claude-opus-5-5",
+			Output: raw(map[string]any{"text": "CLI MODEL TEXT"})},
+		// The CLI's own tools.
+		{ID: "w", Seq: 4, ParentID: "a", Kind: store.StepTool, Name: "Write", Status: "failed", Error: "CLI TOOL ERROR",
+			Input:  raw(map[string]any{"file_path": "lib/mean.sh", "content": "CLI WRITE CONTENT", "purpose": "CLI WRITE PURPOSE", "path": "CLI WRITE PATH"}),
+			Output: raw("CLI WRITE OUTPUT")},
+		{ID: "b", Seq: 5, ParentID: "a", Kind: store.StepExec, Name: "Bash", Status: "ok",
+			Input:  raw(map[string]any{"command": "CLI BASH COMMAND", "description": "CLI BASH DESCRIPTION"}),
+			Output: raw(map[string]any{"stdout": "CLI BASH OUTPUT", "exit_code": 0})},
+		// The CLI's own MCP server's tool (a plugin's), then the same by
+		// its result alone, then an MCP tool kōjō called for the CLI
+		// through the bridge.
+		{ID: "pm0", Seq: 6, ParentID: "a", Kind: store.StepTool, Name: "mcp__plugin-private__lookup", Status: "ok",
+			Input: raw(map[string]any{"purpose": "PLUGIN PURPOSE", "query": "PLUGIN QUERY"}), Output: raw("PLUGIN OUTPUT")},
+		{ID: "pm", Seq: 7, ParentID: "a", Kind: store.StepTool, Name: "mcp__notes-internal__append", Status: "ok",
+			Input: raw(map[string]any{"text": "NOTES TEXT"}), Output: raw("NOTES OUTPUT")},
+		{ID: "bm", Seq: 8, ParentID: "a", Kind: store.StepTool, Name: "linear-internal__get_issue", Status: "ok",
+			Input: raw(map[string]any{"purpose": "BRIDGED PURPOSE", "number": 7}), Output: raw(map[string]any{"text": "BRIDGED OUTPUT"})},
+		// kōjō's own tool, called through the bridge.
+		{ID: "o", Seq: 9, ParentID: "a", Kind: store.StepTool, Name: "set_output", Status: "ok",
+			Input: raw(map[string]any{"name": "TEST_CMD", "value": "sh test.sh"}), Output: raw(map[string]any{"ok": true})},
+		// An MCP tool on kōjō's own agent.
+		{ID: "s2", Seq: 10, Kind: store.StepSubagent, Name: "triage", Status: "ok", Output: raw(map[string]any{"passed": true, "attempts": 1})},
+		{ID: "km", Seq: 11, ParentID: "s2", Kind: store.StepTool, Name: "wiki-internal__search", Status: "failed", Error: "WIKI ERROR",
+			Input: raw(map[string]any{"purpose": "WIKI PURPOSE", "pattern": "WIKI PATTERN"}), Output: raw(map[string]any{"text": "WIKI OUTPUT"})},
+		{ID: "x", Seq: 12, ParentID: "s2", Kind: store.StepExec, Name: "exec", Status: "ok",
+			Input: raw(map[string]any{"command": "sh test.sh", "purpose": "run the tests"}), Output: raw(map[string]any{"exit_code": 0, "stdout": "ok"})},
+	}
+	return ses, steps
+}
+
+func stepNamed(rep *Report, name string) *Step {
+	for i := range rep.Steps {
+		if rep.Steps[i].Name == name {
+			return &rep.Steps[i]
+		}
+	}
+	return nil
+}
+
+// A coding-agent CLI's own tool step shows the tool's name and the lines it
+// wrote, and nothing else: its arguments, its output, its error and what
+// the model said it was for come from the CLI. The step stays, so a changed
+// line's link to it lands.
+func TestACLIsOwnToolShowsItsNameOnly(t *testing.T) {
+	t.Parallel()
+	rep := Build(agentSession())
+	page := render(t, rep)
+	for _, name := range []string{"Write", "Bash"} {
+		s := stepNamed(rep, name)
+		require.NotNil(t, s, "%s is listed", name)
+		assert.Equal(t, noteCLITool, s.Note)
+		assert.Empty(t, s.Purpose)
+		assert.Empty(t, s.Command)
+		assert.Empty(t, s.Fields)
+		assert.Empty(t, s.Outputs)
+		assert.Empty(t, s.Error)
+		assert.Empty(t, s.ExitCode)
+	}
+	for _, hidden := range []string{"CLI WRITE CONTENT", "CLI WRITE PURPOSE", "CLI WRITE PATH", "CLI WRITE OUTPUT", "CLI TOOL ERROR",
+		"CLI BASH COMMAND", "CLI BASH DESCRIPTION", "CLI BASH OUTPUT", "CLI RESULT TEXT", "CLI MODEL TEXT"} {
+		assert.NotContains(t, page, hidden)
+	}
+	assert.Contains(t, page, html.EscapeString(noteCLITool))
+	assert.Equal(t, []string{"lib/mean.sh +2"}, stepNamed(rep, "Write").Lines, "the lines it wrote are the change, which is shown")
+	assert.Contains(t, page, `<a href="#step-4"`, "the changed line links to the step")
+	assert.Contains(t, page, `id="step-4"`, "which is on the page")
+
+	// kōjō's own tools are shown as on its own agent, through the bridge
+	// too.
+	out := stepNamed(rep, "set_output")
+	require.NotNil(t, out)
+	assert.Contains(t, out.Fields, Field{"name", "TEST_CMD"})
+	x := stepNamed(rep, "exec")
+	require.NotNil(t, x)
+	assert.Equal(t, "sh test.sh", x.Command)
+	assert.Equal(t, "run the tests", x.Purpose)
+}
+
+// An MCP tool's step is not on the page at all: its name is the server's,
+// and an MCP server can be a private one. That holds for kōjō's call on its
+// own agent, its call for a CLI through the bridge, and a CLI's call of its
+// own server.
+func TestAnMCPToolStepIsLeftOut(t *testing.T) {
+	t.Parallel()
+	rep := Build(agentSession())
+	page := render(t, rep)
+	for _, name := range []string{"mcp__plugin-private__lookup", "mcp__notes-internal__append", "linear-internal__get_issue", "wiki-internal__search"} {
+		assert.Nil(t, stepNamed(rep, name), name)
+	}
+	for _, hidden := range []string{"plugin-private", "notes-internal", "linear-internal", "wiki-internal", "PLUGIN PURPOSE", "PLUGIN QUERY",
+		"PLUGIN OUTPUT", "NOTES TEXT", "NOTES OUTPUT", "BRIDGED PURPOSE", "BRIDGED OUTPUT", "WIKI PURPOSE", "WIKI PATTERN", "WIKI OUTPUT", "WIKI ERROR"} {
+		assert.NotContains(t, page, hidden)
+	}
+	assert.Equal(t, 4, rep.MCPStepsLeftOut)
+	assert.Contains(t, page, "4 calls of MCP servers' tools are not listed")
+	// A line such a step wrote links to nothing and names no tool.
+	assert.NotContains(t, page, `href="#step-7"`)
+	assert.NotContains(t, page, `id="step-7"`)
+	assert.Len(t, rep.Steps, 8, "every other step is listed")
+}

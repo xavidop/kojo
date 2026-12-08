@@ -20,7 +20,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -51,6 +53,10 @@ type Case struct {
 	// pull requests and comments (forge.go). Without it the forge tools
 	// fail, as in any session without a repository.
 	Forge *ForgeSeed `yaml:"forge,omitempty"`
+	// MCP gives tools of settings/mcp's servers canned answers, by server
+	// and tool: an eval is a dry run and never reaches a real server. A call
+	// it gives no answer is "not available in a dry run".
+	MCP map[string]map[string]mcpclient.Canned `yaml:"mcp,omitempty"`
 }
 
 // IsPR reports whether the case's request is about a pull request.
@@ -98,6 +104,9 @@ func readCase(fsys fs.FS, skill, name string) (Case, error) {
 		if err := c.Forge.validate(fsys, dir); err != nil {
 			return Case{}, fmt.Errorf("eval: fixture %s/%s: forge: %w", skill, name, err)
 		}
+	}
+	if err := validateMCP(c.MCP); err != nil {
+		return Case{}, fmt.Errorf("eval: fixture %s/%s: mcp: %w", skill, name, err)
 	}
 	if c.Number != 0 {
 		title, body, _, ok := c.Forge.item(c.Number)
@@ -162,6 +171,52 @@ func Fixture(fsys fs.FS) func(name string) (fs.FS, error) {
 	}
 }
 
+// validateMCP checks a case's canned MCP answers: each server is one
+// settings/mcp could list, and each answers at least one named tool.
+func validateMCP(m map[string]map[string]mcpclient.Canned) error {
+	servers := make([]string, 0, len(m))
+	for s := range m {
+		servers = append(servers, s)
+	}
+	sort.Strings(servers)
+	var errs []error
+	for _, s := range servers {
+		switch {
+		case !config.MCPNameRE.MatchString(s):
+			errs = append(errs, fmt.Errorf("%q is not an MCP server name (lowercase letters, digits and dashes, 1 to 20)", s))
+			continue
+		case s == config.ReservedMCPName:
+			errs = append(errs, fmt.Errorf("%q is reserved: it is kōjō's own server", s))
+			continue
+		case len(m[s]) == 0:
+			errs = append(errs, fmt.Errorf("%s gives no tool an answer", s))
+		}
+		for tool := range m[s] {
+			if tool == "" {
+				errs = append(errs, fmt.Errorf("%s: a tool name is empty", s))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// FixtureMCP returns the function the engine reads a fixture's canned MCP
+// answers with, by fixture name ("<skill>/<case>"): server, then tool. A
+// case that gives none returns an empty map.
+func FixtureMCP(fsys fs.FS) func(name string) (map[string]map[string]mcpclient.Canned, error) {
+	return func(name string) (map[string]map[string]mcpclient.Canned, error) {
+		skill, cs, ok := strings.Cut(name, "/")
+		if !ok || strings.Contains(name, "..") || strings.Contains(cs, "/") {
+			return nil, fmt.Errorf("eval: %q is not a fixture name", name)
+		}
+		c, err := readCase(fsys, skill, cs)
+		if err != nil {
+			return nil, err
+		}
+		return c.MCP, nil
+	}
+}
+
 // Runner runs evals through the engine, as ordinary dry-run sessions.
 type Runner struct {
 	Engine *core.Engine
@@ -191,6 +246,12 @@ type Runner struct {
 // Start begins an eval in the background and returns its run ID. It
 // implements dashboard.Evaluator.
 func (r *Runner) Start(ctx context.Context, skill, draftID, author string) (string, error) {
+	return r.StartOn(ctx, skill, draftID, author, "")
+}
+
+// StartOn is Start with every case's session on the named engine (empty is
+// what settings/agents says). It implements dashboard.EngineEvaluator.
+func (r *Runner) StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error) {
 	cases, err := Cases(r.FS, skill)
 	if err != nil {
 		return "", err
@@ -201,7 +262,7 @@ func (r *Runner) Start(ctx context.Context, skill, draftID, author string) (stri
 	}
 	go func() {
 		// The eval outlives the request that started it.
-		if _, err := r.finish(context.WithoutCancel(ctx), run, cases, author); err != nil && r.Log != nil {
+		if _, err := r.finish(context.WithoutCancel(ctx), run, cases, author, engine); err != nil && r.Log != nil {
 			r.Log.Error("eval failed", "skill", skill, "run", run.ID, "err", err)
 		}
 	}()
@@ -217,6 +278,11 @@ func (r *Runner) HasFixtures(skill string) bool {
 // Run evaluates a skill and waits for the result. The engine's workers must
 // be running.
 func (r *Runner) Run(ctx context.Context, skill, draftID, author string) (*store.EvalRun, error) {
+	return r.RunOn(ctx, skill, draftID, author, "")
+}
+
+// RunOn is Run with every case's session on the named engine.
+func (r *Runner) RunOn(ctx context.Context, skill, draftID, author, engine string) (*store.EvalRun, error) {
 	cases, err := Cases(r.FS, skill)
 	if err != nil {
 		return nil, err
@@ -225,10 +291,10 @@ func (r *Runner) Run(ctx context.Context, skill, draftID, author string) (*store
 	if err := r.Store.PutEvalRun(ctx, run); err != nil {
 		return nil, err
 	}
-	return r.finish(ctx, run, cases, author)
+	return r.finish(ctx, run, cases, author, engine)
 }
 
-func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, author string) (*store.EvalRun, error) {
+func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, author, engine string) (*store.EvalRun, error) {
 	timeout := r.CaseTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
@@ -236,7 +302,7 @@ func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, a
 	passed := 0
 	var firstErr error
 	for _, c := range cases {
-		res := r.runCase(ctx, c, run.DraftID, author, timeout)
+		res := r.runCase(ctx, c, run.DraftID, author, engine, timeout)
 		if res.Passed {
 			passed++
 		}
@@ -262,7 +328,7 @@ func (r *Runner) finish(ctx context.Context, run *store.EvalRun, cases []Case, a
 	return run, firstErr
 }
 
-func (r *Runner) runCase(ctx context.Context, c Case, draftID, author string, timeout time.Duration) store.EvalCase {
+func (r *Runner) runCase(ctx context.Context, c Case, draftID, author, engine string, timeout time.Duration) store.EvalCase {
 	out := store.EvalCase{Name: c.Name, Similarity: -1}
 	inputs := map[string]string{"KOJO_FIXTURE": c.Skill + "/" + c.Name}
 	if c.References {
@@ -273,7 +339,7 @@ func (r *Runner) runCase(ctx context.Context, c Case, draftID, author string, ti
 	}
 	ses, err := r.Engine.Submit(ctx, store.Request{Surface: "eval", Kind: store.KindEval, Skill: c.Skill, Text: c.Task,
 		Title: "Eval: " + c.Skill + "/" + c.Name, Number: c.Number, IsPR: c.IsPR(), DryRun: true, DraftID: draftID,
-		Inputs: inputs, Actor: store.Actor{ID: author, Trusted: true}})
+		Inputs: inputs, Engine: engine, Actor: store.Actor{ID: author, Trusted: true}})
 	if err != nil {
 		out.Detail = err.Error()
 		return out

@@ -270,7 +270,9 @@ sandbox:
 
 With the Helm chart, the value is `proxy.privateHosts`; the kind dev stack names its Forgejo, `forgejo.kojo.svc`.
 
-`sandbox.proxy.allow_private: true` turns the check off for every allowlisted host; prefer `private_hosts`.
+`sandbox.proxy.allow_private: true` turns the check off for loopback and private addresses on every allowlisted host; prefer `private_hosts`.
+
+Neither setting opens the link-local addresses (169.254.0.0/16, fe80::/10, and the link-local multicast ranges 224.0.0.0/24 and ff02::/16, the latter with any flag bits: ff12::/16 to fff2::/16) and the cloud metadata addresses 100.100.100.200 and fd00:ec2::254: the proxy refuses those for every host. Before 2026-12-06 both settings opened link-local addresses too.
 
 ## Metrics, logs and audit
 
@@ -338,8 +340,8 @@ sandbox:
 | `admin_token` | none | Bearer token of the admin API. Required in `remote` mode. |
 | `sync_timeout` | `30s` | How long a new replica waits for a kōjō server to send it the policies before it reports ready anyway. |
 | `ca_cert_file`, `ca_key_file` | none | The proxy's CA. Set both or neither; several replicas need both, with the same files. When both files are missing they are generated; with neither set, the CA lives in memory and is new on every start. |
-| `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback, link-local and private addresses: a forge on a private network. |
-| `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback, link-local and private addresses. Prefer `private_hosts`. |
+| `private_hosts` | empty | Hostnames or `*.domain` patterns that may resolve to loopback and private addresses: a forge on a private network. Link-local and metadata addresses stay refused. |
+| `allow_private` | `false` | Let sandboxes reach every allowlisted host on loopback and private addresses. Link-local and metadata addresses stay refused. Prefer `private_hosts`. |
 | `upstream_ca_file` | none | Extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on. |
 | `max_conns_per_sandbox` | `64` | Connections one sandbox may have open through a replica at once; one more gets HTTP 429. |
 | `idle_timeout` | `5m` | How long a tunnel may carry nothing, and a keep-alive connection go without a request, before the replica closes it. |

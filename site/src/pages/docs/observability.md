@@ -234,7 +234,7 @@ Each model call is priced with the price configured for its tier:
 cost_usd = (tokens_in × input_per_mtok + tokens_out × output_per_mtok) / 1,000,000
 ```
 
-A tier without a price costs 0. Prices, budgets and what happens when a budget is reached are covered in [Models](/docs/models/).
+A tier without a price costs 0. Prices, budgets and what happens when a budget is reached are covered in [Models](/docs/models/). A turn of a coding-agent CLI is priced with its engine's `price`, which also has a rate for the input the provider read from its cache: see [Coding-agent CLIs](/docs/agents/#cost-and-limits).
 
 The cost is stored in three places:
 

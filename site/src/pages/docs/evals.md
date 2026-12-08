@@ -75,6 +75,12 @@ The [Skills CI](/docs/skills/ci/) GitHub Action runs this on each pull request t
 
 An eval session has no repository, so the skill is resolved from the org layer and the built-in layer only: the org's version when the org overrides the skill, otherwise the built-in one. A repository's own `.factory/skills/` override is not what the server's eval runs. To evaluate an unpublished change on the server, run the eval from its draft in the Skills studio; see [the activation gate](#the-activation-gate). With `--local --factory`, the repository's own skills come first; see [A repository's own skills](#a-repositorys-own-skills).
 
+### Which engine runs a case
+
+A case runs on the [engine](/docs/agents/#choosing-the-engine) `settings/agents` gives the skill, or on the one the run names with `--engine`. A fixture case's session has no repository, so it reads the org's object; a case of an [eval from history](#evals-from-your-own-history) runs with its repository and reads that repository's.
+
+The eval of a draft of a repository's scope is the exception: the eval the [activation gate](#the-activation-gate) asks for, and both evals of a [self-improvement](/docs/self-improvement/) proposal for that repository. Its cases read `settings/agents` with the repository's object laid over the org's, as that repository's sessions do: the skill's engine, and the engine's model, price, `base_url`, credential and timeout. An engine that cannot run a case falls back to kōjō's agent, as it would in a session, so the draft is measured on what will run it once it is active. Nothing else is read at the repository's scope, and the repository is not cloned: the case still runs on its fixture, so the repository's own agent configuration (`repository_plugins`) plays no part.
+
 ### Output
 
 One summary line per skill, then one line per case. This is the replay run with `evals/kojo.eval.yaml`:
@@ -193,6 +199,7 @@ evals/fixtures/
 | `inputs` | map of string to string | no | Values handed to the skill as an earlier skill would have recorded them. Names starting with `KOJO_` are reserved. |
 | `number` | integer | no | The issue or pull request the request is about. `forge` must seed it. The request is about a pull request when it is seeded as one. |
 | `forge` | object | no | The issues and pull requests the skill reads. See [Issues and pull requests](#issues-and-pull-requests). |
+| `mcp` | map | no | Canned answers for the tools of [MCP servers](/docs/mcp-servers/): `mcp: {linear: {get_issue: {text: "…"}}}`. An eval never reaches a real server; a call with no canned answer says it is not available in a dry run. |
 
 This is the case of the `fix-bug` fixture:
 
@@ -559,7 +566,7 @@ The dashboard's Skills studio takes a skill change through four steps: draft, te
 
 - **Draft.** Someone with the `skill:edit` role edits a copy of the skill. A draft never runs in a real session.
 - **Test.** The draft runs against a chosen issue or pull request of an enabled repository, as a dry run. Each test run is attached to the draft.
-- **Eval.** The draft's files run over the fixtures of the skill with the same name. The run is attached to the draft. Saving new content to the draft clears its eval and its test runs.
+- **Eval.** The draft's files run over the fixtures of the skill with the same name. The run is attached to the draft. Saving new content to the draft clears its eval and its test runs. A draft of a repository's scope is evaluated on the [engine](/docs/agents/#choosing-the-engine) that repository's sessions run the skill on: see [Which engine runs a case](#which-engine-runs-a-case).
 - **Activate.** Someone with the `operator` role makes the draft live.
 
 Activation is checked on the server against the activation policy, the `settings/activation` config object of the org:
@@ -610,4 +617,4 @@ Revisions, rollback and roles are in [Managing kōjō](/docs/manage/); the rest 
 
 ### Proposals kōjō makes
 
-With [self-improvement](/docs/self-improvement/) on, kōjō writes drafts of its own: proposed changes to a skill's instructions or goals. Each is evaluated automatically, next to an eval of the version in use on the same fixtures, and closed as "did not hold up" when its pass rate is lower than the version in use's or below `min_eval_pass_rate`. A skill without fixtures is not measured, and its proposal says so. Approving a proposal is activating its draft through this gate, and only a person signed in to the dashboard can do it.
+With [self-improvement](/docs/self-improvement/) on, kōjō writes drafts of its own: proposed changes to a skill's instructions or goals. Each is evaluated automatically, next to an eval of the version in use on the same fixtures (for a repository's proposal, both on [that repository's engine](#which-engine-runs-a-case) for the skill), and closed as "did not hold up" when its pass rate is lower than the version in use's or below `min_eval_pass_rate`. A skill without fixtures is not measured, and its proposal says so. Approving a proposal is activating its draft through this gate, and only a person signed in to the dashboard can do it.

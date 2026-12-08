@@ -276,7 +276,7 @@ func (r *run) planner(ctx context.Context, stepID string, sk *skills.Skill, task
 		a.sb = sb
 	}
 	var defs []models.ToolDef
-	for _, d := range a.toolDefs() {
+	for _, d := range a.toolDefs(ctx) {
 		info, _ := skills.ToolByName(d.Name)
 		prOnly := d.Name == skills.ToolGetPR || d.Name == skills.ToolGetPRDiff
 		if (!info.Sandbox || a.sb != nil) && (!prOnly || r.ses.Request.IsPR) {
@@ -319,7 +319,7 @@ func (r *run) planner(ctx context.Context, stepID string, sk *skills.Skill, task
 				}
 				out = map[string]any{"error": err.Error()}
 			} else {
-				out = a.call(ctx, call)
+				out = answer(a.call(ctx, call, fromModel))
 			}
 			b, _ := json.Marshal(out)
 			results = append(results, models.ToolResult{ID: call.ID, Name: call.Name, Output: b})

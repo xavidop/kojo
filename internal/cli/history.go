@@ -19,6 +19,7 @@ import (
 // historyFlags are the flags of kojo eval --history.
 type historyFlags struct {
 	repo, testCmd, since string
+	engine               string
 	limit                int
 	validateOnly, yes    bool
 }
@@ -70,7 +71,7 @@ func historyEval(cmd *cobra.Command, g *globals, skill string, h historyFlags, m
 		return err
 	}
 	ctx := cmd.Context()
-	id, err := c.StartHistoryEval(ctx, client.HistoryEval{Skill: skill, Repo: h.repo, TestCmd: h.testCmd, Limit: h.limit, Since: since})
+	id, err := c.StartHistoryEval(ctx, client.HistoryEval{Skill: skill, Repo: h.repo, TestCmd: h.testCmd, Limit: h.limit, Since: since, Engine: h.engine})
 	if err != nil {
 		return remoteErr(err)
 	}

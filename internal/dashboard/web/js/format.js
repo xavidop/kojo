@@ -22,6 +22,16 @@ export function tokens(n) {
   return `${(n / 1e6).toFixed(2)}M`;
 }
 
+/**
+ * A step's or a run's token counts as text. The input a provider read from
+ * its cache is named on its own: it is not part of "in", and a coding-agent
+ * CLI's cost includes it at the engine's cached rate.
+ */
+export function tokenCounts(tin, tout, cached) {
+  const text = `${tokens(tin || 0)} in, ${tokens(tout || 0)} out`;
+  return typeof cached === 'number' && cached > 0 ? `${text}, ${tokens(cached)} cached` : text;
+}
+
 export function percent(fraction, digits = 0) {
   if (typeof fraction !== 'number' || Number.isNaN(fraction)) return '—';
   return `${(fraction * 100).toFixed(digits)}%`;

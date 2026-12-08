@@ -10,6 +10,7 @@ import { choice, field, numberInput, selectInput, textInput } from '../component
 import { openDialog } from '../components/dialog.js';
 import { toast } from '../components/toast.js';
 import { evalInFlight, evalRunView, evalStatusTag, passKind, ranCases } from '../components/evalrun.js';
+import { configuredEngines, latest } from '../engines.js';
 import { money, percent, relative, shortId } from '../format.js';
 
 export default function evals({ query }) {
@@ -85,9 +86,26 @@ export default function evals({ query }) {
 async function startDialog(preset, refresh) {
   const skills = await orgSkills().catch(() => []);
   const repoIds = can('operator') ? await enabledRepoIds().catch(() => []) : [];
-  const m = { skill: preset || skills[0]?.name || '', from: 'fixtures', repo: repoIds[0] || '', testCmd: '', limit: 10, since: '' };
+  // Naming an engine needs the operator role. A fixture run has the
+  // organisation's engines; a history eval has its repository's too.
+  const orgEngines = can('operator') ? await configuredEngines('') : [];
+  const m = { skill: preset || skills[0]?.name || '', from: 'fixtures', repo: repoIds[0] || '', testCmd: '', limit: 10, since: '', engine: '' };
+  const engineHost = h('div');
+  const next = latest();
+  const drawEngine = (list) => {
+    if (m.engine !== 'kojo' && !list.includes(m.engine)) m.engine = '';
+    set(engineHost, list.length > 0 && field('Engine', selectInput([{ value: '', label: 'What Settings, Agents says for the skill' }, 'kojo', ...list], m.engine, {
+      'aria-label': 'Engine', onChange: (v) => { m.engine = v; },
+    }), { hint: 'Run the cases on one engine, to compare a coding-agent CLI with kōjō’s own agent.' }));
+  };
+  const engineFor = async () => {
+    const mine = next();
+    const list = m.from === 'history' && m.repo ? await configuredEngines(m.repo) : orgEngines;
+    if (mine()) drawEngine(list);
+  };
+  drawEngine(orgEngines);
   const historyFields = h('div', { class: 'formgrid', hidden: true },
-    field('Repository', selectInput(repoIds, m.repo, { onChange: (v) => { m.repo = v; } }), { hint: 'An enabled repository. Merged pull requests that close one issue and change tests and code become cases.' }),
+    field('Repository', selectInput(repoIds, m.repo, { onChange: (v) => { m.repo = v; engineFor(); } }), { hint: 'An enabled repository. Merged pull requests that close one issue and change tests and code become cases.' }),
     field('Test command', textInput({ value: m.testCmd, mono: true, placeholder: 'go test ./...', onChange: (v) => { m.testCmd = v; } }),
       { hint: 'Runs in a sandbox at the commit before each fix. The fix\'s test files are in KOJO_HIDDEN_TESTS, one per line.' }),
     field('Cases', numberInput({ value: m.limit, min: 1, max: 50, step: 1, onChange: (v) => { m.limit = v; } }), { hint: 'The most cases to take, 1 to 50. Each runs live models once you confirm.' }),
@@ -95,20 +113,20 @@ async function startDialog(preset, refresh) {
   const from = can('operator') && choice('Run it on', [
     { value: 'fixtures', label: 'Its fixtures', hint: 'Recorded cases shipped with the skill.' },
     { value: 'history', label: 'Issues a repository already fixed', hint: 'Each case is checked first without a model; nothing runs on live models until you confirm the cost bound.' },
-  ], m.from, { onChange: (v) => { m.from = v; historyFields.hidden = v !== 'history'; } });
+  ], m.from, { onChange: (v) => { m.from = v; historyFields.hidden = v !== 'history'; engineFor(); } });
   openDialog({
     title: 'Run an eval',
     body: h('div', null,
       field('Skill', selectInput(skills.map((s) => s.name), m.skill, { onChange: (v) => { m.skill = v; } }),
         { hint: 'Evaluates the active version. To evaluate unpublished edits, run the eval from the draft in the Skills studio.' }),
-      from, historyFields),
+      from, engineHost, historyFields),
     submitLabel: 'Run eval',
     onSubmit: async () => {
       if (m.from === 'history') {
-        await api.post('/evals/history', { skill: m.skill, repo: m.repo, test_cmd: m.testCmd, limit: m.limit || 0, since: m.since });
+        await api.post('/evals/history', { skill: m.skill, repo: m.repo, test_cmd: m.testCmd, limit: m.limit || 0, since: m.since, engine: m.engine || undefined });
         toast(`Checking the cases of ${m.skill} on ${m.repo}: no model runs until you confirm`);
       } else {
-        await api.post('/evals', { skill: m.skill });
+        await api.post('/evals', { skill: m.skill, engine: m.engine || undefined });
         toast(`Eval of ${m.skill} started`);
       }
       refresh();

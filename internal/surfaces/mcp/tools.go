@@ -197,13 +197,13 @@ type ProposalRejectInput struct {
 // ObjectInput names a runtime config object.
 type ObjectInput struct {
 	Scope  string `json:"scope,omitempty" jsonschema:"org (the default) or repo:forge/owner/name"`
-	Object string `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, repos, rbac or schedules"`
+	Object string `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, settings/agents, settings/mcp, repos, rbac or schedules"`
 }
 
 // ObjectPutInput replaces a runtime config object.
 type ObjectPutInput struct {
 	Scope   string         `json:"scope,omitempty" jsonschema:"org (the default) or repo:forge/owner/name"`
-	Object  string         `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, repos, rbac or schedules"`
+	Object  string         `json:"object" jsonschema:"settings/models, settings/merge_policy, settings/egress, settings/activation, settings/skills_source, settings/agents, settings/mcp, repos, rbac or schedules"`
 	Content map[string]any `json:"content" jsonschema:"the whole object; it replaces the active one. Read it first with kojo_config_get and change what you need"`
 	Message string         `json:"message,omitempty" jsonschema:"why, for the revision history"`
 }
@@ -245,7 +245,8 @@ type EvalsInput struct {
 
 // EvalStartInput starts an eval.
 type EvalStartInput struct {
-	Skill string `json:"skill" jsonschema:"the skill to run against its eval fixtures"`
+	Skill  string `json:"skill" jsonschema:"the skill to run against its eval fixtures"`
+	Engine string `json:"engine,omitempty" jsonschema:"run every case on this engine: kojo, claude-code, codex, grok or agy; empty is what settings/agents names"`
 }
 
 // EvalHistoryInput starts an eval from a repository's history.
@@ -255,6 +256,7 @@ type EvalHistoryInput struct {
 	TestCmd string `json:"test_cmd" jsonschema:"the shell command that runs the repository's tests; the fix's test files are in KOJO_HIDDEN_TESTS, one per line"`
 	Limit   int    `json:"limit" jsonschema:"the most cases to take, 1 to 50"`
 	Since   string `json:"since,omitempty" jsonschema:"only pull requests merged at or after this date (YYYY-MM-DD or RFC 3339); default 90 days ago"`
+	Engine  string `json:"engine,omitempty" jsonschema:"run every case on this engine: kojo, claude-code, codex, grok or agy; empty is what settings/agents names"`
 }
 
 // EvalConfirmInput confirms a validated eval from a repository's history.
@@ -344,6 +346,12 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(NoInput) call { return call{method: "GET", path: "/stats"} })
 	add(s, c, "kojo_limits", "Limits and usage", "Show every team, repository, skill and trigger with its limits (settings/limits) and what counts against them now: spend over the last 24 hours and this calendar month, running sessions, and the queued sessions each limit holds back. People (everyone with an entry or spend this month, most spent first) are listed for the operator role and up only. The install is shown against the daily and monthly budgets of settings/models.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/limits"} })
+	add(s, c, "kojo_agents", "List coding-agent engines", "List the engines that apply to the org, or to a repository when repo is set (its settings/agents merged over the org's): kojo, kōjō's own agent, and each coding-agent CLI configured, with the skills that run on it, whether it is the default, and doctor's verdict (is the key accepted by the provider). A verdict is kept for 60 seconds. Needs the operator role.", reads,
+		func(in RepoInput) call { return call{method: "GET", path: "/agents", query: query("repo", in.Repo)} })
+	add(s, c, "kojo_mcp_servers", "List MCP servers", "List the external MCP servers that apply in a scope (org by default; a repository's settings/mcp merged over the org's) with the tools each url server offers now, read from the server. A server that cannot be reached has live null and an error in fixed words. Credentials are not shown. Needs the admin role.", reads,
+		func(in ScopeInput) call {
+			return call{method: "GET", path: "/mcp/servers", query: query("scope", in.Scope)}
+		})
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,
@@ -471,12 +479,12 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in IDInput) call { return call{method: "GET", path: "/evals/" + seg(in.ID)} })
 	add(s, c, "kojo_eval_start", "Start an eval", "Run a skill against its eval fixtures in the background and return the run. Needs the skill:edit role.", adds,
 		func(in EvalStartInput) call {
-			return call{method: "POST", path: "/evals", body: map[string]any{"skill": in.Skill}}
+			return call{method: "POST", path: "/evals", body: map[string]any{"skill": in.Skill, "engine": in.Engine}}
 		})
 	add(s, c, "kojo_eval_history", "Start an eval from history", "Evaluate a skill on issues a repository already fixed: mine merged pull requests that close one issue and change tests and code, and check each in a sandbox (the fix's tests must fail without the fix and pass with it). No model runs: the run stops validated, with the valid cases and the most the model runs can cost, until kojo_eval_confirm. Needs the operator role.", adds,
 		func(in EvalHistoryInput) call {
 			return call{method: "POST", path: "/evals/history", body: map[string]any{"skill": in.Skill, "repo": in.Repo, "test_cmd": in.TestCmd,
-				"limit": in.Limit, "since": in.Since}}
+				"limit": in.Limit, "since": in.Since, "engine": in.Engine}}
 		})
 	add(s, c, "kojo_eval_confirm", "Confirm an eval from history", "Run the valid cases of a validated eval from history on live models: the skill works on each issue at the commit before its fix, as a dry run, and the fix's tests judge the result. Pass the cost bound the run reports. Needs the operator role.", adds,
 		func(in EvalConfirmInput) call {

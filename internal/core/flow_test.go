@@ -66,12 +66,18 @@ const repoID = "forgejo/acme/adder"
 
 func newForge(t *testing.T) (*localForge, forge.Repo) {
 	t.Helper()
+	return newForgeWith(t, repoFiles)
+}
+
+// newForgeWith is newForge with the repository holding files.
+func newForgeWith(t *testing.T, files map[string]string) (*localForge, forge.Repo) {
+	t.Helper()
 	fake := forgetest.New("forgejo")
-	repo := fake.AddRepo("acme/adder", "main", repoFiles)
+	repo := fake.AddRepo("acme/adder", "main", files)
 	fake.SetPermission(repo, "ana", forge.PermissionWrite)
 	fake.SetPermission(repo, "mallory", forge.PermissionRead)
 	dir := t.TempDir()
-	for name, content := range repoFiles {
+	for name, content := range files {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))

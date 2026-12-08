@@ -177,7 +177,10 @@ func (r *run) orchestrate(ctx context.Context) error {
 		for _, call := range last.ToolCalls {
 			out, err := r.orchestratorTool(ctx, call)
 			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, errBudget) {
+				// A spent budget, and a run kōjō could not clean up after
+				// (errCleanup: a CLI that may still be running, a key still
+				// in the policy), end the session.
+				if ctx.Err() != nil || errors.Is(err, errBudget) || errors.Is(err, errCleanup) {
 					return err
 				}
 				// The model can act on a tool error; the session goes on.

@@ -25,6 +25,8 @@ The runtime config is a set of objects. Each object lives in a scope:
 | `settings/memory` | Learning from reviews, per-person memory, identity links | `admin` | Only `learn_from_reviews`: a repository's value overrides the org's |
 | `settings/improvement` | Whether kōjō proposes changes to its own skills | `admin` | Yes, each scope has its own: a repository does not inherit the org's |
 | `settings/plan` | When a session writes a plan and waits for the go-ahead before it changes code | `admin` | Yes, a repository's value replaces the org's |
+| `settings/agents` | Which engine runs each skill (kōjō's own loop or a coding-agent CLI) and how each CLI is set up | `admin` | Yes, a repository's `default` wins, and its `skills` and `engines` entries replace the org's one by one |
+| `settings/mcp` | The external MCP servers skills may use | `admin` | Yes, a repository's servers are added, or replace the org's by name |
 | `settings/reports` | Which sessions may have a shareable report, and how long a link works | `admin` | Yes, a repository's keys override the org's |
 | `skill/<name>` | The files of one dashboard-managed skill | Through drafts only | Yes, a repository's skill shadows the org's |
 
@@ -224,7 +226,7 @@ The outer limit of what any skill may reach. A skill whose kit asks for more is 
 | Key | Default | Meaning |
 |---|---|---|
 | `allowed_hosts` | See below | Hostnames a kit may put on its egress allowlist. `*.example.com` matches subdomains. An entry without a port is for 443 and 80; `host:port` is for that port. |
-| `allowed_credentials` | The configured forges | Credential names a kit may use: `github`, `gitlab`, `forgejo`, `bitbucket` |
+| `allowed_credentials` | The configured forges | Credential names a kit may use. A configured forge's name (`github`, `gitlab`, `forgejo`, `bitbucket`) gives the clone credential of the session's own repository. A name from `kojo.yaml`'s [`credentials`](/docs/config-reference/#credentials) gives that API key on the hosts the kit lists for it: adding one lets every kit of the scope carry it, a repository's own skills included. |
 
 The seeded `allowed_hosts` are `proxy.golang.org`, `sum.golang.org`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `index.crates.io`, `repo.maven.apache.org`, `rubygems.org`, `vuln.go.dev` and `api.osv.dev`, plus the hosts of the configured forges. That covers every host a built-in kit allows, so a built-in skill can be customised without widening the list.
 
@@ -555,6 +557,131 @@ objects:
       mode: always
       label: needs-plan
       max_revisions: 1
+```
+
+## settings/agents
+
+Not seeded: without it every skill runs on kōjō's own loop (`kojo`). It says which engine runs each skill and how each coding-agent CLI (`claude-code`, `codex`, `grok`, `agy`) is set up. A repository's object overrides the org's key by key: its `default` wins when set, and its `skills` and `engines` entries are merged with the org's, each entry replaced whole.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default` | `kojo` | The engine of skills not listed in `skills`: `kojo`, `claude-code`, `codex`, `grok` or `agy` |
+| `skills` | None | Skill name to engine |
+| `engines.<name>` | None | The setup of one CLI engine, below. `kojo` needs no entry. |
+
+An engine's entry:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `credential` | Required | The name of an entry of `credentials` in `kojo.yaml`, or of a forge. Whether the name resolves, and whether the credential's `hosts` in `kojo.yaml` cover the engine's API host, is checked when the engine is used and by `kojo doctor`, not when the object is saved. The key goes in the header the CLI sends, whatever header and format the credential names: those apply to kits and MCP servers. |
+| `model` | Required | The model the CLI is asked for |
+| `base_url` | The provider's | An `https://` address that replaces the API host, for a gateway. The engine's key is sent there, so `http://` is accepted in dev mode only: outside it the object is refused when saved. When the credential lists `hosts` in `kojo.yaml`, this host must be one of them |
+| `version` | The image's | The CLI version kōjō installs when the image lacks it, or has another version. Without a `version`, an image that lacks the CLI makes the skill fail: there is nothing to install. |
+| `price` | Required | Three rates in USD per million tokens, all required: `input_per_mtok` and `output_per_mtok`, as for a [model tier](/docs/models/), and `cached_input_per_mtok` for the input tokens the provider read from its cache. A rate may be 0, written out; the tokens it prices then cost nothing and no budget or limit counts them, and `kojo doctor` warns about each rate that is 0. |
+| `timeout` | `30m` | How long one run may last, at least `1m` |
+| `web` | `false` | Lets the CLI use the provider's own web search and fetch tools |
+| `egress` | None | Hosts a run may reach beyond the kit's, as in `settings/egress` (`host`, `*.domain`, optional `:port`) |
+| `plugins` | None | Plugins installed for a run: `name`, `source`, `ref`, `path`, `credential` |
+| `repository_plugins` | `false` | In a repository's object only: lets the CLI load the repository's own plugin configuration. It is accepted in the org's object and ignored there. |
+| `args` | None | Flags added to the CLI's command, none of them empty |
+
+A plugin's `credential` names a credential of `kojo.yaml`. kōjō sets it on git's fetch to the plugin's host in that credential's own `header` and `format`, by default `Authorization: Bearer <value>`; for a host that wants another scheme, set `header` and `format` on the credential.
+
+Validation: an engine key is one of `claude-code`, `codex`, `grok`, `agy`; `default` and each `skills` value is one of those or `kojo`, and each `skills` key is a skill's name (lowercase letters, digits and dashes, as a skill is named); `credential`, `model` and `price` are given, the price has its three rates (one left out is refused by name; 0 is allowed), and no rate is negative. A plugin's `ref` is a full 40-character lowercase commit SHA, its `source` is `github.com/<owner>/<repo>` or an `https://` address with a host, and its `path` is relative with no `..`.
+
+See [Coding-agent CLIs](/docs/agents/) for what a run does, and one page per CLI. In this example the org runs `fix-bug` on Claude Code and `write-tests` on Codex, and everything else on kōjō's own loop. `github/acme/api` runs `fix-bug` on Codex instead.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/agents
+    content:
+      default: kojo
+      skills:
+        fix-bug: claude-code
+        write-tests: codex
+      engines:
+        claude-code:
+          credential: anthropic
+          model: claude-opus-5-5
+          version: 2.1.332
+          price: {input_per_mtok: 4, output_per_mtok: 20, cached_input_per_mtok: 0.2}
+          timeout: 30m
+          egress: []
+          plugins:
+            - name: code-review
+              source: github.com/anthropics/claude-plugins-official
+              ref: 6c1f0e5b9d4a6c1f0e5b9d4a6c1f0e5b9d4a1234
+              path: plugins/code-review
+          args: []
+        codex:
+          credential: openai
+          model: gpt-6.2-sol
+          price: {input_per_mtok: 2, output_per_mtok: 10, cached_input_per_mtok: 0.1}
+  - scope: repo:github/acme/api
+    object: settings/agents
+    content:
+      skills:
+        fix-bug: codex
+```
+
+## settings/mcp
+
+Not seeded: without it no skill has an external MCP server. It lists the servers by name, each either remote (`url`) or local (`command`). A repository's object adds servers to the org's, and a server of the same name replaces the org's whole.
+
+A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is reserved: it is the name of kōjō's own server in the MCP configuration a coding-agent CLI gets. Its tools are offered to a subagent as `<server>__<tool>`; a tool whose full name is over 64 characters, or holds anything but letters, digits, `_` and `-`, is left out, and the subagent's `mcp tools` step says so. What a server says about its tools and their arguments reaches the model inside a fence that marks it as data, and a tool's argument schema keeps only its structure (types, properties, required, items, bounds, single-word enum values).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the `credential`'s header is sent only to the configured address. Configure the server at its final address. |
+| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. When the entry lists `hosts`, the server's host (with its port when that is not 443 or 80) must be one of them, or the server is not dialed. |
+| `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
+| `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder; the object form without a `credential` is refused. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
+| `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist while the server runs. |
+| `tools` | Required | The tool names offered, or `["*"]`. Nothing outside the list is offered or callable. |
+| `skills` | None | The skills that may use the server, or `["*"]` for every skill. It is a limit: no other skill gets the server, whatever its front matter names. Without it, the server goes to the skills of the scope whose front matter names it, with `mcp: [<name>]`. |
+| `timeout` | `60s` | How long one call may last, at most `10m` |
+| `max_result_bytes` | `65536` | The largest result of a call, at most `1048576` |
+
+A server with a `skills` list goes to the skills it names (or to every skill, with `"*"`) and to no other. A skill that names such a server in its own `mcp:` list without being on the server's list does not get it: its tools are not offered or callable, the server is not contacted, and the subagent's `mcp tools` step says the server is not available and why. A name on the list of a server in the org's object does not cover a skill from a repository's `.factory/skills/`, whatever the skill is called: whoever can change that repository's default branch chooses its name, so such a skill is refused the server the same way. A server in the repository's own object covers that repository's skills by name, `.factory` ones included, which is how an admin gives one of them a server; a list of `"*"` covers every skill. A server without a `skills` list goes to every skill whose `mcp:` list names it, a `.factory` skill included, with the server's credential behind its tools, so list the skills of a server that not every skill should reach. A server that only one repository's skills should reach can also live in that repository's object, not the org's: sessions of other repositories never see it. A subagent's servers are connected when it first lists or calls their tools. A local server stops, and its `egress` hosts and credentials leave the sandbox's policy, when the subagent finishes an attempt, before the goal critic's checks run the repository's code in the sandbox; if the critic sends the work back, the server starts again at the subagent's next call of one of its tools. A remote server stays connected until the subagent's run ends. The subagents of an untrusted request get no MCP tools. A dry run (an eval, a skill test, an eval from history) never reaches a server: an eval case can give canned answers in its `case.yaml` (`mcp: {linear: {get_issue: {text: "…"}}}`), and any other call answers that the tool is not available in a dry run.
+
+A local server whose `env` names a credential does not start in a session on a fork's pull request (or one whose pull request cannot be read): the fork's code runs in the same sandbox and could use the credential while the server runs. Its tools are left out, and the `mcp tools` step and the audit log (`mcp.skip`) say why; remote servers and local servers without a credential are offered as usual.
+
+A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
+
+See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/mcp
+    content:
+      servers:
+        linear:
+          url: https://mcp.example.com/mcp
+          credential: linear
+          tools: [list_issues, get_issue, create_issue]
+          skills: [triage, fix-bug]
+          timeout: 60s
+          max_result_bytes: 65536
+        github-tools:
+          command: [npx, -y, "@acme/github-mcp@1.4.2"]
+          env:
+            GITHUB_TOKEN: {credential: github-pat, hosts: [api.github.com]}
+            LOG_LEVEL: warn
+          egress: [api.github.com, registry.npmjs.org]
+          tools: ["*"]
+  - scope: repo:github/acme/api
+    object: settings/mcp
+    content:
+      servers:
+        linear:
+          url: https://mcp.example.com/mcp
+          credential: linear
+          tools: [get_issue]
+          skills: [triage]
 ```
 
 ## settings/reports

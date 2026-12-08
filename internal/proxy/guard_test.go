@@ -208,3 +208,36 @@ func TestNewRefusesABadPrivateHost(t *testing.T) {
 		assert.Error(t, err, h)
 	}
 }
+
+// Neither AllowPrivate nor a matching PrivateHosts entry opens the link-local
+// and metadata addresses: the sandbox gets 403 and nothing is dialed.
+func TestLinkLocalIsRefusedWhateverIsAllowed(t *testing.T) {
+	for name, set := range map[string]func(*Options){
+		"allow_private": func(o *Options) { o.AllowPrivate = true },
+		"private_hosts": func(o *Options) {
+			o.AllowPrivate = false
+			o.PrivateHosts = []string{"metadata.test", "169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, set)
+			f.set(Policy{
+				SandboxID: "sb1", Token: "tok",
+				EgressAllow: []string{"169.254.169.254", "100.100.100.200", "fd00:ec2::254", "metadata.test"},
+			})
+			f.mu.Lock()
+			f.names["metadata.test"] = net.ParseIP("169.254.169.254")
+			f.mu.Unlock()
+			c := f.client("sb1", "tok", true)
+			for _, authority := range []string{"169.254.169.254:80", "100.100.100.200:80", "[fd00:ec2::254]:80", "[fe80::1]:80", "metadata.test:80"} {
+				code, _ := f.rawConnect(authority, "sb1", "tok")
+				assert.Equal(t, http.StatusForbidden, code, authority)
+			}
+			status, _ := get(t, c, "http://169.254.169.254/latest/meta-data/")
+			assert.Equal(t, http.StatusForbidden, status)
+			status, _ = get(t, c, "http://metadata.test/latest/meta-data/")
+			assert.Equal(t, http.StatusForbidden, status)
+			assert.Equal(t, ReasonBlockedAddress, f.lastDecision().Reason)
+		})
+	}
+}

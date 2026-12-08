@@ -56,6 +56,9 @@ type fakeEvals struct {
 	noFixtures bool
 	rate       func(d *store.SkillDraft) float64
 	started    []string // the authors of the drafts evaluated
+	// cfg, when set, gives each case a session that pinned the revisions
+	// an eval of the draft reads now, as eval.Runner's sessions do.
+	cfg *config.Manager
 }
 
 func (f *fakeEvals) HasFixtures(string) bool { return !f.noFixtures }
@@ -69,6 +72,25 @@ func (f *fakeEvals) Start(ctx context.Context, skill, draftID, author string) (s
 	rate := f.rate(d)
 	run := &store.EvalRun{Skill: skill, DraftID: draftID, Author: author, Status: "done", PassRate: rate,
 		Cases: []store.EvalCase{{Name: "adder", Passed: rate >= 1, Attempts: 1}, {Name: "subtractor", Passed: rate > 0, Attempts: 1}}}
+	if f.cfg != nil {
+		for i := range run.Cases {
+			ses, err := f.st.Enqueue(ctx, store.Request{Surface: "eval", Kind: store.KindEval, Skill: skill, DraftID: draftID, DryRun: true,
+				Text: run.Cases[i].Name, Actor: store.Actor{ID: author, Trusted: true}})
+			if err != nil {
+				return "", err
+			}
+			// What run.load pins for the eval of a draft.
+			snap := f.cfg.Snapshot("")
+			if repo, ok := strings.CutPrefix(d.Scope, "repo:"); ok {
+				f.cfg.AgentsFor(ctx, snap, repo, nil)
+			}
+			ses.Status, ses.Revisions = store.SessionSucceeded, snap.Revisions
+			if err := f.st.UpdateSession(ctx, ses); err != nil {
+				return "", err
+			}
+			run.Cases[i].SessionID = ses.ID
+		}
+	}
 	if err := f.st.PutEvalRun(ctx, run); err != nil {
 		return "", err
 	}
@@ -90,8 +112,14 @@ func rates(inUse, proposal float64) func(*store.SkillDraft) float64 {
 // fix-add, self-improvement turned on for it, and evals that finish at once.
 func improveHarness(t *testing.T, recordings string, evalRate func(*store.SkillDraft) float64) (*harness, *fakeEvals, *fakeChat) {
 	t.Helper()
+	return improveHarnessOn(t, recordings, evalRate, nil)
+}
+
+// improveHarnessOn is improveHarness with forges.
+func improveHarnessOn(t *testing.T, recordings string, evalRate func(*store.SkillDraft) float64, forges map[string]forge.Forge) (*harness, *fakeEvals, *fakeChat) {
+	t.Helper()
 	slack := &fakeChat{}
-	h := newHarness(t, recordings, nil, map[string]chat.Adapter{"slack": slack})
+	h := newHarness(t, recordings, forges, map[string]chat.Adapter{"slack": slack})
 	h.putSkill("fix-add", map[string]string{"SKILL.md": fixAddSkill, "goals.yaml": fixAddGoals, "kit.yaml": "resources: { cpu: \"1\" }\n"})
 	evals := &fakeEvals{st: h.store, rate: evalRate}
 	h.engine.Evals = evals
@@ -110,8 +138,14 @@ func (h *harness) improvement(scope string, s config.ImprovementSettings) {
 // with the verdict, and a skill.run audit entry.
 func (h *harness) rejectedRun(failure, output string) string {
 	h.t.Helper()
+	return h.rejectedRunOn("", failure, output)
+}
+
+// rejectedRunOn is rejectedRun for a session of a repository.
+func (h *harness) rejectedRunOn(repo, failure, output string) string {
+	h.t.Helper()
 	ctx := context.Background()
-	ses, err := h.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Text: "the adder is wrong",
+	ses, err := h.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: repo, Text: "the adder is wrong",
 		Actor: store.Actor{ID: "ana", Trusted: true}})
 	require.NoError(h.t, err)
 	rev, ok := h.cfg.Active(store.ScopeOrg, config.ObjSkillPrefix+"fix-add")
@@ -820,4 +854,108 @@ func TestRejectingAProposalWhileItIsWrittenStopsIt(t *testing.T) {
 	assert.Empty(t, slack.posts)
 	assert.Equal(t, store.SessionSucceeded, h.session(ses.ID).Status)
 	assert.Equal(t, "proposal_closed", h.session(ses.ID).Result.Outcome)
+}
+
+// An eval of the version in use is reused for a later proposal of the same
+// files, for seven days. It ran on the engine settings/agents gave the
+// skill then, and the proposal's own eval runs on what the object says
+// now, so after an admin changes settings/agents (the organization's, or
+// the repository's for a repository's proposal) the two would be measured
+// on different engines. A baseline whose sessions pinned other revisions
+// of settings/agents than the proposal's eval reads is not reused: the
+// version in use is evaluated again.
+func TestABaselineFromOtherAgentSettingsIsNotReused(t *testing.T) {
+	engines := func(model string) config.AgentSettings {
+		return config.AgentSettings{Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: model,
+			Price: &config.EnginePrice{InputPerMTok: 3, OutputPerMTok: 15}}}}
+	}
+	for name, scope := range map[string]string{"the organization's proposal": store.ScopeOrg, "a repository's proposal": store.RepoScope(repoID)} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			// The proposal passes fewer cases than the version in use, so it
+			// is closed and the version in use stays what it was.
+			f, _ := newForgeWith(t, map[string]string{"README.md": "The adder.\n"})
+			h, evals, _ := improveHarnessOn(t, improveAnswer("", improvedSkill, ""), rates(1, 0.5), map[string]forge.Forge{"forgejo": f})
+			evals.cfg = h.cfg
+			put := func(scope, object string, v any) {
+				t.Helper()
+				_, err := h.cfg.Put(ctx, scope, object, v, "admin@acme.test", "")
+				require.NoError(t, err)
+			}
+			if scope != store.ScopeOrg {
+				enableRepo(t, h, config.RepoEntry{})
+				h.improvement(scope, config.ImprovementSettings{Enabled: true, Skills: []string{"fix-add"}})
+			}
+			put(store.ScopeOrg, config.ObjAgents, engines("claude-opus-5-5"))
+			propose := func() store.Proposal {
+				t.Helper()
+				for i := 0; i < 3; i++ {
+					h.rejectedRunOn(repoOf(scope), `check "tests pass" failed (exit 1)`, "expected 5, got 6")
+				}
+				evals.started = nil
+				_, _, err := h.engine.StartImprovement(ctx, scope, "fix-add", "cli", store.Actor{ID: "token:ana"})
+				require.NoError(t, err)
+				h.drain()
+				got := h.proposals(scope)[0]
+				require.Equal(t, store.ProposalDidNotHoldUp, got.Status, got.Note)
+				return got
+			}
+			both := []string{store.ProposalAuthor, core.BaselineAuthor}
+
+			first := propose()
+			assert.Equal(t, both, evals.started)
+
+			// Nothing an eval's engine depends on changed: the baseline is reused.
+			put(store.ScopeOrg, config.ObjLimits, config.Limits{Triggers: map[string]config.TriggerLimit{store.KindChat: {MaxRunning: 3}}})
+			second := propose()
+			assert.Equal(t, []string{store.ProposalAuthor}, evals.started, "the version in use is not evaluated again")
+			assert.Equal(t, first.BaselineRunID, second.BaselineRunID)
+
+			// An admin changes the scope's settings/agents.
+			if scope == store.ScopeOrg {
+				put(scope, config.ObjAgents, engines("claude-sonnet-5-5"))
+			} else {
+				put(scope, config.ObjAgents, config.AgentSettings{Skills: map[string]string{"fix-add": "claude-code"}})
+			}
+			third := propose()
+			assert.Equal(t, both, evals.started, "the version in use is evaluated again, on what the proposal's eval reads")
+			assert.NotEqual(t, first.BaselineRunID, third.BaselineRunID)
+
+			// The new baseline is reused in its turn.
+			fourth := propose()
+			assert.Equal(t, []string{store.ProposalAuthor}, evals.started)
+			assert.Equal(t, third.BaselineRunID, fourth.BaselineRunID)
+
+			if scope != store.ScopeOrg {
+				// The organization's object is under a repository's, so its change counts too.
+				put(store.ScopeOrg, config.ObjAgents, engines("claude-sonnet-5-5"))
+				assert.NotEqual(t, third.BaselineRunID, propose().BaselineRunID)
+				assert.Equal(t, both, evals.started)
+			}
+		})
+	}
+}
+
+// A baseline whose sessions cannot be read says nothing about the engine
+// it ran on, so it is not reused.
+func TestABaselineWithoutItsSessionsIsNotReused(t *testing.T) {
+	h, evals, _ := improveHarness(t, improveAnswer("", improvedSkill, ""), rates(1, 0.5))
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		h.rejectedRuns(3)
+		evals.started = nil
+		_, _, err := h.engine.StartImprovement(ctx, store.ScopeOrg, "fix-add", "cli", store.Actor{ID: "token:ana"})
+		require.NoError(t, err)
+		h.drain()
+		assert.Equal(t, []string{store.ProposalAuthor, core.BaselineAuthor}, evals.started, "proposal %d", i+1)
+	}
+}
+
+// repoOf is the repository of a repository's scope, and empty for the org's.
+func repoOf(scope string) string {
+	repo, _ := strings.CutPrefix(scope, "repo:")
+	if scope == store.ScopeOrg {
+		return ""
+	}
+	return repo
 }

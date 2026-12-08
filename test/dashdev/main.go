@@ -53,8 +53,13 @@ const recordings = `
     - json: { propose: false, summary: "", skill_md: "", goals_yaml: "", changes: [], reason: "The demo stack has no model: nothing is proposed." }
 `
 
+// noAgents leaves settings/agents and settings/mcp unwritten. kōjō does not
+// seed them, so this is how their pages look on a new install.
+var noAgents bool
+
 func main() {
 	listen := flag.String("listen", "localhost:8088", "address to serve the dashboard on")
+	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents and settings/mcp unwritten, as on a new install")
 	flag.Parse()
 	if err := run(*listen); err != nil {
 		fmt.Fprintln(os.Stderr, "dashdev:", err)
@@ -129,7 +134,11 @@ func run(listen string) error {
 		return err
 	}
 	log.Info("dashboard demo", "url", "http://"+listen)
-	srv := &http.Server{Addr: listen, Handler: dash.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	handler, err := fakeAgentAPI(dash.Handler(), cfg)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	// Stop on Ctrl-C and on SIGTERM, so a script can stop it cleanly.
 	sigctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -176,6 +185,11 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	// seeded first: it is claimed and released to wait like a real one.
 	if err := seedPlan(ctx, st, cfg, repo); err != nil {
 		return err
+	}
+	if !noAgents {
+		if err := seedAgents(ctx, cfg); err != nil {
+			return err
+		}
 	}
 
 	type demo struct {
@@ -334,6 +348,9 @@ func seed(ctx context.Context, st store.Store, cfg *config.Manager) error {
 	}
 	// A session a Sentry alert started (alerts.go), and one a Datadog
 	// monitor started (datadog.go).
+	if err := seedAgentRun(ctx, st, repo, snap.Revisions); err != nil {
+		return err
+	}
 	if err := seedAlert(ctx, st, repo, snap.Revisions); err != nil {
 		return err
 	}

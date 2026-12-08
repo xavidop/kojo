@@ -33,6 +33,9 @@ type Metrics struct {
 	budgetWaits    *prometheus.CounterVec
 	budgetStops    *prometheus.CounterVec
 	configProps    *prometheus.CounterVec
+	mcpCalls       *prometheus.CounterVec
+	agentRuns      *prometheus.CounterVec
+	agentSeconds   *prometheus.HistogramVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -82,11 +85,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		configProps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_config_proposals_total",
 			Help: "Edits of a repository's settings kept in .factory/ that became pull requests, by object and outcome."},
 			[]string{"object", "outcome"}),
+		mcpCalls: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_mcp_calls_total",
+			Help: "Calls of external MCP servers' tools, by server and outcome: ok, tool_error (the tool reported a failure), failed (no answer), refused (not listed for the server) or dry_run (answered without a server)."},
+			[]string{"server", "outcome"}),
+		agentRuns: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_agent_runs_total",
+			Help: "Runs of a skill on a coding-agent CLI, by engine and outcome: ok, error, timeout, cancelled, step_limit, skill_limit, budget or unverified_tools."},
+			[]string{"engine", "outcome"}),
+		agentSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_agent_run_seconds",
+			Help: "Time a coding-agent CLI ran for one attempt of a skill, by engine.", Buckets: prometheus.ExponentialBuckets(5, 2, 12)},
+			[]string{"engine"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds)
 	}
 	return m
 }
@@ -95,6 +107,15 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 // opened, updated or refused (ProposeFactoryChange), by object (and move).
 func (m *Metrics) configProposal(object, outcome string) {
 	m.configProps.WithLabelValues(object, outcome).Inc()
+}
+
+// mcpCall counts a call of an MCP server's tool (mcptools.go).
+func (m *Metrics) mcpCall(server, outcome string) { m.mcpCalls.WithLabelValues(server, outcome).Inc() }
+
+// agentRun counts a coding-agent CLI's run and its duration (agentrun.go).
+func (m *Metrics) agentRun(engine, outcome string, d time.Duration) {
+	m.agentRuns.WithLabelValues(engine, outcome).Inc()
+	m.agentSeconds.WithLabelValues(engine).Observe(d.Seconds())
 }
 
 func boolLabel(b bool) string {

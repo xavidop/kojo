@@ -243,10 +243,10 @@ func (s *sbxSandbox) ApplyPolicy(ctx context.Context, p sandbox.Policy) error {
 	for _, w := range wantServices {
 		i := slices.IndexFunc(st.Services, func(k Service) bool { return k.Name == w.Name })
 		if i < 0 {
-			return fmt.Errorf("sbx: credential %q on %s is not in the kit sandbox %s was created with; sbx fixes credential routes at creation, so this needs a new sandbox", w.Credential, w.Host, s.id)
+			return fmt.Errorf("sbx: credential %q on %s is not in the kit sandbox %s was created with; sbx fixes credential routes at creation, so this needs a new sandbox created with it: %w", w.Credential, w.Host, s.id, sandbox.ErrCredentialFixed)
 		}
 		if !strings.EqualFold(st.Services[i].Header, w.Header) {
-			return fmt.Errorf("sbx: credential %q on %s now uses header %s, the sandbox was created with %s; this needs a new sandbox", w.Credential, w.Host, w.Header, st.Services[i].Header)
+			return fmt.Errorf("sbx: credential %q on %s now uses header %s, the sandbox was created with %s; this needs a new sandbox: %w", w.Credential, w.Host, w.Header, st.Services[i].Header, sandbox.ErrCredentialFixed)
 		}
 	}
 	want, err := kitAllow(p.EgressAllow, wantServices)

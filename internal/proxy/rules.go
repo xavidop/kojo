@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/sandbox"
 )
 
@@ -151,21 +152,11 @@ func normalizePattern(entry string) (string, error) {
 }
 
 // normalizeHost prepares a request's host for matching.
-func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
-}
+func normalizeHost(host string) string { return netguard.NormalizeHost(host) }
 
 // matchHost reports whether host (normalized) matches pattern: the same
 // name, or any subdomain of example.com for "*.example.com".
-func matchHost(pattern, host string) bool {
-	if pattern == host {
-		return true
-	}
-	if suffix, ok := strings.CutPrefix(pattern, "*"); ok && strings.HasPrefix(suffix, ".") {
-		return len(host) > len(suffix) && strings.HasSuffix(host, suffix)
-	}
-	return false
-}
+func matchHost(pattern, host string) bool { return netguard.MatchHost(pattern, host) }
 
 // allows reports whether the sandbox may reach host on port. An empty
 // allowlist denies everything.

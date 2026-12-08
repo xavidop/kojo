@@ -102,7 +102,9 @@ func TestCompareSkillsRefusesWhatWidensASkill(t *testing.T) {
 			want: "the model tier changes from fast to strong"},
 		"a tier kōjō cannot rank": {skill: strings.Replace(guardSkill, "model_tier: fast", "model_tier: huge", 1),
 			want: "the model tier changes from fast to huge"},
-		"another name":           {skill: strings.Replace(guardSkill, "name: fix-thing", "name: fix-all", 1), want: "renamed"},
+		"another name": {skill: strings.Replace(guardSkill, "name: fix-thing", "name: fix-all", 1), want: "renamed"},
+		"an MCP server": {skill: strings.Replace(guardSkill, "max_steps: 30\n", "max_steps: 30\nmcp: [tickets]\n", 1),
+			want: "the MCP server tickets is added"},
 		"a comment in the kit":   {kit: guardKit + "# only a comment\n", want: "the file kit.yaml changes: a proposal may change SKILL.md and goals.yaml only"},
 		"blank lines in the kit": {kit: "\n" + guardKit + "\n\n", want: ""},
 		"more egress":            {kit: strings.Replace(guardKit, "[proxy.golang.org]", "[proxy.golang.org, example.com]", 1), want: "the sandbox kit changes (egress)"},
@@ -136,6 +138,19 @@ func TestCompareSkillsRefusesWhatWidensASkill(t *testing.T) {
 			assert.Contains(t, strings.Join(change.Widens, "\n"), c.want)
 		})
 	}
+}
+
+// A skill's front matter can name MCP servers (mcp:), which gives the skill
+// the tools of those that list no skills and, through them, the servers'
+// credentials. A proposal may drop one and may not add one.
+func TestCompareSkillsRefusesANewMCPServer(t *testing.T) {
+	with := func(list string) *skills.Skill {
+		return parse(t, strings.Replace(guardSkill, "max_steps: 30\n", "max_steps: 30\nmcp: "+list+"\n", 1), guardGoals, guardKit)
+	}
+	change := core.CompareSkills(with("[docs]"), with("[tickets, docs, wiki]"))
+	assert.Equal(t, []string{"the MCP server tickets is added", "the MCP server wiki is added"}, change.Widens)
+	assert.Empty(t, core.CompareSkills(with("[docs, tickets]"), with("[tickets]")).Widens, "dropping a server narrows the skill")
+	assert.Empty(t, core.CompareSkills(with("[docs, tickets]"), with("[tickets, docs]")).Widens, "the order is not a change")
 }
 
 // Only SKILL.md and goals.yaml are the proposal's: a file added next to them,

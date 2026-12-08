@@ -7,6 +7,8 @@ import (
 	"net"
 	"syscall"
 	"time"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 // ErrBlockedAddress marks a destination the proxy refuses to dial because it
@@ -15,52 +17,8 @@ import (
 // cloud metadata service, the host, or the network kojo itself runs in.
 var ErrBlockedAddress = errors.New("proxy: destination address is not public")
 
-// reserved lists the non-public ranges net.IP has no predicate for.
-var reserved = mustCIDRs(
-	"0.0.0.0/8",       // "this network"
-	"100.64.0.0/10",   // carrier-grade NAT
-	"192.0.0.0/24",    // IETF protocol assignments
-	"192.0.2.0/24",    // documentation
-	"198.18.0.0/15",   // benchmarking
-	"198.51.100.0/24", // documentation
-	"203.0.113.0/24",  // documentation
-	"240.0.0.0/4",     // reserved, and broadcast
-	"2001:db8::/32",   // documentation
-)
-
-// nat64 is the well-known prefix that embeds an IPv4 address.
-var nat64 = mustCIDRs("64:ff9b::/96")[0]
-
-func mustCIDRs(cidrs ...string) []*net.IPNet {
-	out := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		_, n, err := net.ParseCIDR(c)
-		if err != nil {
-			panic(err)
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
 // publicIP reports whether ip is an address on the public internet.
-func publicIP(ip net.IP) bool {
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-	} else if nat64.Contains(ip) {
-		return publicIP(net.IP(ip[12:16]))
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
-		return false
-	}
-	for _, n := range reserved {
-		if n.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
+func publicIP(ip net.IP) bool { return netguard.Public(ip) }
 
 // Resolver looks up the addresses of a host. Options.Resolver replaces the
 // system resolver with one.
@@ -120,7 +78,7 @@ func check(ip net.IP, private bool) error {
 	if ip == nil {
 		return fmt.Errorf("%w: not an IP address", ErrBlockedAddress)
 	}
-	if !private && !publicIP(ip) {
+	if !netguard.Allowed(ip, private) {
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, ip)
 	}
 	return nil

@@ -112,7 +112,7 @@ func TestEverySectionHasAnExample(t *testing.T) {
 	boot := reflect.TypeOf(config.Boot{})
 	for i := range boot.NumField() {
 		f := boot.Field(i)
-		if f.Type.Kind() != reflect.Struct {
+		if k := f.Type.Kind(); k != reflect.Struct && k != reflect.Map {
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")

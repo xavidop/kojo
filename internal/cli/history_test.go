@@ -95,6 +95,19 @@ func TestEvalHistory(t *testing.T) {
 	assert.Equal(t, "go test ./...", started["test_cmd"])
 	assert.InDelta(t, 3, started["limit"], 0)
 	assert.Equal(t, time.Now().UTC().AddDate(0, 0, -30).Format(time.DateOnly), started["since"])
+	assert.NotContains(t, started, "engine", "no engine was named, so settings/agents decides")
+
+	// --engine goes with the run: its cases' sessions run on that engine.
+	code, _, errOut = run(t, with("--limit", "3", "--validate-only", "--engine", "codex")...)
+	require.Equal(t, cli.ExitOK, code, errOut)
+	assert.Equal(t, "codex", started["engine"])
+
+	// A name that is no engine is refused before anything is started.
+	started = nil
+	code, _, errOut = run(t, with("--limit", "3", "--validate-only", "--engine", "nope")...)
+	assert.Equal(t, cli.ExitUsage, code)
+	assert.Contains(t, errOut, "--engine")
+	assert.Nil(t, started)
 
 	// Without --yes and without an answer, nothing runs.
 	code, _, errOut = run(t, with("--limit", "3")...)

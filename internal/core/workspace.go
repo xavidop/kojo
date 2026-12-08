@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xavidop/kojo/internal/sandbox"
@@ -188,7 +190,7 @@ func (r *run) sandboxFor(ctx context.Context, parent string, sk *skills.Skill) (
 		// skills on this image may need. The egress allowlist stays this
 		// skill's, and is narrowed again before each skill runs.
 		createSpec := spec
-		createSpec.Policy.Credentials = r.withHistoryCredentials(r.withLinkedCredentials(r.withReferenceCredentials(r.credentialsFor(spec.Image, spec.Policy.Credentials))))
+		createSpec.Policy.Credentials = r.withHistoryCredentials(r.withLinkedCredentials(r.withReferenceCredentials(r.credentialsFor(ctx, spec.Image, spec.Policy.Credentials))))
 		_, done := r.step(ctx, parent, store.StepSandbox, "create sandbox", map[string]any{
 			"driver": r.e.Driver.Name(), "image": spec.Image, "skill": sk.Name, "needs_docker": spec.NeedsDocker,
 			"egress": spec.Policy.EgressAllow})
@@ -270,12 +272,12 @@ func (r *run) currentSandbox(ctx context.Context) (sandbox.Sandbox, error) {
 }
 
 // credentialsFor returns the union of the credentials the session's usable
-// skills declare for sandboxes of the given image, starting from base.
-func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandbox.CredentialRef {
-	out := append([]sandbox.CredentialRef{}, base...)
-	index := map[string]int{}
-	for i, c := range out {
-		index[c.Name] = i
+// skills may give sandboxes of the given image, starting from base.
+func (r *run) credentialsFor(ctx context.Context, image string, base []sandbox.CredentialRef) []sandbox.CredentialRef {
+	fork := sync.OnceValue(func() bool { return r.holdsForkCode(ctx) })
+	out := make([]sandbox.CredentialRef, 0, len(base))
+	for _, c := range base {
+		out = mergeCredential(out, c)
 	}
 	for _, sk := range r.usable() {
 		img := sk.Kit.Image
@@ -285,21 +287,76 @@ func (r *run) credentialsFor(image string, base []sandbox.CredentialRef) []sandb
 		if img != image {
 			continue
 		}
-		for _, c := range r.policyFor(sk).Credentials {
-			i, ok := index[c.Name]
-			if !ok {
-				index[c.Name] = len(out)
-				out = append(out, sandbox.CredentialRef{Name: c.Name, Hosts: append([]string{}, c.Hosts...), Scope: c.Scope})
-				continue
-			}
-			for _, h := range c.Hosts {
-				if !contains(out[i].Hosts, h) {
-					out[i].Hosts = append(out[i].Hosts, h)
-				}
-			}
+		for _, c := range r.skillCredentials(ctx, sk, fork) {
+			out = mergeCredential(out, c)
 		}
 	}
 	return out
+}
+
+// skillCredentials are the credentials a skill's run may give its sandbox:
+// its kit's (with the forge's clone credential), and those its run adds
+// later, the command servers' of settings/mcp it may use and the key of the
+// coding-agent CLI it runs on (agentrun.go). fork says whether the
+// workspace holds a fork's code (holdsForkCode); it is asked only when a
+// credential depends on it.
+func (r *run) skillCredentials(ctx context.Context, sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
+	out := append(slices.Clone(r.policyFor(sk).Credentials), r.mcpCredentials(sk, fork)...)
+	return append(out, r.engineCredentials(ctx, sk, fork)...)
+}
+
+// mergeCredential adds c to refs: a new name is appended, a known one gets
+// the hosts it lacks (keeping its scope). refs is changed in place; the
+// host lists of its entries and of c are copied, never written to, so a
+// list shared with a kit or a policy stays as it was.
+//
+// A reference with a header of its own (an engine's key, sent the way its
+// CLI sends it) stays apart from one of the same name that uses the
+// credential's header, and on the hosts they share it wins: a credential is
+// sent one way on a host (sbx refuses one resolved twice for a host, and
+// kojo-proxy would set both headers there). A reference left with no host
+// is dropped.
+func mergeCredential(refs []sandbox.CredentialRef, c sandbox.CredentialRef) []sandbox.CredentialRef {
+	c.Hosts = slices.Clone(c.Hosts)
+	shared := func(hosts []string) func(string) bool {
+		return func(h string) bool { return contains(hosts, h) }
+	}
+	taken := false // every host of c is another reference's
+	out := refs[:0]
+	for _, x := range refs {
+		if x.Name == c.Name && (x.Header != c.Header || x.Format != c.Format) {
+			switch {
+			case c.Header != "" && x.Header == "" && slices.ContainsFunc(x.Hosts, shared(c.Hosts)):
+				x.Hosts = slices.DeleteFunc(slices.Clone(x.Hosts), shared(c.Hosts))
+				if len(x.Hosts) == 0 {
+					continue
+				}
+			case x.Header != "" && slices.ContainsFunc(c.Hosts, shared(x.Hosts)):
+				c.Hosts = slices.DeleteFunc(c.Hosts, shared(x.Hosts))
+				taken = len(c.Hosts) == 0
+			}
+		}
+		out = append(out, x)
+	}
+	refs = out
+	if taken {
+		return refs
+	}
+	i := slices.IndexFunc(refs, func(x sandbox.CredentialRef) bool {
+		return x.Name == c.Name && x.Header == c.Header && x.Format == c.Format
+	})
+	if i < 0 {
+		return append(refs, c)
+	}
+	merged := refs[i]
+	merged.Hosts = slices.Clone(merged.Hosts)
+	for _, h := range c.Hosts {
+		if !contains(merged.Hosts, h) {
+			merged.Hosts = append(merged.Hosts, h)
+		}
+	}
+	refs[i] = merged
+	return refs
 }
 
 // carryOver copies the workspace from the sandbox that has its latest state

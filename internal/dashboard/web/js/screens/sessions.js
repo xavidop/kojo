@@ -9,6 +9,7 @@ import { emptyState, loader } from '../components/states.js';
 import { checkbox, field, numberInput, selectInput, textArea } from '../components/form.js';
 import { openDialog } from '../components/dialog.js';
 import { sessionsTable } from '../components/sessiontable.js';
+import { configuredEngines, latest } from '../engines.js';
 
 const PAGE = 50;
 const SURFACES = ['github', 'gitlab', 'forgejo', 'bitbucket', 'slack', 'dashboard', 'cli', 'mcp', 'schedule'];
@@ -97,10 +98,30 @@ function hrefFor(params) {
 
 async function runDialog() {
   const [repoIds, skills] = await Promise.all([enabledRepoIds().catch(() => []), orgSkills().catch(() => [])]);
-  const form = { repo: repoIds[0] || '', skill: '', text: '', number: undefined, is_pr: false, dry_run: false };
+  const form = { repo: repoIds[0] || '', skill: '', text: '', number: undefined, is_pr: false, dry_run: false, engine: '' };
+  const engines = await configuredEngines(form.repo);
+  // Rebuilt when the repository changes, since a repository may configure more.
+  const engineHost = h('div', null);
+  const drawEngine = (list) => {
+    if (form.engine && !list.includes(form.engine)) form.engine = '';
+    engineHost.replaceChildren(field('Engine', selectInput([{ value: '', label: 'Default' }, ...list.map((e) => ({ value: e, label: e }))], form.engine, {
+      'aria-label': 'Engine', onChange: (v) => { form.engine = v; },
+    }), { hint: 'Run every skill of this session on one coding-agent CLI. Default is what Settings, Agents says for each skill.' }));
+  };
+  drawEngine(engines);
+  const newest = latest();
 
   const body = h('div', null,
-    field('Repository', selectInput([...repoIds, { value: '', label: 'No repository' }], form.repo, { onChange: (v) => { form.repo = v; } }),
+    field('Repository', selectInput([...repoIds, { value: '', label: 'No repository' }], form.repo, {
+      // The list belongs to the repository selected now: an answer for an
+      // earlier choice that arrives late is dropped.
+      onChange: async (v) => {
+        form.repo = v;
+        const current = newest();
+        const list = await configuredEngines(v);
+        if (current()) drawEngine(list);
+      },
+    }),
       { hint: repoIds.length === 0 ? 'No repository is enabled yet. Enable one under Settings, Repositories.' : 'Only enabled repositories are listed.' }),
     field('Skill', selectInput([{ value: '', label: 'Let the orchestrator choose' }, ...skills.map((s) => s.name)], form.skill, {
       onChange: (v) => { form.skill = v; },
@@ -116,6 +137,7 @@ async function runDialog() {
         selectInput([{ value: 'issue', label: 'an issue' }, { value: 'pr', label: 'a pull request' }], 'issue', {
           'aria-label': 'The number is', onChange: (v) => { form.is_pr = v === 'pr'; },
         }))),
+    engineHost,
     h('div', { class: 'field' }, checkbox('Dry run', false, {
       hint: 'Nothing is pushed or posted. The diff stays in the session for you to read.',
       onChange: (v) => { form.dry_run = v; },
@@ -129,7 +151,7 @@ async function runDialog() {
       if (!form.text.trim() && !form.skill) throw new Error('Describe the task, or choose a skill to run.');
       const ses = await api.post('/sessions', {
         repo: form.repo, skill: form.skill, text: form.text.trim(),
-        number: form.number || 0, is_pr: !!form.number && form.is_pr, dry_run: form.dry_run,
+        number: form.number || 0, is_pr: !!form.number && form.is_pr, dry_run: form.dry_run, engine: form.engine,
       });
       navigate(`/sessions/${encodeURIComponent(ses.id)}`);
     },

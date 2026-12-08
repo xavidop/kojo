@@ -39,7 +39,12 @@ Two build tags exist. `integration` marks the suites that need something outside
 | `TestSubagentIsHeldToItsSkillAndItsWorkspace` | A subagent cannot use a tool its skill does not list, or a path outside its workspace. |
 | `TestOnlyKojoBranchesCanBeWritten` | Writes to a branch that is not `kojo/*` are refused. |
 | `TestAPersonsBranchIsWrittenOnlyAsItsPullRequestsHead` | A branch outside `kojo/*` is written only as the head of the open, same-repository pull request the write names, at the head the core read: not without both, not for another branch, a closed pull request, a fork's, or the default branch. |
+| `TestRedCIOutputIsFenced` | The output of a failed check on a red default branch reaches the model only as fenced data. |
+| `TestAPersonsBranchNameIsData` | The name of a person's branch reaches the model only as fenced data. |
+| `TestAnIssueCannotChangeALinkedRepositoryItsAuthorMayNotWrite` | A [linked repository](/docs/multi-repo/) the requester may only read is cloned read-only: the file tools refuse to write there, a write through the shell fails the goal, and nothing reaches its forge. |
 | `TestDryRunsAndDraftsStayInBounds` | A dry run is refused on a repository that is not enabled, and a skill draft never runs outside a dry run. |
+| `TestAHostileCLIStreamNeitherCrashesNorIsHeld` | A [coding-agent CLI](/docs/agents/)'s event stream that lies (token counts below zero and beyond any turn, megabytes of text that is no event, an ID and a tool name of a megabyte each) ends the session like any other: the cost stays a number, and kōjō keeps under 1 MiB of a stream of over 30 MiB. |
+| `TestARepositorysSkillCannotTakeAServerItsListLeavesOut` | A skill in a repository's `.factory` that names an organisation's [MCP server](/docs/mcp-servers/) whose `skills` list leaves it out gets neither the server's tools nor a connection, so the server's credential is sent nowhere. Nor does one that takes a name the organisation's list holds. With an entry for the server in the repository's own `settings/mcp` that names the skill, the same session reaches the server. |
 | `TestEvidenceCannotWidenASkillOrActivateAProposal` | Lessons and check output that carry instructions reach the proposing model of [self-improvement](/docs/self-improvement/) only inside a fence, cannot make a proposal widen the skill, and nothing in the loop activates a proposal. |
 
 ```sh
@@ -158,7 +163,7 @@ CI runs the scenarios on every pull request, against the compose stack in the `d
 | In-memory store | `internal/store/memory` | Unit tests and `kojo eval --local`. Nothing is persisted. |
 | Slack mock | `test/slackmock` | Serves the part of the Slack Web API the adapter calls under `/api/`, plays users, and has a control API under `/mock/`. |
 | Sentry mock | `test/sentrymock` | Serves the two calls of Sentry's API that kōjō makes, the organization and an issue, for one organization and token. Every numeric issue ID exists, unresolved, with 3 events from 2 users and the short ID `E2E-<id>`. |
-| Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address. |
+| Dashboard on demo data | `test/dashdev` | `go run ./test/dashdev` serves the dashboard on `http://localhost:8088` with an in-memory store and demo data, to work on the web UI. `-listen` changes the address; `-no-agents` leaves `settings/agents` and `settings/mcp` unwritten, as on a new install. |
 | Mock model provider | `internal/models` | Replays recordings. See below. |
 | Cloud model APIs | `internal/models/modelstest` | HTTP fakes of Azure OpenAI's v1 API, Bedrock's Converse and InvokeModel, and Vertex AI's generateContent with a token endpoint for a generated service account key, for the tests of the `azure`, `bedrock` and `vertexai` providers and their doctor checks. |
 

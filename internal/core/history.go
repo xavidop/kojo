@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -170,6 +171,28 @@ func withoutForge(p sandbox.Policy, cloneURL, forgeName string) sandbox.Policy {
 		}
 	}
 	return out
+}
+
+// offForge is a run's own addition to a policy (an engine's or a command
+// server's egress and credentials) as a history session may have it: hosts
+// that reach the forge are dropped, and so is a credential left with no
+// host. Any other session keeps all of it.
+func (r *run) offForge(hosts []string, creds ...sandbox.CredentialRef) ([]string, []sandbox.CredentialRef) {
+	if r.historyOf() == nil {
+		return hosts, creds
+	}
+	domains := forgeDomains(r.st.CloneURL)
+	keep := func(h string) bool {
+		return !slices.ContainsFunc(domains, func(d string) bool { return reaches(h, d) })
+	}
+	var outCreds []sandbox.CredentialRef
+	for _, c := range creds {
+		c.Hosts = slices.DeleteFunc(slices.Clone(c.Hosts), func(h string) bool { return !keep(h) })
+		if len(c.Hosts) > 0 {
+			outCreds = append(outCreds, c)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(hosts), func(h string) bool { return !keep(h) }), outCreds
 }
 
 // historyPolicy is the policy of a skill in a history session: its kit's,
@@ -829,11 +852,17 @@ func exitText(t store.TestRun) string {
 	return fmt.Sprintf("exit %d", t.ExitCode)
 }
 
+// tail is the end of s, at most n bytes after the mark, starting on a
+// character boundary.
 func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return "…" + s[len(s)-n:]
+	cut := len(s) - n
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return "…" + s[cut:]
 }
 
 // scoreResult rebuilds the result of another session of the case at the

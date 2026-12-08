@@ -124,6 +124,13 @@ func (r *run) report() string {
 // a pull request as the merge policy allows. Failed work is still delivered,
 // as a draft with a report.
 func (r *run) finalize(ctx context.Context) error {
+	// A CLI's run the checkpoint still names may be changing the workspace:
+	// nothing is read out of a sandbox, let alone published, until a skill's
+	// next start kills it. runAgent and runSkill end the session before
+	// this; it is the backstop (ruling R22).
+	if r.st.AgentRun != "" {
+		return fmt.Errorf("%w: the coding-agent CLI's run %s may still be running, so nothing is published", errCleanup, r.st.AgentRun)
+	}
 	req := r.ses.Request
 	passed := r.allPassed()
 	res := &store.SessionResult{Summary: r.st.Summary, Report: r.report(), Outputs: r.st.Outputs, Passed: passed, Plan: r.currentPlan()}
@@ -577,6 +584,21 @@ func (r *run) onFork(ctx context.Context) bool {
 	}
 	pr, err := f.GetPR(ctx, r.repo(), req.Number)
 	return err != nil || pr.Fork
+}
+
+// holdsForkCode reports whether the session's workspace holds code from a
+// fork: it works at the head of a fork's pull request (refs/pull/<n>/head),
+// as onFork says, rather than on the default branch after that pull request
+// merged. A pull request that cannot be read counts as a fork's. Nothing
+// that puts a secret within reach of every process in the sandbox may run
+// there, because the fork's code runs there too: a command MCP server
+// whose env names a credential (mcptools.go), or an engine's key
+// (docs/design.md §17.10).
+func (r *run) holdsForkCode(ctx context.Context) bool {
+	if r.ses.Request.AfterMerge {
+		return false
+	}
+	return r.onFork(ctx)
 }
 
 // capForFork keeps a pull request stacked on a fork's a draft that kōjō

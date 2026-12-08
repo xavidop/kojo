@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/agents"
+	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
@@ -120,4 +122,88 @@ func TestFrozenForgeKnowsNoLabelAdder(t *testing.T) {
 	by, err := f.LabelAddedBy(context.Background(), repo, n, "kojo:commit")
 	require.NoError(t, err)
 	assert.Empty(t, by)
+}
+
+// An engine's egress and a command MCP server's egress and credentials are
+// added to a policy during a run; in a history session they are kept off the
+// forge like the kit's, and a credential left with no host goes. Another
+// session keeps them whole.
+func TestHistorySessionKeepsTheForgeOutOfEngineAndMCPEgress(t *testing.T) {
+	const clone = "https://github.com/acme/api.git"
+	newRun := func(history bool) *run {
+		r := &run{ses: &store.Session{Repo: "github/acme/api"}, st: &state{CloneURL: clone}}
+		if history {
+			r.ses.Request.History = &store.HistoryRequest{}
+		}
+		return r
+	}
+	engine := func(r *run) sandbox.Policy {
+		ad, ok := agents.Get("claude-code")
+		require.True(t, ok)
+		c := &cliRun{r: r, ch: engineChoice{Name: "claude-code", Adapter: ad, Cfg: config.EngineConfig{Egress: []string{"github.com", "tools.example.com"}}}}
+		return c.enginePolicy()(sandbox.Policy{})
+	}
+	srv := config.NamedMCPServer{Name: "gh", MCPServer: config.MCPServer{
+		Egress: []string{"api.github.com", "tools.example.com"},
+		Env:    map[string]config.MCPEnv{"GH_TOKEN": {Credential: "ghtok", Hosts: []string{"api.github.com"}}},
+	}}
+
+	got := engine(newRun(true))
+	assert.Contains(t, got.EgressAllow, "tools.example.com")
+	assert.NotContains(t, got.EgressAllow, "github.com")
+	got = engine(newRun(false))
+	assert.Contains(t, got.EgressAllow, "github.com")
+
+	// The engine's own API host and key, when a base_url puts them on the
+	// forge, go the same way.
+	onForge := func(r *run) sandbox.Policy {
+		ad, ok := agents.Get("claude-code")
+		require.True(t, ok)
+		c := &cliRun{r: r, ch: engineChoice{Name: "claude-code", Adapter: ad,
+			Cfg: config.EngineConfig{Credential: "anthropic", BaseURL: "https://models.github.com"}}}
+		return c.enginePolicy()(sandbox.Policy{})
+	}
+	got = onForge(newRun(true))
+	assert.Empty(t, got.EgressAllow, "the API host is the forge's")
+	assert.Empty(t, got.Credentials, "and the key had that host only")
+	got = onForge(newRun(false))
+	assert.Equal(t, []string{"models.github.com"}, got.EgressAllow)
+	require.Len(t, got.Credentials, 1)
+	assert.Equal(t, "anthropic", got.Credentials[0].Name)
+	assert.Equal(t, []string{"models.github.com"}, got.Credentials[0].Hosts)
+
+	got = newRun(true).withServer(sandbox.Policy{}, srv)
+	assert.Equal(t, []string{"tools.example.com"}, got.EgressAllow)
+	assert.Empty(t, got.Credentials, "the credential was on the forge's host only")
+	got = newRun(false).withServer(sandbox.Policy{}, srv)
+	assert.Equal(t, []string{"api.github.com", "tools.example.com"}, got.EgressAllow)
+	require.Len(t, got.Credentials, 1)
+	assert.Equal(t, []string{"api.github.com"}, got.Credentials[0].Hosts)
+}
+
+// In a history eval nothing in the sandbox reaches the forge, so an engine
+// whose API is served there could not answer: the skill runs on kōjō's agent
+// with that reason, instead of starting a CLI that fails on the network.
+// Any other session, and an engine on another host, run the CLI.
+func TestHistoryEvalFallsBackFromAnEngineOnTheForge(t *testing.T) {
+	sk := &skills.Skill{Meta: skills.Meta{Name: "change", Tools: []string{skills.ToolExec, skills.ToolWriteFile}}}
+	choose := func(history bool, baseURL, clone string) engineChoice {
+		e := &Engine{NamedCredentials: map[string]config.NamedCredential{"anthropic": {Value: "k"}}}
+		r := &run{e: e, ses: &store.Session{Repo: "github/acme/api", Request: store.Request{Actor: store.Actor{ID: "ana", Trusted: true}}},
+			st: &state{CloneURL: clone},
+			snap: &config.Snapshot{Agents: config.AgentSettings{Skills: map[string]string{"change": "claude-code"},
+				Engines: map[string]config.EngineConfig{"claude-code": {Credential: "anthropic", Model: "claude-opus-5-5", BaseURL: baseURL}}}}}
+		if history {
+			r.ses.Request.History = &store.HistoryRequest{}
+		}
+		return r.engineBefore(t.Context(), sk, true, func() bool { return false })
+	}
+	const clone = "https://github.com/acme/api.git"
+	ch := choose(true, "https://models.github.com", clone)
+	assert.Equal(t, "the engine's API host models.github.com is on the forge, which a history eval does not reach", ch.Fallback)
+	assert.False(t, ch.cli())
+
+	assert.Empty(t, choose(false, "https://models.github.com", clone).Fallback, "another session reaches it")
+	assert.Empty(t, choose(true, "", clone).Fallback, "the provider's own host is not the forge's")
+	assert.Empty(t, choose(true, "https://models.github.com", "https://gitlab.example.com/acme/api.git").Fallback, "another forge")
 }

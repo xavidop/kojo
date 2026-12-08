@@ -13,6 +13,7 @@ import { toast } from '../components/toast.js';
 import { history } from '../components/history.js';
 import { gitBanner, proposalToast } from '../components/factory.js';
 import { stableJson } from '../components/json.js';
+import { readObject } from '../settings/object.js';
 import notFound from './notfound.js';
 
 const PAGES = {
@@ -28,6 +29,8 @@ const PAGES = {
   'self-improvement': () => import('../settings/improvement.js'),
   plan: () => import('../settings/plan.js'),
   reports: () => import('../settings/reports.js'),
+  agents: () => import('../settings/agents.js'),
+  mcp: () => import('../settings/mcp.js'),
 };
 
 export default function settings({ params, query }) {
@@ -42,16 +45,7 @@ export default function settings({ params, query }) {
   const body = loader(async () => {
     const mod = await PAGES[slug]();
     const meta = mod.meta;
-    let current = null;
-    let inherited = false;
-    try {
-      current = await api.get('/config/object', { scope, object: meta.object });
-    } catch (err) {
-      // A repository without its own value uses the organisation's.
-      if (!(err.notFound && scope !== 'org')) throw err;
-      current = await api.get('/config/object', { scope: 'org', object: meta.object });
-      inherited = true;
-    }
+    const { current, inherited } = await readObject(scope, meta);
     const extra = mod.load ? await mod.load(scope) : null;
     return { mod, meta, current, inherited, extra };
   }, ({ mod, meta, current, inherited, extra }) => {
@@ -75,8 +69,9 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   const gitManaged = !inherited && !!current.git_managed;
   const pending = gitManaged ? current.pending || null : null;
   // A repository that keeps the setting in .factory/ but has no revision
-  // yet starts from what its file holds.
-  const original = pending?.content ?? current.revision?.content ?? current.file;
+  // yet starts from what its file holds, and an object nobody saved yet
+  // from nothing: there is no change to save until something is entered.
+  const original = pending?.content ?? current.revision?.content ?? current.file ?? (current.absent ? {} : undefined);
   let message = '';
 
   const status = h('span', { class: 'faint', role: 'status' });
@@ -87,7 +82,11 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   let form = null;
   let touched = false;
   // An inherited value can always be saved: that is how an override starts.
-  const isDirty = () => inherited || stableJson(form.value()) !== stableJson(original);
+  // Not so for an object the repository's value is added to the
+  // organisation's of (meta.merged): its form starts empty, and saving it
+  // empty would write an override that says nothing.
+  const isDirty = () => (inherited && meta.merged ? stableJson(form.value()) !== stableJson({})
+    : inherited || stableJson(form.value()) !== stableJson(original));
   const update = () => {
     const dirty = isDirty();
     save.disabled = !editable || !dirty;
@@ -121,6 +120,13 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
       submit: async (e) => {
         e.preventDefault();
         set(problem);
+        // The browser's own validation is off (novalidate), so a form
+        // says what it will not save.
+        const bad = form.check?.();
+        if (bad) {
+          set(problem, banner('error', 'Not saved', h('p', null, bad)));
+          return;
+        }
         save.disabled = true;
         try {
           const r = await api.put('/config/object', { content: form.value(), message: message.trim() }, { query: { scope, object: meta.object } });
@@ -146,6 +152,8 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
   inherited && (meta.ownPerScope
     ? banner('', 'This repository has no value of its own',
       h('p', null, 'It does not inherit the organisation’s: what you see is the default. Saving here creates this repository’s value.'))
+    : meta.merged ? banner('', 'This repository has no entries of its own',
+      h('p', null, 'The organisation’s entries apply here. What you add here is added to them, and an entry of the same name replaces the organisation’s.'))
     : banner('', 'This repository uses the organisation’s value',
       h('p', null, 'What you see is the organisation’s setting. Saving here creates an override for this repository only.'))),
   gitManaged && gitBanner(meta.object === 'schedules' ? 'schedules.yaml' : 'factory.yaml', pending),

@@ -529,7 +529,7 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .trace__twist[hidden] { display: inline-flex !important; visibility: hidden; }
 .trace__text { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 0; }
 .kind { font: 11px/18px var(--mono); width: 62px; flex: none; color: var(--faint); }
-.kind--orchestrator, .kind--subagent, .kind--plan { color: var(--ink); font-weight: 700; }
+.kind--orchestrator, .kind--subagent, .kind--plan, .kind--agent { color: var(--ink); font-weight: 700; }
 .trace__name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; max-width: 46%; }
 .trace__preview { color: var(--steel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; }
 .trace__preview.mono { color: var(--ink); }

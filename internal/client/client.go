@@ -158,6 +158,8 @@ type NewSession struct {
 	Inputs  map[string]string `json:"inputs,omitempty"`
 	// Plan asks for a plan and a person's go-ahead before code changes.
 	Plan bool `json:"plan,omitempty"`
+	// Engine names the engine the session's skills run on.
+	Engine string `json:"engine,omitempty"`
 }
 
 // Run starts a session.
@@ -304,11 +306,15 @@ func (c *Client) Proposals(ctx context.Context, scope, skill string, open bool, 
 }
 
 // StartEval starts an eval of a skill and returns the run's ID.
-func (c *Client) StartEval(ctx context.Context, skill string) (string, error) {
+func (c *Client) StartEval(ctx context.Context, skill, engine string) (string, error) {
 	var out struct {
 		ID string `json:"id"`
 	}
-	return out.ID, c.do(ctx, http.MethodPost, "/evals", map[string]string{"skill": skill}, &out)
+	body := map[string]string{"skill": skill}
+	if engine != "" {
+		body["engine"] = engine
+	}
+	return out.ID, c.do(ctx, http.MethodPost, "/evals", body, &out)
 }
 
 // HistoryEval asks for an eval of a skill from a repository's history.
@@ -320,6 +326,8 @@ type HistoryEval struct {
 	// Since is a date (2026-06-01) or an RFC 3339 time; empty is the
 	// server's default.
 	Since string `json:"since,omitempty"`
+	// Engine names the engine the cases' sessions run on.
+	Engine string `json:"engine,omitempty"`
 }
 
 // StartHistoryEval starts mining and validating the cases of an eval from
@@ -437,6 +445,28 @@ func (c *Client) MinEvalPassRate(ctx context.Context) (float64, error) {
 func (c *Client) Limits(ctx context.Context) (json.RawMessage, error) {
 	var b []byte
 	return b, c.do(ctx, http.MethodGet, "/limits", nil, &b)
+}
+
+// Agents returns GET /agents as it came: the engines that apply, with
+// doctor's verdicts. repo is empty for the org.
+func (c *Client) Agents(ctx context.Context, repo string) (json.RawMessage, error) {
+	path := "/agents"
+	if repo != "" {
+		path += "?" + url.Values{"repo": {repo}}.Encode()
+	}
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, path, nil, &b)
+}
+
+// MCPServers returns GET /mcp/servers as it came: the servers that apply
+// in a scope ("org" or "repo:<id>"), with their live tools.
+func (c *Client) MCPServers(ctx context.Context, scope string) (json.RawMessage, error) {
+	path := "/mcp/servers"
+	if scope != "" {
+		path += "?" + url.Values{"scope": {scope}}.Encode()
+	}
+	var b []byte
+	return b, c.do(ctx, http.MethodGet, path, nil, &b)
 }
 
 // ConfigObject returns the active revision of a day-2 object of a scope

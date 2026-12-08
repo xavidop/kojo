@@ -458,6 +458,7 @@ func TestApplyPolicy(t *testing.T) {
 	// sbx fixes credential routes at creation.
 	err = sb.ApplyPolicy(ctx, sandbox.Policy{Credentials: []sandbox.CredentialRef{{Name: "npm", Hosts: []string{"registry.npmjs.org"}}}})
 	assert.ErrorContains(t, err, "needs a new sandbox")
+	assert.ErrorIs(t, err, sandbox.ErrCredentialFixed, "a caller can tell it from a failure that may pass")
 
 	err = sb.ApplyPolicy(ctx, sandbox.Policy{EgressAllow: []string{"*"}})
 	assert.ErrorContains(t, err, "invalid host")

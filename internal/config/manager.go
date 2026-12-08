@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +132,8 @@ type Snapshot struct {
 	RBAC         RBAC                `json:"rbac"`
 	Memory       MemorySettings      `json:"memory"`
 	Plan         PlanSettings        `json:"plan"`
+	Agents       AgentSettings       `json:"agents"`
+	MCP          MCPSettings         `json:"mcp"`
 	// Revisions are the revision IDs the snapshot was built from, by
 	// "scope/object".
 	Revisions map[string]string `json:"revisions"`
@@ -173,6 +176,22 @@ func (m *Manager) Snapshot(repo string) *Snapshot {
 			s.Revisions[key(store.RepoScope(repo), ObjMemory)] = id
 		}
 	}
+	// Agents: the org's object with the repository's laid over it key by key.
+	var agentRevs map[string]string
+	s.Agents, agentRevs = m.agentsAt(repo, func(scope string) (AgentSettings, string) {
+		var v AgentSettings
+		id, _ := m.get(scope, ObjAgents, &v)
+		return v, id
+	})
+	maps.Copy(s.Revisions, agentRevs)
+	// MCP servers: the org's, with the repository's added or replacing by name.
+	var mcpRevs map[string]string
+	s.MCP, mcpRevs = m.mcpAt(repo, func(scope string) (MCPSettings, string) {
+		var v MCPSettings
+		id, _ := m.get(scope, ObjMCP, &v)
+		return v, id
+	})
+	maps.Copy(s.Revisions, mcpRevs)
 	s.MergePolicy.ApplyDefaults()
 	// auto_merge is opt-in per repository, by an admin.
 	if s.MergePolicy.Mode == MergeAuto && !s.Repos.Repos[repo].AllowAutoMerge {
@@ -551,6 +570,8 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 	// the repository's), so the pinned ones are collected and applied after
 	// the loop.
 	pinnedMemory := map[string]*store.Revision{}
+	pinnedAgents := map[string]*store.Revision{}
+	pinnedMCP := map[string]*store.Revision{}
 	for k, id := range revisions {
 		if s.Revisions[k] == id {
 			continue
@@ -586,6 +607,12 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 		case ObjPlan:
 			s.Plan = PlanSettings{}
 			target = &s.Plan
+		case ObjAgents:
+			pinnedAgents[rev.Scope] = rev
+			continue
+		case ObjMCP:
+			pinnedMCP[rev.Scope] = rev
+			continue
 		default:
 			continue
 		}
@@ -608,9 +635,63 @@ func (m *Manager) SnapshotAt(ctx context.Context, repo string, revisions map[str
 			s.Memory.overlay(pick(store.RepoScope(repo)))
 		}
 	}
+	if len(pinnedAgents) > 0 {
+		var agentRevs map[string]string
+		s.Agents, agentRevs = m.agentsAt(repo, func(scope string) (AgentSettings, string) {
+			var v AgentSettings
+			if rev, ok := pinnedAgents[scope]; ok && json.Unmarshal(rev.Content, &v) == nil {
+				return v, rev.ID
+			}
+			id, _ := m.get(scope, ObjAgents, &v)
+			return v, id
+		})
+		maps.Copy(s.Revisions, agentRevs)
+	}
+	if len(pinnedMCP) > 0 {
+		var mcpRevs map[string]string
+		s.MCP, mcpRevs = m.mcpAt(repo, func(scope string) (MCPSettings, string) {
+			var v MCPSettings
+			if rev, ok := pinnedMCP[scope]; ok && json.Unmarshal(rev.Content, &v) == nil {
+				return v, rev.ID
+			}
+			id, _ := m.get(scope, ObjMCP, &v)
+			return v, id
+		})
+		maps.Copy(s.Revisions, mcpRevs)
+	}
 	s.MergePolicy.ApplyDefaults()
 	if s.MergePolicy.Mode == MergeAuto && !s.Repos.Repos[repo].AllowAutoMerge {
 		s.MergePolicy.Mode = MergeAsk
 	}
 	return s
+}
+
+// AgentsFor puts into s the settings/agents a session of repo reads: the
+// repository's object laid over the org's, whatever repository s is of. It
+// is for a session that has no repository and still runs a skill as that
+// repository's sessions would: the eval of a draft of its scope. pinned
+// holds the revisions an earlier call recorded in s.Revisions, which a
+// session in flight keeps; nil reads the active ones. A pinned revision
+// that is gone gives way to the active one, as in SnapshotAt.
+func (m *Manager) AgentsFor(ctx context.Context, s *Snapshot, repo string, pinned map[string]string) {
+	var revs map[string]string
+	s.Agents, revs = m.agentsAt(repo, func(scope string) (AgentSettings, string) {
+		var v AgentSettings
+		active, _ := m.get(scope, ObjAgents, &v)
+		id := pinned[key(scope, ObjAgents)]
+		if id == "" || id == active {
+			return v, active
+		}
+		rev, err := m.st.GetRevision(ctx, id)
+		var old AgentSettings
+		if err == nil {
+			err = json.Unmarshal(rev.Content, &old)
+		}
+		if err != nil {
+			m.log.Warn("a session's config revision is gone, using the active one", "object", key(scope, ObjAgents), "revision", id, "err", err)
+			return v, active
+		}
+		return old, id
+	})
+	maps.Copy(s.Revisions, revs)
 }

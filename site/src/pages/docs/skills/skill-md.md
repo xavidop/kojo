@@ -22,6 +22,7 @@ description: The front matter and instructions of a skill, the tool catalog, ski
 | `outputs` | list of strings | none | `UPPER_SNAKE_CASE` names the skill must record. Requires `set_output` in `tools`. |
 | `max_steps` | integer | 40 | 1 to 200. Model turns the subagent may take in each attempt. The count starts again when the critic sends the work back. |
 | `confidential` | boolean | false | Keeps the session's final report off public places. See below. |
+| `mcp` | list of strings | none | Names of [MCP servers](/docs/mcp-servers/) of `settings/mcp` the skill uses, besides the ones whose `skills` list names it. Naming a server here gets it only when that server has no `skills` list: a list is a limit, and a skill it leaves out does not get the server (the subagent's `mcp tools` step says so). A skill in a repository's `.factory/skills/` is covered by no name on the list of a server in the org's `settings/mcp`, its own name included: it gets such a server through an entry in its repository's own `settings/mcp`. The server is the org's or the session's repository's. Each is 1 to 20 lowercase letters, digits and dashes, and none is listed twice. A name no `settings/mcp` object declares offers nothing. |
 
 Unknown fields are rejected.
 

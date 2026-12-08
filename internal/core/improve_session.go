@@ -355,17 +355,18 @@ func (r *run) writeProposal(ctx context.Context, p *store.Proposal) error {
 }
 
 // baseline returns the eval run of the version in use that the proposal is
-// compared with: one an earlier proposal ran for the same files not long ago,
-// or a new run. A new run evaluates a copy of the version in use as a draft,
-// so the comparison is with exactly the files the scope resolves, whichever
-// layer they come from.
+// compared with: one an earlier proposal ran for the same files not long
+// ago, on the settings/agents the proposal's own eval reads now, or a new
+// run. A new run evaluates a copy of the version in use as a draft, so the
+// comparison is with exactly the files the scope resolves, whichever layer
+// they come from.
 func (r *run) baseline(ctx context.Context, p *store.Proposal, cur *skills.Skill, earlier []store.Proposal) (string, error) {
 	for _, old := range earlier {
 		if old.BaselineRunID == "" || !sameFiles(old.BaseFiles, cur.Files) {
 			continue
 		}
 		run, err := r.e.Store.GetEvalRun(ctx, old.BaselineRunID)
-		if err == nil && run.Status == "done" && time.Since(run.Started) < baselineMaxAge {
+		if err == nil && run.Status == "done" && time.Since(run.Started) < baselineMaxAge && r.e.ranOnTheAgentsOf(ctx, run, p.Scope) {
 			return run.ID, nil
 		}
 	}
@@ -379,6 +380,43 @@ func (r *run) baseline(ctx context.Context, p *store.Proposal, cur *skills.Skill
 		return "", fmt.Errorf("start the eval of the version in use: %w", err)
 	}
 	return id, nil
+}
+
+// ranOnTheAgentsOf reports whether every case of an eval run ran in a
+// session that pinned the settings/agents revisions an eval of a draft of
+// scope reads now: the organization's and, for a repository's scope, the
+// repository's (run.load). An admin who changed either object since may
+// have changed the engine the skill runs on, and a baseline from before
+// would be compared with a proposal measured on another engine. A run
+// with no case, a case with no session and a session that cannot be read
+// say nothing about the engine, so they count as another one.
+func (e *Engine) ranOnTheAgentsOf(ctx context.Context, run *store.EvalRun, scope string) bool {
+	scopes := []string{store.ScopeOrg}
+	if scopeRepo(scope) != "" {
+		scopes = append(scopes, scope)
+	}
+	if len(run.Cases) == 0 {
+		return false
+	}
+	for _, c := range run.Cases {
+		if c.SessionID == "" {
+			return false
+		}
+		ses, err := e.Store.GetSession(ctx, c.SessionID)
+		if err != nil {
+			return false
+		}
+		for _, sc := range scopes {
+			now := ""
+			if rev, ok := e.Config.Active(sc, config.ObjAgents); ok {
+				now = rev.ID
+			}
+			if ses.Revisions[config.RevisionKey(sc, config.ObjAgents)] != now {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // measureProposal looks at the proposal's evals. While they run the session

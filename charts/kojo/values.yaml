@@ -265,16 +265,19 @@ proxy:
     existingSecret: ""
     # -- The key of that Secret.
     existingSecretKey: KOJO_PROXY_ADMIN_TOKEN
-  # -- Hosts that may resolve to private, loopback and link-local addresses:
+  # -- Hosts that may resolve to private and loopback addresses:
   # hostnames or `*.domain` patterns, such as a forge on a private network (a
   # Forgejo or GitLab in the cluster, a GitHub Enterprise Server on your
   # LAN). The proxy refuses such addresses for every other host, allowlisted
   # or not, which stops a sandbox from using it to reach the cluster's or the
   # cloud's internal services. A host here is reachable only when a sandbox's
-  # allowlist names it too.
+  # allowlist names it too. Link-local addresses (169.254.0.0/16, fe80::/10,
+  # 224.0.0.0/24, and ff02::/16 with any flag bits, ff12::/16 to fff2::/16)
+  # and the metadata addresses 100.100.100.200 and fd00:ec2::254 are refused
+  # for every host.
   privateHosts: []
-  # -- Let sandboxes reach every allowlisted host on private, loopback and
-  # link-local addresses. Prefer `proxy.privateHosts`, which opens them to
+  # -- Let sandboxes reach every allowlisted host on private and loopback
+  # addresses (never link-local or metadata ones). Prefer `proxy.privateHosts`, which opens them to
   # the hosts named only.
   allowPrivate: false
   # -- The most one sandbox may have open through the proxy at once: tunnels,

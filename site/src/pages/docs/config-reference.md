@@ -209,6 +209,8 @@ telemetry:
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
+| `credentials` | map of objects | Credentials are API keys by name, for kits and agent engines to name. kojo-proxy sets them on the way out; a sandbox sees a placeholder. A name may not be a configured forge's. |
+| `mcp` | object | MCP is what the deployment allows MCP servers to reach. |
 | `models` | object |  |
 | `sandbox` | object |  |
 | `defaults` | object | Defaults are initial values only: after install they are managed in the dashboard and stored as config revisions. |
@@ -609,6 +611,43 @@ alerts:
 | `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
 | `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
 
+### `credentials`
+
+| Key | Type | Description |
+|---|---|---|
+| `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". At least 8 bytes: kōjō takes the value out of what an MCP server answers, and a shorter one cannot be kept out of a text. **Required.** |
+| `header` | string | Header is the request header the value goes in. Default "Authorization". |
+| `format` | string | Format is a printf format with one %s that turns the value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
+| `hosts` | list of strings | Hosts are the only hosts the credential may be sent to, written as egress entries: a hostname or "*.domain" for ports 443 and 80, or either with ":port" for that port only. An engine, an MCP server, a plugin or a kit that names the credential for another host is refused. Empty means any host the day-2 objects name. |
+
+API keys by name. A kit, an agent engine or an MCP server names one, and kojo-proxy sets it on requests to the hosts that kit, engine or server names; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it the key goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
+
+```yaml
+credentials:
+  anthropic:
+    value: "${ANTHROPIC_API_KEY}"
+    header: x-api-key
+    format: "%s"
+    hosts: [api.anthropic.com]
+  openai:
+    value: "${OPENAI_API_KEY}"          # sent as `Authorization: Bearer <key>`
+    hosts: [api.openai.com]
+```
+
+### `mcp`
+
+| Key | Type | Description |
+|---|---|---|
+| `private_hosts` | list of strings | PrivateHosts are hosts an MCP server's URL may resolve to a private address for (an MCP server on the cluster network). Names only, no port. |
+
+What the deployment allows MCP servers to reach. `private_hosts` names hosts (no port) an MCP server's URL may resolve to a private address for.
+
+```yaml
+mcp:
+  private_hosts:
+    - mcp.tools.svc
+```
+
 ### `models`
 
 | Key | Type | Description |
@@ -993,8 +1032,8 @@ sandbox:
 | `admin_token` | string | AdminToken authenticates the core to the admin API. |
 | `ca_cert_file` | string | CACertFile and CAKeyFile hold the CA that signs the certificates of hosts the proxy injects credentials on. Generated when empty. |
 | `ca_key_file` | string |  |
-| `allow_private` | boolean | AllowPrivate lets sandboxes reach every allowlisted host on loopback, link-local and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services. For a forge on a private network, name it in PrivateHosts instead. |
-| `private_hosts` | list of strings | PrivateHosts are the hostnames, or "*.domain" patterns, that may resolve to loopback, link-local and private addresses: a forge or a registry on a private network. Every other allowlisted host must still resolve to public addresses only. A host here is reachable only when a sandbox's allowlist names it too. |
+| `allow_private` | boolean | AllowPrivate lets sandboxes reach every allowlisted host on loopback and private addresses. It is off by default, which stops a sandbox from using the proxy to reach the cluster's or the cloud's internal services. For a forge on a private network, name it in PrivateHosts instead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24, and ff02::/16 with any flag bits, ff12::/16 to fff2::/16) and the metadata addresses 100.100.100.200 and fd00:ec2::254 are refused whatever this says. |
+| `private_hosts` | list of strings | PrivateHosts are the hostnames, or "*.domain" patterns, that may resolve to loopback and private addresses: a forge or a registry on a private network. Link-local and metadata addresses stay refused. Every other allowlisted host must still resolve to public addresses only. A host here is reachable only when a sandbox's allowlist names it too. |
 | `upstream_ca_file` | string | UpstreamCAFile holds extra root certificates (PEM) the proxy trusts when it connects to a host it injects credentials on: a forge with a private CA. |
 | `max_conns_per_sandbox` | integer | MaxConnsPerSandbox bounds what one sandbox has open through the proxy at once: tunnels, intercepted connections and plain HTTP requests in flight. One more gets HTTP 429, so one sandbox cannot take the connections of the process the proxy runs in from the others. Default 64. |
 | `idle_timeout` | string | IdleTimeout closes a tunnel through which nothing has gone either way for that long, and a sandbox's keep-alive connection to the proxy that sends no request for that long. Default 5m. |

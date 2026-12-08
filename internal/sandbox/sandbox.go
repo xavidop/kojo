@@ -42,6 +42,13 @@ var ErrNotFound = errors.New("sandbox: not found")
 // host (no sbx binary, no hardware virtualization, no cluster access).
 var ErrUnavailable = errors.New("sandbox: driver unavailable")
 
+// ErrCredentialFixed is returned by ApplyPolicy on a driver that gives a
+// sandbox its credentials only when it creates it (sbx), for a policy with
+// a credential the sandbox was not created with, or with another header.
+// No other sandbox of that driver would take it later either, so whoever
+// asked must not try again.
+var ErrCredentialFixed = errors.New("sandbox: the driver sets a sandbox's credentials only when it creates it")
+
 // Driver creates and finds sandboxes on one backend.
 type Driver interface {
 	// Name is the driver's key in kojo.yaml: sbx, k8s, e2b, docker or fake.
@@ -153,6 +160,18 @@ type CredentialRef struct {
 	// not enforced from here: a forge's clone credential is read-only by
 	// construction (see HostCredential.ReadOnly), whatever a kit writes.
 	Scope string `json:"scope,omitempty" yaml:"scope,omitempty"`
+	// Header and Format, when Header is set, say how the value is sent on
+	// this reference's hosts instead of the named credential's own header
+	// and format. The core sets them for a coding-agent CLI's key, since
+	// the CLI decides which header it sends. They live in memory only: a
+	// kit's file cannot set them, and they are not encoded.
+	Header string `json:"-" yaml:"-"`
+	Format string `json:"-" yaml:"-"`
+	// GitFetch makes a named credential read-only on hosts that serve git
+	// (HostCredential.ReadOnly and GitFetch): it is set on git's fetch and
+	// nothing else. The core sets it for a coding-agent CLI's plugin, which
+	// is fetched and never pushed. In memory only, like Header.
+	GitFetch bool `json:"-" yaml:"-"`
 }
 
 // HostCredential is a resolved credential for one host: the header the proxy

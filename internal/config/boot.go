@@ -30,7 +30,13 @@ type Boot struct {
 	Trackers Trackers `yaml:"trackers,omitempty" json:"trackers,omitempty"`
 	// Alerts are the sources of production alerts kōjō takes work from:
 	// Sentry and Datadog Error Tracking.
-	Alerts  Alerts  `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	Alerts Alerts `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+	// Credentials are API keys by name, for kits and agent engines to
+	// name. kojo-proxy sets them on the way out; a sandbox sees a
+	// placeholder. A name may not be a configured forge's.
+	Credentials map[string]NamedCredential `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	// MCP is what the deployment allows MCP servers to reach.
+	MCP     MCPBoot `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Models  Models  `yaml:"models" json:"models"`
 	Sandbox Sandbox `yaml:"sandbox" json:"sandbox"`
 	// Defaults are initial values only: after install they are managed in
@@ -543,16 +549,19 @@ type ProxySettings struct {
 	// hosts the proxy injects credentials on. Generated when empty.
 	CACertFile string `yaml:"ca_cert_file,omitempty" json:"ca_cert_file,omitempty"`
 	CAKeyFile  string `yaml:"ca_key_file,omitempty" json:"ca_key_file,omitempty"`
-	// AllowPrivate lets sandboxes reach every allowlisted host on loopback,
-	// link-local and private addresses. It is off by default, which stops a
-	// sandbox from using the proxy to reach the cluster's or the cloud's
-	// internal services. For a forge on a private network, name it in
-	// PrivateHosts instead.
+	// AllowPrivate lets sandboxes reach every allowlisted host on loopback
+	// and private addresses. It is off by default, which stops a sandbox
+	// from using the proxy to reach the cluster's or the cloud's internal
+	// services. For a forge on a private network, name it in PrivateHosts
+	// instead. Link-local addresses (169.254.0.0/16, fe80::/10, 224.0.0.0/24,
+	// and ff02::/16 with any flag bits, ff12::/16 to fff2::/16) and the
+	// metadata addresses 100.100.100.200 and fd00:ec2::254 are refused
+	// whatever this says.
 	AllowPrivate bool `yaml:"allow_private,omitempty" json:"allow_private,omitempty"`
 	// PrivateHosts are the hostnames, or "*.domain" patterns, that may
-	// resolve to loopback, link-local and private addresses: a forge or a
-	// registry on a private network. Every other allowlisted host must still
-	// resolve to public addresses only. A host here is reachable only when a
+	// resolve to loopback and private addresses: a forge or a registry on a
+	// private network. Link-local and metadata addresses stay refused. Every
+	// other allowlisted host must still resolve to public addresses only. A host here is reachable only when a
 	// sandbox's allowlist names it too.
 	PrivateHosts []string `yaml:"private_hosts,omitempty" json:"private_hosts,omitempty"`
 	// UpstreamCAFile holds extra root certificates (PEM) the proxy trusts

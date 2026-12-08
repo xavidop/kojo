@@ -266,13 +266,21 @@ func TestAnyAnswerFromANewInstanceStartsTheResend(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, c.Set(ctx, Policy{SandboxID: "sb1", Token: "t", EgressAllow: []string{"a.test"}}))
-	runClient(t, c)
-	// Run's first check finds the proxy holding everything and says so.
-	require.Eventually(t, func() bool { return f.current().Status().Synced }, waitFor, tick)
-	select { // the first answers named an instance; that wake-up is not the one under test
+	// Set's answer named an instance, which wakes Run; that wake-up is not
+	// the one under test. It is taken here, before Run starts: nothing else
+	// can take it yet, and nothing sends another until an answer names a
+	// new instance. Taken after Run's first check, as this test did, it may
+	// already be Run's: the check it starts then runs after the restart
+	// below and sends the policy with nothing having told the client.
+	select {
 	case <-c.wake:
 	default:
+		require.FailNow(t, "Set's answer named an instance and did not wake Run")
 	}
+	runClient(t, c)
+	// Run's first check finds the proxy holding everything and says so. It
+	// is the check's last request, so Run then waits.
+	require.Eventually(t, func() bool { return f.current().Status().Synced }, waitFor, tick)
 	f.restart()
 	assert.Never(t, held(f, "sb1"), 100*time.Millisecond, tick, "nothing has told the client yet")
 

@@ -37,6 +37,12 @@ type Evaluator interface {
 	HasFixtures(skill string) bool
 }
 
+// EngineEvaluator is an Evaluator that can run the cases on an engine
+// other than the configured one.
+type EngineEvaluator interface {
+	StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error)
+}
+
 // DoctorFunc runs the doctor checks and returns its report.
 type DoctorFunc func(ctx context.Context) any
 
@@ -67,6 +73,8 @@ type Server struct {
 	mux     *http.ServeMux
 	table   []Route
 	reports *report.Service
+	// verdicts keeps doctor's verdict of each engine entry for a minute.
+	verdicts verdictCache
 }
 
 // Route is a pattern the dashboard serves and the role it needs. Role is
@@ -125,6 +133,8 @@ func (s *Server) routes() {
 	api("GET", "/me", viewer, s.me)
 	api("GET", "/stats", viewer, s.stats)
 	api("GET", "/limits", viewer, s.limits)
+	api("GET", "/agents", operator, s.agents)
+	api("GET", "/mcp/servers", admin, s.mcpServers)
 
 	api("GET", "/sessions", viewer, s.listSessions)
 	api("POST", "/sessions", operator, s.createSession)
