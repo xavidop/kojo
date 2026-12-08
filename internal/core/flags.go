@@ -23,9 +23,10 @@ import (
 // and the curator who keep the team's knowledge; it changes nothing in the
 // session that raised it.
 
-// maxFlagsPerRun bounds the flags of one skill run (its attempts, the
-// planner's run, a CLI's runs through the bridge), maxFlagsPerSession
-// those of the whole session.
+// maxFlagsPerRun bounds the flags of one skill run: all its attempts, on
+// kōjō's agent and on a CLI through the bridge. The planner of a skill has an
+// agent of its own, so its run has 5 of its own besides. maxFlagsPerSession
+// bounds the whole session's.
 const maxFlagsPerRun, maxFlagsPerSession = 5, 20
 
 // The limits of a flag's arguments, in characters.
@@ -43,15 +44,21 @@ const flagTarget = "orchestrator"
 // orchestrator, is given flag_knowledge. A flag is shown to every viewer and
 // feeds team memory, so only trusted work that is real and not confidential
 // raises one: not an untrusted request, a dry run (fixture evals, skill
-// tests), a history eval, a confidential request or skill, or kōjō's own
-// feedback, improve and curate sessions. settings/knowledge.flags: false
-// withholds it everywhere.
+// tests), a history eval, a confidential request or skill, a session in
+// which a confidential skill has run (r.confidential, what the outward
+// channels go by), or kōjō's own feedback, improve and curate sessions.
+// settings/knowledge.flags: false withholds it everywhere. A run without a
+// checkpoint has nowhere to keep the session's bound, and gets none.
+//
+// It also runs on the bridge's goroutine, for a CLI's call: nothing it reads
+// (the request, the skills, the session's results, settings) is written by
+// the run's goroutine while a CLI runs.
 func (r *run) flagsOffered(sk *skills.Skill) bool {
 	req := r.ses.Request
 	if !req.Actor.Trusted || req.DryRun || r.historyOf() != nil || req.Confidential {
 		return false
 	}
-	if sk != nil && sk.Confidential {
+	if (sk != nil && sk.Confidential) || r.st == nil || r.confidential() {
 		return false
 	}
 	switch req.Kind {
@@ -73,9 +80,16 @@ func flagToolDef() models.ToolDef {
 // orchestrator), the engine it ran on (empty for kōjō's agent), the step of
 // the call, and the count of the flags of its run (nil for the
 // orchestrator, which only the session's bound holds).
+//
+// pending is set for a CLI's call through the bridge, which runs on the
+// bridge's goroutine while the run's own goroutine reads and writes the
+// session's state: the flag's key waits there, and cliRun.finish merges it
+// into the checkpoint once the bridge has closed. Nil: the key goes into
+// the checkpoint at once.
 type flagCaller struct {
 	skill, engine, step string
 	made                *int
+	pending             *[]string
 }
 
 type flagArgs struct {
@@ -124,11 +138,17 @@ func (r *run) flagKnowledge(ctx context.Context, by flagCaller, input json.RawMe
 	}
 	subject := plainLine(in.Subject, maxFlagSubject)
 
-	if (by.made != nil && *by.made >= maxFlagsPerRun) || len(r.st.FlagKeys) >= maxFlagsPerSession {
+	// The session's keys so far: the checkpoint's, which nothing writes
+	// while a CLI runs, and the run's own through the bridge.
+	var pending []string
+	if by.pending != nil {
+		pending = *by.pending
+	}
+	if (by.made != nil && *by.made >= maxFlagsPerRun) || len(r.st.FlagKeys)+len(pending) >= maxFlagsPerSession {
 		return map[string]any{"flagged": false, "note": "enough flags for this run"}, nil
 	}
 	key := flagKey(in.About, subject, what)
-	if slices.Contains(r.st.FlagKeys, key) {
+	if slices.Contains(r.st.FlagKeys, key) || slices.Contains(pending, key) {
 		return map[string]any{"flagged": false, "note": "already flagged in this session"}, nil
 	}
 
@@ -149,15 +169,16 @@ func (r *run) flagKnowledge(ctx context.Context, by flagCaller, input json.RawMe
 	if by.made != nil {
 		*by.made++
 	}
-	r.st.FlagKeys = append(r.st.FlagKeys, key)
-	// The keys are checkpointed, so a restart keeps both bounds and a
-	// call run again after one is not recorded twice. A CLI's call comes
-	// through the bridge's goroutine while the run's own goroutine updates
-	// the session: its keys are written by the next checkpoint, the one
-	// the run's end writes (cliRun.finish) at the latest.
-	if by.engine == "" {
-		r.save(ctx)
+	if by.pending != nil {
+		// Through the bridge: nothing of the session's state is written
+		// here (cliRun.finish).
+		*by.pending = append(*by.pending, key)
+		return map[string]any{"flagged": true}, nil
 	}
+	// The keys are checkpointed, so a restart keeps both bounds and a
+	// call run again after one is not recorded twice.
+	r.st.FlagKeys = append(r.st.FlagKeys, key)
+	r.save(ctx)
 	return map[string]any{"flagged": true}, nil
 }
 

@@ -152,6 +152,11 @@ type agent struct {
 	// flags counts the knowledge flags of this run, to bound them
 	// (flags.go).
 	flags int
+	// flagKeys are the keys of the flags a CLI's run raised through the
+	// bridge. Only the bridge's calls write them, one at a time (its
+	// turn), and cliRun.finish merges them into the checkpoint once the
+	// bridge has closed.
+	flagKeys []string
 }
 
 // delegate runs a skill as a subagent with a fresh context, then has the

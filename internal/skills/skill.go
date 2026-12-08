@@ -40,8 +40,11 @@ const (
 // Tools a skill may list. A subagent gets the tools its skill names, plus
 // the two a follow-up session adds (ToolReviewComments, ToolCheckRuns).
 // ToolFlagKnowledge is the core's to give or withhold, whatever the skill
-// lists: every subagent of a trusted request gets it, and listing it gives
-// nothing the core withholds.
+// lists: a subagent of a trusted request gets it, unless the skill or the
+// session is confidential, the session is a dry run, a history eval or one
+// of kōjō's own feedback, improve and curate sessions, or settings/knowledge
+// turns flags off (flagsOffered in internal/core). Listing it gives nothing
+// the core withholds.
 const (
 	ToolReadFile     = "read_file"
 	ToolWriteFile    = "write_file"

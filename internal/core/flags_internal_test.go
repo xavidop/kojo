@@ -31,13 +31,15 @@ func TestFlagsOfferedTakesEachRule(t *testing.T) {
 		return cfg
 	}
 	off, on := false, true
+	audit := &skills.Skill{Meta: skills.Meta{Name: "audit", Confidential: true}}
+	set := &skills.Set{Skills: map[string]*skills.Skill{"audit": audit, "probe": {Meta: skills.Meta{Name: "probe"}}}}
 	unset, offCfg, onCfg := manager(t, nil), manager(t, &off), manager(t, &on)
 	offered := func(cfg *config.Manager, sk *skills.Skill, change func(*store.Request)) bool {
 		req := store.Request{Surface: "cli", Kind: store.KindManual, Actor: store.Actor{ID: "ana", Trusted: true}}
 		if change != nil {
 			change(&req)
 		}
-		r := &run{e: &Engine{Config: cfg}, ses: &store.Session{Request: req}}
+		r := &run{e: &Engine{Config: cfg}, ses: &store.Session{Request: req}, st: &state{}, set: set}
 		return r.flagsOffered(sk)
 	}
 	sub := &skills.Skill{Meta: skills.Meta{Name: "probe"}}
@@ -52,7 +54,28 @@ func TestFlagsOfferedTakesEachRule(t *testing.T) {
 
 	assert.False(t, offered(offCfg, nil, nil), "flags: false, the orchestrator")
 	assert.False(t, offered(offCfg, sub, nil), "flags: false, a subagent")
-	assert.False(t, offered(unset, &skills.Skill{Meta: skills.Meta{Name: "audit", Confidential: true}}, nil), "a confidential skill")
+	assert.False(t, offered(unset, audit, nil), "a confidential skill")
+
+	// Once a confidential skill's result is in the session, the session is
+	// confidential: neither the orchestrator nor a later subagent gets the
+	// tool. A non-confidential skill's result changes nothing.
+	after := func(results ...string) *run {
+		st := &state{}
+		for _, name := range results {
+			st.Results = append(st.Results, SkillResult{Skill: name})
+		}
+		return &run{e: &Engine{Config: unset}, set: set, st: st,
+			ses: &store.Session{Request: store.Request{Surface: "cli", Kind: store.KindManual, Actor: store.Actor{ID: "ana", Trusted: true}}}}
+	}
+	assert.True(t, after("probe").flagsOffered(nil), "after a skill that is not confidential, the orchestrator")
+	assert.True(t, after("probe").flagsOffered(sub), "after a skill that is not confidential, a subagent")
+	assert.False(t, after("probe", "audit").flagsOffered(nil), "after a confidential skill, the orchestrator")
+	assert.False(t, after("audit", "probe").flagsOffered(sub), "after a confidential skill, a later subagent")
+
+	// Without a checkpoint there is nowhere to keep the session's bound.
+	noState := &run{e: &Engine{Config: unset}, set: set,
+		ses: &store.Session{Request: store.Request{Surface: "cli", Kind: store.KindManual, Actor: store.Actor{ID: "ana", Trusted: true}}}}
+	assert.False(t, noState.flagsOffered(sub), "a run without a checkpoint")
 	for name, change := range map[string]func(*store.Request){
 		"untrusted":            func(r *store.Request) { r.Actor.Trusted = false },
 		"a dry run":            func(r *store.Request) { r.DryRun = true },

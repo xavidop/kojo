@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,6 +210,130 @@ func TestFlagThroughTheBridge(t *testing.T) {
 	assert.Equal(t, steps[0].ID, flags[0].StepID)
 	assert.Equal(t, store.RepoScope(fuRepoID), flags[0].Scope)
 	assert.Contains(t, x.logText(), flagged, "the CLI got the answer")
+	assert.Len(t, checkpointKeys(t, got), 1, "the run's flag is in the checkpoint after the run")
+}
+
+// checkpointKeys are the flag keys a session's checkpoint holds.
+func checkpointKeys(t *testing.T, ses *store.Session) []string {
+	t.Helper()
+	var cp struct {
+		FlagKeys []string `json:"flag_keys"`
+	}
+	require.NoError(t, json.Unmarshal(ses.Checkpoint, &cp))
+	return cp.FlagKeys
+}
+
+// bridgeFlags is a turn of Claude Code that calls flag_knowledge through
+// the bridge once for each set of arguments, the calls, and their answers.
+func bridgeFlags(answers []string, calls ...map[string]any) []op {
+	var uses []map[string]any
+	var ops []op
+	for i, in := range calls {
+		id := fmt.Sprintf("f%d", i)
+		uses = append(uses, toolUse(id, "mcp__kojo__flag_knowledge", in))
+		ops = append(ops, callOp(flagTool, in), claudeToolResult(id, answers[i]))
+	}
+	return append([]op{claudeInit(), claudeTurn("m0", "Noting what is wrong.", 100, 20, uses...)}, ops...)
+}
+
+// A CLI's flags through the bridge count toward the session's twenty, with
+// the session's earlier flags, while it runs and after: the orchestrator
+// made 17, the run makes 3 more, its repeat of an earlier flag and of its
+// own are known, and the 21st, during the run and after it, is refused.
+func TestTheBridgesFlagsCountTowardTheSession(t *testing.T) {
+	orchestratorFlags := func(from, n int) models.Turn {
+		var calls []map[string]any
+		for i := from; i < from+n; i++ {
+			calls = append(calls, aFlag(fmt.Sprintf("Fact %d is wrong.", i)))
+		}
+		return flagTurn(calls...)
+	}
+	x := newCLIFixture(t, cliSetup{recordings: recorded(t, models.Recording{Purpose: "orchestrator", Turns: []models.Turn{
+		orchestratorFlags(0, 17),
+		{ToolCalls: []models.RecordedCall{{Name: "delegate", Input: map[string]any{"skill": "change", "task": "Write lib/mean.sh."}}}},
+		orchestratorFlags(21, 1),
+		{Text: "lib/mean.sh is written."},
+	}})})
+	already, enough := `{"flagged":false,"note":"already flagged in this session"}`, `{"flagged":false,"note":"enough flags for this run"}`
+	calls := []map[string]any{aFlag("Fact 3 is wrong."), aFlag("Fact 17 is wrong."), aFlag("fact 17 is WRONG"),
+		aFlag("Fact 18 is wrong."), aFlag("Fact 19 is wrong."), aFlag("Fact 20 is wrong.")}
+	answers := []string{already, flagged, already, flagged, flagged, enough}
+	x.runs(append(bridgeFlags(answers, calls...), writeMean(meanRight, "Wrote lib/mean.sh.")[1:]...))
+	gw := watch(x.h)
+	ses := x.submitToOrchestrator()
+	x.h.drain()
+
+	got := x.h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	flags := flagsOf(t, x.h, ses.ID)
+	assert.Len(t, flags, 20)
+	byEngine := map[string]int{}
+	for _, fl := range flags {
+		byEngine[fl.Engine]++
+	}
+	assert.Equal(t, map[string]int{"kojo": 17, "claude-code": 3}, byEngine)
+	l := x.logText()
+	assert.Equal(t, 2, strings.Count(l, "already flagged in this session"), "a flag made before the run, and one made in it")
+	assert.Equal(t, 1, strings.Count(l, "enough flags for this run"), "the session's 21st, during the run")
+	orch := gw.requests("orchestrator")
+	require.Len(t, orch, 4)
+	results := lastResults(t, orch)
+	require.Len(t, results, 1)
+	assert.JSONEq(t, enough, string(results[0].Output), "the 21st, after the run")
+	assert.Len(t, checkpointKeys(t, got), 20)
+}
+
+// A run that ends cancelled still leaves its flags' keys in the checkpoint,
+// written when the run ends: the sandbox is destroyed before the session's
+// own last checkpoint, and the keys are in the store by then.
+func TestABridgeFlagOfACancelledRunIsCheckpointed(t *testing.T) {
+	ctx := context.Background()
+	x := newCLIFixture(t, cliSetup{})
+	core.SetHeartbeat(x.h.engine, 100*time.Millisecond)
+	flag := map[string]any{"kind": "missing", "about": "repository", "subject": "lib/mean.sh", "what": "Nothing says what lib/mean.sh prints."}
+	x.runs(append(bridgeFlags([]string{flagged}, flag), op{"sleep": "30s"}))
+	id := x.submit(store.Request{})
+	var mu sync.Mutex
+	var atDestroy []string
+	destroyed := false
+	x.hooks.destroy = func(string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if destroyed {
+			return
+		}
+		destroyed = true
+		if ses, err := x.h.store.GetSession(ctx, id); err == nil {
+			var cp struct {
+				FlagKeys []string `json:"flag_keys"`
+			}
+			_ = json.Unmarshal(ses.Checkpoint, &cp)
+			atDestroy = cp.FlagKeys
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := x.h.engine.RunOne(ctx)
+		done <- err
+	}()
+	require.Eventually(t, func() bool {
+		list, err := x.h.store.ListFlags(ctx, store.FlagFilter{SessionID: id})
+		return err == nil && len(list) == 1
+	}, 30*time.Second, 20*time.Millisecond, "the CLI flagged")
+	require.NoError(t, x.h.store.RequestCancel(ctx, id))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session did not end within 10s of its cancellation")
+	}
+	got := x.h.session(id)
+	require.Equal(t, store.SessionCancelled, got.Status)
+	assert.Len(t, checkpointKeys(t, got), 1)
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, destroyed)
+	assert.Len(t, atDestroy, 1, "checkpointed when the run ended")
 }
 
 // The orchestrator and the planner are offered the tool too. The
@@ -476,6 +601,50 @@ func TestNoFlagTool(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Once a confidential skill has run, the session is confidential: the
+// orchestrator's next model request and a later subagent's carry no flag
+// tool, and their calls of it are refused.
+func TestNoFlagToolOnceTheSessionIsConfidential(t *testing.T) {
+	h := newHarness(t, recorded(t,
+		models.Recording{Purpose: "orchestrator", Turns: []models.Turn{
+			{ToolCalls: []models.RecordedCall{{Name: "delegate", Input: map[string]any{"skill": "secret", "task": "Look into it."}}}},
+			{ToolCalls: append([]models.RecordedCall{{Name: "delegate", Input: map[string]any{"skill": "probe", "task": "Look it up."}}},
+				flagTurn(aFlag("Nothing says how the audit runs.")).ToolCalls...)},
+			{Text: "Done."},
+		}},
+		models.Recording{Purpose: "subagent:secret", Turns: []models.Turn{{Text: "Found it."}}},
+		models.Recording{Purpose: "subagent:probe", Turns: []models.Turn{flagTurn(aFlag("Nothing says how the tests run.")), {Text: "Done."}}},
+	), nil, nil)
+	putProbe(h, false, false)
+	h.putSkill("secret", map[string]string{"SKILL.md": flagProbe("secret", false, true), "goals.yaml": "max_attempts: 1\n"})
+	gw := watch(h)
+	ses, err := h.engine.Submit(context.Background(), store.Request{Surface: "cli", Kind: store.KindManual, Text: "Look into it.",
+		Actor: store.Actor{ID: "ana", Trusted: true}})
+	require.NoError(t, err)
+	h.drain()
+	got := h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	orch := gw.requests("orchestrator")
+	require.Len(t, orch, 3)
+	assert.Contains(t, toolNames(orch[0]), flagTool, "before the confidential skill ran")
+	for i, r := range orch[1:] {
+		assert.NotContains(t, toolNames(r), flagTool, "orchestrator request %d", i+2)
+	}
+	assert.Contains(t, toolResult(orch[2], flagTool), "tool flag_knowledge is not available")
+	for _, r := range gw.requests("subagent:secret") {
+		assert.NotContains(t, toolNames(r), flagTool)
+	}
+	probe := gw.requests("subagent:probe")
+	require.Len(t, probe, 2)
+	for _, r := range probe {
+		assert.NotContains(t, toolNames(r), flagTool, "a later subagent")
+	}
+	assert.Contains(t, toolResult(probe[1], flagTool), "tool flag_knowledge is not available")
+	assert.Empty(t, allFlags(t, h))
+	assert.Empty(t, audits(t, h, "knowledge.flag"))
 }
 
 // Alert and red-CI sessions are trusted though nobody attends them: they

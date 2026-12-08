@@ -150,7 +150,7 @@ func (r *run) orchestrate(ctx context.Context) error {
 		}
 		r.st.Messages = []models.Message{models.UserText(prompt)}
 	}
-	system, tools := r.orchestratorSystem(), r.orchestratorTools()
+	system := r.orchestratorSystem()
 	for turn := 0; turn < maxOrchestratorTurns; turn++ {
 		// A restart may have happened between a model turn and its tools:
 		// the turn's tool calls are still unanswered and run now.
@@ -159,8 +159,10 @@ func (r *run) orchestrate(ctx context.Context) error {
 			// What people told the session since the last call
 			// (messages.go).
 			r.listenOrchestrator(ctx)
+			// The tools are read for every turn: flag_knowledge goes once
+			// a confidential skill has run (flagsOffered).
 			resp, err := r.generate(ctx, "", store.StepOrchestrator, models.Request{
-				Tier: "strong", System: system, Messages: r.st.Messages, Tools: tools, Purpose: "orchestrator"})
+				Tier: "strong", System: system, Messages: r.st.Messages, Tools: r.orchestratorTools(), Purpose: "orchestrator"})
 			if err != nil {
 				return err
 			}

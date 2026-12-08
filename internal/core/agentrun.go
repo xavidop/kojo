@@ -1087,8 +1087,19 @@ func (c *cliRun) finish() error {
 		c.bridge.Close()
 	}
 	a.step, a.engine = c.prev, ""
+	// The keys of the flags the CLI raised through the bridge join the
+	// checkpoint here, on the run's goroutine: Close waited for the calls
+	// in flight, so none of the run's can still be writing them. They are
+	// saved whatever the kill and the session's context did. A hard stop
+	// of kōjō during the run loses them: the flags are in the store, but
+	// the resumed session neither counts them toward its bound nor knows
+	// them as made, and can raise one of them again.
+	flagged := len(a.flagKeys) > 0
+	r.st.FlagKeys, a.flagKeys = append(r.st.FlagKeys, a.flagKeys...), nil
 	if killErr == nil && c.ctx.Err() == nil {
 		r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
+		r.save(c.ctx)
+	} else if flagged {
 		r.save(c.ctx)
 	}
 	return errors.Join(errs...)

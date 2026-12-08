@@ -259,7 +259,13 @@ func (a *agent) dispatch(ctx context.Context, tc models.ToolCall) (any, error) {
 	case skills.ToolReviewComments, skills.ToolCheckRuns:
 		return a.r.reviewTool(ctx, tc.Name, in)
 	case skills.ToolFlagKnowledge:
-		return a.r.flagKnowledge(ctx, flagCaller{skill: a.sk.Name, engine: a.engine, step: a.callStep, made: &a.flags}, tc.Input)
+		by := flagCaller{skill: a.sk.Name, engine: a.engine, step: a.callStep, made: &a.flags}
+		if a.engine != "" {
+			// While a CLI runs, only the bridge calls the run's tools, on
+			// the bridge's goroutine (flagCaller.pending).
+			by.pending = &a.flagKeys
+		}
+		return a.r.flagKnowledge(ctx, by, tc.Input)
 	}
 	return nil, fmt.Errorf("unknown tool %q", tc.Name)
 }
