@@ -161,6 +161,16 @@ func CheckEngine(ctx context.Context, boot *config.Boot, name string, cfg config
 	return checkEngine(ctx, boot, bootLogins(boot, nil), name, cfg)
 }
 
+// CheckEngineWith is CheckEngine with the credential resolved by logins,
+// the running server's one resolver (the dashboard's Agents page uses
+// it); nil is the resolver of boot.
+func CheckEngineWith(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolver, name string, cfg config.EngineConfig) (status, detail string) {
+	if logins == nil {
+		logins = bootLogins(boot, nil)
+	}
+	return checkEngine(ctx, boot, logins, name, cfg)
+}
+
 // checkEngine is CheckEngine with the credential resolved by logins.
 func checkEngine(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolver, name string, cfg config.EngineConfig) (status, detail string) {
 	status = OK

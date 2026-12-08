@@ -7,6 +7,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 )
 
 // SetProbeTimeout shortens the bound of one engine or server check for a
@@ -30,7 +31,9 @@ func SetProbes(engine func(context.Context, *config.Boot, string, config.EngineC
 	tools func(context.Context, doctor.MCPProbe, string, config.MCPServer) ([]mcpclient.Tool, string)) (restore func()) {
 	oldEngine, oldTools := checkEngine, listMCPTools
 	if engine != nil {
-		checkEngine = engine
+		checkEngine = func(ctx context.Context, boot *config.Boot, _ *mcplogin.Resolver, name string, cfg config.EngineConfig) (string, string) {
+			return engine(ctx, boot, name, cfg)
+		}
 	}
 	if tools != nil {
 		listMCPTools = tools

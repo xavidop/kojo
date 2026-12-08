@@ -22,6 +22,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/dashboard"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
@@ -55,10 +56,17 @@ func (a *App) MetricsHandler() http.Handler {
 // routes, MCP, and the dashboard with its API. Metrics are on a port of
 // their own (MetricsHandler).
 func (a *App) Handler(ctx context.Context) (http.Handler, error) {
+	// The engine's resolver, which doctor uses too: sessions, doctor and
+	// the dashboard share one set of logins and caches.
+	var logins *mcplogin.Resolver
+	if a.Engine != nil {
+		logins = a.Engine.Logins
+	}
 	dash, err := dashboard.New(ctx, dashboard.Deps{
 		Boot: a.Boot, Store: a.Store, Config: a.Config, Skills: a.Skills, Engine: a.Engine, Models: a.Models, Forges: a.Forges,
 		Eval: a.Eval, History: a.Eval, Schemas: schemas.All(), Log: a.Log, Version: version.Version,
 		Doctor: func(ctx context.Context) any { return a.Doctor(ctx, false) },
+		Logins: logins,
 	})
 	if err != nil {
 		return nil, err

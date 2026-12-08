@@ -29,9 +29,10 @@ const (
 )
 
 // The checks behind the two routes, as variables so that a test can put a
-// check that panics in their place.
+// check that panics in their place. Both resolve credentials and logins
+// with Deps.Logins, the server's one resolver.
 var (
-	checkEngine  = doctor.CheckEngine
+	checkEngine  = doctor.CheckEngineWith
 	listMCPTools = doctor.ListMCPTools
 )
 
@@ -189,7 +190,7 @@ func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.Engi
 		// has its own time limit.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 		defer cancel()
-		st, det := checkEngine(ctx, s.d.Boot, name, cfg)
+		st, det := checkEngine(ctx, s.d.Boot, s.d.Logins, name, cfg)
 		return verdict{Status: st, Detail: det}
 	})
 }
@@ -296,9 +297,9 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 		if srv.URL != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
-			// The login of the scope the entry signs in with, resolved from
-			// kojo.yaml as doctor resolves it.
-			p := doctor.MCPProbe{Boot: s.d.Boot, Scope: mcp.LoginScope(n, repo)}
+			// The login of the scope the entry signs in with, resolved by
+			// the server's one resolver, as sessions and doctor resolve it.
+			p := doctor.MCPProbe{Boot: s.d.Boot, Logins: s.d.Logins, Scope: mcp.LoginScope(n, repo)}
 			tools, failed := listMCPTools(ctx, p, n, srv)
 			if failed != "" {
 				row.Error = failed

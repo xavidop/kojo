@@ -40,6 +40,12 @@ var routeRoles = map[string]string{
 	"/api/":              "",
 	"GET /r/{token}":     "",
 	"/":                  "",
+	// An authorization server sends an admin's browser back here; the
+	// flow cookie and the admin signed in decide what it does.
+	"GET /mcp/oauth/callback": "",
+	// kōjō's client ID metadata document, which authorization servers
+	// fetch.
+	"GET /mcp/oauth/client.json": "",
 
 	"GET /api/v1/me":     viewer,
 	"GET /api/v1/stats":  viewer,
@@ -47,6 +53,8 @@ var routeRoles = map[string]string{
 
 	"GET /api/v1/agents":      operator,
 	"GET /api/v1/mcp/servers": admin,
+	// Its handler also needs a person: an API token gets 403.
+	"POST /api/v1/mcp/logins/connect": admin,
 
 	"GET /api/v1/sessions":                    viewer,
 	"POST /api/v1/sessions":                   operator,
@@ -271,6 +279,8 @@ func TestPublicRoutes(t *testing.T) {
 		{"GET", "/", http.StatusOK, "frame-ancestors 'none'"},
 		{"GET", "/sessions/ses_x", http.StatusOK, "frame-ancestors 'none'"},
 		{"POST", "/", http.StatusMethodNotAllowed, ""},
+		{"GET", "/mcp/oauth/callback", http.StatusSeeOther, ""}, // no flow cookie: back to Settings › MCP
+		{"GET", "/mcp/oauth/client.json", http.StatusOK, ""},
 	} {
 		req, err := http.NewRequest(tc.method, e.srv.URL+tc.path, nil)
 		require.NoError(t, err)
