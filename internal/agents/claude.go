@@ -106,7 +106,7 @@ func keySuffix(k string) string {
 }
 
 func (claude) Command(c Config) []string {
-	args := []string{"claude", "-p", "--output-format", "stream-json", "--verbose",
+	args := []string{claude{}.Binary(), "-p", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions"}
 	if c.Model != "" {
 		args = append(args, "--model", c.Model)
@@ -271,8 +271,10 @@ type claudeBlock struct {
 	IsError   bool            `json:"is_error"`
 }
 
-// Parse reads one line without state: a result adds nothing for the tokens
-// the messages' lines left out. ReadEvents uses NewParser, which does.
+// Parse reads one line with a parser of its own, which knows no earlier
+// line: a message's tokens are not counted once across its lines, and a
+// result line gives a turn with all the run used, not only what the
+// messages' lines left out. ReadEvents uses NewParser, which remembers.
 func (c claude) Parse(line []byte) ([]Event, error) { return (&claudeParser{}).Parse(line) }
 
 // NewParser returns a parser that remembers the tokens it reported, so the
@@ -284,12 +286,15 @@ func (claude) NewParser() Adapter { return &claudeParser{} }
 // message ID as ReadEvents counts them. An `assistant` line carries the usage
 // its message started with (see assumptions.go): the output tokens are the
 // first chunk's, and some calls have no line at all. A result line says what
-// the session used so far, and a run may have several.
+// the session used so far (modelUsage), and a run may have several. Without
+// modelUsage it says what the main conversation used since the result
+// before it (usage), so the lines since then are summed apart.
 type claudeParser struct {
 	claude
 	seen            table[struct{}] // message IDs whose usage is in the sums
-	in, out, cached int64
-	model           string // of the last message, for the turn the result adds
+	in, out, cached int64           // reported so far in the run
+	since           [3]int64        // of those, on the lines since the last result: in, out, cached
+	model           string          // of the last message, for the turn the result adds
 }
 
 func (p *claudeParser) Parse(line []byte) ([]Event, error) {
@@ -325,7 +330,9 @@ func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 			// Counted as the core counts them (never below 0), so a line
 			// that lies about its usage does not come back as a turn of
 			// the difference at the result.
-			p.in, p.out, p.cached = p.in+max(u.in(), 0), p.out+max(u.Out, 0), p.cached+max(u.Cached, 0)
+			in, out, cached := max(u.in(), 0), max(u.Out, 0), max(u.Cached, 0)
+			p.in, p.out, p.cached = p.in+in, p.out+out, p.cached+cached
+			p.since = [3]int64{p.since[0] + in, p.since[1] + out, p.since[2] + cached}
 		}
 		evs := []Event{{Kind: Turn, Model: l.Message.Model, MessageID: id, TokensIn: u.in(),
 			TokensOut: u.Out, TokensCached: u.Cached,
@@ -356,18 +363,23 @@ func (p *claudeParser) Parse(line []byte) ([]Event, error) {
 		res := Event{Kind: Result, Text: l.Result, IsError: l.IsError, Turns: l.NumTurns, CostUSD: l.Cost}
 		// What the run used beyond the messages' lines: a turn with tokens
 		// only, which is priced and is no step of its own.
+		// modelUsage is the run's so far and is measured against all the
+		// parser reported; usage is this stretch's, against its own lines.
 		in, out, cached := l.Usage.in(), l.Usage.Out, l.Usage.Cached
+		seen := p.since
 		if len(l.ModelUsage) > 0 {
 			in, out, cached = 0, 0, 0
 			for _, u := range l.ModelUsage {
 				in, out, cached = in+u.In+u.Written, out+u.Out, cached+u.Cached
 			}
+			seen = [3]int64{p.in, p.out, p.cached}
 		}
 		rest := Event{Kind: Turn, Model: p.model,
-			TokensIn:     max(in-p.in, 0),
-			TokensOut:    max(out-p.out, 0),
-			TokensCached: max(cached-p.cached, 0)}
+			TokensIn:     max(in-seen[0], 0),
+			TokensOut:    max(out-seen[1], 0),
+			TokensCached: max(cached-seen[2], 0)}
 		p.in, p.out, p.cached = p.in+rest.TokensIn, p.out+rest.TokensOut, p.cached+rest.TokensCached
+		p.since = [3]int64{}
 		if rest.TokensIn+rest.TokensOut+rest.TokensCached == 0 {
 			return []Event{res}, nil
 		}

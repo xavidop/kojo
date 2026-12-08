@@ -31,3 +31,20 @@ func TestNoAdapterListsInstructionFiles(t *testing.T) {
 		}
 	}
 }
+
+// The command an adapter gives runs the binary the adapter names, which is
+// the one the core looks for and installs. agy's is run by sh (its prompt is
+// an argument), and its script names it.
+func TestEveryCommandRunsTheAdaptersBinary(t *testing.T) {
+	for _, name := range Names() {
+		a, _ := Get(name)
+		argv := a.Command(Config{Home: "/h", PromptFile: "/h/prompt.md"})
+		require.NotEmpty(t, argv, name)
+		if argv[0] == "sh" {
+			require.Greater(t, len(argv), 2, name)
+			assert.Contains(t, argv[2], "exec "+a.Binary()+" ", name)
+			continue
+		}
+		assert.Equal(t, a.Binary(), argv[0], name)
+	}
+}

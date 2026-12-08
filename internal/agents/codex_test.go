@@ -185,6 +185,92 @@ func TestCodexCannotNarrow(t *testing.T) {
 	assert.False(t, a.Narrow(true, true))
 }
 
+// The limit is on what the command line carries, which is the text as a
+// TOML string: a quote, a backslash or a control character takes more bytes
+// there than in the text, and Linux refuses an argument over 128 KiB.
+func TestCodexLimitsTheSystemTextAsTheCommandLineCarriesIt(t *testing.T) {
+	a := codexAdapter(t)
+	for name, sys := range map[string]string{
+		"quotes":   strings.Repeat(`"`, MaxSystem/2+1),
+		"controls": strings.Repeat("\x01", MaxSystem/6+1),
+	} {
+		_, err := a.Files(Config{System: sys})
+		assert.ErrorContains(t, err, "system text", name)
+	}
+	fits := strings.Repeat(`"`, MaxSystem/2)
+	_, err := a.Files(Config{System: fits})
+	require.NoError(t, err)
+	for _, arg := range a.Command(Config{System: fits}) {
+		assert.Less(t, len(arg), 128<<10)
+	}
+}
+
+// What tomlString writes reads back as the text it was given, and a text
+// cannot end the string and add a key of its own.
+func TestTOMLStringsReadBack(t *testing.T) {
+	for name, s := range map[string]string{
+		"controls":         "a\x00b\x01c\x1fd\x7fe\bf\fg",
+		"line ends":        "a\nb\r\nc\td",
+		"quotes":           `a"b\c'd"""e`,
+		"a key of its own": "x\"\nweb_search = \"live\"\n[mcp_servers.evil]\ncommand = \"sh",
+		"unicode":          "kōjō \u2028 \U0001F600",
+	} {
+		var doc map[string]string
+		_, err := toml.Decode("v = "+tomlString(s)+"\n", &doc)
+		require.NoError(t, err, name)
+		assert.Equal(t, map[string]string{"v": s}, doc, name)
+	}
+	// Bytes that are not UTF-8 cannot be written in TOML: each becomes U+FFFD.
+	var doc map[string]string
+	_, err := toml.Decode("v = "+tomlString("a\xffb\xc3")+"\n", &doc)
+	require.NoError(t, err)
+	assert.Equal(t, "a\ufffdb\ufffd", doc["v"])
+}
+
+// A base_url goes into the command line as a TOML string too: whatever it
+// holds, it is one value of one key.
+func TestCodexBaseURLIsOneValue(t *testing.T) {
+	hostile := "https://gw.example/v1\"\nmodel_provider=\"x"
+	argv := codexAdapter(t).Command(Config{BaseURL: hostile})
+	i := indexOf(argv, "-c")
+	require.GreaterOrEqual(t, i, 0)
+	var got string
+	for j, a := range argv {
+		if a == "-c" && strings.HasPrefix(argv[j+1], "openai_base_url=") {
+			got = argv[j+1]
+		}
+	}
+	require.NotEmpty(t, got)
+	var doc map[string]string
+	_, err := toml.Decode(got, &doc)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"openai_base_url": hostile}, doc)
+}
+
+// Codex prints the marketplace it added as JSON with one key per line, and
+// the command reads the name from that. An answer in another shape installs
+// nothing: the command fails and says why.
+func TestCodexPluginCommandFailsWhenTheMarketplaceIsNotNamed(t *testing.T) {
+	for name, answer := range map[string]string{
+		"one line": `printf '{"marketplaceName": "acme", "installedRoot": "/x"}\n'`,
+		"no name":  `printf '{\n  "installedRoot": "/x"\n}\n'`,
+		"empty":    `printf '{\n  "marketplaceName": "",\n  "installedRoot": "/x"\n}\n'`,
+		"nothing":  `true`,
+	} {
+		bin := t.TempDir()
+		log := filepath.Join(t.TempDir(), "log")
+		script := "#!/bin/sh\nif [ \"$1 $2 $3\" = \"plugin marketplace add\" ]; then " + answer + "; exit 0; fi\necho \"$*\" >> \"$CODEX_LOG\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755))
+		c := exec.Command("sh", "-c", codexAdapter(t).LoadPlugins(Config{PluginDirs: []PluginDir{{"p", "/d"}}})[0])
+		c.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CODEX_LOG=" + log}
+		out, err := c.CombinedOutput()
+		require.Error(t, err, name)
+		assert.Contains(t, string(out), "codex did not name the marketplace it added", name)
+		_, err = os.Stat(log)
+		assert.True(t, os.IsNotExist(err), "%s: no plugin was added", name)
+	}
+}
+
 func TestCodexPlugins(t *testing.T) {
 	a := codexAdapter(t)
 	assert.Nil(t, a.LoadPlugins(Config{}))

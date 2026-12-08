@@ -100,6 +100,12 @@ var InstructionFiles = []string{"AGENTS.md", "Agents.md", "AGENT.md", "CLAUDE.md
 // passes it that can add tools, hooks, MCP servers, plugins or settings: a
 // skill on a repository that has one falls back to kōjō's own agent unless
 // the repository's object allows them. They are not InstructionFiles.
+//
+// Parse reads one line and remembers nothing of the lines before it. What
+// needs more than one line is ReadEvents' work, which is what callers use:
+// it counts the tokens of a message once however many lines repeat them
+// (Event.MessageID), names a result after its call (Changer), and reads
+// with the adapter's own parser when it has one (Streamer).
 type Adapter interface {
 	Name() string                              // "claude-code"
 	Binary() string                            // "claude"

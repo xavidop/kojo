@@ -460,6 +460,45 @@ func TestClaudeResultUsage(t *testing.T) {
 	}
 }
 
+// Without modelUsage each result's usage is its own stretch's: the main
+// conversation's since the result before it (assumptions.go, Claude 4). So a
+// later result is measured against the lines since that one, not against
+// the whole run so far.
+func TestClaudeALaterResultsUsageIsItsOwnStretchs(t *testing.T) {
+	msg := func(id string, out int) string {
+		return fmt.Sprintf(`{"type":"assistant","message":{"id":%q,"model":"m","content":[{"type":"text","text":"hi"}],`+
+			`"usage":{"input_tokens":3,"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":%d}}}`, id, out)
+	}
+	result := func(out int) string {
+		return fmt.Sprintf(`{"type":"result","result":"done","num_turns":1,"usage":{"input_tokens":3,"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":%d}}`, out)
+	}
+	stream := strings.Join([]string{msg("a", 11), result(400), msg("b", 5), result(300)}, "\n")
+	var in, out, cached int64
+	var results int
+	require.NoError(t, ReadEvents(strings.NewReader(stream), claudeAdapter(t), func(e Event) {
+		switch e.Kind {
+		case Turn:
+			in, out, cached = in+e.TokensIn, out+e.TokensOut, cached+e.TokensCached
+		case Result:
+			results++
+		}
+	}))
+	assert.Equal(t, 2, results)
+	assert.Equal(t, []int64{16, 700, 14}, []int64{in, out, cached}, "400 output tokens in the first stretch and 300 in the second")
+}
+
+// Parse on the adapter itself knows no earlier line, so a result line read
+// alone gives a turn with all the run used. ReadEvents reads with NewParser.
+func TestClaudeParseAloneGivesAResultsWholeUsage(t *testing.T) {
+	evs, err := claudeAdapter(t).Parse([]byte(`{"type":"result","result":"done","num_turns":2,` +
+		`"modelUsage":{"m":{"inputTokens":3,"outputTokens":500,"cacheReadInputTokens":7,"cacheCreationInputTokens":5}}}`))
+	require.NoError(t, err)
+	require.Len(t, evs, 2)
+	assert.Equal(t, Turn, evs[0].Kind)
+	assert.Equal(t, []int64{8, 500, 7}, []int64{evs[0].TokensIn, evs[0].TokensOut, evs[0].TokensCached})
+	assert.Equal(t, Result, evs[1].Kind)
+}
+
 // Claude Code 2.1.337 in a run whose editing tools were disallowed: asked to
 // change something by every tool it had, the model called EnterWorktree, which
 // made a directory and a branch in the repository (worktree.jsonl, cut from the

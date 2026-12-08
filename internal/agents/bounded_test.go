@@ -73,7 +73,7 @@ func heldBy(t *testing.T, a Adapter) held {
 		heldTable(t, &h, &p.calls, name)
 		heldTable(t, &h, &p.resulted, nil)
 	case *claudeParser:
-		fields(t, p, 6)
+		fields(t, p, 7) // the sums are numbers, the three since the last result too
 		name(p.model)
 		heldTable(t, &h, &p.seen, nil)
 	case *codexParser:

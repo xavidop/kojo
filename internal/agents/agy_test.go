@@ -189,7 +189,8 @@ func TestAgyCannotNarrow(t *testing.T) {
 		assert.Positive(t, refused, f)
 	}
 	// A subagent's own steps are not in the stream: its refusals are in the
-	// model's report of them, a command and a write, and nothing was created.
+	// model's report of them, a command and a write. Whether a file was
+	// made is not something a stream shows; the report is what is checked.
 	var last string
 	for _, e := range agyEvents(t, "subagent.jsonl") {
 		if e.Kind == Result {

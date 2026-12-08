@@ -105,7 +105,7 @@ var (
 // plugin directory is joined to its flag with `=`, so a name that begins with
 // `-` is a value, never a flag.
 func (grok) Command(c Config) []string {
-	args := []string{"grok", "--prompt-file", c.PromptFile, "--output-format", "streaming-json", "--yolo"}
+	args := []string{grok{}.Binary(), "--prompt-file", c.PromptFile, "--output-format", "streaming-json", "--yolo"}
 	if c.Model != "" {
 		args = append(args, "-m", c.Model)
 	}

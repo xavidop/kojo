@@ -13,7 +13,9 @@ import (
 func init() { register(codex{}) }
 
 // MaxSystem is the longest system text Codex takes: it travels in argv, as
-// `-c developer_instructions=<text>`.
+// `-c developer_instructions=<the text as a TOML string>`, and the limit is
+// on the string's bytes between its quotes. Grok's and agy's travel as they
+// are and are limited on their own bytes.
 const MaxSystem = 120 << 10
 
 // codex is the OpenAI Codex CLI adapter.
@@ -58,8 +60,11 @@ func (codex) Env(c Config) map[string]string {
 func (codex) ConfigDir() string { return "config" }
 
 func (codex) Files(c Config) (map[string][]byte, error) {
-	if len(c.System) > MaxSystem {
-		return nil, fmt.Errorf("the system text is %d bytes; Codex takes it in its command line, which is limited to %d bytes", len(c.System), MaxSystem)
+	// The command line carries the text as a TOML string (Command), which
+	// is longer than the text when it holds quotes, backslashes or control
+	// characters; the limit is on that.
+	if n := len(tomlString(c.System)) - 2; n > MaxSystem {
+		return nil, fmt.Errorf("the system text is %d bytes as a TOML string; Codex takes it in its command line, which is limited to %d bytes", n, MaxSystem)
 	}
 	cmd := c.MCPCommand
 	if len(cmd) == 0 {
@@ -105,7 +110,7 @@ func tomlString(s string) string {
 }
 
 func (codex) Command(c Config) []string {
-	args := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"}
+	args := []string{codex{}.Binary(), "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"}
 	if c.Model != "" {
 		args = append(args, "-m", c.Model)
 	}
@@ -192,10 +197,9 @@ func (p *codexParser) Parse(line []byte) ([]Event, error) {
 			Message  string          `json:"message"`
 		} `json:"item"`
 		Usage struct {
-			In       int64 `json:"input_tokens"`
-			Cached   int64 `json:"cached_input_tokens"`
-			Out      int64 `json:"output_tokens"`
-			Reasoned int64 `json:"reasoning_output_tokens"`
+			In     int64 `json:"input_tokens"`
+			Cached int64 `json:"cached_input_tokens"`
+			Out    int64 `json:"output_tokens"`
 		} `json:"usage"`
 		Error struct {
 			Message string `json:"message"`

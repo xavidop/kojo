@@ -54,7 +54,7 @@ codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-che
   -c web_search="disabled" <args> -
 ```
 
-The prompt is on stdin (`-`). The skill's instructions travel in `developer_instructions` in the command line, so the system text is limited to 120 KiB; a larger one fails the run with that reason. `CODEX_HOME` points at `config` in the agent's home, whose `config.toml` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Codex's web search stays on under the bypass flag, so kōjō turns it off with `web_search="disabled"` unless the engine's `web` is on.
+The prompt is on stdin (`-`). The skill's instructions travel in `developer_instructions` in the command line, written as a TOML string, so the system text is limited to 120 KiB as that string (a quote or a backslash takes two bytes there, a control character six); a larger one fails the run with that reason. `CODEX_HOME` points at `config` in the agent's home, whose `config.toml` names one MCP server, `kojo` ([the bridge](/docs/agents/#the-bridge)). Codex's web search stays on under the bypass flag, so kōjō turns it off with `web_search="disabled"` unless the engine's `web` is on.
 
 kōjō passes no trust setting (no `--trust`). The repository's `.codex` directory still counts as configuration: with `repository_plugins` off and `.codex` present, the skill runs on kōjō's agent. kōjō sets no repository configuration for Codex, so `repository_plugins` on Codex only lifts that fallback.
 

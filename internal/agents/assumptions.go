@@ -288,9 +288,9 @@ package agents
 //     `Authorization: Bearer`: assumed, as for OpenAI. The placeholder in
 //     XAI_API_KEY is not checked for shape (an `xai-` prefix is not required
 //     anywhere in the docs).
-// 11. The system text travels as `--rules <text>` in argv, so it is limited like
-//     Codex's (MaxSystem, 120 KiB raw bytes, one argv element; a Linux argument
-//     is limited to 128 KiB) and may not hold NUL. `--rules` adds to Grok's
+// 11. The system text travels as `--rules <text>` in argv, so it is limited to
+//     MaxSystem (120 KiB of the text's own bytes, one argv element; a Linux
+//     argument is limited to 128 KiB) and may not hold NUL. `--rules` adds to Grok's
 //     system prompt; it does not replace it.
 // 12. Install: `curl -fsSL https://x.ai/cli/install.sh | bash -s <version>`
 //     (getting-started page). The hosts are x.ai and storage.googleapis.com;
