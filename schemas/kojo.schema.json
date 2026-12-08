@@ -671,32 +671,87 @@
     },
     "NamedCredential": {
       "properties": {
+        "type": {
+          "type": "string",
+          "description": "Type says what a request gets from the credential and which fields\nit takes besides hosts: header (the default; value, header, format),\nbasic (username, value), query (param, value), client_cert\n(cert_file, key_file), aws (region, service, role_arn), google\n(audience or scopes), azure (scope) or oauth_client (client_id,\nvalue, token_hosts). A field of another type is refused."
+        },
         "value": {
           "type": "string",
-          "description": "Value is the secret, usually \"${ANTHROPIC_API_KEY}\". At least 8\nbytes: kōjō takes the value out of what an MCP server answers, and a\nshorter one cannot be kept out of a text."
+          "description": "Value is the secret: a header's value, usually\n\"${ANTHROPIC_API_KEY}\", a basic password, a query key or an\noauth_client's client secret. At least 8 bytes: kōjō takes the value\nout of what an MCP server answers, and a shorter one cannot be kept\nout of a text. The other types have none."
         },
         "header": {
           "type": "string",
-          "description": "Header is the request header the value goes in. Default\n\"Authorization\"."
+          "description": "Header is the request header a header credential's value goes in.\nDefault \"Authorization\"."
         },
         "format": {
           "type": "string",
-          "description": "Format is a printf format with one %s that turns the value into the\nheader's value. Default \"Bearer %s\"; \"%s\" sends the value as it is."
+          "description": "Format is a printf format with one %s that turns a header\ncredential's value into the header's value. Default \"Bearer %s\";\n\"%s\" sends the value as it is."
         },
         "hosts": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Hosts are the only hosts the credential may be sent to, written as\negress entries: a hostname or \"*.domain\" for ports 443 and 80, or\neither with \":port\" for that port only. An engine, an MCP server, a\nplugin or a kit that names the credential for another host is\nrefused. Empty means any host the day-2 objects name."
+          "description": "Hosts are the only hosts what the credential yields may be sent to,\nwritten as egress entries: a hostname or \"*.domain\" for ports 443\nand 80, or either with \":port\" for that port only. An engine, an MCP\nserver, a plugin or a kit that names the credential for another host\nis refused. Required for every type but header; a header credential\nwithout hosts goes to any host the day-2 objects name."
+        },
+        "username": {
+          "type": "string",
+          "description": "Username is a basic credential's user. It may not hold a colon,\nwhich ends the username in Basic auth."
+        },
+        "param": {
+          "type": "string",
+          "description": "Param is the query parameter a query credential's value is sent in:\n1 to 64 letters, digits, \"_\", \".\", \"~\" or \"-\"."
+        },
+        "cert_file": {
+          "type": "string",
+          "description": "CertFile is the absolute path of a client_cert's PEM certificate.\nLoading kojo.yaml does not read it."
+        },
+        "key_file": {
+          "type": "string",
+          "description": "KeyFile is the absolute path of a client_cert's PEM private key.\nLoading kojo.yaml does not read it."
+        },
+        "region": {
+          "type": "string",
+          "description": "Region is the AWS region an aws credential signs for, such as\n\"us-east-1\"."
+        },
+        "service": {
+          "type": "string",
+          "description": "Service is the AWS service name an aws credential signs for, such as\n\"execute-api\"."
+        },
+        "role_arn": {
+          "type": "string",
+          "description": "RoleARN is an IAM role an aws credential assumes, from the default\ncredential chain's identity. Optional."
+        },
+        "audience": {
+          "type": "string",
+          "description": "Audience makes a google credential an identity token for this\naudience, such as a Cloud Run service's URL. Exactly one of audience\nand scopes."
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Scopes make a google credential an access token with these scopes.\nExactly one of audience and scopes."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Scope is the scope an azure credential's Entra ID token is for, such\nas \"api://\u003capp\u003e/.default\"."
+        },
+        "client_id": {
+          "type": "string",
+          "description": "ClientID is an oauth_client's client ID; Value is its secret."
+        },
+        "token_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "TokenHosts are the only hosts an oauth_client's secret may be sent\nto (its token and revocation endpoints), written as hosts are.\nRequired for that type. Hosts are then the MCP servers its tokens\nmay go to."
         }
       },
       "additionalProperties": false,
       "type": "object",
-      "required": [
-        "value"
-      ],
-      "description": "NamedCredential is an API key a kit or an agent engine names in `credentials`."
+      "description": "NamedCredential is a secret, or a way to get one, that a kit, an agent engine or an MCP server names in `credentials`."
     },
     "OIDC": {
       "properties": {
