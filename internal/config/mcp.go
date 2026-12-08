@@ -58,8 +58,16 @@ type MCPServer struct {
 	URL string `json:"url,omitempty" yaml:"url,omitempty"`
 	// Credential names an entry of kojo.yaml's credentials, whose header
 	// kōjō adds to requests to URL. The day-2 object cannot see kojo.yaml,
-	// so only the name's shape is checked here.
-	Credential string   `json:"credential,omitempty" yaml:"credential,omitempty"`
+	// so only the name's shape is checked here. It and OAuth exclude each
+	// other.
+	Credential string `json:"credential,omitempty" yaml:"credential,omitempty"`
+	// OAuth signs kōjō in to the server with OAuth (MCPOAuth).
+	OAuth *MCPOAuth `json:"oauth,omitempty" yaml:"oauth,omitempty"`
+	// ClientCert names a kojo.yaml credential of type client_cert, whose
+	// certificate goes to URL's own origin and to nothing else. It may stand
+	// beside Credential or OAuth. As for Credential, only the name's shape
+	// is checked here.
+	ClientCert string   `json:"client_cert,omitempty" yaml:"client_cert,omitempty"`
 	Command    []string `json:"command,omitempty" yaml:"command,omitempty"`
 	// Env is the environment of a Command server.
 	Env map[string]MCPEnv `json:"env,omitempty" yaml:"env,omitempty"`
@@ -76,6 +84,82 @@ type MCPServer struct {
 	Timeout Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// MaxResultBytes bounds a call's result (default 64 KiB, at most 1 MiB).
 	MaxResultBytes int `json:"max_result_bytes,omitempty" yaml:"max_result_bytes,omitempty"`
+}
+
+// The grants of an oauth block (MCPOAuth.Grant).
+const (
+	// GrantAuthorizationCode is the default: an admin signs in.
+	GrantAuthorizationCode = "authorization_code"
+	// GrantClientCredentials gets a token with a client's own secret, and
+	// nobody signs in.
+	GrantClientCredentials = "client_credentials"
+)
+
+// How kōjō registers itself as an OAuth client when an oauth block names
+// none (MCPOAuth.Registration).
+const (
+	// RegistrationAuto is the default: a client ID metadata document when
+	// the authorization server reads them, else dynamic registration.
+	RegistrationAuto = "auto"
+	// RegistrationDocument is a client ID metadata document only.
+	RegistrationDocument = "document"
+	// RegistrationDynamic is dynamic client registration only.
+	RegistrationDynamic = "dynamic"
+)
+
+// Bounds of an oauth block.
+const (
+	// maxOAuthURL bounds the issuer and the resource a sign-in is for.
+	maxOAuthURL = 512
+	// maxOAuthScope bounds one scope.
+	maxOAuthScope = 128
+)
+
+// oauthScopeRE is one OAuth scope (RFC 6749 §3.3): printable ASCII but
+// the space, '"' and '\'.
+var oauthScopeRE = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
+
+// MCPOAuth is how kōjō signs in to a url server with OAuth. It holds no
+// secret: a client secret is in kojo.yaml, under the credential Client
+// names. An empty block is an admin's sign-in, with kōjō registering
+// itself as a client.
+type MCPOAuth struct {
+	// Grant is authorization_code (the default) or client_credentials.
+	Grant string `json:"grant,omitempty" yaml:"grant,omitempty"`
+	// ClientID is a public client registered by hand, with no secret.
+	ClientID string `json:"client_id,omitempty" yaml:"client_id,omitempty"`
+	// Client names a kojo.yaml credential of type oauth_client: a client
+	// with a secret, registered by hand. Required for client_credentials;
+	// it excludes ClientID.
+	Client string `json:"client,omitempty" yaml:"client,omitempty"`
+	// Scopes are exactly the scopes to ask for. Without them, what the
+	// server and its authorization server name is asked for.
+	Scopes []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
+	// Issuer is the authorization server, for a server that does not name
+	// one.
+	Issuer string `json:"issuer,omitempty" yaml:"issuer,omitempty"`
+	// Registration is how kōjō registers itself when neither Client nor
+	// ClientID is set: auto (the default), document or dynamic.
+	Registration string `json:"registration,omitempty" yaml:"registration,omitempty"`
+}
+
+// GrantOrDefault is the block's grant: authorization_code when it names
+// none, or when there is no block.
+func (o *MCPOAuth) GrantOrDefault() string {
+	if o == nil || o.Grant == "" {
+		return GrantAuthorizationCode
+	}
+	return o.Grant
+}
+
+// RegistrationOrDefault is the block's registration: auto when it names
+// none, or when there is no block. It applies only without Client and
+// ClientID.
+func (o *MCPOAuth) RegistrationOrDefault() string {
+	if o == nil || o.Registration == "" {
+		return RegistrationAuto
+	}
+	return o.Registration
 }
 
 // NamedMCPServer is a server with its name.
@@ -207,8 +291,105 @@ func (s MCPSettings) Validate() error {
 		if err := s.Servers[name].validate(); err != nil {
 			errs = append(errs, fmt.Errorf("servers.%s: %w", name, err))
 		}
+		errs = append(errs, s.Servers[name].validateLogin(name)...)
 	}
 	return errors.Join(errs...)
+}
+
+// validateLogin checks oauth and client_cert; each error names its field
+// as servers.<name>.<field>. Whether a named credential exists and has the
+// right type, and whether the issuer is https, are checked where kojo.yaml
+// and dev mode are visible (the dial and doctor).
+func (s MCPServer) validateLogin(name string) []error {
+	var errs []error
+	at := func(field string) string { return "servers." + name + "." + field }
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	if s.ClientCert != "" {
+		switch {
+		case len(s.Command) > 0:
+			bad("%s is for a url server", at("client_cert"))
+		case !credentialNameRE.MatchString(s.ClientCert):
+			bad("%s %q is not a credential name", at("client_cert"), s.ClientCert)
+		}
+	}
+	o := s.OAuth
+	if o == nil {
+		return errs
+	}
+	if len(s.Command) > 0 {
+		bad("%s is for a url server; a command server names credentials in env", at("oauth"))
+		return errs
+	}
+	if s.Credential != "" {
+		bad("%s and %s exclude each other: a server gets a credential or signs in with OAuth", at("credential"), at("oauth"))
+	}
+	if n := len(s.Resource()); n > maxOAuthURL {
+		bad("%s is %d bytes without its query and fragment, the address a sign-in is for: at most %d with oauth", at("url"), n, maxOAuthURL)
+	}
+	switch o.GrantOrDefault() {
+	case GrantAuthorizationCode:
+	case GrantClientCredentials:
+		if o.Client == "" {
+			bad("%s is required for grant client_credentials: the name of a kojo.yaml credential of type oauth_client", at("oauth.client"))
+		}
+	default:
+		bad("%s %q is not a grant: %s or %s", at("oauth.grant"), o.Grant, GrantAuthorizationCode, GrantClientCredentials)
+	}
+	if o.Client != "" && !credentialNameRE.MatchString(o.Client) {
+		bad("%s %q is not a credential name", at("oauth.client"), o.Client)
+	}
+	if o.Client != "" && o.ClientID != "" {
+		bad("%s and %s exclude each other: client names a client with a secret in kojo.yaml, client_id a public one", at("oauth.client"), at("oauth.client_id"))
+	}
+	switch o.RegistrationOrDefault() {
+	case RegistrationAuto, RegistrationDocument, RegistrationDynamic:
+		if o.Registration != "" && (o.Client != "" || o.ClientID != "") {
+			bad("%s is for a server without oauth.client or oauth.client_id: it says how kōjō registers itself when no client is named", at("oauth.registration"))
+		}
+	default:
+		bad("%s %q is not a registration: %s, %s or %s", at("oauth.registration"), o.Registration, RegistrationAuto, RegistrationDocument, RegistrationDynamic)
+	}
+	for i, sc := range o.Scopes {
+		if len(sc) > maxOAuthScope || !oauthScopeRE.MatchString(sc) {
+			bad("%s is not an OAuth scope: 1 to %d printable ASCII characters but the space, '\"' and '\\'", at(fmt.Sprintf("oauth.scopes[%d]", i)), maxOAuthScope)
+		}
+	}
+	if o.Issuer != "" {
+		u, err := url.Parse(o.Issuer)
+		switch {
+		case len(o.Issuer) > maxOAuthURL:
+			bad("%s is %d bytes: at most %d", at("oauth.issuer"), len(o.Issuer), maxOAuthURL)
+		case err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(o.Issuer, "?#"):
+			bad("%s %q is not an http(s) URL without query or fragment", at("oauth.issuer"), o.Issuer)
+		}
+	}
+	return errs
+}
+
+// Resource is the address a sign-in to the server is for: its url without
+// query or fragment. A command server has none.
+func (s MCPServer) Resource() string {
+	if i := strings.IndexAny(s.URL, "?#"); i >= 0 {
+		return s.URL[:i]
+	}
+	return s.URL
+}
+
+// LoginKind says how kōjō signs in to the server: none, credential (a
+// kojo.yaml credential), oauth (an admin's sign-in) or client_credentials.
+// A client certificate is no login of its own. A command server, which
+// validation lets have none of them, has none.
+func (s MCPServer) LoginKind() string {
+	switch {
+	case s.OAuth != nil && s.OAuth.GrantOrDefault() == GrantClientCredentials:
+		return "client_credentials"
+	case s.OAuth != nil:
+		return "oauth"
+	case s.Credential != "":
+		return "credential"
+	}
+	return "none"
 }
 
 func (s MCPServer) validate() error {
@@ -318,6 +499,17 @@ func MergeMCP(org, repo MCPSettings) MCPSettings {
 		out.repo[k] = true
 	}
 	return out
+}
+
+// LoginScope is the scope whose login the server called name signs in
+// with, in a session of repo: the repository's when its entry is the
+// repository's own (MergeMCP records it), else the organization's, whose
+// one login serves every repository that inherits the entry.
+func (s MCPSettings) LoginScope(name, repo string) string {
+	if repo != "" && s.repo[name] {
+		return store.RepoScope(repo)
+	}
+	return store.ScopeOrg
 }
 
 // MCPSkill is what settings/mcp asks of a skill to say which servers it
