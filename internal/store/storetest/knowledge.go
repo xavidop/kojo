@@ -2,6 +2,9 @@ package storetest
 
 import (
 	"context"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,4 +232,578 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 	assert.InDelta(t, 1.0, vhits[0].Score, 1e-6)
 	require.NoError(t, s.RetireMemory(ctx, plain.ID, ""))
 	assert.NotContains(t, searchIDs(t, s, query), plain.ID, "a retired memory is no vector hit")
+}
+
+func flagIDs(list []store.Flag) []string {
+	out := make([]string, 0, len(list))
+	for _, f := range list {
+		out = append(out, f.ID)
+	}
+	return out
+}
+
+func listFlagIDs(t *testing.T, s store.Store, f store.FlagFilter) []string {
+	t.Helper()
+	list, err := s.ListFlags(context.Background(), f)
+	require.NoError(t, err)
+	return flagIDs(list)
+}
+
+func getFlag(t *testing.T, s store.Store, id string) *store.Flag {
+	t.Helper()
+	f, err := s.GetFlag(context.Background(), id)
+	require.NoError(t, err)
+	return f
+}
+
+// testFlags: a flag keeps what it was given, is listed newest first and
+// narrowed by each filter field alone; deciding changes open flags only,
+// once; the first pass that reads a flag stays its reader; open flags older
+// than a time expire.
+func testFlags(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api, web := "forgejo/acme/api", "forgejo/acme/web"
+	old := time.Now().UTC().Add(-100 * 24 * time.Hour)
+
+	a := &store.Flag{Repo: api, Skill: "fix-bug", Scope: store.RepoScope(api), SessionID: "ses_a", StepID: "stp_a",
+		RequestKind: store.KindMention, Engine: "kojo", Kind: "wrong", About: store.FlagAboutRepository,
+		Subject: "Makefile", What: "The memory says make release; the Makefile has no such target.",
+		Correction: "Releases are made with make ship.", HowKnown: "Read the Makefile.", CreatedAt: old}
+	b := &store.Flag{Repo: api, Skill: "triage", Scope: store.RepoScope(api), SessionID: "ses_b", Kind: "missing",
+		About: store.FlagAboutSkill, Subject: "triage", What: "The skill does not say which labels exist.", CreatedAt: old}
+	c := &store.Flag{Repo: web, Skill: "fix-bug", Scope: store.ScopeOrg, SessionID: "ses_c", Kind: "outdated",
+		About: store.FlagAboutMemory, Subject: "mem_1", What: "The org memory names the old CI."}
+	d := &store.Flag{Scope: store.ScopeOrg, SessionID: "ses_d", Kind: "missing", About: store.FlagAboutOther,
+		What: "Nothing says who owns the staging cluster."}
+	for _, f := range []*store.Flag{a, b, c, d} {
+		require.NoError(t, s.AddFlag(ctx, f))
+	}
+	assert.True(t, strings.HasPrefix(a.ID, "flag_"), a.ID)
+	assert.Equal(t, store.FlagOpen, a.Status, "a new flag is open")
+	assert.WithinDuration(t, old, a.CreatedAt, time.Millisecond, "a time given is kept")
+	assert.False(t, d.CreatedAt.IsZero(), "a flag gets its time")
+	assert.ErrorIs(t, s.AddFlag(ctx, &store.Flag{ID: a.ID, Scope: store.ScopeOrg, What: "again"}), store.ErrConflict)
+
+	got := getFlag(t, s, a.ID)
+	assert.Equal(t, api, got.Repo)
+	assert.Equal(t, "fix-bug", got.Skill)
+	assert.Equal(t, store.FlagOpen, got.Status)
+	assert.WithinDuration(t, old, got.CreatedAt, time.Millisecond)
+	assert.Equal(t, store.RepoScope(api), got.Scope)
+	assert.Equal(t, "ses_a", got.SessionID)
+	assert.Equal(t, "stp_a", got.StepID)
+	assert.Equal(t, store.KindMention, got.RequestKind)
+	assert.Equal(t, "kojo", got.Engine)
+	assert.Equal(t, "wrong", got.Kind)
+	assert.Equal(t, store.FlagAboutRepository, got.About)
+	assert.Equal(t, "Makefile", got.Subject)
+	assert.Equal(t, a.What, got.What)
+	assert.Equal(t, a.Correction, got.Correction)
+	assert.Equal(t, a.HowKnown, got.HowKnown)
+	assert.Empty(t, got.UsedBy)
+	assert.Empty(t, got.ReadBy)
+	assert.True(t, got.DecidedAt.IsZero())
+	_, err := s.GetFlag(ctx, "flag_missing")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Each filter field alone.
+	assert.Equal(t, []string{d.ID, c.ID, b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{}), "newest first")
+	assert.Equal(t, []string{d.ID, c.ID}, listFlagIDs(t, s, store.FlagFilter{Scope: store.ScopeOrg}),
+		"a flag's scope is whose it is, not where it was raised")
+	assert.Equal(t, []string{b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Scope: store.RepoScope(api)}))
+	assert.Equal(t, []string{b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Repo: api}))
+	assert.Equal(t, []string{c.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Skill: "fix-bug"}))
+	assert.Equal(t, []string{b.ID}, listFlagIDs(t, s, store.FlagFilter{About: store.FlagAboutSkill}))
+	assert.Equal(t, []string{d.ID, c.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{NotAbout: store.FlagAboutSkill}))
+	assert.Equal(t, []string{c.ID}, listFlagIDs(t, s, store.FlagFilter{SessionID: "ses_c"}))
+	assert.Equal(t, []string{b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Before: c.ID}))
+	assert.Equal(t, []string{d.ID}, listFlagIDs(t, s, store.FlagFilter{Limit: 1}))
+	assert.Equal(t, []string{d.ID, c.ID, b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Status: store.FlagOpen}))
+	assert.Equal(t, []string{d.ID, c.ID, b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Unread: true}))
+
+	// The first pass that reads a flag stays its reader.
+	require.NoError(t, s.MarkFlagsRead(ctx, []string{a.ID, b.ID}, "cur_1"))
+	require.NoError(t, s.MarkFlagsRead(ctx, []string{a.ID, c.ID, "flag_missing"}, "cur_2"))
+	require.NoError(t, s.MarkFlagsRead(ctx, nil, "cur_3"))
+	assert.Equal(t, "cur_1", getFlag(t, s, a.ID).ReadBy)
+	assert.Equal(t, "cur_1", getFlag(t, s, b.ID).ReadBy)
+	assert.Equal(t, "cur_2", getFlag(t, s, c.ID).ReadBy)
+	assert.Equal(t, []string{d.ID}, listFlagIDs(t, s, store.FlagFilter{Unread: true}))
+
+	// Deciding: only open flags change, and each once.
+	dismissed, err := s.DecideFlags(ctx, []string{c.ID}, store.FlagDismissed, "bo@acme.test", "", "Already covered by mem_2.")
+	require.NoError(t, err)
+	require.Len(t, dismissed, 1)
+	assert.Equal(t, store.FlagDismissed, dismissed[0].Status)
+	assert.Equal(t, "bo@acme.test", dismissed[0].DismissedBy)
+	assert.Equal(t, "Already covered by mem_2.", dismissed[0].Reason)
+	assert.False(t, dismissed[0].DecidedAt.IsZero())
+
+	used, err := s.DecideFlags(ctx, []string{a.ID, b.ID, c.ID}, store.FlagUsed, "ana@acme.test", "prp_1", "")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{a.ID, b.ID}, flagIDs(used), "a dismissed flag is not used")
+	for _, f := range used {
+		assert.Equal(t, store.FlagUsed, f.Status)
+		assert.Equal(t, "prp_1", f.UsedBy)
+		assert.False(t, f.DecidedAt.IsZero())
+		assert.Equal(t, "cur_1", f.ReadBy, "deciding keeps the rest of the flag")
+		assert.NotEmpty(t, f.What)
+	}
+	again, err := s.DecideFlags(ctx, []string{a.ID, b.ID, c.ID}, store.FlagUsed, "ana@acme.test", "prp_2", "")
+	require.NoError(t, err)
+	assert.Empty(t, again, "a flag is decided once")
+	assert.Equal(t, "prp_1", getFlag(t, s, a.ID).UsedBy)
+	stillDismissed := getFlag(t, s, c.ID)
+	assert.Equal(t, store.FlagDismissed, stillDismissed.Status)
+	assert.Empty(t, stillDismissed.UsedBy)
+	none, err := s.DecideFlags(ctx, nil, store.FlagUsed, "", "prp_1", "")
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
+	assert.Equal(t, []string{b.ID, a.ID}, listFlagIDs(t, s, store.FlagFilter{Status: store.FlagUsed}))
+	assert.Equal(t, []string{c.ID}, listFlagIDs(t, s, store.FlagFilter{Status: store.FlagDismissed}))
+	assert.Equal(t, []string{d.ID}, listFlagIDs(t, s, store.FlagFilter{Status: store.FlagOpen}))
+
+	// Open flags created before a time expire; decided ones stay.
+	e := &store.Flag{Repo: api, Scope: store.RepoScope(api), Kind: "wrong", About: store.FlagAboutOther,
+		What: "old and still open", CreatedAt: old}
+	f := &store.Flag{Repo: api, Scope: store.RepoScope(api), Kind: "missing", About: store.FlagAboutOther,
+		What: "new and open"}
+	require.NoError(t, s.AddFlag(ctx, e))
+	require.NoError(t, s.AddFlag(ctx, f))
+	t0 := time.Now().UTC().Add(-90 * 24 * time.Hour)
+	n, err := s.ExpireFlags(ctx, t0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "only open flags created before the time expire")
+	expired := getFlag(t, s, e.ID)
+	assert.Equal(t, store.FlagExpired, expired.Status)
+	assert.False(t, expired.DecidedAt.IsZero())
+	assert.Equal(t, "old and still open", expired.What)
+	assert.Equal(t, store.FlagUsed, getFlag(t, s, a.ID).Status, "a used flag does not expire")
+	assert.Equal(t, store.FlagOpen, getFlag(t, s, f.ID).Status)
+	assert.Equal(t, store.FlagOpen, getFlag(t, s, d.ID).Status)
+	n, err = s.ExpireFlags(ctx, t0)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
+
+func curationIDs(list []store.Curation) []string {
+	out := make([]string, 0, len(list))
+	for _, c := range list {
+		out = append(out, c.ID)
+	}
+	return out
+}
+
+func listCurationIDs(t *testing.T, s store.Store, f store.CurationFilter) []string {
+	t.Helper()
+	list, err := s.ListCurations(context.Background(), f)
+	require.NoError(t, err)
+	return curationIDs(list)
+}
+
+// testCurations: one open curator proposal per scope (proposing, ready or
+// approved); an update names the version it read; listings are newest first.
+func testCurations(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api := store.RepoScope("forgejo/acme/api")
+
+	c := &store.Curation{Scope: api, Status: store.CurationProposing, Trigger: "schedule", Why: "flag"}
+	require.NoError(t, s.PutCuration(ctx, c))
+	assert.True(t, strings.HasPrefix(c.ID, "cur_"), c.ID)
+	assert.Equal(t, 1, c.Version)
+	assert.False(t, c.CreatedAt.IsZero())
+	assert.False(t, c.UpdatedAt.IsZero())
+
+	second := &store.Curation{Scope: api, Status: store.CurationProposing, Why: "manual"}
+	assert.ErrorIs(t, s.PutCuration(ctx, second), store.ErrConflict, "one open proposal per scope")
+	assert.Empty(t, second.ID, "a refused proposal gets no ID")
+	org := &store.Curation{Scope: store.ScopeOrg, Status: store.CurationProposing, Trigger: "manual", Why: "manual",
+		RequestedBy: "ana@acme.test"}
+	require.NoError(t, s.PutCuration(ctx, org), "another scope is its own matter")
+
+	// The pass writes the proposal.
+	at := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	ops := []store.CurationOp{
+		{ID: "op1", Op: store.OpMerge, IDs: []string{"mem_1", "mem_2"}, Content: "Deploys go out with make ship.",
+			Topic: "deploys", Kind: store.MemoryFact,
+			Origins:  []store.MemoryOrigin{{Source: "session:ses_1", URL: "https://forge.example/acme/api/pulls/3", At: at}},
+			Evidence: []string{"F1", "M1"}},
+		{ID: "op2", Op: store.OpNote, Server: "linear", Content: "Team KND; labels bug and chore.", Evidence: []string{"S1"}},
+		{ID: "op3", Op: store.OpDismiss, Flag: "flag_1", Reason: "Covered by mem_3."},
+		{ID: "op4", Op: store.OpForPeople, Flag: "flag_2", Content: "Ask the platform team who owns staging."},
+	}
+	stale := *c
+	c.Status, c.SessionID, c.Summary = store.CurationReady, "ses_9", "Merge two deploy notes; note Linear."
+	c.WorkingSet, c.Flags = []string{"mem_1", "mem_2", "mem_3"}, []string{"flag_1", "flag_2"}
+	c.Evidence = []store.Evidence{
+		{Ref: "F1", Kind: store.EvidenceFlag, FlagID: "flag_1"},
+		{Ref: "S1", Kind: store.EvidenceSource, Server: "linear"},
+	}
+	c.Operations, c.ReadyAt = ops, at
+	require.NoError(t, s.PutCuration(ctx, c))
+	assert.Equal(t, 2, c.Version)
+	stale.Status = store.CurationFailed
+	assert.ErrorIs(t, s.PutCuration(ctx, &stale), store.ErrConflict, "a write from a stale copy is refused")
+
+	got, err := s.GetCuration(ctx, c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.CurationReady, got.Status)
+	assert.Equal(t, 2, got.Version)
+	assert.Equal(t, api, got.Scope)
+	assert.Equal(t, "schedule", got.Trigger)
+	assert.Equal(t, "flag", got.Why)
+	assert.Equal(t, "ses_9", got.SessionID)
+	assert.Equal(t, c.Summary, got.Summary)
+	assert.Equal(t, c.WorkingSet, got.WorkingSet)
+	assert.Equal(t, c.Flags, got.Flags)
+	assert.Equal(t, c.Evidence, got.Evidence)
+	assert.True(t, at.Equal(got.ReadyAt))
+	require.Len(t, got.Operations, 4)
+	assert.Equal(t, ops[1:], got.Operations[1:])
+	assert.Equal(t, ops[0].IDs, got.Operations[0].IDs)
+	assert.Equal(t, ops[0].Evidence, got.Operations[0].Evidence)
+	require.Len(t, got.Operations[0].Origins, 1)
+	assert.True(t, at.Equal(got.Operations[0].Origins[0].At))
+	assert.Equal(t, ops[0].Origins[0].URL, got.Operations[0].Origins[0].URL)
+	_, err = s.GetCuration(ctx, "cur_missing")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Approved (git mode: its pull request is open) still blocks a new one.
+	got.Status, got.Git, got.BaseSHA = store.CurationApproved, true, "abc123"
+	got.BaseFiles = map[string]string{".factory/memory/deploys.md": "Deploys use make release.\n"}
+	got.PullRequest = &store.CurationPR{Number: 12, URL: "https://forge.example/acme/api/pulls/12",
+		Branch: "kojo/knowledge-x", HeadSHA: "def456"}
+	require.NoError(t, s.PutCuration(ctx, got))
+	assert.Equal(t, 3, got.Version)
+	assert.ErrorIs(t, s.PutCuration(ctx, &store.Curation{Scope: api, Status: store.CurationProposing}), store.ErrConflict,
+		"an approved proposal is still open")
+	approved, err := s.GetCuration(ctx, c.ID)
+	require.NoError(t, err)
+	assert.True(t, approved.Git)
+	assert.Equal(t, "abc123", approved.BaseSHA)
+	assert.Equal(t, got.BaseFiles, approved.BaseFiles)
+	assert.Equal(t, got.PullRequest, approved.PullRequest)
+
+	// Applied does not.
+	approved.Status, approved.DecidedBy, approved.ClosedAt = store.CurationApplied, "ana@acme.test", time.Now().UTC()
+	require.NoError(t, s.PutCuration(ctx, approved))
+	next := &store.Curation{Scope: api, Status: store.CurationProposing, Why: "time"}
+	require.NoError(t, s.PutCuration(ctx, next))
+	reopened := *approved
+	reopened.Status = store.CurationReady
+	assert.ErrorIs(t, s.PutCuration(ctx, &reopened), store.ErrConflict,
+		"a closed proposal cannot open again while another is open")
+
+	// Listings: newest first, narrowed by scope, status and openness.
+	assert.Equal(t, []string{next.ID, org.ID, c.ID}, listCurationIDs(t, s, store.CurationFilter{}))
+	assert.Equal(t, []string{next.ID, c.ID}, listCurationIDs(t, s, store.CurationFilter{Scope: api}))
+	assert.Equal(t, []string{c.ID}, listCurationIDs(t, s, store.CurationFilter{Status: store.CurationApplied}))
+	assert.Equal(t, []string{next.ID, org.ID}, listCurationIDs(t, s, store.CurationFilter{Open: true}))
+	assert.Equal(t, []string{org.ID}, listCurationIDs(t, s, store.CurationFilter{Scope: store.ScopeOrg, Open: true}))
+	assert.Equal(t, []string{next.ID}, listCurationIDs(t, s, store.CurationFilter{Limit: 1}))
+
+	for status, open := range map[string]bool{
+		store.CurationProposing: true, store.CurationReady: true, store.CurationApproved: true,
+		store.CurationApplied: false, store.CurationPartlyApplied: false, store.CurationRejected: false,
+		store.CurationNothing: false, store.CurationFailed: false, store.CurationExpired: false,
+	} {
+		assert.Equal(t, open, store.CurationOpen(status), status)
+	}
+}
+
+// testApplyCuration: applying a proposal is one transaction. Either every
+// row is added, retired and marked, every flag decided and the proposal
+// written, or, on a conflict, nothing changes.
+func testApplyCuration(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api := "forgejo/acme/api"
+	scope := store.RepoScope(api)
+	old := &store.Memory{Repo: api, Kind: store.MemoryFact, Topic: "deploys", Content: "Deploys go out with make release."}
+	seen := &store.Memory{Repo: api, Kind: store.MemoryFact, Topic: "ci", Content: "CI runs on Forgejo Actions."}
+	gone := &store.Memory{Repo: api, Kind: store.MemoryFact, Content: "The staging cluster is k3s."}
+	note := &store.Memory{Repo: api, Kind: store.MemorySource, Server: "linear", Content: "Linear: the API team."}
+	addMemories(t, s, old, seen, gone, note)
+	require.NoError(t, s.RetireMemory(ctx, gone.ID, ""))
+	flag := func(what string) *store.Flag {
+		f := &store.Flag{Repo: api, Scope: scope, Kind: "wrong", About: store.FlagAboutMemory, What: what}
+		require.NoError(t, s.AddFlag(ctx, f))
+		return f
+	}
+	ready := func() *store.Curation {
+		c := &store.Curation{Scope: scope, Status: store.CurationProposing, Why: "flag"}
+		require.NoError(t, s.PutCuration(ctx, c))
+		c.Status = store.CurationReady
+		require.NoError(t, s.PutCuration(ctx, c))
+		return c
+	}
+	_, err := s.ApplyCuration(ctx, store.CurationApply{ID: "cur_missing", Version: 1, Status: store.CurationApplied})
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// The happy case.
+	used, dismissed := flag("make release is gone"), flag("CI is GitHub Actions")
+	c := ready()
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	ship := store.Memory{ID: store.NewID("mem"), Repo: api, Kind: store.MemoryFact, Topic: "deploys",
+		Source: store.CuratorSource(c.ID), Content: "Deploys go out with make ship.",
+		Origins: []store.MemoryOrigin{{Source: "session:ses_1", At: at}}}
+	ops := []store.CurationOp{
+		{ID: "op1", Op: store.OpRewrite, IDs: []string{old.ID}, Content: ship.Content, Evidence: []string{"F1"},
+			Decision: store.OpApplied, New: []string{ship.ID}},
+		{ID: "op2", Op: store.OpDismiss, Flag: dismissed.ID, Reason: "CI moved to Forgejo Actions in 2025.",
+			Decision: store.OpApplied},
+	}
+	applied, err := s.ApplyCuration(ctx, store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied,
+		DecidedBy: "ana@acme.test", Operations: ops, Add: []store.Memory{ship},
+		Retire:   []store.MemoryRetire{{ID: old.ID, SupersededBy: ship.ID}},
+		Reviewed: []string{seen.ID}, FlagsUsed: []string{used.ID}, FlagsDismissed: []string{dismissed.ID}, At: at})
+	require.NoError(t, err)
+	assert.Equal(t, store.CurationApplied, applied.Status)
+	assert.Equal(t, c.Version+1, applied.Version)
+	assert.Equal(t, "ana@acme.test", applied.DecidedBy)
+	assert.WithinDuration(t, at, applied.ClosedAt, time.Millisecond)
+	stored, err := s.GetCuration(ctx, c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.CurationApplied, stored.Status)
+	assert.Equal(t, c.Version+1, stored.Version)
+	assert.Equal(t, "ana@acme.test", stored.DecidedBy)
+	assert.WithinDuration(t, at, stored.ClosedAt, time.Millisecond)
+	assert.Equal(t, ops, stored.Operations)
+
+	added, err := s.GetMemory(ctx, ship.ID)
+	require.NoError(t, err)
+	assert.False(t, added.Retired())
+	assert.Equal(t, store.CuratorSource(c.ID), added.Source)
+	assert.Equal(t, ship.Content, added.Content)
+	assert.Equal(t, store.MemoryFact, added.Kind)
+	assert.WithinDuration(t, at, added.ReviewedAt, time.Millisecond, "what the curator wrote counts as reviewed")
+	require.Len(t, added.Origins, 1)
+	assert.Equal(t, "session:ses_1", added.Origins[0].Source)
+	retired, err := s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.True(t, retired.Retired())
+	assert.Equal(t, ship.ID, retired.SupersededBy)
+	assert.WithinDuration(t, at, retired.RetiredAt, time.Millisecond)
+	reviewed, err := s.GetMemory(ctx, seen.ID)
+	require.NoError(t, err)
+	assert.WithinDuration(t, at, reviewed.ReviewedAt, time.Millisecond)
+	assert.False(t, reviewed.Retired())
+	live := listIDs(t, s, store.MemoryFilter{Repo: api, Exact: true})
+	assert.Contains(t, live, ship.ID)
+	assert.NotContains(t, live, old.ID)
+	u := getFlag(t, s, used.ID)
+	assert.Equal(t, store.FlagUsed, u.Status)
+	assert.Equal(t, c.ID, u.UsedBy)
+	assert.WithinDuration(t, at, u.DecidedAt, time.Millisecond)
+	dm := getFlag(t, s, dismissed.ID)
+	assert.Equal(t, store.FlagDismissed, dm.Status)
+	assert.Equal(t, "ana@acme.test", dm.DismissedBy)
+	assert.Equal(t, ops[1].Reason, dm.Reason, "the dismiss operation's reason goes to its flag")
+	assert.Empty(t, dm.UsedBy)
+
+	// A conflict changes nothing.
+	c2 := ready()
+	f3, f4 := flag("three"), flag("four")
+	fresh := store.Memory{ID: store.NewID("mem"), Repo: api, Kind: store.MemoryFact, Content: "Staging runs k3s 1.33."}
+	base := func() store.CurationApply {
+		return store.CurationApply{ID: c2.ID, Version: c2.Version, Status: store.CurationApplied, DecidedBy: "ana@acme.test",
+			Add: []store.Memory{fresh}, Retire: []store.MemoryRetire{{ID: seen.ID, SupersededBy: fresh.ID}},
+			Reviewed: []string{ship.ID}, FlagsUsed: []string{f3.ID}, FlagsDismissed: []string{f4.ID}, At: time.Now().UTC()}
+	}
+	refused := func(name string, a store.CurationApply) {
+		t.Helper()
+		_, err := s.ApplyCuration(ctx, a)
+		require.ErrorIs(t, err, store.ErrConflict, name)
+		_, err = s.GetMemory(ctx, fresh.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "%s: nothing is added", name)
+		m, err := s.GetMemory(ctx, seen.ID)
+		require.NoError(t, err)
+		assert.False(t, m.Retired(), "%s: nothing is retired", name)
+		m, err = s.GetMemory(ctx, ship.ID)
+		require.NoError(t, err)
+		assert.WithinDuration(t, at, m.ReviewedAt, time.Millisecond, "%s: nothing is marked reviewed", name)
+		for _, f := range []*store.Flag{f3, f4} {
+			assert.Equal(t, store.FlagOpen, getFlag(t, s, f.ID).Status, "%s: the flags stay open", name)
+		}
+		cur, err := s.GetCuration(ctx, c2.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationReady, cur.Status, name)
+		assert.Equal(t, c2.Version, cur.Version, name)
+		assert.True(t, cur.ClosedAt.IsZero(), name)
+	}
+	a := base()
+	a.Retire = append(a.Retire, store.MemoryRetire{ID: gone.ID, SupersededBy: fresh.ID})
+	refused("a row already retired", a)
+	a = base()
+	a.Retire = append(a.Retire, store.MemoryRetire{ID: "mem_missing"})
+	refused("a row that is missing", a)
+	a = base()
+	a.Retire = append(a.Retire, store.MemoryRetire{ID: seen.ID})
+	refused("a row retired twice", a)
+	a = base()
+	a.Version = c2.Version - 1
+	refused("a stale version", a)
+	a = base()
+	a.Add = append(a.Add, store.Memory{ID: store.NewID("mem"), Repo: api, Kind: store.MemorySource, Server: "linear",
+		Content: "Linear: another note."})
+	refused("an added note beside a live one", a)
+
+	// A note replaced in one apply: the old one is retired before the new one
+	// is added.
+	newNote := store.Memory{ID: store.NewID("mem"), Repo: api, Kind: store.MemorySource, Server: "linear",
+		Content: "Linear: team KND."}
+	done, err := s.ApplyCuration(ctx, store.CurationApply{ID: c2.ID, Version: c2.Version, Status: store.CurationPartlyApplied,
+		DecidedBy: "bo@acme.test", Add: []store.Memory{newNote},
+		Retire: []store.MemoryRetire{{ID: note.ID, SupersededBy: newNote.ID}}, FlagsUsed: []string{f3.ID}})
+	require.NoError(t, err)
+	assert.Equal(t, store.CurationPartlyApplied, done.Status)
+	assert.False(t, done.ClosedAt.IsZero(), "a closed proposal gets its time")
+	assert.Equal(t, []string{newNote.ID}, listIDs(t, s, store.SourceNotes(api)))
+	assert.Equal(t, c2.ID, getFlag(t, s, f3.ID).UsedBy)
+	assert.Equal(t, store.FlagOpen, getFlag(t, s, f4.ID).Status, "a flag the apply does not name stays open")
+
+	// An open status (approved, its pull request open) has no closing time.
+	c3 := ready()
+	pr := &store.CurationPR{Number: 7, URL: "https://forge.example/acme/api/pulls/7", Branch: "kojo/knowledge-c3", HeadSHA: "abc"}
+	open, err := s.ApplyCuration(ctx, store.CurationApply{ID: c3.ID, Version: c3.Version, Status: store.CurationApproved,
+		DecidedBy: "ana@acme.test", PullRequest: pr, FlagsDismissed: []string{f4.ID}})
+	require.NoError(t, err)
+	assert.Equal(t, store.CurationApproved, open.Status)
+	assert.True(t, open.ClosedAt.IsZero())
+	reread, err := s.GetCuration(ctx, c3.ID)
+	require.NoError(t, err)
+	assert.Equal(t, pr, reread.PullRequest)
+	assert.True(t, reread.ClosedAt.IsZero())
+	assert.Equal(t, []string{c3.ID}, listCurationIDs(t, s, store.CurationFilter{Scope: scope, Open: true}))
+	assert.Equal(t, "ana@acme.test", getFlag(t, s, f4.ID).DismissedBy)
+}
+
+// testApplyCurationRace: decisions made at once on one version of a
+// proposal: one is written, the others find the version moved and change
+// nothing.
+func testApplyCurationRace(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api := "forgejo/acme/api"
+	const deciders = 6
+	for round := range 5 {
+		c := &store.Curation{Scope: store.RepoScope(api), Status: store.CurationReady, Why: "manual"}
+		require.NoError(t, s.PutCuration(ctx, c), "round %d", round)
+		var (
+			wg    sync.WaitGroup
+			start = make(chan struct{})
+			won   = make([]bool, deciders)
+			added = make([]string, deciders)
+		)
+		for i := range deciders {
+			added[i] = store.NewID("mem")
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				_, err := s.ApplyCuration(ctx, store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied,
+					Add: []store.Memory{{ID: added[i], Repo: api, Kind: store.MemoryFact, Content: "decision " + strconv.Itoa(i)}}})
+				if err == nil {
+					won[i] = true
+					return
+				}
+				assert.ErrorIs(t, err, store.ErrConflict)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		winners := 0
+		for i := range deciders {
+			_, err := s.GetMemory(ctx, added[i])
+			if won[i] {
+				winners++
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, store.ErrNotFound, "a decision that lost adds nothing")
+			}
+		}
+		assert.Equal(t, 1, winners, "round %d: one decision wins", round)
+		got, err := s.GetCuration(ctx, c.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.Version+1, got.Version)
+	}
+}
+
+// testEvidenceReads: the reads self-improvement and the curator gather
+// evidence with: messages of many sessions at once, the sessions that are
+// follow-ups, and audit entries by target.
+func testEvidenceReads(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	one, err := s.Enqueue(ctx, req("one"))
+	require.NoError(t, err)
+	two, err := s.Enqueue(ctx, req("two"))
+	require.NoError(t, err)
+	_, err = s.Enqueue(ctx, req("three, no messages"))
+	require.NoError(t, err)
+	say := func(sessionID, text string) {
+		t.Helper()
+		require.NoError(t, s.AddSessionMessage(ctx, &store.SessionMessage{SessionID: sessionID, Surface: "dashboard",
+			Author: store.Actor{ID: "ana", Trusted: true}, Text: text}, 10))
+	}
+	say(two.ID, "b1")
+	say(one.ID, "a1")
+	say(two.ID, "b2")
+	say(one.ID, "a2")
+
+	msgs, err := s.ListSessionMessagesOf(ctx, []string{two.ID, "ses_unknown", one.ID})
+	require.NoError(t, err)
+	var texts []string
+	for _, m := range msgs {
+		texts = append(texts, m.Text)
+	}
+	assert.Equal(t, []string{"a1", "a2", "b1", "b2"}, texts, "by session, then in order")
+	require.Len(t, msgs, 4)
+	assert.Equal(t, one.ID, msgs[0].SessionID)
+	assert.Equal(t, 2, msgs[1].Seq)
+	assert.Equal(t, store.MessagePending, msgs[2].Status)
+	none, err := s.ListSessionMessagesOf(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+	many := make([]string, 501)
+	for i := range many {
+		many[i] = store.NewID("ses")
+	}
+	_, err = s.ListSessionMessagesOf(ctx, many)
+	assert.Error(t, err, "at most 500 sessions at once")
+	_, err = s.ListSessionMessagesOf(ctx, many[:500])
+	assert.NoError(t, err)
+
+	// Follow-ups.
+	r := req("also handle the empty case")
+	r.Number, r.IsPR = 7, true
+	r.FollowUp = &store.FollowUp{Session: one.ID, Branch: "kojo/fix-7", Trigger: "mention"}
+	follow, err := s.Enqueue(ctx, r)
+	require.NoError(t, err)
+	list, err := s.ListSessions(ctx, store.SessionFilter{FollowUps: true})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, follow.ID, list[0].ID)
+	require.NotNil(t, list[0].Request.FollowUp)
+	assert.Equal(t, "mention", list[0].Request.FollowUp.Trigger)
+	all, err := s.ListSessions(ctx, store.SessionFilter{})
+	require.NoError(t, err)
+	assert.Len(t, all, 4)
+
+	// Audit entries by target.
+	for _, e := range []store.AuditEntry{
+		{Actor: "kojo", SessionID: one.ID, Action: "skill.run", Target: "fix-bug"},
+		{Actor: "kojo", SessionID: two.ID, Action: "skill.run", Target: "triage"},
+		{Actor: "kojo", SessionID: two.ID, Action: "skill.stop", Target: "fix-bug"},
+	} {
+		require.NoError(t, s.AppendAudit(ctx, e))
+	}
+	runs, err := s.ListAudit(ctx, store.AuditFilter{Action: "skill.run", Target: "fix-bug"})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, one.ID, runs[0].SessionID)
+	byTarget, err := s.ListAudit(ctx, store.AuditFilter{Target: "fix-bug"})
+	require.NoError(t, err)
+	assert.Len(t, byTarget, 2)
+	prefix, err := s.ListAudit(ctx, store.AuditFilter{Action: "skill.", Target: "fix"})
+	require.NoError(t, err)
+	assert.Empty(t, prefix, "a target matches exactly")
 }

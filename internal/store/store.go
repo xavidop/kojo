@@ -154,6 +154,10 @@ const (
 	// writes a proposal (ProposalID), has it measured by evals, and leaves
 	// it for a person to approve.
 	KindImprove = "improve"
+	// KindCurate asks the curator to review one scope's team memory. Its
+	// session runs no skill: it writes a proposal (CurationID) and leaves
+	// it for a person to approve.
+	KindCurate = "curate"
 	// KindAlert is a production alert (Sentry) for an error of a
 	// repository's application (Request.Alert).
 	KindAlert = "alert"
@@ -215,6 +219,8 @@ type Request struct {
 	Review *ReviewContext `json:"review,omitempty"`
 	// ProposalID is the proposal an improve request works on.
 	ProposalID string `json:"proposal_id,omitempty"`
+	// CurationID is the curator's proposal a curate request works on.
+	CurationID string `json:"curation_id,omitempty"`
 	// History marks a session of an eval from a repository's own history
 	// (kojo eval --history). Such a request is always a dry run.
 	History *HistoryRequest `json:"history,omitempty"`
@@ -533,6 +539,9 @@ type SessionFilter struct {
 	// DedupeKey lists the session whose request has this dedupe key
 	// (unique, so at most one).
 	DedupeKey string
+	// FollowUps lists only the sessions whose request continues a pull
+	// request (Request.FollowUp).
+	FollowUps bool
 	// WithoutDiff leaves each result's Diff and Provenance out, the
 	// large part of a session, for listings that do not show them:
 	// Postgres does not send them.
@@ -540,8 +549,8 @@ type SessionFilter struct {
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
-// Ticket, Alert, Campaign and DedupeKey conditions: the part of the filter
-// both stores read from the request.
+// Ticket, Alert, Campaign, DedupeKey and FollowUps conditions: the part of
+// the filter both stores read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -557,6 +566,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
 		return false
 	case f.DedupeKey != "" && s.Request.DedupeKey != f.DedupeKey:
+		return false
+	case f.FollowUps && s.Request.FollowUp == nil:
 		return false
 	}
 	return true
@@ -628,6 +639,8 @@ type AuditFilter struct {
 	SessionID string
 	// Action matches exactly, or as a prefix when it ends with ".".
 	Action string
+	// Target matches exactly.
+	Target string
 	Since  time.Time
 	Until  time.Time
 	Before string // entry ID, for paging
@@ -739,6 +752,15 @@ const (
 	EvidenceCritic      = "critic"       // the goal critic rejected a result
 	EvidenceLesson      = "lesson"       // a lesson learned from a review
 	EvidencePullRequest = "pull_request" // closed unmerged, or edited by a person
+
+	EvidenceFlag         = "flag"          // a skill run flagged knowledge
+	EvidenceMessage      = "message"       // a person's message to a session at work
+	EvidencePlanRevision = "plan_revision" // a revision a person asked of a plan
+	EvidenceFollowUp     = "follow_up"     // a mention that asked for more on a pull request
+	EvidenceTrace        = "trace"         // where the skill's runs struggled
+	EvidenceMemory       = "memory"        // a memory of the curator's working set
+	EvidenceNote         = "note"          // a note on an MCP server
+	EvidenceSource       = "source"        // what an MCP server answered the curator
 )
 
 // Evidence is one thing a proposal is based on, with where to look it up.
@@ -749,9 +771,13 @@ type Evidence struct {
 	// SessionID is the session whose result the critic rejected, or the one
 	// that opened the pull request.
 	SessionID string `json:"session_id,omitempty"`
-	// MemoryID is the lesson.
+	// MemoryID is the lesson, or the memory.
 	MemoryID string `json:"memory_id,omitempty"`
-	Repo     string `json:"repo,omitempty"`
+	// FlagID is the flag.
+	FlagID string `json:"flag_id,omitempty"`
+	// Server is the MCP server a note or a source result is about.
+	Server string `json:"server,omitempty"`
+	Repo   string `json:"repo,omitempty"`
 	// Number is the pull request.
 	Number int    `json:"number,omitempty"`
 	URL    string `json:"url,omitempty"`
@@ -1387,6 +1413,45 @@ type Store interface {
 	// vector search keeps none). It returns ErrNotFound for an unknown ID.
 	SetMemoryEmbedding(ctx context.Context, id string, v []float32) error
 
+	// AddFlag stores a flag, assigning its ID (flag_...), its time and
+	// status open where they are unset. A flag whose ID is taken returns
+	// ErrConflict.
+	AddFlag(ctx context.Context, f *Flag) error
+	GetFlag(ctx context.Context, id string) (*Flag, error)
+	// ListFlags lists flags newest first.
+	ListFlags(ctx context.Context, f FlagFilter) ([]Flag, error)
+	// DecideFlags moves the named flags that are still open to status,
+	// with the time: a dismissed one records by as DismissedBy, and
+	// usedBy and reason are recorded when set. It returns the flags it
+	// changed: a flag another call already decided is left as it is and not
+	// returned.
+	DecideFlags(ctx context.Context, ids []string, status, by, usedBy, reason string) ([]Flag, error)
+	// MarkFlagsRead records curationID as the reader of the named flags
+	// that have none yet.
+	MarkFlagsRead(ctx context.Context, ids []string, curationID string) error
+	// ExpireFlags moves the open flags created before before to expired
+	// and returns how many it moved.
+	ExpireFlags(ctx context.Context, before time.Time) (int, error)
+
+	// PutCuration creates a curator's proposal (empty ID) or updates one.
+	// Creating one while the scope has an open proposal returns
+	// ErrConflict: there is one at a time. An update whose Version is not
+	// the stored one returns ErrConflict too, as does one that would open a
+	// second proposal of the scope.
+	PutCuration(ctx context.Context, c *Curation) error
+	GetCuration(ctx context.Context, id string) (*Curation, error)
+	// ListCurations lists curator's proposals newest first.
+	ListCurations(ctx context.Context, f CurationFilter) ([]Curation, error)
+	// ApplyCuration writes a decision on a curator's proposal in one
+	// transaction: the proposal (ClosedAt set unless the status is open,
+	// Version increased), the memories added and retired, the rows marked
+	// reviewed, the flags used and dismissed. It returns the proposal as
+	// written. It returns ErrNotFound for an unknown proposal and, with
+	// nothing changed, ErrConflict when the proposal's version moved, a
+	// memory to retire is missing or retired already, an added memory's ID
+	// is taken, or an added source note meets a live one.
+	ApplyCuration(ctx context.Context, a CurationApply) (*Curation, error)
+
 	// RecordPullRequest stores a pull request a session opened. Recording
 	// one that is already there changes nothing.
 	RecordPullRequest(ctx context.Context, pr PullRequest) error
@@ -1443,6 +1508,10 @@ type Store interface {
 	// ListSessionMessages returns all of a session's messages, oldest
 	// first.
 	ListSessionMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)
+	// ListSessionMessagesOf returns the messages of several sessions in
+	// one read, ordered by session ID and then Seq. It takes at most
+	// MaxMessageSessions IDs; more is an error.
+	ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]SessionMessage, error)
 	// UndeliveredMessages returns a session's pending messages, oldest
 	// first: the ones no model of the session has read yet.
 	UndeliveredMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)

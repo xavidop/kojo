@@ -421,6 +421,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if f.DedupeKey != "" {
 		add("r.dedupe_key = ?", f.DedupeKey)
 	}
+	if f.FollowUps {
+		q += " AND r.body->'follow_up' IS NOT NULL"
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
@@ -592,6 +595,9 @@ func (s *Store) ListAudit(ctx context.Context, f store.AuditFilter) ([]store.Aud
 		add("action LIKE ?", strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Action)+"%")
 	case f.Action != "":
 		add("action = ?", f.Action)
+	}
+	if f.Target != "" {
+		add("target = ?", f.Target)
 	}
 	if !f.Since.IsZero() {
 		add("at >= ?", f.Since)
@@ -1113,6 +1119,20 @@ func (s *Store) AddMemory(ctx context.Context, m *store.Memory) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
+	err := s.insertMemory(ctx, s.pool, m)
+	if isSourceNoteTaken(err) {
+		return store.ErrConflict
+	}
+	return err
+}
+
+// execer runs a statement: the pool, or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// insertMemory writes m as it is through db.
+func (s *Store) insertMemory(ctx context.Context, db execer, m *store.Memory) error {
 	args := []any{m.ID, m.Repo, m.Person, m.Topic, m.Skill, m.Source, m.URL, m.Content, m.CreatedAt,
 		m.Kind, m.Server, tsOrNil(m.RetiredAt), m.SupersededBy, tsOrNil(m.ReviewedAt), jsonb(m.Origins)}
 	query := `INSERT INTO memories (` + memoryColumns + `)
@@ -1122,10 +1142,7 @@ func (s *Store) AddMemory(ctx context.Context, m *store.Memory) error {
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::vector)`
 		args = append(args, vectorLiteral(m.Embedding))
 	}
-	_, err := s.pool.Exec(ctx, query, args...)
-	if isSourceNoteTaken(err) {
-		return store.ErrConflict
-	}
+	_, err := db.Exec(ctx, query, args...)
 	return err
 }
 
@@ -1585,6 +1602,10 @@ func (s *Store) sessionMessages(ctx context.Context, sessionID string, pendingOn
 	if err != nil {
 		return nil, err
 	}
+	return collectSessionMessages(rows)
+}
+
+func collectSessionMessages(rows pgx.Rows) ([]store.SessionMessage, error) {
 	defer rows.Close()
 	var out []store.SessionMessage
 	for rows.Next() {
@@ -1595,6 +1616,22 @@ func (s *Store) sessionMessages(ctx context.Context, sessionID string, pendingOn
 		out = append(out, *m)
 	}
 	return out, rows.Err()
+}
+
+// ListSessionMessagesOf implements store.Store.
+func (s *Store) ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]store.SessionMessage, error) {
+	if len(sessionIDs) > store.MaxMessageSessions {
+		return nil, fmt.Errorf("store: messages of %d sessions asked for, at most %d at once", len(sessionIDs), store.MaxMessageSessions)
+	}
+	if len(sessionIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT seq, status, delivered_to, body, delivered_at FROM session_messages
+		WHERE session_id = ANY($1) ORDER BY session_id, seq`, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	return collectSessionMessages(rows)
 }
 
 func scanSessionMessage(row pgx.Row) (*store.SessionMessage, error) {
