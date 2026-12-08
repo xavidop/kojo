@@ -186,6 +186,10 @@
           "$ref": "#/$defs/Alerts",
           "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry and Datadog Error Tracking."
         },
+        "secrets": {
+          "$ref": "#/$defs/Secrets",
+          "description": "Secrets is the key kōjō seals stored secrets with: the tokens an\nOAuth sign-in to an MCP server gives. Only that sign-in needs it."
+        },
         "credentials": {
           "additionalProperties": {
             "$ref": "#/$defs/NamedCredential"
@@ -959,6 +963,24 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Sandbox selects and wires the sandbox driver."
+    },
+    "Secrets": {
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Key is at least 32 bytes, such as the output of `openssl rand -hex 32`,\nusually \"${KOJO_SECRETS_KEY}\". It is a key of its own, not derived from\nserver.auth.session_secret, so that changing the session secret signs\npeople out without disconnecting MCP servers."
+        },
+        "previous_keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "PreviousKeys are earlier values of key, still accepted for reading\nwhat was sealed with them. Each is at least 32 bytes and differs from\nkey, which they need."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Secrets is the key kōjō seals stored secrets with: the tokens an OAuth sign-in to an MCP server gives."
     },
     "Seed": {
       "properties": {

@@ -209,6 +209,7 @@ telemetry:
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
+| `secrets` | object | Secrets is the key kōjō seals stored secrets with: the tokens an OAuth sign-in to an MCP server gives. Only that sign-in needs it. |
 | `credentials` | map of objects | Credentials are API keys by name, for kits and agent engines to name. kojo-proxy sets them on the way out; a sandbox sees a placeholder. A name may not be a configured forge's. |
 | `mcp` | object | MCP is what the deployment allows MCP servers to reach. |
 | `models` | object |  |
@@ -610,6 +611,22 @@ alerts:
 | `app_key` | string | AppKey is an application key with the error_tracking_read permission, sent as DD-APPLICATION-KEY. kōjō reads issues with it and writes nothing. |
 | `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
 | `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
+
+### `secrets`
+
+| Key | Type | Description |
+|---|---|---|
+| `key` | string | Key is at least 32 bytes, such as the output of `openssl rand -hex 32`, usually "${KOJO_SECRETS_KEY}". It is a key of its own, not derived from server.auth.session_secret, so that changing the session secret signs people out without disconnecting MCP servers. |
+| `previous_keys` | list of strings | PreviousKeys are earlier values of key, still accepted for reading what was sealed with them. Each is at least 32 bytes and differs from key, which they need. |
+
+The key kōjō seals stored secrets with. It is needed only for OAuth sign-in to MCP servers. `key` is at least 32 bytes, such as the output of `openssl rand -hex 32`. When it changes, the old key goes into `previous_keys`, which are still accepted for reading.
+
+```yaml
+secrets:
+  key: "${KOJO_SECRETS_KEY}"
+  # previous_keys:
+  #   - "${KOJO_SECRETS_PREVIOUS_KEY}"
+```
 
 ### `credentials`
 

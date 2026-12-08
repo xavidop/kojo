@@ -498,6 +498,7 @@ func (b *Boot) Validate() error {
 	errs = append(errs, b.validateTrackers()...)
 	errs = append(errs, b.validateAlerts()...)
 	errs = append(errs, b.validateCredentials()...)
+	errs = append(errs, b.validateSecrets()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -782,6 +783,11 @@ func (b *Boot) Redacted() *Boot {
 		mask(&c.Server.Auth.Tokens[i].Token)
 	}
 	mask(&c.Server.Auth.SessionSecret)
+	mask(&c.Secrets.Key)
+	c.Secrets.PreviousKeys = slices.Clone(b.Secrets.PreviousKeys)
+	for i := range c.Secrets.PreviousKeys {
+		mask(&c.Secrets.PreviousKeys[i])
+	}
 	if b.Server.Auth.OIDC != nil {
 		o := *b.Server.Auth.OIDC
 		mask(&o.ClientSecret)
