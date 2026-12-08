@@ -87,6 +87,14 @@ func (f *fixture) connectStatus(authority, sandboxID, token string) int {
 	return resp.StatusCode
 }
 
+// held is how many slots the sandbox holds on the proxy now.
+func (f *fixture) held(sandboxID string) int {
+	s := f.current()
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	return s.open[sandboxID]
+}
+
 // plainStatus sends a GET through c and returns the status, 0 on any
 // error, without failing the test.
 func plainStatus(c *http.Client, rawURL string) int {
@@ -163,6 +171,10 @@ func TestConnectionCapCountsInterceptedAndPlain(t *testing.T) {
 	require.NoError(t, tlsConn.Close())
 	require.Eventually(t, func() bool { return f.connectStatus(api.Entry, "sb1", "tok") == http.StatusOK },
 		5*time.Second, 20*time.Millisecond, "closing the intercepted connection gives the slot back")
+	// The connection that just got its 200 holds the slot until the proxy
+	// has seen it close, which is after connectStatus returned.
+	require.Eventually(t, func() bool { return f.held("sb1") == 0 },
+		5*time.Second, 5*time.Millisecond, "the probing connection's slot is back")
 
 	// So does a plain request in flight.
 	c, probe := f.client("sb1", "tok", false), f.client("sb1", "tok", false)

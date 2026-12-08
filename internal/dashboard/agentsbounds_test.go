@@ -96,30 +96,92 @@ func TestLiveToolsAreBoundedInCountAndText(t *testing.T) {
 	}
 }
 
-// The servers of a scope are dialled eight at a time, and a server that
-// does not answer costs the request its probe timeout, not more.
-func TestServersAreDialledEightAtATimeAndBounded(t *testing.T) {
+// The servers of a scope are dialled eight at a time. No timeout takes
+// part in the count: every server holds its first request until the test
+// lets go, so a request in flight on the server is a dial kōjō has open.
+// (Counted on servers that a client gives up on, the number ran one ahead
+// under load: the server learns that a client left after kōjō has freed
+// the place and dialled the next one.)
+func TestServersAreDialledEightAtATime(t *testing.T) {
+	defer dashboard.SetProbeTimeout(time.Minute)()
+	e := agentsEnv(t)
+	var inFlight atomic.Int32
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	reached := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen)
+	}
+	release := make(chan struct{})
+	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		seen[r.URL.Path] = true
+		mu.Unlock()
+		inFlight.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		inFlight.Add(-1)
+		http.Error(w, "no", http.StatusInternalServerError)
+	}))
+	defer held.Close()
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	defer letGo()
+	servers := map[string]config.MCPServer{}
+	for i := range dashboard.ProbeWidth + 4 {
+		servers[fmt.Sprintf("s%02d", i)] = config.MCPServer{URL: fmt.Sprintf("%s/%d", held.URL, i), Tools: []string{"*"}}
+	}
+	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: servers})
+
+	type answer struct {
+		status int
+		rows   []liveRow
+	}
+	done := make(chan answer, 1)
+	go func() {
+		var rows []liveRow
+		status := e.call(adminTok, "GET", "/api/v1/mcp/servers", nil, &rows)
+		done <- answer{status, rows}
+	}()
+
+	require.Eventually(t, func() bool { return inFlight.Load() >= int32(dashboard.ProbeWidth) },
+		20*time.Second, 5*time.Millisecond, "eight dials open")
+	assert.Never(t, func() bool { return inFlight.Load() > int32(dashboard.ProbeWidth) || reached() > dashboard.ProbeWidth },
+		300*time.Millisecond, 10*time.Millisecond, "a ninth waits for a place")
+	assert.Equal(t, dashboard.ProbeWidth, reached(), "eight servers reached while none has answered")
+
+	letGo()
+	select {
+	case a := <-done:
+		require.Equal(t, 200, a.status)
+		require.Len(t, a.rows, dashboard.ProbeWidth+4)
+		for _, r := range a.rows {
+			assert.Nil(t, r.Live)
+			assert.NotEmpty(t, r.Error, r.Name)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the request did not end once the servers answered")
+	}
+	assert.Equal(t, dashboard.ProbeWidth+4, reached(), "the others were dialled once a place was free")
+}
+
+// A server that does not answer costs the request its probe timeout, not
+// more, and the request as a whole one timeout per eight such servers.
+func TestAServerThatDoesNotAnswerCostsItsProbeTimeout(t *testing.T) {
 	defer dashboard.SetProbeTimeout(500 * time.Millisecond)()
 	e := agentsEnv(t)
-	var inFlight, most atomic.Int32
 	release := make(chan struct{})
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The body is read first: until then the server does not watch
-		// the connection, and a client that gave up would still count.
 		body, _ := io.ReadAll(r.Body)
 		if bytes.Contains(body, []byte("notifications/cancelled")) {
 			// The client's notice that it gave up is taken at once: this
 			// server hangs on calls only.
 			w.WriteHeader(http.StatusAccepted)
 			return
-		}
-		n := inFlight.Add(1)
-		defer inFlight.Add(-1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
 		}
 		select {
 		case <-release:
@@ -143,7 +205,6 @@ func TestServersAreDialledEightAtATimeAndBounded(t *testing.T) {
 		assert.Nil(t, r.Live)
 		assert.Equal(t, "cannot connect: timed out", r.Error, r.Name)
 	}
-	assert.Equal(t, int32(dashboard.ProbeWidth), most.Load(), "eight at a time")
 	assert.Less(t, took, 5*time.Second, "two rounds of the probe timeout, not one per server")
 }
 
