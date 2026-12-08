@@ -1488,6 +1488,27 @@ type Store interface {
 	// ErrLocked and runs nothing.
 	TryUpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
+	// GetMCPLogin returns the login of a scope's MCP server, or
+	// ErrNotFound.
+	GetMCPLogin(ctx context.Context, scope, server string) (*MCPLogin, error)
+	// ListMCPLogins lists a scope's logins, or every scope's for "",
+	// ordered by scope and then server, byte by byte.
+	ListMCPLogins(ctx context.Context, scope string) ([]MCPLogin, error)
+	// UpdateMCPLogin runs fn on the stored login, holding its row for the
+	// whole of fn, and writes what fn left with UpdatedAt from the
+	// database's clock. When there is no row it creates one, and fn gets a
+	// login with only Scope and Server set; fn cannot move the row to
+	// another scope or server. It waits for an update or delete that holds
+	// the row, in this process or another. An error from fn writes nothing,
+	// and creates nothing, and is returned. fn may make HTTP requests (a
+	// refresh), but must not call the store. On Postgres, a row deleted by
+	// another process each of three times the update waited for it is
+	// ErrConflict.
+	UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*MCPLogin) error) (*MCPLogin, error)
+	// DeleteMCPLogin deletes a login and returns it as it was, or returns
+	// ErrNotFound. It waits for an update that holds the row.
+	DeleteMCPLogin(ctx context.Context, scope, server string) (*MCPLogin, error)
+
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)
 

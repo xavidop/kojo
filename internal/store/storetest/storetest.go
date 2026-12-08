@@ -56,6 +56,13 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"apply curation":      testApplyCuration,
 		"apply curation race": testApplyCurationRace,
 		"evidence reads":      testEvidenceReads,
+
+		"mcp login update":            testMCPLoginUpdate,
+		"mcp login sealed":            testMCPLoginSealed,
+		"mcp login list":              testMCPLoginList,
+		"mcp login delete":            testMCPLoginDelete,
+		"mcp login delete waits":      testMCPLoginDeleteWaits,
+		"mcp login update serializes": testMCPLoginUpdateSerializes,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })

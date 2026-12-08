@@ -326,6 +326,25 @@ CREATE INDEX knowledge_proposals_scope ON knowledge_proposals (scope, id DESC);
 CREATE UNIQUE INDEX knowledge_proposals_open ON knowledge_proposals (scope)
     WHERE status IN ('proposing', 'ready', 'approved');
 `,
+	// 9: what OAuth sign-ins to MCP servers gave kōjō.
+	`
+-- One login per scope and server. body holds store.MCPLogin but for its
+-- sealed parts; status and key_id are copied out of it. sealed holds the
+-- tokens and a dynamic registration's client secret, pending what a Connect
+-- not yet finished needs, both encrypted with a key derived from
+-- secrets.key: never anything in clear.
+CREATE TABLE mcp_logins (
+    scope       text NOT NULL,
+    server      text NOT NULL,
+    status      text NOT NULL,
+    key_id      text NOT NULL DEFAULT '',
+    body        jsonb NOT NULL,
+    sealed      bytea,
+    pending     bytea,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (scope, server)
+);
+`,
 }
 
 // vectorMigration adds the pgvector column of team memory. It is applied

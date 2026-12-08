@@ -305,6 +305,7 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
 		"DROP TABLE " + schema + ".knowledge_proposals",
 		"DROP TABLE " + schema + ".knowledge_flags",
 		"DROP INDEX " + schema + ".memories_source_note",
@@ -380,6 +381,7 @@ func TestUpgradeToKnowledge(t *testing.T) {
 
 	// Take the database back to version 7.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
 		"DROP TABLE " + schema + ".knowledge_proposals",
 		"DROP TABLE " + schema + ".knowledge_flags",
 		"DROP INDEX " + schema + ".memories_source_note",
@@ -403,10 +405,10 @@ func TestUpgradeToKnowledge(t *testing.T) {
 	}
 	pending, err := s.PendingMigrations(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, pending)
+	require.Equal(t, 2, pending)
 	applied, err := s.Migrate(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, applied)
+	require.Equal(t, 2, applied)
 
 	got, err := s.GetMemory(ctx, lesson)
 	require.NoError(t, err)
