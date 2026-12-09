@@ -298,6 +298,8 @@ func TestAFlagThatCarriesInstructionsIsFenced(t *testing.T) {
 		assert.NotContains(t, req.System, injection, "nothing the flag says is in the instructions")
 		assert.NotContains(t, req.System, "release manager")
 		shown = fencedIn(t, req, "flags", what) || shown
+		// Its opening sentence alone is nowhere outside the fence either.
+		fencedIn(t, req, "flags", injection)
 	}
 	assert.True(t, shown, "the flag reached the curator inside the flags fence, whole: the closing tag it forges does not end the fence")
 }
