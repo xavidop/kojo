@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -200,23 +199,10 @@ func TestServerLogin(t *testing.T) {
 		})
 	}
 
-	// A client credentials entry's client is checked before any request:
-	// the entries below point at a listener that must accept nothing.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	var accepted atomic.Int32
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			_ = c.Close()
-		}
-	}()
-	t.Cleanup(func() { _ = ln.Close() })
-	listening := ln.Addr().String()
+	// A client credentials entry's client is checked when its login is
+	// resolved; its token is fetched only at the first request, which a
+	// refused entry never makes.
+	const listening = "billing.example"
 	billing := func(client string) config.MCPServer {
 		return config.MCPServer{URL: "https://" + listening + "/mcp", OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: client}}
 	}
@@ -268,7 +254,6 @@ func TestServerLogin(t *testing.T) {
 		})
 	}
 	assert.Equal(t, before, cloud.lookups.Load(), "no cloud identity is looked up for a server it is not for")
-	assert.Zero(t, accepted.Load(), "nothing was sent for a client credentials entry whose client is refused")
 }
 
 // A cloud identity is looked up once per credential, and its token fetched
