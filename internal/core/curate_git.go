@@ -713,10 +713,10 @@ func (e *Engine) endedNotFound(id string, err error) {
 const knowledgeEndedTimeout = 30 * time.Second
 
 // endedDeadline is how long endedWithin gives the word:
-// Engine.endedTimeout, else knowledgeEndedTimeout.
+// Engine.endedWordTimeout, else knowledgeEndedTimeout.
 func (e *Engine) endedDeadline() time.Duration {
-	if e.endedTimeout > 0 {
-		return e.endedTimeout
+	if e.endedWordTimeout > 0 {
+		return e.endedWordTimeout
 	}
 	return knowledgeEndedTimeout
 }
