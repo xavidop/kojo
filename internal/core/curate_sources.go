@@ -19,7 +19,10 @@ import (
 // about skills and is not consulted. A call goes through mcpSet.call, as a
 // skill's does: it is a step and an mcp.call audit entry, bounded by the
 // server's timeout and max_result_bytes, with its credential taken out of
-// the answer. A pass makes at most curateSourceCalls calls, whose answers
+// the answer. The server is dialled by mcpSet.dial, as a skill's is, with
+// its login for the scope whose settings/mcp holds it (the pass's
+// repository's own entry, else the org's): a source whose login does not
+// resolve is never dialled, and its listing note says why. A pass makes at most curateSourceCalls calls, whose answers
 // give the model at most curateSourceBytes together. What a source returns
 // reaches the model as a tool result and nowhere else, and is not stored on
 // the proposal: an operation cites it by its reference, S<n>, which names
