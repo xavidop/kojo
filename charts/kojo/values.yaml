@@ -94,11 +94,10 @@ secretsKey:
   # own: put KOJO_SECRETS_KEY in secrets.existingSecret, or leave it unset and
   # kōjō runs without a key (no MCP server that signs in can be connected).
   # On a release that has a generated key, copy it there first: once this is
-  # off the pods no longer read the generated key, and while another generated
-  # value is on the upgrade also deletes it from <fullname>-generated, which
-  # keeps the other generated values the pods read (do not delete that Secret
-  # while any generator is on). The Secret is kept by helm uninstall, so a
-  # reinstall under the same name keeps the key.
+  # off the pods no longer read the generated key. It stays in
+  # <fullname>-generated, which keeps the other generated values the pods
+  # read (do not delete that Secret while any generator is on). The Secret is
+  # kept by helm uninstall, so a reinstall under the same name keeps the key.
   generate: true
 
 database:
