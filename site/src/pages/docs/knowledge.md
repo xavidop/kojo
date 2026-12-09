@@ -192,7 +192,7 @@ Approving and rejecting need the `operator` role and a person signed in to the d
 - **Approve all** approves every operation; **Approve selected** the ticked ones. The rest are declined.
 - Before approving, a person may change an operation's text and topic. What they write is stored in place of the curator's, with their name and the curator's text kept beside it. An emptied box on a ticked operation stops the approval before anything is sent. In git mode a file's content is not edited here but in its pull request.
 - An operation whose memories changed since the proposal was written is declined with a note, not applied.
-- An approval holds the proposal while it applies, for up to 5 minutes; meanwhile the page shows who is approving it, and another approval or a rejection is refused with `<who> is approving this proposal: try again in a few minutes`. A hold older than that, left by an approval that died, is not shown and stops nothing.
+- An approval holds the proposal while it applies, for up to 5 minutes; meanwhile the page shows who is approving it, and another approval or a rejection is refused with `<who> is approving this proposal: try again in a few minutes`, and the proposal does not expire. A hold older than that, left by an approval that died, is not shown and stops nothing.
 - It is refused while the curator is off for the scope or its repository is not enabled; reject the proposal, or let it expire.
 
 What an approval does, without [knowledge in git](#knowledge-in-git):

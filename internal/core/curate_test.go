@@ -658,6 +658,29 @@ func TestAReadyProposalExpires(t *testing.T) {
 	assert.Len(t, h.curations(curateScope), 1)
 }
 
+// A ready proposal an approval holds does not expire under it, as it is
+// not rejected under it: it expires once the claim runs out.
+func TestAProposalBeingApprovedDoesNotExpire(t *testing.T) {
+	h, _ := curateHarness(t, curateDismiss)
+	now := time.Now()
+	h.repoFlag("flag_001", "Nothing says how to run the tests.", now.Add(-time.Hour))
+	require.Equal(t, 1, h.tick(now))
+	c := h.curations(curateScope)[0]
+	h.drain()
+	require.Equal(t, store.CurationReady, h.curation(c.ID).Status)
+
+	due := now.Add(337 * time.Hour)
+	held := h.curation(c.ID)
+	held.Approving = &store.CurationClaim{By: "ana@acme.test", Token: "apv_elsewhere", At: due.Add(-time.Minute)}
+	require.NoError(t, h.store.PutCuration(context.Background(), held))
+	h.tick(due)
+	assert.Equal(t, store.CurationReady, h.curation(c.ID).Status, "an approval holds it")
+	assert.Zero(t, h.auditActions("knowledge.curate.")["knowledge.curate.expire"])
+
+	h.tick(due.Add(5 * time.Minute))
+	assert.Equal(t, store.CurationExpired, h.curation(c.ID).Status, "the claim ran out")
+}
+
 func TestFlagsExpireAfter90Days(t *testing.T) {
 	// The curator is off: flags expire all the same.
 	h := newHarness(t, curateNothing, nil, nil)

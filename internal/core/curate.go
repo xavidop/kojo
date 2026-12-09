@@ -291,7 +291,8 @@ func (e *Engine) reapOtherScopes(ctx context.Context, scopes []string, now time.
 // closing those that are over: a proposal still being written whose
 // session ended (one cancelled while queued never closed its own) is
 // failed, and one left ready for longer than the scope's expire is
-// expired. An expired proposal changes nothing: its flags stay open, and
+// expired, unless an approval holds it (liveClaim, as for a rejection).
+// An expired proposal changes nothing: its flags stay open, and
 // as the pass read them they start no pass by themselves.
 func (e *Engine) reapCurations(ctx context.Context, scope string, now time.Time) ([]store.Curation, error) {
 	list, err := e.Store.ListCurations(ctx, store.CurationFilter{Scope: scope})
@@ -325,8 +326,17 @@ func (e *Engine) reapCurations(ctx context.Context, scope string, now time.Time)
 			if now.Sub(from) < expire {
 				continue
 			}
-			closed, done, err := e.closeCuration(ctx, c.ID, store.CurationReady, store.CurationExpired,
-				fmt.Sprintf("Nobody decided it within %s: nothing was applied.", expire))
+			// An approval at work holds it: it is not expired under the
+			// approval's writes, as it is not rejected under them
+			// (RejectCuration); it expires once the claim runs out.
+			note := fmt.Sprintf("Nobody decided it within %s: nothing was applied.", expire)
+			closed, done, err := e.moveCurationIf(ctx, c.ID, store.CurationReady, store.CurationExpired, func(c *store.Curation) bool {
+				if liveClaim(c, "", now) != nil {
+					return false
+				}
+				c.Note = note
+				return true
+			})
 			if err != nil {
 				return nil, err
 			}
