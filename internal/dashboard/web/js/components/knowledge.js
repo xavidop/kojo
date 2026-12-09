@@ -278,6 +278,18 @@ export function mergedPullRequest(p) {
 }
 
 /**
+ * Whether a git-mode proposal's pull request merged into another branch
+ * than the default one: then every operation that waited for it is
+ * declined with a note that says so (core's planMerge). An approval never
+ * declines a file operation with a note in git mode (one it did not choose
+ * has none), so such a note on one is the merge's.
+ */
+function mergedElsewhere(p) {
+  return p?.status === 'partly_applied'
+    && operationsOf(p).some((op) => FILE_OPS.has(op.op) && op.decision === 'declined' && op.note);
+}
+
+/**
  * What the Pull request row of a git-mode proposal says: { number, url,
  * note } for a pull request, else { text }. A record is the proposal's own
  * unless the proposal was applied at once (an approval that chose no
@@ -286,8 +298,12 @@ export function mergedPullRequest(p) {
 export function pullRequestRow(p) {
   const pr = p?.pull_request;
   if (pr?.number) {
-    const earlier = (p.status === 'applied' || p.status === 'partly_applied') && !mergedPullRequest(p);
-    return { number: pr.number, url: pr.url || '', note: earlier ? "an earlier attempt's, not merged: this approval was applied at once" : '' };
+    let note = '';
+    if (mergedElsewhere(p)) note = 'merged into another branch than the default one: nothing that waited for it was applied';
+    else if ((p.status === 'applied' || p.status === 'partly_applied') && !mergedPullRequest(p)) {
+      note = "an earlier attempt's, not merged: this approval was applied at once";
+    }
+    return { number: pr.number, url: pr.url || '', note };
   }
   return { text: p?.status === 'ready' || p?.status === 'proposing' ? 'none yet' : 'none' };
 }
@@ -347,6 +363,11 @@ export function outcomeWords(p) {
       if (mergedPullRequest(p)) return { kind: 'ok', title: 'Applied', parts: ['Applied', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.`] };
       return { kind: 'ok', title: 'Applied', parts: [`${Who} approved it`, ...at(p.closed_at), ', and it was applied then.', ...(p.note ? [` ${p.note}`] : [])] };
     case 'partly_applied':
+      if (mergedElsewhere(p)) {
+        return { kind: '', title: 'Merged into another branch',
+          parts: [`${Who} approved it; `, pr, ' then merged into another branch than the default one', ...at(p.closed_at),
+            `, so the changes to files and any memories it was to retire were not applied.${tookEffect(p)}`] };
+      }
       if (mergedPullRequest(p)) return { kind: 'ok', title: 'Partly applied', parts: ['Applied in part', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.${notApplied}`] };
       return { kind: 'ok', title: 'Partly applied', parts: [`${Who} approved it`, ...at(p.closed_at), `, and it was applied in part then.${notApplied}`] };
     case 'rejected':

@@ -377,6 +377,11 @@ console.log(JSON.stringify({
     note: 'The checks in code left out:\n- operation 3 (add): it repeats operation 1',
     operations: [{ id: 'O1', op: 'file', decision: 'declined', note: "its repository's forge forgejo is no longer configured: nothing can read or close its pull request" },
       { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
+  // Its pull request merged into another branch than the default one:
+  // what waited for it is declined with a note that says so.
+  elsewhere: words({ status: 'partly_applied', git: true, decided_by: 'ana@acme.test', closed_at: 'T12', pull_request: pr,
+    operations: [{ id: 'O1', op: 'file', decision: 'declined', note: 'the pull request was merged into release, not into the default branch main' },
+      { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
   waitingSome: words({ status: 'approved', git: true, decided_by: 'ana@acme.test', updated_at: 'T1', pull_request: pr,
     operations: [{ id: 'O1', op: 'file', decision: 'approved' }, { id: 'O2', op: 'retire', decision: 'approved' },
       { id: 'O3', op: 'for_people', decision: 'applied' }, { id: 'O4', op: 'dismiss', decision: 'applied' }] }),
@@ -407,6 +412,9 @@ console.log(JSON.stringify({
 	assert.Equal(t, banner{Title: "Ended by kōjō",
 		Text: "ana@acme.test approved it; kōjō ended it <T11>: its repository's forge forgejo is no longer configured: nothing can read or close its pull request. The changes to files and any memories it was to retire were not applied. The operations marked applied below took effect at the approval."},
 		got["forgeGone"], "not a pull request closed without merging")
+	assert.Equal(t, banner{Title: "Merged into another branch",
+		Text: "ana@acme.test approved it; <pr> then merged into another branch than the default one <T12>, so the changes to files and any memories it was to retire were not applied. The operations marked applied below took effect at the approval."},
+		got["elsewhere"], "not applied at the approval, and not by a merge into the default branch")
 	assert.Equal(t, banner{}, got["ready"], "a ready proposal with no note has no banner")
 }
 
@@ -571,6 +579,10 @@ console.log(JSON.stringify({
   merged: pullRequestRow({ status: 'applied', git: true, pull_request: pr, operations: [{ op: 'file', decision: 'applied' }] }),
   earlier: pullRequestRow({ status: 'partly_applied', git: true, pull_request: pr,
     operations: [{ op: 'file', decision: 'declined' }, { op: 'dismiss', decision: 'applied' }] }),
+  elsewhere: pullRequestRow({ status: 'partly_applied', git: true, pull_request: pr,
+    operations: [{ op: 'file', decision: 'declined', note: 'the pull request was merged into release, not into the default branch main' },
+      { op: 'retire', decision: 'declined', note: 'the pull request was merged into release, not into the default branch main' },
+      { op: 'dismiss', decision: 'applied' }] }),
   ready: pullRequestRow({ status: 'ready', git: true, operations: [] }),
   decided: pullRequestRow({ status: 'rejected', git: true, operations: [] }),
 }));`, &got)
@@ -578,6 +590,11 @@ console.log(JSON.stringify({
 	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7", "note": ""}, got["merged"])
 	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7",
 		"note": "an earlier attempt's, not merged: this approval was applied at once"}, got["earlier"])
+	// The proposal's own pull request, merged into another branch: its
+	// operations on files are declined with a note, which an approval
+	// never gives one in git mode.
+	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7",
+		"note": "merged into another branch than the default one: nothing that waited for it was applied"}, got["elsewhere"])
 	assert.Equal(t, map[string]any{"text": "none yet"}, got["ready"])
 	assert.Equal(t, map[string]any{"text": "none"}, got["decided"])
 }
