@@ -2,6 +2,12 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.7.0](https://github.com/xavidop/kojo/compare/v0.6.0...v0.7.0) (2026-12-09)
+
+### Features
+
+* knowledge kept current, and logins for MCP servers ([#7](https://github.com/xavidop/kojo/issues/7)) ([ce20668](https://github.com/xavidop/kojo/commit/ce2066836c02be88b9adc2cbd0e5bc8b40e1f7e2))
+
 # [0.6.0](https://github.com/xavidop/kojo/compare/v0.5.0...v0.6.0) (2026-12-08)
 
 ### Features
