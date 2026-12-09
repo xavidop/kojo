@@ -554,3 +554,36 @@ func TestACuratedLessonCountsOncePerOrigin(t *testing.T) {
 	assert.Contains(t, inside, "#10")
 	assert.Contains(t, inside, "#11", "the reviews it carries are named")
 }
+
+// After an earlier proposal, the periodic check counts as fresh only the
+// reviews a curated lesson carries that are newer than that proposal: the
+// older ones are evidence, not new evidence.
+func TestACuratedLessonsFreshReviewsCountFromTheLastProposal(t *testing.T) {
+	h, _, _ := improveHarness(t, nothingToPropose(), rates(1, 1))
+	h.improvement(store.ScopeOrg, config.ImprovementSettings{Enabled: true, Skills: []string{"fix-add"}, MinEvidence: 2})
+	ctx := context.Background()
+	require.NoError(t, h.store.PutProposal(ctx, &store.Proposal{Scope: store.ScopeOrg, Skill: "fix-add", Status: store.ProposalRejected}))
+	// The check runs ten days after that proposal, past its cooldown.
+	now := time.Now().UTC().Add(10 * 24 * time.Hour)
+	curated := func(id, content string, first int, ages ...time.Duration) {
+		m := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.CuratorSource(id),
+			Content: content}
+		for i, age := range ages {
+			n := first + i
+			m.Origins = append(m.Origins, store.MemoryOrigin{Source: store.ReviewSource(n, "ana"),
+				URL: fmt.Sprintf("https://forge.test/acme/adder/pulls/%d#c1", n), At: now.Add(-age)})
+		}
+		require.NoError(t, h.store.AddMemory(ctx, m))
+	}
+
+	curated("cur_1", "Name test files after the script they test.", 1, 5*24*time.Hour, 20*24*time.Hour)
+	n, err := h.engine.ImproveTick(ctx, now)
+	require.NoError(t, err)
+	assert.Zero(t, n, "one review is newer than the last proposal: one fresh item, under the 2 needed")
+
+	curated("cur_2", "Judge a test run by the exit status of sh test.sh.", 10, 2*24*time.Hour, 3*24*time.Hour)
+	n, err = h.engine.ImproveTick(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 3, h.startedWith(), "the three reviews newer than the last proposal")
+}
