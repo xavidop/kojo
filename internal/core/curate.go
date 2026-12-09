@@ -383,17 +383,26 @@ func (e *Engine) updateCuration(ctx context.Context, id string, change func(c *s
 // whether it moved it; a proposal in another status is left alone, so of
 // two writers only one moves it.
 func (e *Engine) moveCuration(ctx context.Context, id, was, status string, fill func(c *store.Curation)) (*store.Curation, bool, error) {
+	return e.moveCurationIf(ctx, id, was, status, func(c *store.Curation) bool {
+		if fill != nil {
+			fill(c)
+		}
+		return true
+	})
+}
+
+// moveCurationIf is moveCuration whose fill decides too: it sees the
+// proposal as read, before its status changes, and a false leaves it
+// alone.
+func (e *Engine) moveCurationIf(ctx context.Context, id, was, status string, fill func(c *store.Curation) bool) (*store.Curation, bool, error) {
 	ctx = context.WithoutCancel(ctx)
 	moved := false
 	c, err := e.updateCuration(ctx, id, func(c *store.Curation) bool {
 		moved = false
-		if c.Status != was {
+		if c.Status != was || !fill(c) {
 			return false
 		}
 		c.Status = status
-		if fill != nil {
-			fill(c)
-		}
 		if !store.CurationOpen(status) {
 			// A closed proposal is nobody's to approve: an approval at
 			// work finds its claim gone and stops.

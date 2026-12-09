@@ -20,7 +20,11 @@ import (
 // (Curation.PullRequest: the branch, kōjō's head on it, the pull request's
 // number), each time with the version check again. A claim nobody gave
 // back (a process that died) holds the proposal for claimTTL from its last
-// write; the next approval then takes it over.
+// write; the next approval then takes it over. While a claim holds the
+// proposal no other decision is made on it: an approval of any selection
+// and a rejection are refused (approvingNow); an expiry is not, since it
+// answers no person. An approval renews its claim right before each forge
+// call that writes (renew), so one that was taken over writes nothing more.
 
 // claimTTL is how long a claim holds a proposal from its last write.
 const claimTTL = 5 * time.Minute
@@ -43,8 +47,8 @@ type claim struct {
 func (e *Engine) claimCuration(ctx context.Context, c *store.Curation, by, token string) (*claim, error) {
 	now := e.now().UTC()
 	old := c.Approving
-	if old != nil && old.Token != token && now.Sub(old.At) < claimTTL {
-		return nil, approvingNow(old)
+	if held := liveClaim(c, token, now); held != nil {
+		return nil, approvingNow(held)
 	}
 	n := cloneCuration(c)
 	n.Approving = &store.CurationClaim{By: by, Token: token, At: now}
@@ -67,7 +71,16 @@ func (e *Engine) claimCuration(ctx context.Context, c *store.Curation, by, token
 	return &claim{e: e, token: token, c: n}, nil
 }
 
-// approvingNow refuses an approval while another one holds the proposal.
+// liveClaim is the claim of an approval other than token that holds c at
+// now, or nil.
+func liveClaim(c *store.Curation, token string, now time.Time) *store.CurationClaim {
+	if cl := c.Approving; cl != nil && cl.Token != token && now.Sub(cl.At) < claimTTL {
+		return cl
+	}
+	return nil
+}
+
+// approvingNow refuses a decision while an approval holds the proposal.
 func approvingNow(cl *store.CurationClaim) error {
 	return fmt.Errorf("%w: %s is approving this proposal: try again in a few minutes", store.ErrConflict, plainLine(cl.By, 200))
 }
@@ -78,7 +91,7 @@ func claimLost(c *store.Curation, token string, now time.Time) error {
 	switch {
 	case c.Status != store.CurationReady:
 		return fmt.Errorf("%w: the proposal was decided in the meantime: it is %s", store.ErrConflict, statusWords(c.Status))
-	case c.Approving != nil && c.Approving.Token != token && now.Sub(c.Approving.At) < claimTTL:
+	case liveClaim(c, token, now) != nil:
 		return approvingNow(c.Approving)
 	}
 	return fmt.Errorf("%w: the proposal changed while it was being approved: approve it again", store.ErrConflict)
@@ -112,6 +125,17 @@ func (cl *claim) write(ctx context.Context, change func(c *store.Curation)) erro
 			return claimLost(c, cl.token, cl.e.now())
 		}
 	}
+}
+
+// renew writes the claim again, its time renewed, right before a forge
+// call that writes: it fails (claimLost) for an approval whose proposal was
+// decided or taken over by another approval since its last write, which
+// then makes no more forge calls.
+func (cl *claim) renew(ctx context.Context) error {
+	if err := cl.write(ctx, func(*store.Curation) {}); err != nil {
+		return fmt.Errorf("renew the approval's claim: %w", err)
+	}
+	return nil
 }
 
 // base records the default branch's head the approval branches from.

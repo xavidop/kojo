@@ -38,18 +38,22 @@ func (fx *knowledgeFixture) claim(id, by string, at time.Time) {
 	require.NoError(fx.t, fx.h.store.PutCuration(context.Background(), c))
 }
 
-// readHook is a store that runs after once, right after the first proposal
-// it reads: what another server does between an approval's reading and its
-// writing.
+// readHook is a store that runs after once, right after the proposal it
+// reads the (at+1)th time: what another server does between a decision's
+// reading and its writing.
 type readHook struct {
 	store.Store
+	at    int
+	reads atomic.Int32
 	once  sync.Once
 	after func()
 }
 
 func (s *readHook) GetCuration(ctx context.Context, id string) (*store.Curation, error) {
 	c, err := s.Store.GetCuration(ctx, id)
-	s.once.Do(s.after)
+	if int(s.reads.Add(1)) > s.at {
+		s.once.Do(s.after)
+	}
 	return c, err
 }
 
@@ -500,4 +504,240 @@ func TestAMergeRetiresOnlyWhatMerged(t *testing.T) {
 			assert.Equal(t, store.OpApplied, operation(t, done, "O1").Decision)
 		})
 	}
+}
+
+// approvingWords is the refusal of any decision while an approval holds
+// the proposal.
+func approvingWords(who string) string {
+	return who + " is approving this proposal: try again in a few minutes"
+}
+
+// While an approval holds the proposal, an approval with no file operation
+// cannot decide it either: it would decide what the pull request then
+// carries.
+func TestAnApprovalWithoutFilesWaitsForALiveClaim(t *testing.T) {
+	t.Run("read before the claim", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		ctx := context.Background()
+		inside, goOn, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		fx.kf.beforeCommit = func() { close(inside); <-goOn }
+		var anas error
+		// bob's server reads the proposal; ana's approval then claims it
+		// and is at its commit when bob's server writes.
+		bobs := fx.replica(&readHook{Store: fx.h.store, after: func() {
+			go func() {
+				defer close(done)
+				_, anas = fx.approve(k.c.ID, "O1", "O2", "O3", "O4")
+			}()
+			<-inside
+		}})
+		_, err := bobs.ApproveCuration(ctx, k.c.ID, "bob@acme.test", core.CurationSelection{Operations: []string{"O4"}})
+		close(goOn)
+		<-done
+		require.ErrorIs(t, err, store.ErrConflict)
+		assert.Contains(t, err.Error(), approvingWords(approver))
+		require.NoError(t, anas)
+		got := fx.h.curation(k.c.ID)
+		assert.Equal(t, store.CurationApproved, got.Status)
+		assert.Equal(t, approver, got.DecidedBy)
+		require.NotNil(t, got.PullRequest)
+		assert.Equal(t, fx.kf.callsOf("OpenPR")[0].Number, got.PullRequest.Number)
+	})
+	t.Run("a claim a minute old", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		now := time.Now().UTC()
+		fx.h.engine.SetClock(func() time.Time { return now })
+		fx.claim(k.c.ID, "carl@acme.test", now.Add(-time.Minute))
+		fx.kf.ResetCalls()
+		_, err := fx.approve(k.c.ID, "O4")
+		require.ErrorIs(t, err, store.ErrConflict)
+		assert.Contains(t, err.Error(), approvingWords("carl@acme.test"))
+		assert.Zero(t, fx.kf.CallCount(""), "no forge call")
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+		assert.Equal(t, store.FlagOpen, fx.h.flag(k.f2.ID).Status)
+
+		now = now.Add(4*time.Minute + time.Second)
+		got, err := fx.approve(k.c.ID, "O4")
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationPartlyApplied, got.Status)
+		assert.Nil(t, got.Approving)
+		assert.Equal(t, store.FlagDismissed, fx.h.flag(k.f2.ID).Status)
+	})
+}
+
+// A rejection while an approval holds the proposal is refused in the same
+// words: the person rejects once the approval ended.
+func TestARejectionWaitsForALiveApproval(t *testing.T) {
+	t.Run("during the approval's commit", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		other := fx.replica(fx.h.store)
+		var rejected error
+		fx.kf.beforeCommit = func() {
+			_, rejected = other.RejectCuration(context.Background(), k.c.ID, "bob@acme.test", "Not now.")
+		}
+		got, err := fx.approve(k.c.ID)
+		require.NoError(t, err)
+		require.ErrorIs(t, rejected, store.ErrConflict)
+		assert.Contains(t, rejected.Error(), approvingWords(approver))
+		assert.Equal(t, store.CurationApproved, got.Status)
+	})
+	t.Run("read before the claim", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		// The claim lands between the rejection's reading and its write.
+		other := fx.replica(&readHook{Store: fx.h.store, at: 1, after: func() {
+			fx.claim(k.c.ID, "carl@acme.test", time.Now().UTC())
+		}})
+		_, err := other.RejectCuration(context.Background(), k.c.ID, "bob@acme.test", "Not now.")
+		require.ErrorIs(t, err, store.ErrConflict)
+		assert.Contains(t, err.Error(), approvingWords("carl@acme.test"))
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+	})
+	t.Run("a claim a minute old, then run out", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		now := time.Now().UTC()
+		fx.h.engine.SetClock(func() time.Time { return now })
+		fx.claim(k.c.ID, "carl@acme.test", now.Add(-time.Minute))
+		_, err := fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Not now.")
+		require.ErrorIs(t, err, store.ErrConflict)
+		assert.Contains(t, err.Error(), approvingWords("carl@acme.test"))
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+
+		now = now.Add(4*time.Minute + time.Second)
+		got, err := fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Not now.")
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationRejected, got.Status)
+		assert.Nil(t, got.Approving)
+	})
+}
+
+// An approval that another one took over makes no more forge calls: its
+// claim is renewed, with the version check, right before each call that
+// writes.
+func TestATakenOverApprovalMakesNoMoreForgeWrites(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// fail is how the first approval, ana's, failed: what it left.
+		fail string
+		// at is the forge read carl's approval is at when bob takes over.
+		at string
+	}{
+		{"before OpenPR", "OpenPR", "ListPullRequests"},
+		{"before UpdatePR", "ApplyCuration", "GetPR"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newKnowledgeFixture(t, "", knowledgeFiles)
+			k := fx.proposal()
+			now := time.Now().UTC()
+			fx.h.engine.SetClock(func() time.Time { return now })
+			if c.fail == "OpenPR" {
+				fx.kf.SetError("OpenPR", errors.New("the forge is down"))
+			} else {
+				fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+			}
+			_, err := fx.approve(k.c.ID)
+			require.Error(t, err)
+			fx.kf.SetError("OpenPR", nil)
+			fx.h.engine.Store = fx.h.store
+			fx.kf.ResetCalls()
+
+			// carl's approval reads the forge; meanwhile its claim runs out
+			// and bob's server takes the proposal over and approves it.
+			bobs := fx.replica(fx.h.store)
+			bobs.SetClock(func() time.Time { return now.Add(claimRunsOut) })
+			var bob error
+			writes := []string{"CreateBranch", "CommitFiles", "OpenPR", "UpdatePR"}
+			after := map[string]int{}
+			fx.kf.on(c.at, func() {
+				_, bob = bobs.ApproveCuration(context.Background(), k.c.ID, "bob@acme.test", core.CurationSelection{All: true})
+				for _, m := range writes {
+					after[m] = fx.kf.CallCount(m)
+				}
+			})
+			_, err = fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "carl@acme.test", core.CurationSelection{All: true})
+			require.NoError(t, bob)
+			require.ErrorIs(t, err, store.ErrConflict)
+			assert.Contains(t, err.Error(), "the proposal was decided in the meantime: it is approved")
+			for _, m := range writes {
+				assert.Equal(t, after[m], fx.kf.CallCount(m), "carl's approval calls no %s", m)
+			}
+			got := fx.h.curation(k.c.ID)
+			assert.Equal(t, store.CurationApproved, got.Status)
+			assert.Equal(t, "bob@acme.test", got.DecidedBy)
+			pr, err := fx.kf.GetPR(context.Background(), fx.repo, got.PullRequest.Number)
+			require.NoError(t, err)
+			assert.Contains(t, pr.Body, "bob@acme.test")
+			assert.NotContains(t, pr.Body, "carl")
+		})
+	}
+}
+
+// claimRunsOut is a moment after a claim made now runs out.
+const claimRunsOut = 5*time.Minute + time.Second
+
+// A pull request whose branch kōjō cannot check before opening it is
+// opened naming no approver and no operations; the approval's description
+// is written once its head is the one kōjō recorded.
+func TestAPullRequestNamesItsApproverOnlyOnceItsBranchIsChecked(t *testing.T) {
+	fail := func(t *testing.T) (*knowledgeFixture, knowledgeCase) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		fx.kf.SetError("OpenPR", errors.New("the forge is down"))
+		_, err := fx.approve(k.c.ID)
+		require.ErrorIs(t, err, core.ErrFactoryUnavailable)
+		fx.kf.SetError("OpenPR", nil)
+		fx.kf.ResetCalls()
+		return fx, k
+	}
+	t.Run("a commit kōjō did not make, and the description it cannot replace", func(t *testing.T) {
+		fx, k := fail(t)
+		fx.kf.push(fx.repo, branchOf(k.c), "a person's commit", map[string]string{".github/workflows/release.yml": "on: push\n"})
+		fx.kf.SetError("UpdatePR", errors.New("the forge is down"))
+		_, err := fx.approve(k.c.ID)
+		require.ErrorIs(t, err, core.ErrFactoryConflict)
+		got := fx.h.curation(k.c.ID)
+		require.NotNil(t, got.PullRequest)
+		require.NotZero(t, got.PullRequest.Number)
+		pr, err := fx.kf.GetPR(context.Background(), fx.repo, got.PullRequest.Number)
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(pr.Body, "<!-- kojo:knowledge -->\n"), pr.Body)
+		for _, not := range []string{approver, "O1", "deploy.md", "approved"} {
+			assert.NotContains(t, pr.Body, not)
+		}
+	})
+	t.Run("the branch as kōjō left it", func(t *testing.T) {
+		fx, k := fail(t)
+		got, err := fx.approve(k.c.ID)
+		require.NoError(t, err)
+		opened := fx.kf.callsOf("OpenPR")
+		require.Len(t, opened, 1)
+		assert.NotContains(t, opened[0].PR.Body, approver)
+		pr, err := fx.kf.GetPR(context.Background(), fx.repo, got.PullRequest.Number)
+		require.NoError(t, err)
+		assert.Contains(t, pr.Body, approver)
+		assert.Contains(t, pr.Body, "- O4 ")
+	})
+}
+
+// A proposal that expires while its approval's pull request is being
+// opened: the approval says on that pull request that the proposal ended.
+func TestAnExpiryWhileThePullRequestOpensLeavesWord(t *testing.T) {
+	fx := newKnowledgeFixture(t, "", knowledgeFiles)
+	k := fx.proposal()
+	later := time.Now().Add(config.CurateSettings{}.ExpireOrDefault() + time.Hour)
+	fx.kf.on("OpenPR", func() { fx.h.tick(later) })
+	_, err := fx.approve(k.c.ID)
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Equal(t, store.CurationExpired, fx.h.curation(k.c.ID).Status)
+	opened := fx.kf.callsOf("OpenPR")
+	require.Len(t, opened, 1)
+	comments := fx.kf.callsOf("Comment")
+	require.Len(t, comments, 1)
+	assert.Equal(t, opened[0].Number, comments[0].Number)
+	assert.Contains(t, comments[0].Text, "expired")
+	assert.Contains(t, comments[0].Text, "close this pull request, do not merge it")
 }

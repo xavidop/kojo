@@ -76,8 +76,9 @@ type CurationSelection struct {
 // rejected, and expires). It returns store.ErrConflict, with nothing
 // changed, when nothing chosen can be applied any more, and when the
 // proposal was decided by someone else in the meantime. In git mode it
-// also returns store.ErrConflict, having called no forge method, while
-// another approval holds the proposal (curate_claim.go).
+// also returns store.ErrConflict, having called no forge method and
+// changed nothing, while another approval holds the proposal
+// (curate_claim.go), whatever the selection.
 func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel CurationSelection) (*store.Curation, error) {
 	e.init()
 	ctx = context.WithoutCancel(ctx)
@@ -114,6 +115,13 @@ func (e *Engine) approve(ctx context.Context, id, by string, sel CurationSelecti
 					statusWords(c.Status))
 			}
 			return nil, notReady(c)
+		}
+		if held := liveClaim(c, token, e.now()); held != nil {
+			// Another approval is writing the proposal's pull request: a
+			// decision now, even one with no file operation, would decide
+			// what that pull request carries. The store's version check
+			// brings a claim made after this reading back here.
+			return nil, approvingNow(held)
 		}
 		// read is the proposal as it is stored, which a claim writes:
 		// edits are stored only with the decision.
@@ -671,7 +679,10 @@ func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 // 600 characters). An approved one is refused: closing its pull request
 // rejects it (closeKnowledge). Nothing of it is applied: its flags stay open and its
 // working set is not marked reviewed. Its operations are a person's no,
-// which the next passes read (turnedDown).
+// which the next passes read (turnedDown). While an approval holds the
+// proposal (curate_claim.go) it returns store.ErrConflict, saying who is
+// approving it, and changes nothing: the person rejects once that approval
+// ended.
 func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*store.Curation, error) {
 	e.init()
 	ctx = context.WithoutCancel(ctx)
@@ -700,11 +711,23 @@ func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*st
 	if c.Status != store.CurationReady {
 		return nil, notReady(c)
 	}
-	out, moved, err := e.moveCuration(ctx, id, store.CurationReady, store.CurationRejected, func(c *store.Curation) {
+	// While an approval holds the proposal it is writing the pull request:
+	// a rejection then would race those writes, so it is refused, in the
+	// approval's words, checked on what is written.
+	var held error
+	out, moved, err := e.moveCurationIf(ctx, id, store.CurationReady, store.CurationRejected, func(c *store.Curation) bool {
+		if cl := liveClaim(c, "", e.now()); cl != nil {
+			held = approvingNow(cl)
+			return false
+		}
 		c.Reason, c.DecidedBy = reason, by
+		return true
 	})
 	if err != nil {
 		return nil, err
+	}
+	if held != nil {
+		return nil, held
 	}
 	if !moved {
 		return nil, notReady(out)

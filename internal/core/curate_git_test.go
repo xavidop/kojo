@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,7 +30,44 @@ import (
 // knowledgeForge is the fake forge whose branches are real git
 // repositories (gitForge), listing files from git too, so the resolver
 // reads .factory/memory at the default branch's real head.
-type knowledgeForge struct{ *gitForge }
+type knowledgeForge struct {
+	*gitForge
+	hookMu sync.Mutex
+	hooks  map[string]func()
+}
+
+// on runs fn once at the next call of method: before OpenPR lands, and
+// after GetPR and ListPullRequests answered. It is what another server
+// does while an approval is at that call.
+func (f *knowledgeForge) on(method string, fn func()) {
+	f.hookMu.Lock()
+	defer f.hookMu.Unlock()
+	if f.hooks == nil {
+		f.hooks = map[string]func(){}
+	}
+	f.hooks[method] = fn
+}
+
+func (f *knowledgeForge) fire(method string) {
+	f.hookMu.Lock()
+	fn := f.hooks[method]
+	delete(f.hooks, method)
+	f.hookMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (f *knowledgeForge) GetPR(ctx context.Context, repo forge.Repo, number int) (*forge.PullRequest, error) {
+	pr, err := f.gitForge.GetPR(ctx, repo, number)
+	f.fire("GetPR")
+	return pr, err
+}
+
+func (f *knowledgeForge) OpenPR(ctx context.Context, repo forge.Repo, req forge.PRRequest) (*forge.PullRequest, error) {
+	f.fire("OpenPR")
+	return f.gitForge.OpenPR(ctx, repo, req)
+}
 
 func (f *knowledgeForge) ListFiles(ctx context.Context, repo forge.Repo, ref, dir string) ([]string, error) {
 	d, ok := f.dirs[repo.Path]
@@ -59,6 +97,7 @@ func (f *knowledgeForge) ListPullRequests(ctx context.Context, repo forge.Repo, 
 			prs[i].HeadSHA = h
 		}
 	}
+	f.fire("ListPullRequests")
 	return prs, nil
 }
 
@@ -146,7 +185,7 @@ type knowledgeFixture struct {
 // repository in git mode.
 func newKnowledgeFixture(t *testing.T, recordings string, files map[string]string) *knowledgeFixture {
 	t.Helper()
-	kf := &knowledgeForge{newGitForge(t, "forgejo")}
+	kf := &knowledgeForge{gitForge: newGitForge(t, "forgejo")}
 	repo := kf.addRepo("acme/adder", files)
 	kf.SetPermission(repo, "ana", forge.PermissionWrite)
 	h := newHarness(t, knowRecordings+recordings, map[string]forge.Forge{"forgejo": kf}, map[string]chat.Adapter{"slack": &fakeChat{}})
