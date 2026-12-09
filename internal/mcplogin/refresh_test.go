@@ -986,9 +986,16 @@ func TestAStoredLoginWhoseClientNoLongerListsTheServerIsRefused(t *testing.T) {
 	_, _, err = e.dial(context.Background(), t)
 	assert.Equal(t, Message(want), Message(err), "the session's dial stops there")
 	assert.Zero(t, reads.Load(), "the stored login is not read")
-	e.st.setGet(nil)
 	assert.Len(t, e.fake.Seen(), seen, "neither the server nor the token endpoint got a request")
 	assert.Equal(t, *before, *e.row(t), "nothing is written")
+
+	// The positive control of the count: with the server's host listed
+	// again, the same call reads the stored login.
+	creds["tracker-app"] = client(host)
+	_, err = e.r.Server(context.Background(), store.ScopeOrg, "tracker", e.srv())
+	require.NoError(t, err)
+	assert.Positive(t, reads.Load(), "the count sees a read of the stored login")
+	e.st.setGet(nil)
 }
 
 // A login's secrets are the tokens it was given before and after a
