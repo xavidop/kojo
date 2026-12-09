@@ -5,7 +5,7 @@
 // more, and what the page says when a sign-in comes back. The functions
 // before the DOM part are pure: a Go test runs them under node.
 
-import { h, set } from '../dom.js';
+import { h, safeUrl, set } from '../dom.js';
 import { api } from '../api.js';
 import { panel, table } from '../components/bits.js';
 import { confirmDialog, openDialog } from '../components/dialog.js';
@@ -119,7 +119,9 @@ export function stateLine(state, now = new Date(), { org } = {}) {
   if (state.kind === 'client_credentials') return ['● Client credentials: kōjō asks for a token when it needs one'];
   const failure = state.last_failure ? `Last failure: ${oneLine(state.last_failure, 512)}` : '';
   const expiry = time(state.expiry);
-  const expired = () => [`▲ Sign-in expired${expiry ? ` ${day(expiry, now)}` : ''}`, failure].filter(Boolean);
+  // The day is the token's expiry, named only once it has come: a provider
+  // that ends the grant earlier leaves the expiry as it was.
+  const expired = () => [`▲ Sign-in expired${expiry && expiry <= now ? ` ${day(expiry, now)}` : ''}`, failure].filter(Boolean);
   switch (state.status) {
     case 'connected': {
       if (!state.refreshable && expiry && expiry <= now) return expired();
@@ -163,13 +165,29 @@ export function buttonsFor(state, dirty) {
 }
 
 /**
+ * Where Continue sends the browser, from Connect's answer: {href, host} of
+ * its authorize_url when that is a plain http or https address (no user
+ * name or password before the host), else null and nothing is opened. The
+ * host is read here, once, from the address the browser goes to, so the
+ * dialog names that host and no other.
+ */
+export function continueTo(started) {
+  const href = safeUrl(started?.authorize_url);
+  if (!href) return null;
+  const u = new URL(href);
+  if (u.username || u.password) return null;
+  return { href, host: u.host };
+}
+
+/**
  * The words of the dialog Connect shows before the browser leaves, from
- * Connect's answer and the server's name ({server, host, issuer}): where the
- * browser goes, the authorization server when its host is another, and
- * that sessions act as the account signed in with.
+ * Connect's answer and the server's name ({server, authorize_url, issuer}):
+ * the host the browser goes to (continueTo's), the authorization server
+ * when its host is another, and that sessions act as the account signed
+ * in with.
  */
 export function dialogText(started) {
-  const host = oneLine(started?.host, 255);
+  const host = continueTo(started)?.host || '';
   let issuerHost = '';
   try {
     issuerHost = new URL(started?.issuer).host;
@@ -184,7 +202,7 @@ export function dialogText(started) {
 
 const RESULTS = {
   connected: (server) => `Connected ${server}`,
-  denied: () => 'The sign-in was cancelled at the provider',
+  denied: () => 'The sign-in was refused or cancelled at the provider',
   expired: () => 'The sign-in took longer than 10 minutes: connect again',
   state: () => 'This sign-in was not started in this browser, or was used already',
   issuer: () => 'The answer came from another authorization server than the one asked: nothing was stored',
@@ -202,6 +220,27 @@ const RESULTS = {
 export function resultMessage(code, server) {
   const say = Object.hasOwn(RESULTS, code) ? RESULTS[code] : null;
   return say ? say(NAME.test(server || '') ? server : 'the server') : 'The sign-in did not finish';
+}
+
+/**
+ * What the page says when the browser comes back from a sign-in, from the
+ * address's parameters (result and login), the listing of GET /mcp/logins
+ * the page has just read, and the page's scope: {message, error}, or null
+ * with no result. The address can be typed by anyone, so "Connected" is
+ * said only when the listing shows that server's login connected in the
+ * page's scope; otherwise the sign-in did not finish. The other results
+ * are failures and are said as they come.
+ */
+export function signInResult(params, listing, scope) {
+  const code = params?.get('result');
+  if (code == null) return null;
+  const server = params.get('login') || '';
+  if (code === 'connected') {
+    const where = scope || 'org';
+    const l = (Array.isArray(listing?.logins) ? listing.logins : []).find((x) => isObject(x) && x.server === server && x.scope === where);
+    if (l?.status !== 'connected') return { message: resultMessage('', server), error: true };
+  }
+  return { message: resultMessage(code, server), error: code !== 'connected' };
 }
 
 /**
@@ -240,16 +279,6 @@ export async function loadLogins(scope) {
   return { ...logins, credentials };
 }
 
-// Only an http(s) address is followed.
-function safeHref(u) {
-  try {
-    const url = new URL(u);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
-  } catch {
-    return '';
-  }
-}
-
 const MARKS = { '●': 'ok', '○': 'off', '▲': 'warn' };
 
 // The state lines: the first with its mark coloured (and hidden from
@@ -266,18 +295,18 @@ function stateNodes(lines) {
 
 /**
  * Shows what became of a sign-in when the browser comes back from it
- * (/settings/mcp?login=<server>&result=<code>), and takes the two
- * parameters out of the address.
+ * (/settings/mcp?login=<server>&result=<code>), in signInResult's words
+ * against listing (GET /mcp/logins as the page read it) and the page's
+ * scope, and takes the two parameters out of the address.
  */
-export function announceResult() {
+export function announceResult(listing, scope) {
   const url = new URL(window.location.href);
-  const code = url.searchParams.get('result');
-  if (code == null) return;
-  const server = url.searchParams.get('login') || '';
+  const said = signInResult(url.searchParams, listing, scope);
+  if (!said) return;
   url.searchParams.delete('result');
   url.searchParams.delete('login');
   window.history.replaceState(null, '', url.pathname + url.search + url.hash);
-  toast(resultMessage(code, server), code === 'connected' ? undefined : 'error');
+  toast(said.message, said.error ? 'error' : undefined);
 }
 
 /**
@@ -357,7 +386,10 @@ export function loginsView({ scope, extra, readOnly, dirty }) {
   let data = extra?.logins || null;
   let error = extra?.loginsError || '';
   const rows = new Map();
+  // The servers whose Connect or Disconnect is in flight, and the leftovers
+  // ("<scope> <server>") whose Remove is: their buttons wait.
   const busy = new Set();
+  const removing = new Set();
   const leftHost = h('div');
 
   const stateOf = (name, where) => (data?.logins || []).find((l) => isObject(l) && l.server === name && l.scope === where) || null;
@@ -401,17 +433,19 @@ export function loginsView({ scope, extra, readOnly, dirty }) {
     refresh();
     try {
       const started = await api.post('/mcp/logins/connect', { scope: pageScope, server: name });
+      // The dialog names the host of the very address Continue opens.
+      const to = continueTo(started);
+      if (!to) {
+        toast(`${name} could not be connected: the address to sign in at is not a plain http or https address, so nothing was opened.`, 'error');
+        return;
+      }
       const t = dialogText({ ...started, server: name });
-      const to = safeHref(started?.authorize_url);
       openDialog({
         title: t.title,
         body: t.lines.map((l) => h('p', null, l)),
         submitLabel: t.continueLabel,
         cancelLabel: t.cancelLabel,
-        onSubmit: () => {
-          if (!to) throw new Error('kōjō gave no http(s) address to sign in at: nothing was opened.');
-          window.location.assign(to);
-        },
+        onSubmit: () => { window.location.assign(to.href); },
       });
     } catch (err) {
       toast(err?.status === 500 ? `${name} could not be connected: kōjō failed (see its log).` : err?.message || `${name} could not be connected.`, 'error');
@@ -429,13 +463,17 @@ export function loginsView({ scope, extra, readOnly, dirty }) {
       danger: true,
     });
     if (!ok) return;
+    busy.add(name);
+    refresh();
     try {
       const r = await api.del('/mcp/logins', { query: { scope: st.scope || pageScope, server: name } });
       toast(r?.revoked ? `Disconnected ${name}: its tokens were revoked` : `Disconnected ${name}`);
     } catch (err) {
       toast(err?.message || `${name} could not be disconnected.`, 'error');
     }
-    reload();
+    await reload();
+    busy.delete(name);
+    refresh();
   }
 
   async function remove(l) {
@@ -447,13 +485,17 @@ export function loginsView({ scope, extra, readOnly, dirty }) {
       danger: true,
     });
     if (!ok) return;
+    const key = `${l.scope} ${l.server}`;
+    removing.add(key);
+    set(leftHost, leftovers());
     try {
       await api.del('/mcp/logins', { query: { scope: l.scope, server: l.server } });
       toast(`Removed the login of ${server}`);
     } catch (err) {
       toast(err?.message || `The login of ${server} could not be removed.`, 'error');
     }
-    reload();
+    removing.delete(key);
+    await reload();
   }
 
   function leftovers() {
@@ -469,7 +511,9 @@ export function loginsView({ scope, extra, readOnly, dirty }) {
           const at = time(l.connected_at);
           return [l.connected_by && `by ${oneLine(l.connected_by, 80)}`, at && day(at, new Date())].filter(Boolean).join(', ') || '—';
         } },
-        !readOnly && { label: '', cell: (l) => h('button', { class: 'btn btn--small btn--quiet', type: 'button', on: { click: () => remove(l) } }, 'Remove') },
+        !readOnly && { label: '', cell: (l) => h('button', {
+          class: 'btn btn--small btn--quiet', type: 'button', disabled: removing.has(`${l.scope} ${l.server}`), on: { click: () => remove(l) },
+        }, 'Remove') },
       ].filter(Boolean), list, { caption: 'Logins without a server' }));
   }
 

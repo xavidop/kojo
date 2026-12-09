@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,8 +37,10 @@ console.log(JSON.stringify([
   stateLine({ ...on, account: 'kojo\n-bot\u202e', connected_at: '2025-11-30T12:00:00Z' }, now),
   stateLine({ ...on, status: 'needs_login', expiry: undefined }, now),
   stateLine(null, now),
+  stateLine({ ...on, status: 'needs_login', expiry: '2026-12-20T08:00:00Z' }, now),
+  stateLine({ ...on, status: 'needs_login', expiry: '2026-12-20T08:00:00Z', last_failure: 'the provider refused the refresh token (invalid_grant)' }, now),
 ]));`, &got, "TZ=UTC")
-	require.Len(t, got, 16)
+	require.Len(t, got, 18)
 	assert.Equal(t, []string{"● Connected as kojo-bot · by ana, 8 Dec"}, got[0])
 	assert.Equal(t, []string{"● Connected · by ana, 8 Dec"}, got[1], "without an account")
 	assert.Equal(t, []string{"● Connected as kojo-bot · by ana, 8 Dec · until 9 Dec 14:00, then sign in again"}, got[2], "without a refresh token")
@@ -57,6 +60,9 @@ console.log(JSON.stringify([
 		"the provider's account is one line with no format character, and another year is written")
 	assert.Equal(t, []string{"▲ Sign-in expired"}, got[14], "a provider that gave no expiry")
 	assert.Empty(t, got[15])
+	assert.Equal(t, []string{"▲ Sign-in expired"}, got[16],
+		"a grant the provider ended before the token's expiry names no day that has not come")
+	assert.Equal(t, []string{"▲ Sign-in expired", "Last failure: the provider refused the refresh token (invalid_grant)"}, got[17])
 }
 
 // The buttons of a server's login: Connect for one that is not connected,
@@ -103,9 +109,9 @@ console.log(JSON.stringify([
 	assert.Equal(t, []button{connect}, got[9], "no saved login")
 }
 
-// The dialog Connect shows before the browser leaves: where it goes, the
-// authorization server when it is on another host, and that sessions act as
-// the account signed in with.
+// The dialog Connect shows before the browser leaves: where it goes, read
+// from the very address Continue opens, the authorization server when it is
+// on another host, and that sessions act as the account signed in with.
 func TestTheConnectDialog(t *testing.T) {
 	type text struct {
 		Title         string   `json:"title"`
@@ -115,18 +121,50 @@ func TestTheConnectDialog(t *testing.T) {
 	}
 	var got []text
 	runJS(t, "settings/mcplogin.js's dialogText", `const { dialogText } = await import('./settings/mcplogin.js');
-const s = { server: 'tracker', host: 'auth.tracker.example' };
+const s = { server: 'tracker', host: 'auth.tracker.example', authorize_url: 'https://auth.tracker.example/authorize?client_id=k' };
 console.log(JSON.stringify([
   dialogText({ ...s, issuer: 'https://auth.tracker.example' }),
   dialogText({ ...s, issuer: 'https://login.tracker.example/tenant' }),
   dialogText({ ...s, issuer: 'https://AUTH.tracker.example:443/oauth' }),
+  dialogText({ ...s, host: 'auth.tracker.example', authorize_url: 'http://2130706433:8443/authorize' }),
+  dialogText({ ...s, host: 'auth.tracker.example', authorize_url: 'https://0x7f.1/authorize' }),
 ]));`, &got)
-	require.Len(t, got, 3)
+	require.Len(t, got, 5)
 	const goes, act = "Your browser will go to auth.tracker.example to sign in.",
 		"Every session that may use this server will act as the account you sign in with; use a service account."
 	assert.Equal(t, text{Title: "Connect tracker", Lines: []string{goes, act}, ContinueLabel: "Continue to auth.tracker.example", CancelLabel: "Cancel"}, got[0])
 	assert.Equal(t, []string{goes, "Authorization server: https://login.tracker.example/tenant", act}, got[1].Lines, "the issuer's host is another")
 	assert.Equal(t, []string{goes, act}, got[2].Lines, "the same host, written another way")
+	assert.Equal(t, "Your browser will go to 127.0.0.1:8443 to sign in.", got[3].Lines[0],
+		"the host is the one the browser goes to, not the one the answer names")
+	assert.Equal(t, "Continue to 127.0.0.1:8443", got[3].ContinueLabel)
+	assert.Equal(t, "Continue to 127.0.0.1", got[4].ContinueLabel)
+}
+
+// Where Continue sends the browser: Connect's address when it is a plain
+// http or https one, with the host the dialog names read from it once.
+// Anything else opens nothing.
+func TestTheConnectDialogOpensOnlyAPlainAddress(t *testing.T) {
+	var got []any
+	runJS(t, "settings/mcplogin.js's continueTo", `const { continueTo } = await import('./settings/mcplogin.js');
+console.log(JSON.stringify([
+  continueTo({ authorize_url: 'https://auth.tracker.example/authorize?client_id=k&state=s' }),
+  continueTo({ authorize_url: 'javascript:alert(1)' }),
+  continueTo({ authorize_url: 'data:text/html,<script>alert(1)</script>' }),
+  continueTo({ authorize_url: 'https://auth.tracker.example@evil.example/authorize' }),
+  continueTo({ authorize_url: 'https://user:pw@auth.tracker.example/authorize' }),
+  continueTo({ authorize_url: 'not an address' }),
+  continueTo({ authorize_url: '', host: 'auth.tracker.example' }),
+  continueTo(null),
+  continueTo({ authorize_url: 'http://127.0.0.1:54472/authorize?x=1' }),
+]));`, &got)
+	require.Len(t, got, 9)
+	assert.Equal(t, map[string]any{"href": "https://auth.tracker.example/authorize?client_id=k&state=s", "host": "auth.tracker.example"}, got[0])
+	for i, why := range map[int]string{1: "javascript:", 2: "data:", 3: "a user name before the host", 4: "a user and a password",
+		5: "no address", 6: "an empty address, whatever host the answer names", 7: "no answer"} {
+		assert.Nil(t, got[i], why)
+	}
+	assert.Equal(t, map[string]any{"href": "http://127.0.0.1:54472/authorize?x=1", "host": "127.0.0.1:54472"}, got[8])
 }
 
 // What the page says when the browser comes back from a sign-in, by the
@@ -138,7 +176,7 @@ console.log(JSON.stringify(['connected', 'denied', 'expired', 'state', 'issuer',
   .map((c) => resultMessage(c, 'tracker')).concat([resultMessage('connected', '<b>x</b>'), resultMessage('expired', '')])));`, &got)
 	assert.Equal(t, []string{
 		"Connected tracker",
-		"The sign-in was cancelled at the provider",
+		"The sign-in was refused or cancelled at the provider",
 		"The sign-in took longer than 10 minutes: connect again",
 		"This sign-in was not started in this browser, or was used already",
 		"The answer came from another authorization server than the one asked: nothing was stored",
@@ -151,6 +189,74 @@ console.log(JSON.stringify(['connected', 'denied', 'expired', 'state', 'issuer',
 		"Connected the server",
 		"The sign-in took longer than 10 minutes: connect again",
 	}, got, "a name from the address that is not a server's name is not repeated")
+}
+
+// Back from a sign-in, the page says "Connected" only when the listing it
+// has just read shows that server's login connected: the address is typed
+// by anyone, and a link can say result=connected. Other results are
+// failures and are said as they come.
+func TestASignInIsSaidConnectedOnlyWhenTheListingSaysSo(t *testing.T) {
+	type said struct {
+		Message string `json:"message"`
+		Error   bool   `json:"error"`
+	}
+	var got []*said
+	runJS(t, "settings/mcplogin.js's signInResult", `const { signInResult } = await import('./settings/mcplogin.js');
+const listing = { secrets_key: true, logins: [
+  { scope: 'org', server: 'tracker', kind: 'oauth', status: 'connected' },
+  { scope: 'org', server: 'crm', kind: 'oauth', status: 'not_connected' },
+  { scope: 'repo:github/acme/api', server: 'wiki', kind: 'oauth', status: 'connected' },
+] };
+const q = (result, login) => new URLSearchParams({ ...(result !== undefined && { result }), ...(login !== undefined && { login }) });
+console.log(JSON.stringify([
+  signInResult(q('connected', 'tracker'), listing, 'org'),
+  signInResult(q('connected', 'crm'), listing, 'org'),
+  signInResult(q('connected', 'nosuch'), listing, 'org'),
+  signInResult(q('connected', 'wiki'), listing, 'org'),
+  signInResult(q('connected', 'wiki'), listing, 'repo:github/acme/api'),
+  signInResult(q('connected', 'tracker'), null, 'org'),
+  signInResult(q('denied', 'crm'), listing, 'org'),
+  signInResult(q('replaced', 'nosuch'), listing, 'org'),
+  signInResult(q(undefined, 'tracker'), listing, 'org'),
+  signInResult(q('connected', 'tracker'), listing, ''),
+]));`, &got)
+	require.Len(t, got, 10)
+	notFinished := &said{Message: "The sign-in did not finish", Error: true}
+	assert.Equal(t, &said{Message: "Connected tracker"}, got[0])
+	assert.Equal(t, notFinished, got[1], "the listing shows crm not connected")
+	assert.Equal(t, notFinished, got[2], "no such server")
+	assert.Equal(t, notFinished, got[3], "connected in another scope than the page's")
+	assert.Equal(t, &said{Message: "Connected wiki"}, got[4])
+	assert.Equal(t, notFinished, got[5], "no listing to tell")
+	assert.Equal(t, &said{Message: "The sign-in was refused or cancelled at the provider", Error: true}, got[6])
+	assert.Equal(t, &said{Message: "The server's entry changed while you signed in: connect again", Error: true}, got[7])
+	assert.Nil(t, got[8], "no result: nothing to say")
+	assert.Equal(t, &said{Message: "Connected tracker"}, got[9], "the organisation's page has no scope in its address")
+}
+
+// A server whose live tool list failed says why in full: doctor bounds the
+// text at 512 characters on purpose, so the remedy at its end is not cut,
+// and it is made one plain line.
+func TestTheMCPFormSaysALiveListFailureWhole(t *testing.T) {
+	var got []string
+	// internal/mcplogin's words (discover.go) for a token endpoint on
+	// another host than the issuer's.
+	long := "the token endpoint is on login.tracker.example, not on mcp.tracker.example, the host of the issuer " +
+		"the MCP server tracker named: kōjō sends a person or a secret elsewhere only to an issuer the server's " +
+		"entry names (set issuer in the server's oauth block)"
+	quoted, err := json.Marshal(long)
+	require.NoError(t, err)
+	runJS(t, "settings/mcp.js's failureLine", `const { failureLine } = await import('./settings/mcp.js');
+console.log(JSON.stringify([
+  failureLine(`+string(quoted)+`),
+  failureLine('refused:\nretry\u202e later\u200b now'),
+  failureLine('x'.repeat(600)),
+]));`, &got)
+	require.Len(t, got, 3)
+	require.Greater(t, len([]rune(long)), 240, "longer than the old cut")
+	assert.Equal(t, long, got[0], "shown whole")
+	assert.Equal(t, "refused: retry later now", got[1], "one line, with no line break and no format character")
+	assert.Equal(t, 513, len([]rune(got[2])), "cut at 512 characters, with an ellipsis")
 }
 
 // The Login choice: a server's entry says which it is, and choosing another
@@ -176,7 +282,12 @@ console.log(JSON.stringify({
     applyChoice({ url: u, tools: [], credential: 'linear', client_cert: 'acme-client' }, 'none'),
     applyChoice({ url: u, tools: [], credential: 'linear' }, 'credential'),
   ],
-  before: full,
+  before: (() => {
+    // The scopes of a copy are its own: adding to them leaves the entry alone.
+    applyChoice(full, 'oauth').oauth.scopes.push('write');
+    applyChoice(full, 'client_credentials').oauth.scopes.push('admin');
+    return full;
+  })(),
 }));`, &got)
 	assert.Equal(t, []string{"none", "credential", "oauth", "client_credentials", "oauth", "credential"}, got.Choices)
 	require.Len(t, got.Applied, 6)

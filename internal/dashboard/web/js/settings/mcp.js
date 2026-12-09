@@ -7,7 +7,7 @@ import { panel, tag } from '../components/bits.js';
 import { banner } from '../components/states.js';
 import { checkbox, checklist, field, listEditor, numberInput, selectInput, textInput } from '../components/form.js';
 import { stableJson } from '../components/json.js';
-import { announceResult, loadLogins, loginChoice, loginEditor, loginProblem, loginsView } from './mcplogin.js';
+import { announceResult, loadLogins, loginChoice, loginEditor, loginProblem, loginsView, oneLine } from './mcplogin.js';
 
 export const meta = {
   object: 'settings/mcp',
@@ -105,6 +105,15 @@ export function cleanServer(s) {
   return out;
 }
 
+/**
+ * Why a server's live tool list failed, as one plain line. The text is
+ * doctor's, which bounds it at 512 characters on purpose (the remedy is
+ * often at its end), so it is cut there and not before.
+ */
+export function failureLine(error) {
+  return oneLine(error, 512);
+}
+
 // What the server lists as a tool, in text: name, flags and a clipped
 // description. All of it comes from the MCP server, so it is text only.
 function toolHint(t) {
@@ -147,7 +156,7 @@ export function form(content, { readOnly, changed: frameChanged, extra, scope, i
     frameChanged();
     logins.refresh();
   };
-  announceResult();
+  announceResult(extra?.logins, scope);
 
   const box = h('div', { class: 'formgrid' });
 
@@ -217,7 +226,7 @@ export function form(content, { readOnly, changed: frameChanged, extra, scope, i
         !all && (options
           ? checklist('Tools offered', options, s.tools, { disabled: readOnly, onChange: (v) => { s.tools = v; changed(); } })
           : [
-            info?.error && h('p', { class: 'field__hint' }, `Live tools could not be listed: ${clip(info.error)}`),
+            info?.error && h('p', { class: 'field__hint' }, `Live tools could not be listed: ${failureLine(info.error)}`),
             s.url !== undefined && !info && name && h('p', { class: 'field__hint' }, 'Live tools are listed once the server is saved.'),
             s.url === undefined && h('p', { class: 'field__hint' }, 'A command server runs only in a sandbox, so kōjō cannot list its tools here: type their names.'),
             listEditor('Tools offered', s.tools, {
@@ -244,7 +253,7 @@ export function form(content, { readOnly, changed: frameChanged, extra, scope, i
           class: 'btn btn--quiet btn--small', type: 'button',
           on: { click: () => { delete state[name]; draw(); changed(); } },
         }, 'Remove server')),
-      info?.error && h('p', { class: 'field__hint' }, `kōjō could not read its tools: ${clip(info.error)}`),
+      info?.error && h('p', { class: 'field__hint' }, `kōjō could not read its tools: ${failureLine(info.error)}`),
       remote
         ? h('div', { class: 'formgrid' },
           h('div', { class: 'fields' },
