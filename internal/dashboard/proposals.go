@@ -17,11 +17,15 @@ import (
 // in to the dashboard may do: no API token, so no script, MCP client or
 // automation acting for someone.
 
-// requirePerson refuses an API token.
-func requirePerson(id *Identity) error {
+// skillProposalDecision is what only a person may do with a skill
+// proposal, in requirePerson's words.
+const skillProposalDecision = "approve a change kōjō proposed to its own skills"
+
+// requirePerson refuses an API token. what names what only a person may
+// do, and the refusal says it.
+func requirePerson(id *Identity, what string) error {
 	if id.Token {
-		return fmt.Errorf("%w: only a person signed in to the dashboard can approve a change kōjō proposed to its own skills; an API token cannot",
-			errForbidden)
+		return fmt.Errorf("%w: only a person signed in to the dashboard can %s; an API token cannot", errForbidden, what)
 	}
 	return nil
 }
@@ -157,7 +161,7 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
-	if err := requirePerson(identity(r)); err != nil {
+	if err := requirePerson(identity(r), skillProposalDecision); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -203,7 +207,7 @@ func (s *Server) rejectProposal(w http.ResponseWriter, r *http.Request) {
 // only. It returns the proposal, or an error that refuses the activation.
 func (s *Server) proposalGate(r *http.Request, d *store.SkillDraft, secondReviewer bool) (*store.Proposal, error) {
 	id := identity(r)
-	if err := requirePerson(id); err != nil {
+	if err := requirePerson(id, skillProposalDecision); err != nil {
 		return nil, err
 	}
 	p, err := s.d.Store.GetProposal(r.Context(), d.ProposalID)

@@ -185,6 +185,17 @@ func (s *Server) routes() {
 	api("POST", "/proposals/{id}/approve", operator, s.approveProposal)
 	api("POST", "/proposals/{id}/reject", operator, s.rejectProposal)
 
+	// Team knowledge: flags skill runs raised, and the curator's proposals
+	// to change team memory. Approving or rejecting one needs a person, not
+	// a token (knowledge.go).
+	api("GET", "/knowledge/flags", viewer, s.listFlags)
+	api("POST", "/knowledge/flags/{id}/dismiss", operator, s.dismissFlag)
+	api("GET", "/knowledge/proposals", viewer, s.listCurations)
+	api("GET", "/knowledge/proposals/{id}", viewer, s.getCuration)
+	api("POST", "/knowledge/proposals/{id}/approve", operator, s.approveCuration)
+	api("POST", "/knowledge/proposals/{id}/reject", operator, s.rejectCuration)
+	api("POST", "/knowledge/curate", operator, s.startCuration)
+
 	api("GET", "/config", viewer, s.listConfig)
 	api("GET", "/config/object", viewer, s.getConfig)
 	api("PUT", "/config/object", operator, s.putConfig) // the object decides the role
@@ -214,6 +225,7 @@ func (s *Server) routes() {
 	api("POST", "/memory", viewer, s.addMemory)
 	api("DELETE", "/memory", viewer, s.eraseMemory)
 	api("DELETE", "/memory/{id}", viewer, s.deleteMemory)
+	api("POST", "/memory/{id}/restore", operator, s.restoreMemory)
 	api("GET", "/users", admin, s.listUsers)
 	api("GET", "/doctor", operator, s.doctor)
 

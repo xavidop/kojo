@@ -164,7 +164,9 @@ func (e *Engine) approve(ctx context.Context, id, by string, sel CurationSelecti
 			continue
 		}
 		if errors.Is(err, store.ErrConflict) {
-			return nil, fmt.Errorf("%w: the proposal's memories changed again while it was being applied: approve it again",
+			// The store does not say which moved: the proposal's version
+			// or a memory it names.
+			return nil, fmt.Errorf("%w: the proposal or its memories changed again while it was being approved: approve it again",
 				store.ErrConflict)
 		}
 		if err != nil {

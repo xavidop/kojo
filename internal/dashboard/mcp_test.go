@@ -73,8 +73,10 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	// One tool per operation of the API (the routes of dashboard.Server),
 	// besides the sign-in endpoints, the bulk audit export, a session's
 	// report page as a file (a download, like the export; the tools make
-	// and revoke links to it) and approving a skill proposal, which only a
-	// person signed in to the dashboard can do.
+	// and revoke links to it), approving a skill proposal, and approving
+	// and rejecting a curator's proposal to team memory
+	// (POST /knowledge/proposals/{id}/approve and /reject): only a person
+	// signed in to the dashboard can decide one of those.
 	want := []string{
 		"kojo_run", "kojo_session", "kojo_sessions", "kojo_session_steps", "kojo_cancel", "kojo_session_messages", "kojo_session_message",
 		"kojo_plan_approve", "kojo_plan_decline", "kojo_session_report_link", "kojo_session_report_revoke",
@@ -85,7 +87,8 @@ func TestMCPCoversTheAPI(t *testing.T) {
 		"kojo_config", "kojo_config_get", "kojo_config_put", "kojo_config_export", "kojo_config_apply", "kojo_revisions", "kojo_revision", "kojo_rollback",
 		"kojo_schedules", "kojo_schedule_propose",
 		"kojo_audit", "kojo_evals", "kojo_eval", "kojo_eval_start", "kojo_eval_history", "kojo_eval_confirm",
-		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase",
+		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase", "kojo_memory_restore",
+		"kojo_knowledge_flags", "kojo_knowledge_flag_dismiss", "kojo_knowledge_proposals", "kojo_knowledge_proposal", "kojo_knowledge_curate",
 		"kojo_campaigns", "kojo_campaign", "kojo_campaign_create", "kojo_campaign_confirm", "kojo_campaign_continue",
 		"kojo_campaign_cancel", "kojo_campaign_retry",
 	}
@@ -110,7 +113,8 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	me, _, failed := tool(t, cs, "kojo_whoami", nil)
 	require.False(t, failed)
 	assert.Equal(t, "test", me["version"])
-	for _, n := range []string{"kojo_stats", "kojo_limits", "kojo_agents", "kojo_mcp_servers", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals"} {
+	for _, n := range []string{"kojo_stats", "kojo_limits", "kojo_agents", "kojo_mcp_servers", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals",
+		"kojo_knowledge_flags", "kojo_knowledge_proposals"} {
 		_, text, failed := tool(t, cs, n, nil)
 		assert.False(t, failed, "%s: %s", n, text)
 	}

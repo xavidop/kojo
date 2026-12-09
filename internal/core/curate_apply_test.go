@@ -1185,10 +1185,38 @@ func TestAnApprovalDecidesAgainAfterAConflict(t *testing.T) {
 	h.engine.Store = racing
 	_, err = h.engine.ApproveCuration(ctx, c3.ID, approver, core.CurationSelection{All: true})
 	require.ErrorIs(t, err, store.ErrConflict)
-	assert.Equal(t, "store: conflict: the proposal's memories changed again while it was being applied: approve it again", err.Error())
+	assert.Equal(t, "store: conflict: the proposal or its memories changed again while it was being approved: approve it again", err.Error())
 	assert.Equal(t, 2, racing.calls)
 	h.unchanged(c3)
 	assert.False(t, h.memory("mem_r").Retired())
+
+	// The proposal itself written again before the second write, its
+	// memories as they were: the same words hold, and nothing is applied.
+	// The scope has one open proposal at a time: c3 goes first.
+	_, err = other.RejectCuration(ctx, c3.ID, "bo@acme.test", "Not now.")
+	require.NoError(t, err)
+	h.remember(&store.Memory{ID: "mem_s", Repo: repoID, Kind: store.MemoryFact, Content: "Builds run on Jenkins."},
+		&store.Memory{ID: "mem_t", Repo: repoID, Kind: store.MemoryFact, Content: "Builds take an hour."})
+	c4 := h.readyCuration([]string{"mem_s", "mem_t"}, nil,
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_s"}, Reason: "Builds moved.", Evidence: []string{"M1"}},
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_t"}, Reason: "Builds are fast now.", Evidence: []string{"M2"}})
+	racing = &racingStore{Store: h.store, before: func(call int) {
+		switch call {
+		case 1:
+			require.NoError(t, h.store.RetireMemory(ctx, "mem_s", ""))
+		case 2:
+			stored := h.curation(c4.ID)
+			stored.Note = "Written again by another server."
+			require.NoError(t, h.store.PutCuration(ctx, stored))
+		}
+	}}
+	h.engine.Store = racing
+	_, err = h.engine.ApproveCuration(ctx, c4.ID, approver, core.CurationSelection{All: true})
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Equal(t, "store: conflict: the proposal or its memories changed again while it was being approved: approve it again", err.Error())
+	assert.Equal(t, 2, racing.calls)
+	assert.Equal(t, store.CurationReady, h.curation(c4.ID).Status)
+	assert.False(t, h.memory("mem_t").Retired())
 }
 
 const curateNoteAndAdd = `
