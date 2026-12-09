@@ -945,11 +945,13 @@ func TestEmbeddingsAreCaughtUp(t *testing.T) {
 }
 
 // dimsEmbedder answers every text with a vector of dims dimensions and
-// records the texts of each call. A call that holds the text refuse fails.
+// records the texts of each call. A call that holds the text refuse fails,
+// and with down every call fails.
 type dimsEmbedder struct {
 	models.Gateway
 	dims   int
 	refuse string
+	down   bool
 
 	mu    sync.Mutex
 	calls [][]string
@@ -959,6 +961,9 @@ func (d *dimsEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, slices.Clone(texts))
+	if d.down {
+		return nil, errors.New("the provider answered 503: try again later")
+	}
 	if d.refuse != "" && slices.Contains(texts, d.refuse) {
 		return nil, errors.New("the provider answered 400: a text is not accepted")
 	}
@@ -1035,13 +1040,69 @@ func TestARefusedMemoryLeavesTheOthersEmbedded(t *testing.T) {
 	assert.Len(t, h.memory("mem_a").Embedding, 3)
 	assert.Len(t, h.memory("mem_b").Embedding, 3)
 	assert.Empty(t, h.memory("mem_refused").Embedding)
-	assert.Contains(t, logs.String(), "memory=mem_refused")
+	left := leftLines(logs.String())
+	require.Len(t, left, 1, "one line names what the pass left out")
+	assert.Contains(t, left[0], "memories=1")
+	assert.Contains(t, left[0], "ids=[mem_refused]")
 	assert.NotContains(t, logs.String(), "embedder refuses", "a memory's text is never logged")
 
 	h.tick(time.Now())
 	require.Len(t, d.calls, 5, "the refused one alone: one call")
 	assert.Equal(t, []string{refused}, d.calls[4])
 	assert.Empty(t, h.memory("mem_refused").Embedding)
+}
+
+// leftLines are the log lines of the memories a pass left without an
+// embedding.
+func leftLines(logs string) []string {
+	var out []string
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, "left without an embedding") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// An embedder that is not answering (down, rate limited, a refused key)
+// costs a tick its call of every memory and three single calls, not one
+// call per memory: after three failures in a row the pass stops, and one
+// Warn line names the memories it left, by their IDs, never their text.
+func TestAnEmbedderThatDoesNotAnswerCostsThreeSingleCalls(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	d := h.embedding(3)
+	d.down = true
+	logs := &syncBuffer{}
+	h.engine.Log = slog.New(slog.NewTextHandler(logs, nil))
+	at := time.Now().Add(-time.Hour)
+	var ids []string
+	for i := range 6 {
+		id := fmt.Sprintf("mem_%d", i)
+		ids = append(ids, id)
+		h.remember(&store.Memory{ID: id, Repo: repoID, Kind: store.MemoryFact,
+			Content: fmt.Sprintf("Secret-free text number %d.", i), CreatedAt: at.Add(time.Duration(i) * time.Minute)})
+	}
+
+	h.tick(time.Now())
+	require.Len(t, d.calls, 4, "the call of all six, then three alone")
+	assert.Len(t, d.calls[0], 6)
+	for _, c := range d.calls[1:] {
+		assert.Len(t, c, 1)
+	}
+	for _, id := range ids {
+		assert.Empty(t, h.memory(id).Embedding, id)
+	}
+	left := leftLines(logs.String())
+	require.Len(t, left, 1, "one line, not one per memory")
+	assert.Contains(t, left[0], "level=WARN")
+	assert.Contains(t, left[0], "memories=6")
+	for _, id := range ids {
+		assert.Contains(t, left[0], id)
+	}
+	assert.Contains(t, left[0], "503")
+	assert.NotContains(t, logs.String(), "Secret-free text", "a memory's text is never logged")
+	warns := strings.Count(logs.String(), "level=WARN")
+	assert.Equal(t, 2, warns, "the call of all of them, then the line of those left: %s", logs.String())
 }
 
 // A person dismisses an open flag, with their reason; a flag that is not

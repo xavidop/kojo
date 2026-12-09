@@ -712,11 +712,24 @@ func (e *Engine) embed(ctx context.Context, texts []string) ([][]float32, error)
 	return vecs, nil
 }
 
+// embedGiveUp is how many single calls in a row may fail before
+// embedMemories stops: the embedder is not answering (a provider that is
+// down or rate limited, a refused key), and each further call would fail
+// too, cost a request and wait for it. A text the embedder refuses is one
+// failure between successes.
+const embedGiveUp = 3
+
+// embedLeftIDs bounds the IDs the line of the memories left without an
+// embedding names; it gives their number in any case.
+const embedLeftIDs = 50
+
 // embedMemories embeds the contents of ms in one call and stores each
 // embedding. When that call fails, each memory is embedded alone, within
 // what is left of ctx's deadline, so that one text the embedder refuses
-// keeps no other without its embedding; a memory left without one is
-// logged with what and its ID, never its text. Nothing is returned.
+// keeps no other without its embedding, until embedGiveUp calls in a row
+// failed. The memories left without one, failed or not tried, are logged
+// in one Warn line with what, their number, their IDs (embedLeftIDs at
+// most) and the last error, never their text. Nothing is returned.
 func (e *Engine) embedMemories(ctx context.Context, ms []store.Memory, what string) {
 	if len(ms) > 1 {
 		texts := make([]string, len(ms))
@@ -736,22 +749,40 @@ func (e *Engine) embedMemories(ctx context.Context, ms []store.Memory, what stri
 			e.Log.Warn(what+": embedding them one by one", "memories", len(ms), "embeddings", len(vecs))
 		}
 	}
+	var (
+		left    []string
+		last    error
+		failing int
+	)
 	for i := range ms {
+		stop := failing >= embedGiveUp
 		if err := ctx.Err(); err != nil {
-			e.Log.Warn(what, "memories", len(ms)-i, "err", err)
-			return
+			stop, last = true, err
+		}
+		if stop {
+			for _, m := range ms[i:] {
+				left = append(left, m.ID)
+			}
+			break
 		}
 		vecs, err := e.embed(ctx, []string{ms[i].Content})
 		switch {
 		case errors.Is(err, models.ErrNoEmbedder):
 			return
-		case err != nil:
-			e.Log.Warn(what, "memory", ms[i].ID, "err", err)
-		case len(vecs) != 1:
-			e.Log.Warn(what, "memory", ms[i].ID, "embeddings", len(vecs))
-		default:
-			e.setEmbeddings(ctx, ms[i:i+1], vecs)
+		case err == nil && len(vecs) != 1:
+			err = fmt.Errorf("the embedder gave %d embeddings for one text", len(vecs))
 		}
+		if err != nil {
+			failing, last = failing+1, err
+			left = append(left, ms[i].ID)
+			continue
+		}
+		failing = 0
+		e.setEmbeddings(ctx, ms[i:i+1], vecs)
+	}
+	if len(left) > 0 {
+		e.Log.Warn(what+": left without an embedding", "memories", len(left),
+			"ids", left[:min(len(left), embedLeftIDs)], "err", last)
 	}
 }
 
