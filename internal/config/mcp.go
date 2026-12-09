@@ -424,7 +424,8 @@ func (s MCPServer) validate() error {
 	}
 	if s.URL != "" {
 		if u, err := url.Parse(s.URL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			errs = append(errs, fmt.Errorf("url %q is not an http(s) URL", s.URL))
+			// The address is not repeated: it can hold a user and a password.
+			errs = append(errs, errors.New("url is not an http(s) URL"))
 		} else if err := asciiURLHost(s.URL); err != nil {
 			errs = append(errs, fmt.Errorf("url: %w", err))
 		}
