@@ -199,6 +199,75 @@ func (r *Resolver) due(expiry time.Time) bool {
 	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < refreshMargin
 }
 
+// renewGuard holds a dial's rules for renewing its token, the same for a
+// stored login (storedAuth) and a client credentials one
+// (clientCredsAuth), on the resolver's clock: a 401 renews the token once,
+// and a 401 for the token that renewal gave, within renewAgainAfter of it,
+// is the server's answer (unauthorized); a renewal of a token that failed
+// is not tried again for renewAgainAfter and fails again with its error
+// (recent, failed, succeeded).
+type renewGuard struct {
+	mu sync.Mutex
+	// retried is the token a 401 renewed, at retriedAt: a 401 for it too
+	// within renewAgainAfter is the server's answer.
+	retried   string
+	retriedAt time.Time
+	// failErr is the error of the last renewal of the token failedFor,
+	// which failed at failedAt: recent gives it again for renewAgainAfter.
+	failedFor string
+	failedAt  time.Time
+	failErr   error
+}
+
+// unauthorized is a Refresher's Unauthorized for a dial whose renewal is
+// renew: errRefusedAgain for a 401 for the token a 401 renewed less than
+// renewAgainAfter before now; otherwise the token the refused request
+// carried is renewed, and the token renew gives is remembered with the
+// time.
+func (g *renewGuard) unauthorized(ctx context.Context, now func() time.Time, refused *http.Request, renew func(context.Context, string) (string, error)) error {
+	used := bearerToken(refused.Header.Get("Authorization"))
+	g.mu.Lock()
+	again := used == g.retried && now().Sub(g.retriedAt) < renewAgainAfter
+	g.mu.Unlock()
+	if again {
+		return errRefusedAgain
+	}
+	token, err := renew(ctx, used)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.retried, g.retriedAt = token, now()
+	g.mu.Unlock()
+	return nil
+}
+
+// recent is the error of a renewal of used that failed less than
+// renewAgainAfter before now, nil when there is none: the renewal then
+// fails again with it, and nothing is asked.
+func (g *renewGuard) recent(now time.Time, used string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failErr != nil && g.failedFor == used && now.Sub(g.failedAt) < renewAgainAfter {
+		return g.failErr
+	}
+	return nil
+}
+
+// failed records that the renewal of used failed at now with err.
+func (g *renewGuard) failed(now time.Time, used string, err error) {
+	g.mu.Lock()
+	g.failedFor, g.failedAt, g.failErr = used, now, err
+	g.mu.Unlock()
+}
+
+// succeeded forgets the last failed renewal: a renewal succeeded.
+func (g *renewGuard) succeeded() {
+	g.mu.Lock()
+	g.failErr = nil
+	g.mu.Unlock()
+}
+
 var (
 	_ mcpclient.Refresher    = (*storedAuth)(nil)
 	_ mcpclient.ScopeWatcher = (*storedAuth)(nil)
@@ -220,15 +289,8 @@ type storedAuth struct {
 	access string
 	expiry time.Time
 	bare   bool
-	// retried is the token a 401 renewed, at retriedAt: a 401 for it too
-	// within renewAgainAfter is the server's answer.
-	retried   string
-	retriedAt time.Time
-	// failErr is the error of the last renewal of the token failedFor,
-	// which failed at failedAt: renew gives it again for renewAgainAfter.
-	failedFor string
-	failedAt  time.Time
-	failErr   error
+	// guard holds the dial's 401 and failed-renewal rules.
+	guard renewGuard
 }
 
 // Authorize sets the access token, renewed first when it is due. A token
@@ -254,21 +316,7 @@ func (a *storedAuth) Authorize(req *http.Request) error {
 // clock, is the server's answer. A request refused with a token the row no
 // longer holds takes the row's.
 func (a *storedAuth) Unauthorized(ctx context.Context, refused *http.Request) error {
-	used := bearerToken(refused.Header.Get("Authorization"))
-	a.mu.Lock()
-	again := used == a.retried && a.r.d.Now().Sub(a.retriedAt) < renewAgainAfter
-	a.mu.Unlock()
-	if again {
-		return errRefusedAgain
-	}
-	token, err := a.renew(ctx, used)
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.retried, a.retriedAt = token, a.r.d.Now()
-	a.mu.Unlock()
-	return nil
+	return a.guard.unauthorized(ctx, a.r.d.Now, refused, a.renew)
 }
 
 // bearerToken is the token of an Authorization header's Bearer value.
@@ -398,13 +446,9 @@ const (
 // and the tokens are lost.
 func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 	r := a.r
-	a.mu.Lock()
-	if a.failErr != nil && a.failedFor == used && r.d.Now().Sub(a.failedAt) < renewAgainAfter {
-		err := a.failErr
-		a.mu.Unlock()
+	if err := a.guard.recent(r.d.Now(), used); err != nil {
 		return "", err
 	}
-	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.refreshBound())
 	defer cancel()
 	var res renewal
@@ -446,9 +490,7 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.lost(ctx, a.scope, a.name, res.lost)
 	}
 	if res.fail != nil {
-		a.mu.Lock()
-		a.failedFor, a.failedAt, a.failErr = used, r.d.Now(), res.fail
-		a.mu.Unlock()
+		a.guard.failed(r.d.Now(), used, res.fail)
 		return "", res.fail
 	}
 	if res.outcome == outcomeOK {
@@ -456,8 +498,8 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 	}
 	a.mu.Lock()
 	a.access, a.expiry, a.bare = res.token, res.expiry, res.refresh == ""
-	a.failErr = nil
 	a.mu.Unlock()
+	a.guard.succeeded()
 	a.seen.add(res.token, res.refresh)
 	return res.token, nil
 }

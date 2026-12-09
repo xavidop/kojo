@@ -105,15 +105,8 @@ type clientCredsAuth struct {
 	// access and expiry are the token this dial sends and when it expires.
 	access string
 	expiry time.Time
-	// retried is the token a 401 renewed, at retriedAt: a 401 for it too
-	// within renewAgainAfter is the server's answer.
-	retried   string
-	retriedAt time.Time
-	// failErr is the error of the last renewal of the token failedFor,
-	// which failed at failedAt: renew gives it again for renewAgainAfter.
-	failedFor string
-	failedAt  time.Time
-	failErr   error
+	// guard holds the dial's 401 and failed-renewal rules.
+	guard renewGuard
 }
 
 // Authorize sets the token, renewed first when less than a minute of it
@@ -137,21 +130,7 @@ func (a *clientCredsAuth) Authorize(req *http.Request) error {
 // clock, is the server's answer. Of several requests refused at once for
 // one token, the first asks for a new one and the others take it.
 func (a *clientCredsAuth) Unauthorized(ctx context.Context, refused *http.Request) error {
-	used := bearerToken(refused.Header.Get("Authorization"))
-	a.mu.Lock()
-	again := used == a.retried && a.r.d.Now().Sub(a.retriedAt) < renewAgainAfter
-	a.mu.Unlock()
-	if again {
-		return errRefusedAgain
-	}
-	token, err := a.renew(ctx, used)
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.retried, a.retriedAt = token, a.r.d.Now()
-	a.mu.Unlock()
-	return nil
+	return a.guard.unauthorized(ctx, a.r.d.Now, refused, a.renew)
 }
 
 // Forbidden logs a 403 that asks for more scope (RFC 6750's
@@ -171,23 +150,18 @@ func (a *clientCredsAuth) Forbidden(_ context.Context, _ *http.Request, challeng
 // asked.
 func (a *clientCredsAuth) renew(ctx context.Context, used string) (string, error) {
 	r := a.r
-	a.mu.Lock()
-	if a.failErr != nil && a.failedFor == used && r.d.Now().Sub(a.failedAt) < renewAgainAfter {
-		err := a.failErr
-		a.mu.Unlock()
+	if err := a.guard.recent(r.d.Now(), used); err != nil {
 		return "", err
 	}
-	a.mu.Unlock()
 	token, expiry, err := r.clientToken(ctx, a.name, a.srv, a.e, used)
 	if err != nil {
-		a.mu.Lock()
-		a.failedFor, a.failedAt, a.failErr = used, r.d.Now(), err
-		a.mu.Unlock()
+		a.guard.failed(r.d.Now(), used, err)
 		return "", err
 	}
 	a.mu.Lock()
-	a.access, a.expiry, a.failErr = token, expiry, nil
+	a.access, a.expiry = token, expiry
 	a.mu.Unlock()
+	a.guard.succeeded()
 	a.seen.add(token)
 	return token, nil
 }
