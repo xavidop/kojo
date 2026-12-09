@@ -622,6 +622,38 @@ func TestAnApprovedProposalBlocksTheNextPass(t *testing.T) {
 	assert.Equal(t, store.CurationApproved, h.curation(k.c.ID).Status, "an approved proposal does not expire")
 }
 
+// An approved proposal whose repository's forge is no longer configured
+// is ended at the tick, with a reason: nothing can read or close its pull
+// request, and it would hold the scope for good. Its operations that
+// waited are declined with the reason as their note, which is not a
+// person's no, so later passes may propose them again.
+func TestAnApprovedProposalWhoseForgeLeftEnds(t *testing.T) {
+	fx := newKnowledgeFixture(t, "", knowledgeFiles)
+	h := fx.h
+	k := fx.proposal()
+	_, err := fx.approve(k.c.ID, "O1", "O2", "O3", "O4")
+	require.NoError(t, err)
+	delete(h.engine.Forges, "forgejo")
+
+	_, err = h.engine.CurateTick(context.Background(), time.Now())
+	require.NoError(t, err)
+	done := h.curation(k.c.ID)
+	require.Equal(t, store.CurationRejected, done.Status)
+	why := "its repository's forge forgejo is no longer configured: nothing can read or close its pull request"
+	assert.Equal(t, why, done.Reason)
+	for _, id := range []string{"O1", "O2", "O3"} {
+		op := operation(t, done, id)
+		assert.Equal(t, store.OpDeclined, op.Decision, id)
+		assert.Equal(t, why, op.Note, id)
+	}
+	assert.Equal(t, store.OpApplied, operation(t, done, "O4").Decision)
+	assert.False(t, h.memory(k.m1.ID).Retired())
+	rejected := audits(t, h, "knowledge.curate.reject")
+	require.Len(t, rejected, 1)
+	assert.Equal(t, store.ProposalAuthor, rejected[0].Actor)
+	assert.Contains(t, string(rejected[0].Detail), why)
+}
+
 func TestALostWebhookIsCaughtAtTheTick(t *testing.T) {
 	t.Run("merged", func(t *testing.T) {
 		fx := newKnowledgeFixture(t, "", knowledgeFiles)

@@ -247,13 +247,17 @@ export function curationStatus(status) {
   return Object.hasOwn(CURATION_STATUS, s) ? CURATION_STATUS[s] : [s.replace(/_/g, ' ') || 'unknown', 'line'];
 }
 
+/** The reason kōjō gives a proposal whose pull request closed unmerged. */
+const CLOSED_UNMERGED = 'its pull request was closed without merging';
+
 /**
  * Whether a rejected proposal ended because its pull request was closed
- * without merging, not by a person's rejection. Only an approved git-mode
- * proposal has a pull request that can close, and an approval gives every
- * operation a decision (approved, or declined when it was not chosen),
- * which closing keeps; a person rejects only a proposal that is ready,
- * whose operations have none.
+ * without merging, or because kōjō ended it (then its reason is not
+ * CLOSED_UNMERGED and says why), not by a person's rejection. Only an
+ * approved git-mode proposal has a pull request that can close, and an
+ * approval gives every operation a decision (approved, or declined when
+ * it was not chosen), which closing keeps; a person rejects only a
+ * proposal that is ready, whose operations have none.
  */
 export function closedUnmerged(p) {
   return p?.status === 'rejected' && !!p.git && operationsOf(p).some((op) => op.decision);
@@ -331,6 +335,16 @@ export function outcomeWords(p) {
       if (mergedPullRequest(p)) return { kind: 'ok', title: 'Partly applied', parts: ['Applied in part', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.${notApplied}`] };
       return { kind: 'ok', title: 'Partly applied', parts: [`${Who} approved it`, ...at(p.closed_at), `, and it was applied in part then.${notApplied}`] };
     case 'rejected':
+      if (closedUnmerged(p) && p.reason && p.reason !== CLOSED_UNMERGED) {
+        // kōjō ended it, and its reason says why (its repository's forge
+        // left the configuration, so nothing could read or close its pull
+        // request): a person cannot reject an approved proposal.
+        return {
+          kind: '', title: 'Ended by kōjō',
+          parts: [`${Who} approved it; kōjō ended it`, ...at(p.closed_at), `: ${p.reason.trim().replace(/[.!?…]$/, '')}. `,
+            `The changes to files and any memories it was to retire were not applied.${tookEffect(p)}`],
+        };
+      }
       if (closedUnmerged(p)) {
         // Closing declines what waited for the merge; what the approval
         // applied at once stays applied.

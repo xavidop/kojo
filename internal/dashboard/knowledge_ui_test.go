@@ -354,7 +354,7 @@ console.log(JSON.stringify({
   part: words({ status: 'partly_applied', git: true, decided_by: 'ana@acme.test', closed_at: 'T4', pull_request: pr,
     operations: [{ id: 'O1', op: 'file', decision: 'applied' }, { id: 'O2', op: 'dismiss', decision: 'declined' }] }),
   closed: words({ status: 'rejected', git: true, decided_by: 'ana@acme.test', reason: 'its pull request was closed without merging',
-    closed_at: 'T5', pull_request: pr, operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'declined' }] }),
+    note: 'The checks in code left out:\n- operation 3 (add): it repeats operation 1', closed_at: 'T5', pull_request: pr, operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'declined' }] }),
   rejected: words({ status: 'rejected', git: true, decided_by: 'bo@acme.test', reason: 'The two memories differ on purpose.',
     closed_at: 'T6', pull_request: pr, operations: [{ id: 'O1', op: 'file' }] }),
   bare: words({ status: 'rejected', git: false, decided_by: 'bo@acme.test', reason: 'They differ on purpose', closed_at: 'T8', operations: [] }),
@@ -371,6 +371,12 @@ console.log(JSON.stringify({
   // closes, and is said beside what waits for it.
   closedSome: words({ status: 'rejected', git: true, decided_by: 'ana@acme.test', reason: 'its pull request was closed without merging',
     closed_at: 'T5', pull_request: pr, operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
+  // kōjō ended it: its repository's forge left the configuration.
+  forgeGone: words({ status: 'rejected', git: true, decided_by: 'ana@acme.test', closed_at: 'T11', pull_request: pr,
+    reason: "its repository's forge forgejo is no longer configured: nothing can read or close its pull request",
+    note: 'The checks in code left out:\n- operation 3 (add): it repeats operation 1',
+    operations: [{ id: 'O1', op: 'file', decision: 'declined', note: "its repository's forge forgejo is no longer configured: nothing can read or close its pull request" },
+      { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
   waitingSome: words({ status: 'approved', git: true, decided_by: 'ana@acme.test', updated_at: 'T1', pull_request: pr,
     operations: [{ id: 'O1', op: 'file', decision: 'approved' }, { id: 'O2', op: 'retire', decision: 'approved' },
       { id: 'O3', op: 'for_people', decision: 'applied' }, { id: 'O4', op: 'dismiss', decision: 'applied' }] }),
@@ -398,6 +404,9 @@ console.log(JSON.stringify({
 		Text: "bo@acme.test turned it down <T6>: <q:The two memories differ on purpose.> Later passes see which operations were turned down, not the reason."}, got["rejected"])
 	assert.Equal(t, "bo@acme.test turned it down <T8>: <q:They differ on purpose>. Later passes see which operations were turned down, not the reason.", got["bare"].Text)
 	assert.Equal(t, banner{Title: "Expired", Text: "Expired <T7>. Nobody decided it within 336h0m0s: nothing was applied."}, got["expired"])
+	assert.Equal(t, banner{Title: "Ended by kōjō",
+		Text: "ana@acme.test approved it; kōjō ended it <T11>: its repository's forge forgejo is no longer configured: nothing can read or close its pull request. The changes to files and any memories it was to retire were not applied. The operations marked applied below took effect at the approval."},
+		got["forgeGone"], "not a pull request closed without merging")
 	assert.Equal(t, banner{}, got["ready"], "a ready proposal with no note has no banner")
 }
 

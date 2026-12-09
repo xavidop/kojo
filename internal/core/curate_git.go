@@ -1008,7 +1008,9 @@ func (e *Engine) knowledgePullRequestClosed(ctx context.Context, repoID string, 
 
 // reconcileKnowledgePRs reads the pull request of every approved proposal
 // and does what its event would have done when it merged or closed, so a
-// lost webhook does not hold a scope for good. Failures are logged.
+// lost webhook does not hold a scope for good. One whose repository's
+// forge is no longer configured is ended (endApproved). Failures are
+// logged.
 func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 	list, err := e.Store.ListCurations(ctx, store.CurationFilter{Status: store.CurationApproved, Limit: curateOpenLimit})
 	if err != nil {
@@ -1025,6 +1027,12 @@ func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 		}
 		f, ok := e.Forges[repo.Forge]
 		if !ok {
+			// Nothing will read or close its pull request: left approved,
+			// it would hold the scope for good, and a person cannot
+			// reject an approved proposal.
+			if err := e.endApproved(ctx, c.ID, knowledgeForgeGone(repo.Forge), knowledgeForgeGone(repo.Forge)); err != nil {
+				e.Log.Warn("knowledge: could not end a proposal whose forge is not configured", "curation", c.ID, "err", err)
+			}
 			continue
 		}
 		pr, err := f.GetPR(ctx, repo, c.PullRequest.Number)
@@ -1053,30 +1061,7 @@ func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool, actor string) error {
 	ctx = context.WithoutCancel(ctx)
 	if !merged {
-		// The operations that waited for the pull request are declined
-		// with it.
-		var waited []map[string]string
-		out, moved, err := e.moveCuration(ctx, id, store.CurationApproved, store.CurationRejected, func(c *store.Curation) {
-			c.Reason, waited = knowledgeClosed, nil
-			for i, op := range c.Operations {
-				if op.Decision == store.OpApproved {
-					c.Operations[i].Decision = store.OpDeclined
-					waited = append(waited, map[string]string{"id": op.ID, "op": op.Op})
-				}
-			}
-		})
-		if err != nil || !moved {
-			return err
-		}
-		for _, op := range waited {
-			e.Metrics.curationOps(op["op"], store.OpDeclined)
-		}
-		detail := map[string]any{"reason": knowledgeClosed, "operations": nonNilOps(waited)}
-		if out.PullRequest != nil {
-			detail["pull_request"] = out.PullRequest.Number
-		}
-		e.auditCuration(ctx, "", "", "knowledge.curate.reject", out, detail)
-		return nil
+		return e.endApproved(ctx, id, knowledgeClosed, "")
 	}
 	for try := 0; ; try++ {
 		c, err := e.Store.GetCuration(ctx, id)
@@ -1100,6 +1085,44 @@ func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool, act
 		e.merged(ctx, c, out, a, actor)
 		return nil
 	}
+}
+
+// endApproved rejects the approved proposal id with reason, audited by
+// kōjō, and declines the operations that waited for its pull request with
+// note: "" when the pull request closed unmerged, a person's no that later
+// passes are shown (turnedDown); the reason when kōjō ends it, which is
+// not. The page tells the two apart by the reason: a person cannot reject
+// an approved proposal, so any other than knowledgeClosed is kōjō's. A
+// proposal no longer approved is left alone.
+func (e *Engine) endApproved(ctx context.Context, id, reason, note string) error {
+	var waited []map[string]string
+	out, moved, err := e.moveCuration(ctx, id, store.CurationApproved, store.CurationRejected, func(c *store.Curation) {
+		c.Reason, waited = reason, nil
+		for i, op := range c.Operations {
+			if op.Decision == store.OpApproved {
+				c.Operations[i].Decision, c.Operations[i].Note = store.OpDeclined, note
+				waited = append(waited, map[string]string{"id": op.ID, "op": op.Op})
+			}
+		}
+	})
+	if err != nil || !moved {
+		return err
+	}
+	for _, op := range waited {
+		e.Metrics.curationOps(op["op"], store.OpDeclined)
+	}
+	detail := map[string]any{"reason": reason, "operations": nonNilOps(waited)}
+	if out.PullRequest != nil {
+		detail["pull_request"] = out.PullRequest.Number
+	}
+	e.auditCuration(ctx, "", "", "knowledge.curate.reject", out, detail)
+	return nil
+}
+
+// knowledgeForgeGone is the reason of an approved proposal whose
+// repository's forge is no longer configured.
+func knowledgeForgeGone(name string) string {
+	return "its repository's forge " + name + " is no longer configured: nothing can read or close its pull request"
 }
 
 // isPullRequestOp says whether an operation waits for the pull request in

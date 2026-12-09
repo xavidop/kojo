@@ -257,7 +257,7 @@ An approval that chooses a file or a removal makes the branch `kojo/knowledge-<p
 - **Closed without merging:** the proposal ends `rejected` with the reason "its pull request was closed without merging", and nothing of its files is applied.
 - An approval that chooses no file or removal opens no pull request and is applied in kōjō at once.
 
-A proposal that waits for its pull request cannot be rejected in kōjō ("close its pull request to reject it"). An approval is refused when:
+A proposal that waits for its pull request cannot be rejected in kōjō ("close its pull request to reject it"). When its repository's forge is no longer configured, nothing can read or close that pull request, so kōjō ends the proposal at its next check, every 15 minutes: it is rejected with the reason `its repository's forge <name> is no longer configured: nothing can read or close its pull request`, what waited for the pull request is declined with that note, and the pull request is left as it is. An approval is refused when:
 
 - a file it changes changed on the default branch since the proposal was written, or `.factory/memory` is over 24 KiB and was not read whole: approve without those operations, or reject;
 - the operations chosen would leave `.factory/memory` over 24 KiB;
