@@ -123,6 +123,9 @@ func Default() Sources {
 	}
 }
 
+// roleSessionName is the session name of an assumed role.
+const roleSessionName = "kojo"
+
 // roleExpiryWindow is how long before they expire a role's credentials are
 // fetched again.
 const roleExpiryWindow = time.Minute
@@ -145,7 +148,11 @@ func defaultAWS(ctx context.Context, region, roleARN string) (aws.CredentialsPro
 	if roleARN == "" {
 		return cfg.Credentials, nil
 	}
-	role := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(cfg), roleARN)
+	role := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(cfg), roleARN, func(o *stscreds.AssumeRoleOptions) {
+		// The SDK's default is aws-go-sdk-<time>; a fixed name says in
+		// CloudTrail who assumed the role.
+		o.RoleSessionName = roleSessionName
+	})
 	return aws.NewCredentialsCache(role, func(o *aws.CredentialsCacheOptions) {
 		o.ExpiryWindow = roleExpiryWindow
 	}), nil

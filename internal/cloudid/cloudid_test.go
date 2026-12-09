@@ -158,6 +158,7 @@ func TestAWSRole(t *testing.T) {
 		require.Len(t, forms, 1)
 		assert.Equal(t, "AssumeRole", forms[0].Get("Action"))
 		assert.Equal(t, roleARN, forms[0].Get("RoleArn"))
+		assert.Equal(t, "kojo", forms[0].Get("RoleSessionName"), "CloudTrail names kōjō as the role's session")
 		assert.Contains(t, auths[0], "Credential=AKIDBASEIDENTITY0001/", "STS is asked with the base identity")
 		assert.Contains(t, auths[0], "/us-east-1/sts/aws4_request")
 

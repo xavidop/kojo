@@ -387,7 +387,7 @@ servers:
     tools: ["*"]
 ```
 
-Each request is signed with Signature Version 4 for `service` in `region`, in its headers (`Authorization`, `X-Amz-Date`, and `X-Amz-Security-Token` for temporary credentials), never in the query. The signature covers the body's SHA-256. The credentials are the AWS SDK's default chain (environment, shared files, IRSA or EKS Pod Identity, the instance's role); with `role_arn`, kōjō assumes that role with them through STS.
+Each request is signed with Signature Version 4 for `service` in `region`, in its headers (`Authorization`, `X-Amz-Date`, and `X-Amz-Security-Token` for temporary credentials), never in the query. The signature covers the body's SHA-256. The credentials are the AWS SDK's default chain (environment, shared files, IRSA or EKS Pod Identity, the instance's role); with `role_arn`, kōjō assumes that role with them through STS, as the session `kojo`, which is the name CloudTrail shows.
 
 ### Google
 
