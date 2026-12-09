@@ -458,7 +458,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 |---|---|---|
 | `mode` | `dev: true` is set | |
 | `database` | Postgres is unreachable, or migrations are pending | The store is not Postgres |
-| `database pool` | | The pool holds fewer than 4 connections (`database.max_conns`): the scheduler, self-improvement, the curator, campaign updates and login refreshes run one at a time, and while one runs, sessions share one connection with it. Set `database.max_conns` to 4 or more; under 3, kōjō does not start |
+| `database pool` | | The pool holds fewer than 4 connections (`database.max_conns`): the scheduler, self-improvement, the curator, campaign updates and login refreshes run one at a time, and while one runs, sessions share one connection with it. With fewer than 6, login updates also run one at a time per replica. Set `database.max_conns` to 4 or more; under 3, kōjō does not start |
 | `team memory` | | pgvector is not installed: memory search uses full-text search only |
 | `sandbox driver` | The driver's backend is not usable | |
 | `sandbox isolation` | The isolation is not a microVM or gVisor | |

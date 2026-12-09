@@ -266,7 +266,7 @@
         },
         "max_conns": {
           "type": "integer",
-          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 3,\nbecause the config watcher holds one connection for good, and a\nlead, a campaign update or a login update holds one while it uses\nanother."
+          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 3,\nbecause the config watcher holds one connection for good, and a\nlead, a campaign update or a login update holds one while it uses\nanother. Login updates (a sign-in's or a token refresh's, which may\nwait on an authorization server) take at most half of the places left\nafter two, so with fewer than 6 connections one runs at a time per\nreplica. The default is 4 on a host with 4 CPUs or fewer, which is\nthat case."
         }
       },
       "additionalProperties": false,

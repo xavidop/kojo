@@ -284,7 +284,7 @@ server:
 | Key | Type | Description |
 |---|---|---|
 | `url` | string |  |
-| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 3, because the config watcher holds one connection for good, and a lead, a campaign update or a login update holds one while it uses another. |
+| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 3, because the config watcher holds one connection for good, and a lead, a campaign update or a login update holds one while it uses another. Login updates (a sign-in's or a token refresh's, which may wait on an authorization server) take at most half of the places left after two, so with fewer than 6 connections one runs at a time per replica. The default is 4 on a host with 4 CPUs or fewer, which is that case. |
 
 The password comes from a variable, and the pool is capped at 20 connections.
 
