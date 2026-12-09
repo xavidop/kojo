@@ -1292,12 +1292,15 @@ func (s *Store) RestoreMemory(ctx context.Context, id string) error {
 	return store.ErrConflict
 }
 
-// MarkMemoryReviewed implements store.Store.
+// MarkMemoryReviewed implements store.Store. Rows are locked in ID order (see
+// "Lock order" in knowledge.go).
 func (s *Store) MarkMemoryReviewed(ctx context.Context, ids []string, at time.Time) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE memories SET reviewed_at = $2 WHERE id = ANY($1)`, ids, at)
+	_, err := s.pool.Exec(ctx, `WITH named AS MATERIALIZED (
+			SELECT id AS named_id FROM memories WHERE id = ANY($1) ORDER BY id FOR UPDATE)
+		UPDATE memories SET reviewed_at = $2 FROM named WHERE id = named_id`, ids, at)
 	return err
 }
 

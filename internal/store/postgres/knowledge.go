@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,26 @@ import (
 // A flag's repository, skill, status and time are columns; the body holds
 // the whole store.Flag, the columns win when it is read.
 const flagCols = `id, repo, skill, status, created_at, body`
+
+// Lock order. Every writer that changes more than one row of memories or of
+// knowledge_flags locks them in ID order before it changes them, and
+// ApplyCuration takes its proposal's row, then its memories, then its flags.
+// Two writers that need the same rows then wait for each other instead of
+// each holding a row the other wants (40P01). An UPDATE alone locks rows in
+// the order its plan visits them, which is not the IDs' order for a
+// sequential scan or an approval's list, so the rows are locked first by a
+// SELECT … ORDER BY id FOR UPDATE: in a CTE for a writer of one statement
+// (the CTE names its column so that the UPDATE's columns stay unambiguous),
+// and by lockInOrder in a transaction.
+
+// lockInOrder locks the rows of table that ids names, in ID order.
+func lockInOrder(ctx context.Context, tx pgx.Tx, table string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `SELECT 1 FROM `+table+` WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
+	return err
+}
 
 func scanFlag(row pgx.Row) (*store.Flag, error) {
 	var (
@@ -129,13 +150,16 @@ func (s *Store) ListFlags(ctx context.Context, f store.FlagFilter) ([]store.Flag
 }
 
 // DecideFlags implements store.Store. The update only matches open rows, so
-// of two concurrent calls each flag goes to one.
+// of two concurrent calls each flag goes to one. Rows are locked in ID order
+// (see "Lock order").
 func (s *Store) DecideFlags(ctx context.Context, ids []string, status, by, usedBy, reason string) ([]store.Flag, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.pool.Query(ctx, `UPDATE knowledge_flags SET status = $2, body = body || $3::jsonb
-		WHERE id = ANY($1) AND status = 'open' RETURNING `+flagCols,
+	rows, err := s.pool.Query(ctx, `WITH named AS MATERIALIZED (
+			SELECT id AS named_id FROM knowledge_flags WHERE id = ANY($1) AND status = 'open' ORDER BY id FOR UPDATE)
+		UPDATE knowledge_flags SET status = $2, body = body || $3::jsonb
+		FROM named WHERE id = named_id AND status = 'open' RETURNING `+flagCols,
 		ids, status, decision(status, by, usedBy, reason, time.Now().UTC()))
 	if err != nil {
 		return nil, err
@@ -148,20 +172,27 @@ func (s *Store) DecideFlags(ctx context.Context, ids []string, status, by, usedB
 	return out, nil
 }
 
-// MarkFlagsRead implements store.Store.
+// MarkFlagsRead implements store.Store. Rows are locked in ID order (see
+// "Lock order").
 func (s *Store) MarkFlagsRead(ctx context.Context, ids []string, curationID string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE knowledge_flags SET body = jsonb_set(body, '{read_by}', to_jsonb($2::text))
-		WHERE id = ANY($1) AND coalesce(body->>'read_by', '') = ''`, ids, curationID)
+	_, err := s.pool.Exec(ctx, `WITH unread AS MATERIALIZED (
+			SELECT id AS unread_id FROM knowledge_flags WHERE id = ANY($1) AND coalesce(body->>'read_by', '') = ''
+			ORDER BY id FOR UPDATE)
+		UPDATE knowledge_flags SET body = jsonb_set(body, '{read_by}', to_jsonb($2::text))
+		FROM unread WHERE id = unread_id AND coalesce(body->>'read_by', '') = ''`, ids, curationID)
 	return err
 }
 
-// ExpireFlags implements store.Store.
+// ExpireFlags implements store.Store. Rows are locked in ID order (see "Lock
+// order").
 func (s *Store) ExpireFlags(ctx context.Context, before time.Time) (int, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE knowledge_flags SET status = 'expired', body = body || $2::jsonb
-		WHERE status = 'open' AND created_at < $1`, before, decision(store.FlagExpired, "", "", "", time.Now().UTC()))
+	tag, err := s.pool.Exec(ctx, `WITH due AS MATERIALIZED (
+			SELECT id AS due_id FROM knowledge_flags WHERE status = 'open' AND created_at < $1 ORDER BY id FOR UPDATE)
+		UPDATE knowledge_flags SET status = 'expired', body = body || $2::jsonb
+		FROM due WHERE id = due_id AND status = 'open'`, before, decision(store.FlagExpired, "", "", "", time.Now().UTC()))
 	if err != nil {
 		return 0, err
 	}
@@ -277,6 +308,18 @@ func (s *Store) ApplyCuration(ctx context.Context, a store.CurationApply) (*stor
 	}
 	dismissedBy, reasons, err := a.Dismissals(c)
 	if err != nil {
+		return nil, err
+	}
+	// The proposal's row, then its memories, then its flags, each in ID
+	// order (see "Lock order").
+	memories := slices.Clone(a.Reviewed)
+	for _, r := range a.Retire {
+		memories = append(memories, r.ID)
+	}
+	if err := lockInOrder(ctx, tx, "memories", memories); err != nil {
+		return nil, err
+	}
+	if err := lockInOrder(ctx, tx, "knowledge_flags", slices.Concat(a.FlagsUsed, a.FlagsDismissed)); err != nil {
 		return nil, err
 	}
 	// Retire before adding: a note that replaces its scope's live note is
