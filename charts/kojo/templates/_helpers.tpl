@@ -114,7 +114,7 @@ The bundled Postgres image: repository:tag, with @digest when one is set.
 {{- include "kojo.componentName" (dict "root" . "suffix" "secrets") }}
 {{- end }}
 
-{{/* What the chart generates once: session secret, bootstrap token, proxy admin token. */}}
+{{/* What the chart generates once: session secret, bootstrap token, proxy admin token, secrets key. */}}
 {{- define "kojo.generatedSecretName" -}}
 {{- include "kojo.componentName" (dict "root" . "suffix" "generated") }}
 {{- end }}
@@ -305,7 +305,10 @@ The chart's defaults for kojo.yaml, which `config` overrides: a public URL,
 the generated session secret, the bootstrap token, the two model tiers the
 built-in skills need and spend caps. The tiers carry no price (kōjō ships no
 price table): set `config.models.tiers.<tier>.price` for the caps to bound
-anything, as `kojo doctor` says.
+anything, as `kojo doctor` says. secrets.key reads KOJO_SECRETS_KEY with an
+empty default, whether or not the chart generates the variable: without
+secretsKey.generate it can come from secrets.existingSecret, and kōjō starts
+without a key when nothing sets it.
 */}}
 {{- define "kojo.defaultConfig" -}}
 {{- $bootstrap := include "kojo.usesBootstrapToken" . }}
@@ -323,6 +326,8 @@ server:
         role: admin
     {{- end }}
   {{- end }}
+secrets:
+  key: ${KOJO_SECRETS_KEY:-}
 models:
   gateway: embedded
   tiers:
@@ -437,6 +442,13 @@ kojo.yaml of its own (kojo.proxyConfigYaml).
     secretKeyRef:
       name: {{ include "kojo.generatedSecretName" . }}
       key: KOJO_BOOTSTRAP_TOKEN
+{{- end }}
+{{- if .Values.secretsKey.generate }}
+- name: KOJO_SECRETS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kojo.generatedSecretName" . }}
+      key: KOJO_SECRETS_KEY
 {{- end }}
 {{- if .Values.proxy.enabled }}
 - name: KOJO_PROXY_ADMIN_TOKEN

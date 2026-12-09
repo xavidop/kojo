@@ -4,15 +4,22 @@ package chart_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/xavidop/kojo/internal/config"
 )
 
 const chartDir = "../../charts/kojo"
@@ -24,10 +31,16 @@ type object = map[string]any
 // passed to helm as it is (--api-versions=..., for example).
 func render(t *testing.T, set ...string) ([]object, error) {
 	t.Helper()
+	return renderChart(t, chartDir, set...)
+}
+
+// renderChart is render on the chart in dir.
+func renderChart(t *testing.T, dir string, set ...string) ([]object, error) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed: the chart rendering tests did not run")
 	}
-	args := []string{"template", "kojo", chartDir, "--namespace", "kojo"}
+	args := []string{"template", "kojo", dir, "--namespace", "kojo"}
 	for _, s := range set {
 		if strings.HasPrefix(s, "--") {
 			args = append(args, s)
@@ -109,11 +122,17 @@ func get(v any, path ...string) any {
 // kojoYAML is the kojo.yaml of the chart's ConfigMap, decoded.
 func kojoYAML(t *testing.T, objs []object) map[string]any {
 	t.Helper()
+	var cfg map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(rawKojoYAML(t, objs)), &cfg))
+	return cfg
+}
+
+// rawKojoYAML is the kojo.yaml of the chart's ConfigMap, as kōjō reads it.
+func rawKojoYAML(t *testing.T, objs []object) string {
+	t.Helper()
 	raw, ok := get(find(t, objs, "ConfigMap", "kojo-config"), "data", "kojo.yaml").(string)
 	require.True(t, ok)
-	var cfg map[string]any
-	require.NoError(t, yaml.Unmarshal([]byte(raw), &cfg))
-	return cfg
+	return raw
 }
 
 func container(t *testing.T, deploy object) map[string]any {
@@ -252,4 +271,237 @@ func installNotes(t *testing.T, set ...string) string {
 func TestProxyWarnings(t *testing.T) {
 	assert.Contains(t, installNotes(t, "proxy.replicaCount=1"), "proxy.replicaCount is 1: while that kojo-proxy pod restarts")
 	assert.NotContains(t, installNotes(t), "proxy.replicaCount", "two replicas, the default, need no warning")
+}
+
+// The key kōjō seals the logins of MCP servers with (secrets.key). A test
+// looks at a generated key only through its length and its characters, and
+// compares it without printing it: no assertion is given the value.
+
+const generatedSecret = "kojo-generated"
+
+var alphanumeric = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+// generatedKey returns KOJO_SECRETS_KEY of the generated Secret, decoded,
+// and whether the Secret has one.
+func generatedKey(t *testing.T, objs []object) (string, bool) {
+	t.Helper()
+	if !has(objs, "Secret", generatedSecret) {
+		return "", false
+	}
+	v, ok := get(find(t, objs, "Secret", generatedSecret), "data", "KOJO_SECRETS_KEY").(string)
+	if !ok {
+		return "", false
+	}
+	key, err := base64.StdEncoding.DecodeString(v)
+	require.NoError(t, err, "KOJO_SECRETS_KEY is base64")
+	return string(key), true
+}
+
+// envOf maps the names of a container's env entries to the entries.
+func envOf(c map[string]any) map[string]any {
+	out := map[string]any{}
+	list, _ := c["env"].([]any)
+	for _, e := range list {
+		if name, ok := get(e, "name").(string); ok {
+			out[name] = e
+		}
+	}
+	return out
+}
+
+// chartEnv is an environment for the chart's kojo.yaml: KOJO_SECRETS_KEY is
+// key, unset when key is empty, and every other variable a placeholder.
+func chartEnv(key string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		if name == "KOJO_SECRETS_KEY" {
+			return key, key != ""
+		}
+		return "placeholder-0123456789abcdef0123456789abcdef", true
+	}
+}
+
+// TestSecretsKeyIsGenerated: the chart makes the key once, in the generated
+// Secret, the server's pods read it from there, and kojo.yaml names the
+// variable in a form kōjō's loader takes.
+func TestSecretsKeyIsGenerated(t *testing.T) {
+	objs := mustRender(t)
+	key, ok := generatedKey(t, objs)
+	require.True(t, ok, "%s has KOJO_SECRETS_KEY", generatedSecret)
+	assert.Equal(t, 64, len(key), "64 characters")
+	assert.True(t, alphanumeric.MatchString(key), "letters and digits only")
+
+	e, ok := envOf(container(t, find(t, objs, "Deployment", "kojo")))["KOJO_SECRETS_KEY"]
+	require.True(t, ok, "the server's container has KOJO_SECRETS_KEY")
+	assert.Equal(t, generatedSecret, get(e, "valueFrom", "secretKeyRef", "name"))
+	assert.Equal(t, "KOJO_SECRETS_KEY", get(e, "valueFrom", "secretKeyRef", "key"))
+	assert.Nil(t, get(e, "value"), "from the Secret, never written into the pod spec")
+
+	assert.Equal(t, "${KOJO_SECRETS_KEY:-}", get(kojoYAML(t, objs), "secrets", "key"))
+	b, err := config.Parse([]byte(rawKojoYAML(t, objs)), chartEnv(key))
+	require.NoError(t, err, "kōjō's loader takes the rendered kojo.yaml with the generated key")
+	assert.True(t, b.Secrets.Key == key, "secrets.key is the generated key")
+	assert.Empty(t, b.Secrets.PreviousKeys)
+}
+
+// lookupExpr is how secret-generated.yaml reads the Secret of the running
+// release. helm template has no cluster, so lookup finds nothing there:
+// TestSecretsKeyIsKeptAcrossUpgrades puts a Secret in its place.
+const lookupExpr = `(lookup "v1" "Secret" .Release.Namespace $name)`
+
+// TestSecretsKeyIsKeptAcrossUpgrades: an upgrade keeps the key of the
+// Secret it finds, as it keeps the session secret, since a new key would
+// leave every stored login unreadable. The template takes the key from the
+// Secret it looks up, in the lines the session secret uses; rendered with a
+// Secret in the lookup's place, the chart keeps that Secret's key, and
+// generates one beside the values it keeps when the Secret has none (a
+// release installed before the chart had the key).
+func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(chartDir, "templates", "secret-generated.yaml"))
+	require.NoError(t, err)
+	text := string(src)
+	require.Equal(t, 1, strings.Count(text, "$current := "+lookupExpr+" | default dict"), "the Secret of the running release is looked up once")
+	dataAt := strings.Index(text, `$data := get $current "data" | default dict`)
+	require.GreaterOrEqual(t, dataAt, 0, "its data is $data")
+	for _, k := range []string{"KOJO_SESSION_SECRET", "KOJO_SECRETS_KEY"} {
+		line := regexp.MustCompile(`(?m)^  ` + k + `: \{\{ get \$data "` + k + `" \| default \(randAlphaNum 64 \| b64enc\) \| quote \}\}$`)
+		at := line.FindStringIndex(text)
+		require.NotNil(t, at, "%s is taken from $data before one is generated", k)
+		assert.Greater(t, at[0], dataAt, "%s comes after the lookup", k)
+	}
+
+	b64 := base64.StdEncoding.EncodeToString
+	const keptSession, keptKey = "fake-session-secret-of-the-running-release-0123456789", "fake-secrets-key-of-the-running-release-0123456789"
+	for _, tc := range []struct {
+		name    string
+		data    string
+		keepKey bool
+	}{
+		{"a release with the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q "KOJO_SECRETS_KEY" %q`, b64([]byte(keptSession)), b64([]byte(keptKey))), true},
+		{"a release from before the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q`, b64([]byte(keptSession))), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "kojo")
+			require.NoError(t, os.CopyFS(dir, os.DirFS(chartDir)))
+			running := `(dict "data" (dict ` + tc.data + `))`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "templates", "secret-generated.yaml"),
+				[]byte(strings.Replace(text, lookupExpr, running, 1)), 0o644))
+			objs, err := renderChart(t, dir)
+			require.NoError(t, err)
+
+			session := get(find(t, objs, "Secret", generatedSecret), "data", "KOJO_SESSION_SECRET")
+			assert.Equal(t, b64([]byte(keptSession)), session, "the session secret is kept")
+			key, ok := generatedKey(t, objs)
+			require.True(t, ok)
+			if tc.keepKey {
+				assert.Equal(t, keptKey, key, "the key is kept")
+				return
+			}
+			assert.Equal(t, 64, len(key), "a key is generated")
+			assert.True(t, alphanumeric.MatchString(key), "letters and digits only")
+		})
+	}
+}
+
+// TestSecretsKeyOff: with secretsKey.generate=false the chart makes no key
+// and gives the server none, and kojo.yaml still names the variable with an
+// empty default: kōjō starts without a key (no MCP server can be connected)
+// or takes one brought through secrets.existingSecret.
+func TestSecretsKeyOff(t *testing.T) {
+	objs := mustRender(t, "secretsKey.generate=false")
+	_, ok := generatedKey(t, objs)
+	assert.False(t, ok, "no key is generated")
+	assert.True(t, has(objs, "Secret", generatedSecret), "the other generated values stay")
+	_, ok = envOf(container(t, find(t, objs, "Deployment", "kojo")))["KOJO_SECRETS_KEY"]
+	assert.False(t, ok, "the chart sets no KOJO_SECRETS_KEY")
+
+	raw := rawKojoYAML(t, objs)
+	assert.Equal(t, "${KOJO_SECRETS_KEY:-}", get(kojoYAML(t, objs), "secrets", "key"))
+	b, err := config.Parse([]byte(raw), chartEnv(""))
+	require.NoError(t, err, "kōjō starts without the variable")
+	assert.Empty(t, b.Secrets.Key)
+	const own = "fake-secrets-key-brought-with-existing-secret-0123456789"
+	b, err = config.Parse([]byte(raw), chartEnv(own))
+	require.NoError(t, err)
+	assert.Equal(t, own, b.Secrets.Key, "a key from secrets.existingSecret is read")
+
+	// Rendering without a cluster: nothing is generated at all.
+	objs = mustRender(t, "--values="+chartDir+"/ci/render/bring-your-own-values.yaml")
+	assert.False(t, has(objs, "Secret", generatedSecret), "bring-your-own generates nothing")
+
+	_, err = render(t, "secretsKey.generat=false")
+	require.Error(t, err, "the values schema refuses an unknown key")
+}
+
+// TestSecretsKeyGoesToTheServerOnly: of everything the chart renders, only
+// the generated Secret holds the key and only the server's container reads
+// it: not kojo-proxy, Postgres or the helm test pod, not a ConfigMap, and
+// not the install notes.
+func TestSecretsKeyGoesToTheServerOnly(t *testing.T) {
+	for _, set := range [][]string{
+		nil,
+		{"--values=" + chartDir + "/ci/full-values.yaml", "networkPolicy.enabled=true", "agentSandbox.install=true"},
+	} {
+		objs := mustRender(t, set...)
+		key, ok := generatedKey(t, objs)
+		require.True(t, ok)
+		encoded := base64.StdEncoding.EncodeToString([]byte(key))
+		for _, o := range objs {
+			if o["kind"] == "Secret" && get(o, "metadata", "name") == generatedSecret {
+				continue
+			}
+			text, err := yaml.Marshal(o)
+			require.NoError(t, err)
+			carries := strings.Contains(string(text), key) || strings.Contains(string(text), encoded)
+			assert.False(t, carries, "%s %v carries the key", o["kind"], get(o, "metadata", "name"))
+		}
+		var readers []string
+		for name, spec := range podSpecs(objs) {
+			for _, list := range []string{"initContainers", "containers"} {
+				containers, _ := spec[list].([]any)
+				for _, c := range containers {
+					m, _ := c.(map[string]any)
+					if _, ok := envOf(m)["KOJO_SECRETS_KEY"]; ok {
+						readers = append(readers, fmt.Sprintf("%s %v", name, m["name"]))
+					}
+					froms, _ := m["envFrom"].([]any)
+					for _, f := range froms {
+						assert.NotEqual(t, generatedSecret, get(f, "secretRef", "name"), "%s %v loads the generated Secret whole", name, m["name"])
+					}
+				}
+			}
+			volumes, _ := spec["volumes"].([]any)
+			for _, v := range volumes {
+				assert.NotEqual(t, generatedSecret, get(v, "secret", "secretName"), "%s mounts the generated Secret", name)
+			}
+		}
+		assert.Equal(t, []string{"Deployment/kojo kojo"}, readers)
+	}
+
+	manifest, notes := installDryRun(t)
+	m := regexp.MustCompile(`(?m)^  KOJO_SECRETS_KEY: "([A-Za-z0-9+/=]+)"$`).FindStringSubmatch(manifest)
+	require.NotNil(t, m, "the install generates the key")
+	key, err := base64.StdEncoding.DecodeString(m[1])
+	require.NoError(t, err)
+	require.NotEmpty(t, notes)
+	assert.False(t, strings.Contains(notes, string(key)) || strings.Contains(notes, m[1]), "the install notes carry the key")
+}
+
+// installDryRun returns the manifest and the notes of a client-side dry-run
+// install. A failure shows helm's errors only: the manifest holds generated
+// values.
+func installDryRun(t *testing.T, set ...string) (manifest, notes string) {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed: the chart rendering tests did not run")
+	}
+	args := []string{"install", "kojo", chartDir, "--namespace", "kojo", "--dry-run=client"}
+	for _, s := range set {
+		args = append(args, "--set", s)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), "helm", args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require.NoError(t, cmd.Run(), stderr.String())
+	manifest, notes, _ = strings.Cut(stdout.String(), "NOTES:")
+	return manifest, notes
 }

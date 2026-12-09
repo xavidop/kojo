@@ -9,7 +9,7 @@ type: application
 # ct lint asks a pull request that changes the chart to raise version; set it
 # to the release the change will go out in. appVersion stays: it is the image
 # tag an install from a checkout pulls.
-version: 0.6.0
+version: 0.6.1
 appVersion: "0.1.0"
 kubeVersion: ">=1.25.0-0"
 home: https://xavidop.github.io/kojo/

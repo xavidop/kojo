@@ -40,7 +40,7 @@ It runs `scripts/dev-sbx.sh`, which does this:
 1. Checks that Docker runs and that `curl` and `jq` are installed.
 2. Picks the sandbox driver. With `sbx` installed it uses Docker Sandboxes; without it, plain containers.
 3. Starts Postgres, Forgejo, the Slack mock and the Sentry mock with Docker Compose (`deploy/compose/docker-compose.yml` plus the overlay `docker-compose.dev.yml`) and waits until they are healthy.
-4. Seeds Forgejo with `scripts/dev-seed-forgejo.sh` and writes the two access tokens it creates to `deploy/compose/.env.dev`, which git ignores, with a Sentry client secret it generates at every start.
+4. Seeds Forgejo with `scripts/dev-seed-forgejo.sh` and writes the two access tokens it creates to `deploy/compose/.env.dev`, which git ignores and only you can read, with a Sentry client secret it generates at every start and `KOJO_SECRETS_KEY`, the key the logins of MCP servers are sealed with (`secrets.key`). The key is made at the first start and kept in that file until `make dev-down`, so a restart still opens the logins stored in the stack's Postgres; the script never prints it.
 5. Starts kōjō, waits for `/readyz`, and enables the demo repository in it.
 6. Prints where everything is, and writes `.kojo/e2e.env` for `make e2e`.
 
@@ -240,7 +240,7 @@ KOJO_LIVE_MODELS=1 make dev-sbx
 
 In the `sbx` mode kōjō runs on your machine and reads the key from your shell.
 
-In the `docker` mode, `docker-compose.dev.yml` passes `KOJO_LIVE_MODELS` to the kōjō container and loads `dev.env` and `.env.dev`; it does not pass a provider key from your shell. `scripts/dev-sbx.sh` rewrites `.env.dev` every time it seeds Forgejo, so a key added to that file by hand does not survive a start. Check that the key reaches the container before you rely on this mode with live models.
+In the `docker` mode, `docker-compose.dev.yml` passes `KOJO_LIVE_MODELS` to the kōjō container and loads `dev.env` and `.env.dev`; it does not pass a provider key from your shell. `scripts/dev-sbx.sh` rewrites `.env.dev` every time it seeds Forgejo, so a provider key added to that file by hand does not survive a start (it keeps only `KOJO_SECRETS_KEY`). Check that the key reaches the container before you rely on this mode with live models.
 
 Live calls cost what the provider charges. `kojo.dev.yaml` caps a session at 5 USD and a day at 50 USD, but kōjō ships no price table: without a price on the tier, the calls count as 0 USD and the caps do not bound them. See [Models](/docs/models/).
 

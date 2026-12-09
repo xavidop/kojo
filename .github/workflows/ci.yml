@@ -174,10 +174,12 @@ jobs:
           set -a; . deploy/compose/.env.example; set +a
           ./bin/kojo config validate -f deploy/compose/kojo.yaml
           set -a; . deploy/compose/dev.env; set +a
-          # scripts/dev-sbx.sh generates the Forgejo token and the Sentry
-          # client secret for each stack; placeholders stand in for them.
+          # scripts/dev-sbx.sh generates the Forgejo token, the Sentry
+          # client secret and the secrets key for each stack; placeholders
+          # stand in for them.
           FORGEJO_TOKEN=placeholder-0123456789 \
           SENTRY_CLIENT_SECRET=placeholder-0123456789abcdef0123456789abcdef \
+          KOJO_SECRETS_KEY=placeholder-0123456789abcdef0123456789abcdef \
           DATABASE_URL=postgres://kojo@localhost/kojo \
             ./bin/kojo config validate -f deploy/compose/kojo.dev.yaml
           ./bin/kojo config validate -f evals/kojo.eval.yaml

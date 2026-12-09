@@ -50,7 +50,7 @@ kōjō reads one deployment file, `kojo.yaml`. It holds what the process needs t
 
 The chart builds the file from three layers, the later ones winning:
 
-1. **The chart's defaults**: `server.public_url` (the first Ingress host, else the first HTTPRoute hostname, else the Service's in-cluster address), the generated session secret, the bootstrap API token, and the `fast` and `strong` model tiers on Anthropic.
+1. **The chart's defaults**: `server.public_url` (the first Ingress host, else the first HTTPRoute hostname, else the Service's in-cluster address), the generated session secret, the bootstrap API token, `secrets.key: ${KOJO_SECRETS_KEY:-}`, and the `fast` and `strong` model tiers on Anthropic.
 2. **`config`**, your part of `kojo.yaml`, as a map.
 3. **The keys the chart owns**, which must agree with the objects it creates. They come from the chart's own values, and the chart fails when `config` sets one:
 
@@ -113,19 +113,20 @@ The kojo-proxy pods get none of it: their environment is `KOJO_PROXY_ADMIN_TOKEN
 
 ### What the chart generates
 
-The chart makes four values itself, once. On every later upgrade it reads them back from the cluster (`lookup`) and keeps them.
+The chart makes five values itself, once. On every later upgrade it reads them back from the cluster (`lookup`) and keeps them.
 
 | Secret | Key | What it is | Turn it off with |
 |---|---|---|---|
 | `<fullname>-generated` | `KOJO_SESSION_SECRET` | signs the dashboard's session cookie | `auth.sessionSecret.generate=false` |
 | `<fullname>-generated` | `KOJO_BOOTSTRAP_TOKEN` | an admin API token, used while `config` has no sign-in method | `auth.bootstrapToken.enabled=false` |
 | `<fullname>-generated` | `KOJO_PROXY_ADMIN_TOKEN` | bearer token of the proxy's admin API | `proxy.adminToken.existingSecret` |
+| `<fullname>-generated` | `KOJO_SECRETS_KEY` | `secrets.key`, which seals the logins of MCP servers (64 letters and digits) | `secretsKey.generate=false` |
 | `<fullname>-proxy-ca` | `tls.crt`, `tls.key` | the proxy's CA (ECDSA P-256, ten years) | `proxy.ca.existingSecret` |
 | `<fullname>-postgresql` | `password` | password of the bundled Postgres | `postgresql.auth.existingSecret` |
 
-`lookup` needs a cluster. `helm template` and tools that render without one (Argo CD, for example) see no Secret, and would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out. With those tools, turn every generator off and bring your own Secrets. `ci/render/bring-your-own-values.yaml` in the repository is a complete example.
+`lookup` needs a cluster. `helm template` and tools that render without one (Argo CD, for example) see no Secret, and would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out, a new secrets key that opens none of the stored logins. With those tools, turn every generator off and bring your own Secrets (for the secrets key: `secretsKey.generate=false` and `KOJO_SECRETS_KEY` in `secrets.existingSecret`; on a release that has a generated key, copy it there first, since the upgrade that turns the generator off removes it). `ci/render/bring-your-own-values.yaml` in the repository is a complete example.
 
-To rotate a generated value, delete its key from the Secret (or the whole Secret) and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first.
+To rotate a generated value, delete its key from the Secret (or the whole Secret) and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first. The secrets key is the exception: a deleted key leaves every stored login to be connected again. Rotate it through `secrets.previous_keys` instead, as the [Helm page of the docs](https://xavidop.github.io/kojo/docs/deploy/helm/#the-secrets-key) says.
 
 ### Sign-in
 
@@ -263,13 +264,14 @@ Both policies carry the label `app.kubernetes.io/component: sandbox-egress`. The
 
 ## Environment variables set by the chart
 
-The chart sets these variables in the kōjō container. The rendered `kojo.yaml` reads the first four; an `existingConfigMap` can read all of them. The kojo-proxy container gets `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, nothing else.
+The chart sets these variables in the kōjō container. The rendered `kojo.yaml` reads the first five; an `existingConfigMap` can read all of them. The kojo-proxy container gets `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, nothing else.
 
 | Variable | When | Value |
 |---|---|---|
 | `DATABASE_URL` | always | the bundled Postgres, `database.externalUrl`, or the key of `database.existingSecret` |
 | `KOJO_SESSION_SECRET` | `auth.sessionSecret.generate` | from `<fullname>-generated` |
 | `KOJO_BOOTSTRAP_TOKEN` | `auth.bootstrapToken.enabled` | from `<fullname>-generated` |
+| `KOJO_SECRETS_KEY` | `secretsKey.generate` | from `<fullname>-generated` |
 | `KOJO_PROXY_ADMIN_TOKEN` | `proxy.enabled` | from `<fullname>-generated`, or `proxy.adminToken.existingSecret` |
 | `KOJO_PROXY_ADVERTISE_URL` | `proxy.enabled` | `http://<fullname>-proxy.<namespace>.svc:3128`, or `proxy.advertiseURL` |
 | `KOJO_PROXY_ADMIN_URL` | `proxy.enabled` | `http://<fullname>-proxy-admin.<namespace>.svc:3129`, the headless Service of the replicas' admin ports |
@@ -338,6 +340,7 @@ Every value the chart accepts, with its default and what it does.
 | `secrets.create` | `{}` | `NAME: value` pairs stored in `<fullname>-secrets` and loaded with `envFrom`. |
 | `auth.sessionSecret.generate` | `true` | Generate and keep the session cookie key. |
 | `auth.bootstrapToken.enabled` | `true` | Add an admin API token while `config` has no sign-in method. |
+| `secretsKey.generate` | `true` | Generate and keep the key the logins of MCP servers are sealed with (`KOJO_SECRETS_KEY`). |
 | `database.externalUrl` | `""` | URL of an external Postgres. |
 | `database.existingSecret` / `existingSecretKey` | `""` / `DATABASE_URL` | A Secret that holds the URL, and its key. |
 | `postgresql.enabled` | `true` | Run the bundled Postgres with pgvector. |

@@ -30,7 +30,7 @@ Both carry the same chart. `KOJO_VERSION` is a released version without the `v`.
 | Deployment `<fullname>-proxy` | `kojo proxy`: the egress proxy of the sandboxes. 2 replicas by default, each holding every sandbox's policy. |
 | Services `<fullname>-proxy`, `<fullname>-proxy-admin` | The proxy port for sandboxes; the admin port of each replica, headless, for kōjō. |
 | ConfigMap `<fullname>-config` | The rendered `kojo.yaml`, mounted at `/etc/kojo/kojo.yaml` in both. A change to it rolls both. |
-| Secrets `<fullname>-generated`, `<fullname>-proxy-ca` | Values the chart generates once: session secret, bootstrap token, proxy admin token, the proxy's CA. |
+| Secrets `<fullname>-generated`, `<fullname>-proxy-ca` | Values the chart generates once: session secret, bootstrap token, proxy admin token, the secrets key, the proxy's CA. |
 | Role, RoleBinding, ClusterRole | The permissions of the `k8s` driver. |
 | NetworkPolicy `<fullname>-sandbox-egress` | Locks sandbox pods down to the proxy. |
 | StatefulSet `<fullname>-postgresql` | Optional bundled Postgres with pgvector, on by default. |
@@ -44,7 +44,7 @@ The cluster needs three things the chart does not install by default: Kubernetes
 
 The chart builds `kojo.yaml` from three layers, the later ones winning:
 
-1. The chart's defaults: `server.public_url` (the first Ingress host, else the first HTTPRoute hostname, else the Service's in-cluster address), the generated session secret, the bootstrap token, the `fast` and `strong` tiers on Anthropic, and budgets of 10 USD per session and 200 USD per day. The default tiers carry no price, so `kojo doctor` warns that their calls are not capped until you set one.
+1. The chart's defaults: `server.public_url` (the first Ingress host, else the first HTTPRoute hostname, else the Service's in-cluster address), the generated session secret, the bootstrap token, `secrets.key: ${KOJO_SECRETS_KEY:-}`, the `fast` and `strong` tiers on Anthropic, and budgets of 10 USD per session and 200 USD per day. The default tiers carry no price, so `kojo doctor` warns that their calls are not capped until you set one.
 2. `config`: your part of the file, as a map.
 3. The keys the chart owns. The chart fails when `config` sets one of them.
 
@@ -95,6 +95,7 @@ The chart's README lists every value. These are the ones most installs touch:
 | `secrets.create` | `{}` | `NAME: value` pairs stored in `<fullname>-secrets`. The values end up in Helm's release history. |
 | `auth.sessionSecret.generate` | `true` | Generate and keep the session cookie key. |
 | `auth.bootstrapToken.enabled` | `true` | Add an admin API token while `config` has no sign-in method. |
+| `secretsKey.generate` | `true` | Generate and keep the key the logins of MCP servers are sealed with (`KOJO_SECRETS_KEY`). See [The secrets key](#the-secrets-key). |
 | `postgresql.enabled` | `true` | Run the bundled Postgres: one replica, an 8Gi volume, no replication, no backups. |
 | `database.externalUrl`, `database.existingSecret` | `""` | An external Postgres. Needs `postgresql.enabled=false`. |
 | `sandbox.driver` | `k8s` | `k8s`; `e2b` for sandboxes at an E2B-compatible service outside the cluster (see [e2b driver](/docs/sandboxes/e2b/)); or `fake` with `config.dev: true` for tests of the chart. |
@@ -136,7 +137,7 @@ kojo-proxy is the only way out of a sandbox. For each sandbox, kōjō pushes the
 - A PodDisruptionBudget (`proxy.pdb`, `minAvailable: 1`) keeps a replica up through node drains, and `proxy.podAntiAffinity: soft` puts replicas on different nodes when it can; `hard` requires it, and `proxy.topologySpreadConstraints` spreads them over zones.
 - Every replica mounts the CA from the one Secret, `<fullname>-proxy-ca` or `proxy.ca.existingSecret`: a sandbox trusts one CA, whichever replica it reaches. Only the proxy pods mount the CA's private key. A render without access to the cluster (`helm template`, Argo CD) cannot find the generated Secret and makes a new CA each time, and replicas started on either side of such a change disagree; use `proxy.ca.existingSecret` there.
 - The proxy refuses private, loopback and link-local destinations, allowlisted or not, so a sandbox cannot use it to reach the cluster's or the cloud's internal services. Name a forge on a private network in `proxy.privateHosts` (for example `[gitlab.corp.internal]`): those hosts may resolve to private addresses, every other host still may not. Add `proxy.upstreamCA.existingSecret` when its certificate comes from a private CA. `proxy.allowPrivate: true` opens private addresses to every allowlisted host. Link-local and cloud metadata addresses stay refused either way.
-- The proxy pods run the same image with a `kojo.yaml` of their own, `<fullname>-proxy-config`: the `sandbox.proxy` section and nothing else, made from the `proxy.*` values. Their environment is `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, so they hold none of kōjō's credentials (the database URL, the session secret, the bootstrap token, `secrets.*`). They never call the Kubernetes API and mount no ServiceAccount token.
+- The proxy pods run the same image with a `kojo.yaml` of their own, `<fullname>-proxy-config`: the `sandbox.proxy` section and nothing else, made from the `proxy.*` values. Their environment is `KOJO_PROXY_ADMIN_TOKEN` and `proxy.extraEnv`, so they hold none of kōjō's credentials (the database URL, the session secret, the bootstrap token, the secrets key, `secrets.*`). They never call the Kubernetes API and mount no ServiceAccount token.
 
 What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it apart from the chart, see [Running kojo proxy separately](/docs/sandboxes/proxy/#running-kojo-proxy-separately).
 
@@ -271,12 +272,25 @@ The chart generates these once and keeps them on later upgrades by reading them 
 | `<fullname>-generated` | `KOJO_SESSION_SECRET` | signs the dashboard's session cookie | `auth.sessionSecret.generate=false` |
 | `<fullname>-generated` | `KOJO_BOOTSTRAP_TOKEN` | an admin API token, used while `config` has no sign-in method | `auth.bootstrapToken.enabled=false` |
 | `<fullname>-generated` | `KOJO_PROXY_ADMIN_TOKEN` | bearer token of the proxy's admin API | `proxy.adminToken.existingSecret` |
+| `<fullname>-generated` | `KOJO_SECRETS_KEY` | `secrets.key`, which seals the logins of MCP servers (64 letters and digits) | `secretsKey.generate=false` |
 | `<fullname>-proxy-ca` | `tls.crt`, `tls.key` | the proxy's CA (ECDSA P-256, ten years) | `proxy.ca.existingSecret` |
 | `<fullname>-postgresql` | `password` | password of the bundled Postgres | `postgresql.auth.existingSecret` |
 
-Reading them back needs a cluster. `helm template` and tools that render without one, Argo CD for example, would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out. With those tools turn every generator off and bring your own Secrets; `charts/kojo/ci/render/bring-your-own-values.yaml` is a complete example.
+Reading them back needs a cluster. `helm template` and tools that render without one, Argo CD for example, would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out, a new secrets key that opens none of the stored logins. With those tools turn every generator off and bring your own Secrets; `charts/kojo/ci/render/bring-your-own-values.yaml` is a complete example.
 
-To rotate a generated value, delete its key from the Secret and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first.
+To rotate a generated value, delete its key from the Secret and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first. The secrets key is the exception: a deleted key leaves every stored login to be connected again, so rotate it as [The secrets key](#the-secrets-key) says.
+
+### The secrets key
+
+`secrets.key` in `kojo.yaml` is the key kōjō seals what it keeps of the logins of [MCP servers](/docs/mcp-servers/) with: the tokens a sign-in gives and a dynamic registration's client secret, stored in Postgres, and the state a browser carries through a sign-in. It is a key of its own: changing the session secret signs people out and leaves the logins alone. The chart's `kojo.yaml` reads it as `secrets.key: ${KOJO_SECRETS_KEY:-}`. With `secretsKey.generate` (the default) the chart makes 64 random letters and digits once, keeps them in `<fullname>-generated` across upgrades, and gives them to the kōjō pods only; the kojo-proxy pods get neither the variable nor a `secrets` section. When nothing sets `KOJO_SECRETS_KEY`, kōjō starts without a key and no MCP server that signs in can be connected.
+
+`helm template` and Argo CD cannot `lookup`, so the chart would make a new key on every render. With them, set `secretsKey.generate: false` and bring your own: put `KOJO_SECRETS_KEY`, at least 32 bytes (`openssl rand -hex 32`), in the Secret that `secrets.existingSecret` names, and `${KOJO_SECRETS_KEY:-}` reads it from there. On a release that already has a generated key, copy it into that Secret first: the upgrade that turns the generator off removes it from `<fullname>-generated`.
+
+A new key opens none of the logins sealed under the old one unless the old one is listed in `secrets.previous_keys`. To rotate it, put the new key in your Secret, as `KOJO_SECRETS_KEY_NEXT` for example, then:
+
+1. Accept the new key everywhere first: set `config.secrets.previous_keys: ["${KOJO_SECRETS_KEY_NEXT}"]` and run `helm upgrade`. Every kōjō pod restarts and can open what the new key seals, so during the next step a pod that still seals with the old key reads what one with the new key wrote.
+2. Make the new key the key and the old one a previous key: set `config.secrets.key: ${KOJO_SECRETS_KEY_NEXT}` and `config.secrets.previous_keys: ["${KOJO_SECRETS_KEY}"]` (while `secretsKey.generate` is on, `KOJO_SECRETS_KEY` is still the generated key), and run `helm upgrade`. Each kōjō server seals the stored logins again under the new key when it starts.
+3. Keep the old key listed until the logins are sealed under the new one: `kojo doctor` warns `mcp logins` with the number still sealed under a previous key, and says nothing once there are none. Then remove `previous_keys` and run `helm upgrade` again.
 
 ### Model provider credentials
 

@@ -24,6 +24,12 @@ server:
 database:
   url: "${DATABASE_URL}"
 
+# The key kōjō seals the logins of MCP servers with. scripts/dev-sbx.sh makes
+# it at the first start and keeps it in .env.dev, so a restart still opens the
+# logins stored in Postgres; --down deletes both.
+secrets:
+  key: "${KOJO_SECRETS_KEY}"
+
 forges:
   # The throwaway Forgejo of the stack. scripts/dev-seed-forgejo.sh creates
   # the bot account whose token this is.
