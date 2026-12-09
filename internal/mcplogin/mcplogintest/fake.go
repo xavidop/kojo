@@ -680,7 +680,7 @@ func (s *Server) Fail(endpoint string, status int, header http.Header, body stri
 
 // Delay makes every answer of endpoint (named as for Fail) wait d, until it
 // is set to 0. A client that gives up, or Close, ends the wait with no
-// answer.
+// answer: the connection is aborted and nothing is written to it.
 func (s *Server) Delay(endpoint string, d time.Duration) {
 	mustEndpoint(endpoint)
 	s.mu.Lock()
@@ -751,7 +751,13 @@ func (s *Server) handler(l *listener) http.Handler {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if !s.wait(r.Context(), ep) || s.injected(w, ep) {
+		if !s.wait(r.Context(), ep) {
+			// No answer: a handler that returned here would make net/http
+			// send an empty 200, which a client that is closing its TLS
+			// connection can still read before the socket closes.
+			panic(http.ErrAbortHandler)
+		}
+		if s.injected(w, ep) {
 			return
 		}
 		switch ep {
@@ -843,7 +849,9 @@ func (s *Server) record(ep string, r *http.Request, body []byte, form url.Values
 }
 
 // wait applies a Delay. It is false when the wait ended with no answer to
-// give: the client went away or the fake is closing.
+// give: the client went away or the fake is closing. The caller then aborts
+// the connection (http.ErrAbortHandler) instead of writing or returning,
+// since a return would send an empty 200.
 func (s *Server) wait(ctx context.Context, ep string) bool {
 	var d time.Duration
 	s.mu.Lock()

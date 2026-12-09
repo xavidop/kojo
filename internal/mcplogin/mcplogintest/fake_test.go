@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1230,4 +1231,26 @@ func TestRepeatedParameters(t *testing.T) {
 	a = get(t, client(f), f.Issuer+"/authorize?response_type=code&client_id=kojo&scope=a&scope=b")
 	assert.Equal(t, http.StatusBadRequest, a.status)
 	assert.Contains(t, a.body, "scope")
+}
+
+// TestDelayEndedByTheClientGivesNoAnswer: a client that gives up during a
+// Delay gets nothing, not net/http's empty 200 for a handler that returns
+// without writing. A half-closed connection cancels the request's context
+// as a closing TLS connection does, and the answer must not come back
+// through the gap before the socket closes.
+func TestDelayEndedByTheClientGivesNoAnswer(t *testing.T) {
+	f := mcplogintest.New(t, mcplogintest.Options{})
+	f.Delay("resource_metadata", time.Minute)
+	u, err := url.Parse(f.URL)
+	require.NoError(t, err)
+	conn, err := net.Dial("tcp", u.Host)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = io.WriteString(conn, "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: "+u.Host+"\r\n\r\n")
+	require.NoError(t, err)
+	require.NoError(t, conn.(*net.TCPConn).CloseWrite())
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	got, err := io.ReadAll(conn)
+	assert.Empty(t, string(got), "no answer at all")
+	assert.NoError(t, err)
 }

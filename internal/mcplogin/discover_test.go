@@ -904,7 +904,7 @@ func TestResourceMetadataCandidates(t *testing.T) {
 		for _, issuer := range []bool{false, true} {
 			fake := mcplogintest.New(t, mcplogintest.Options{TLS: true})
 			fake.Delay("resource_metadata", time.Minute)
-			r, _ := tlsResolver(fake, Deps{})
+			r, log := tlsResolver(fake, Deps{})
 			r.timeout = 200 * time.Millisecond
 			meta, asked := counted(r.metaClient(oauthEntry(fake.URL, config.MCPOAuth{})))
 			ru, err := url.Parse(fake.URL)
@@ -914,7 +914,7 @@ func TestResourceMetadataCandidates(t *testing.T) {
 			assert.Equal(t, Upstream, KindOf(err))
 			assert.Contains(t, Message(err), "in time")
 			assert.Contains(t, Message(err), "protected resource metadata")
-			assert.Equal(t, int32(1), asked.Load(), "one request")
+			assert.Equal(t, int32(1), asked.Load(), "one request (issuer %v)\nresolver log:\n%s", issuer, log.String())
 		}
 	})
 }
