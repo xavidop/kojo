@@ -488,9 +488,11 @@ const (
 // token) becomes needs_login and is audited mcp.login.lost by kojo; the
 // audit entry and Deps.OnRefresh come after the row is let go. A renewal
 // of used that failed less than renewAgainAfter ago fails again with its
-// error, and nothing is asked. A bound that ends while another update
-// holds the row is a refresh that waited too long (Upstream), not a
-// database that failed. New tokens whose write fails are written once more
+// error, and nothing is asked. A bound that ends while the refresh waits
+// for the row (another update holds it) or for a database connection (the
+// store's budget is held by leads, campaign updates and other refreshes)
+// is a refresh that waited too long (Upstream), not a database that
+// failed. New tokens whose write fails are written once more
 // (storeRefresh); when that fails too the dial fails with kōjō's own error
 // and the tokens are lost.
 func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
@@ -517,7 +519,8 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.d.Log.Info("mcp login: the login was disconnected or replaced before its refresh", "server", a.name, "scope", a.scope)
 		res.fail = notConnectedErr()
 	case !entered && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded):
-		// The bound ended while another update held the row.
+		// The bound ended while another update held the row, or before
+		// the store had a connection for the update.
 		res.fail = r.waitedTooLong(a.scope, a.name)
 	case err != nil:
 		// The database failed: reading the row, or writing what was
@@ -696,10 +699,12 @@ func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv con
 var errLanded = errors.New("mcplogin: the refresh is stored already")
 
 // waitedTooLong is the failure of a refresh that waited too long for the
-// login's row, held by another refresh: nobody was asked.
+// login's row, held by another update, or for a database connection, which
+// the store's budget gives to leads, campaign updates and refreshes in
+// turn: nobody was asked.
 func (r *Resolver) waitedTooLong(scope, name string) error {
-	r.d.Log.Warn("mcp login: a refresh waited too long for the login's row to send its request", "server", name, "scope", scope)
-	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for another refresh of it", name)}
+	r.d.Log.Warn("mcp login: a refresh waited too long for the login's row or a database connection to send its request", "server", name, "scope", scope)
+	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for the login's row or a database connection", name)}
 }
 
 // lose makes the row l a login that lost its grant: needs_login, with
