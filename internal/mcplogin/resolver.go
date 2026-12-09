@@ -65,6 +65,9 @@ type Resolver struct {
 	// clouds is one identity per cloud credential name, its token or its
 	// AWS credentials kept between dials until they are due.
 	clouds map[string]*cloudEntry
+	// tokens keeps the tokens of the servers that sign in with client
+	// credentials, in this process's memory only (clientCredentials).
+	tokens tokenCache
 
 	// begins is one lock per scope and server, which Begin holds.
 	begins store.IDLocks

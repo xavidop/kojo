@@ -229,8 +229,6 @@ func TestServerLogin(t *testing.T) {
 			"the credential nope is not one of kojo.yaml's credentials"},
 		{"a stored login without secrets.key", config.MCPServer{URL: "https://mcp.tracker.example/mcp", OAuth: &config.MCPOAuth{}}, mcplogin.NoKey,
 			"no secrets key: set secrets.key in kojo.yaml"},
-		{"client credentials", config.MCPServer{URL: "https://mcp.billing.example/mcp", OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: "crm-app"}},
-			mcplogin.NotConnected, "not connected: an admin connects it in Settings › MCP"},
 	}
 	before := cloud.lookups.Load()
 	for _, c := range refusals {

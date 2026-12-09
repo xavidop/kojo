@@ -199,6 +199,11 @@ func (r *Resolver) due(expiry time.Time) bool {
 	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < refreshMargin
 }
 
+var (
+	_ mcpclient.Refresher    = (*storedAuth)(nil)
+	_ mcpclient.ScopeWatcher = (*storedAuth)(nil)
+)
+
 // storedAuth is a stored login's mcpclient.Auth, one per dial: a
 // Refresher and a ScopeWatcher. What dials share is the row.
 type storedAuth struct {
