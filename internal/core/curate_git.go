@@ -531,8 +531,9 @@ func (e *Engine) openKnowledgePR(ctx context.Context, cl *claim, c *store.Curati
 	// that moment on a forge that reports late: the pull request is
 	// described as this approval's while its branch has a commit kōjō did
 	// not make, and kōjō does not read the head again (at the merge it
-	// checks only that the files the retires were folded into are there,
-	// mergedFiles). Any other head is someone else's commit.
+	// checks only that it merged into the default branch and that the
+	// files the retires were folded into are there, mergedInto). Any other
+	// head is someone else's commit.
 	late := committed && pr.HeadSHA == pinned
 	if late {
 		e.Log.Info("knowledge: the forge still reports the proposal's pull request at the head kōjō committed on", "curation", c.ID,
@@ -1107,11 +1108,12 @@ func isPullRequestOp(op store.CurationOp) bool {
 	return op.Op == store.OpFile || op.Op == store.OpRemoveFile || op.Op == store.OpRetire
 }
 
-// planMerge builds the decision a merged pull request makes on c. A
-// retire folded into a file retires its memories only when the file is on
-// the default branch after the merge, with content (mergedFiles);
-// otherwise it is declined with a note and the proposal is partly
-// applied.
+// planMerge builds the decision a merged pull request makes on c. Merged
+// into another branch than the default one, every operation that waited
+// for it is declined with a note (mergedInto). A retire folded into a file
+// retires its memories only when the file is on the default branch after
+// the merge, with content; otherwise it is declined with a note and the
+// proposal is partly applied.
 func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.CurationApply, error) {
 	repo := scopeRepo(c.Scope)
 	a := store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied, At: e.now().UTC()}
@@ -1137,7 +1139,7 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 		return m, nil
 	}
 	live := func(m *store.Memory) bool { return m != nil && !m.Retired() && m.Person == "" && m.Repo == repo }
-	present, err := e.mergedFiles(ctx, c)
+	present, elsewhere, err := e.mergedInto(ctx, c)
 	if err != nil {
 		return a, err
 	}
@@ -1149,6 +1151,11 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 			if op.Decision != store.OpApplied {
 				a.Status = store.CurationPartlyApplied
 			}
+			continue
+		}
+		if elsewhere != "" {
+			op.Decision, op.Note = store.OpDeclined, elsewhere
+			a.Status = store.CurationPartlyApplied
 			continue
 		}
 		if op.Op == store.OpRetire && op.Path != "" && !present[op.Path] {
@@ -1195,46 +1202,59 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 	return a, nil
 }
 
-// mergedFiles says, for each path a retire of c that waits for the pull
-// request folds its memories into, whether the default branch has that
-// file with content after the merge: one read per path. A forge that
-// cannot be read is an error, which the next event or tick tries again.
-func (e *Engine) mergedFiles(ctx context.Context, c *store.Curation) (map[string]bool, error) {
+// mergedInto reads what the merge of c's pull request did. elsewhere is
+// the note of every operation that waited for it when the pull request
+// merged into another branch than the default one, which kōjō opened it
+// against (a person can retarget it): "" when it merged into the default
+// branch. present says, for each path a retire of c that waits for the
+// pull request folds its memories into, whether the default branch has
+// that file with content after the merge. One read of the repository and
+// the pull request, and one per path; a forge that cannot be read is an
+// error, which the next event or tick tries again.
+func (e *Engine) mergedInto(ctx context.Context, c *store.Curation) (present map[string]bool, elsewhere string, err error) {
+	if c.PullRequest == nil || !slices.ContainsFunc(c.Operations, func(op store.CurationOp) bool { return op.Decision == store.OpApproved }) {
+		return nil, "", nil
+	}
+	repoID := scopeRepo(c.Scope)
+	repo, err := skills.ParseRepoID(repoID)
+	if err != nil {
+		return nil, "", err
+	}
+	f, ok := e.Forges[repo.Forge]
+	if !ok {
+		return nil, "", fmt.Errorf("read the merge of %s: its forge is not configured", repoID)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s after the merge: %w", repoID, err)
+	}
+	pr, err := f.GetPR(ctx, repo, c.PullRequest.Number)
+	if err != nil {
+		return nil, "", fmt.Errorf("read pull request #%d after the merge: %w", c.PullRequest.Number, err)
+	}
+	if pr.Base != info.DefaultBranch {
+		return nil, fmt.Sprintf("the pull request was merged into %s, not into the default branch %s",
+			cmp.Or(plainLine(pr.Base, 100), "another branch"), plainLine(info.DefaultBranch, 100)), nil
+	}
 	var paths []string
 	for _, op := range c.Operations {
 		if op.Decision == store.OpApproved && op.Op == store.OpRetire && op.Path != "" && !slices.Contains(paths, op.Path) {
 			paths = append(paths, op.Path)
 		}
 	}
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	repoID := scopeRepo(c.Scope)
-	repo, err := skills.ParseRepoID(repoID)
-	if err != nil {
-		return nil, err
-	}
-	f, ok := e.Forges[repo.Forge]
-	if !ok {
-		return nil, fmt.Errorf("read the merged files of %s: its forge is not configured", repoID)
-	}
-	info, err := f.GetRepo(ctx, repo)
-	if err != nil {
-		return nil, fmt.Errorf("read %s after the merge: %w", repoID, err)
-	}
 	ref := cmp.Or(info.HeadSHA, info.DefaultBranch)
-	present := map[string]bool{}
+	present = map[string]bool{}
 	for _, p := range paths {
 		b, err := f.GetFile(ctx, repo, ref, skills.MemoryDir+"/"+p)
 		if errors.Is(err, forge.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read %s after the merge: %w", p, err)
+			return nil, "", fmt.Errorf("read %s after the merge: %w", p, err)
 		}
 		present[p] = strings.TrimSpace(string(b)) != ""
 	}
-	return present, nil
+	return present, "", nil
 }
 
 // merged records a merge the store wrote: the audit entries and the
@@ -1251,7 +1271,8 @@ func (e *Engine) merged(ctx context.Context, before, c *store.Curation, a store.
 			continue
 		}
 		if op.Decision != store.OpApplied {
-			// A retire whose file was not in what merged.
+			// A retire whose file was not in what merged, or any
+			// operation of a pull request merged into another branch.
 			declined = append(declined, map[string]string{"id": op.ID, "op": op.Op})
 			e.Metrics.curationOps(op.Op, store.OpDeclined)
 			continue

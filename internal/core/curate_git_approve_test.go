@@ -515,6 +515,35 @@ func TestAMergeRetiresOnlyWhatMerged(t *testing.T) {
 	}
 }
 
+// A pull request retargeted at another branch and merged there applies
+// none of what waited for it, a retire that folds into no file included:
+// each is declined with a note that says where it merged.
+func TestAMergeIntoAnotherBranchAppliesNothingOfIt(t *testing.T) {
+	fx := newKnowledgeFixture(t, "", knowledgeFiles)
+	h := fx.h
+	k := fx.proposal()
+	c := h.curation(k.c.ID)
+	c.Operations = append(c.Operations, store.CurationOp{ID: "O6", Op: store.OpRetire, IDs: []string{k.m2.ID}, Reason: "The README says it."})
+	require.NoError(t, h.store.PutCuration(context.Background(), c))
+	got, err := fx.approve(k.c.ID, "O1", "O2", "O3", "O4", "O6")
+	require.NoError(t, err)
+	fx.kf.EditPR(fx.repo, got.PullRequest.Number, func(p *forge.PullRequest) {
+		p.Base, p.State, p.Merged = "release", forge.PRMerged, true
+	})
+	fx.closed(got.PullRequest.Number, true)
+
+	done := h.curation(k.c.ID)
+	assert.Equal(t, store.CurationPartlyApplied, done.Status)
+	assert.False(t, h.memory(k.m1.ID).Retired())
+	assert.False(t, h.memory(k.m2.ID).Retired(), "a retire that folds into no file waits for a merge into the default branch too")
+	for _, id := range []string{"O1", "O2", "O3", "O6"} {
+		op := operation(t, done, id)
+		assert.Equal(t, store.OpDeclined, op.Decision, id)
+		assert.Equal(t, "the pull request was merged into release, not into the default branch main", op.Note, id)
+	}
+	assert.Equal(t, store.OpApplied, operation(t, done, "O4").Decision, "applied at approval")
+}
+
 // approvingWords is the refusal of any decision while an approval holds
 // the proposal.
 func approvingWords(who string) string {
