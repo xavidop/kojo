@@ -246,6 +246,12 @@ func (e *Engine) worker(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			e.Log.Error("worker", "err", err)
 		}
+		// A session that ran into the end of ctx was released for another
+		// worker to resume: claiming again would take it back and release
+		// it at once, for as long as the store answers.
+		if ctx.Err() != nil {
+			return
+		}
 		if ran {
 			continue
 		}

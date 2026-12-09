@@ -41,6 +41,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"misc":      testMisc,
 		"caps":      testCaps,
 		"caps race": testCapsRace,
+		"cancelled": testClaimCancelled,
 		"spend":     testSpendByRepo,
 
 		"spend by skill and person": testSpendBySkillAndPerson,

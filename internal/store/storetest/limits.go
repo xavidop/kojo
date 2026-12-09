@@ -398,3 +398,21 @@ func testSpendBySkillAndPerson(t *testing.T, s store.Store) {
 	assert.Empty(t, store.SkillOfPurpose("lessons"))
 	assert.Empty(t, store.SkillOfPurpose("subagent:"))
 }
+
+// testClaimCancelled: a claim on a context that has ended answers its error
+// and claims nothing, with caps or without, so a worker that is shutting
+// down cannot take a session back.
+func testClaimCancelled(t *testing.T, s store.Store) {
+	enqueue(t, s, reqIn("forgejo/acme/api", store.KindManual, "one"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, caps := range []store.Caps{{}, {Repos: map[string]int{"forgejo/acme/web": 1}}} {
+		ses, err := s.ClaimWithin(ctx, "w1", time.Minute, caps)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, ses)
+	}
+	ses, err := s.Claim(ctx, "w1", time.Minute)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, ses)
+	require.NotNil(t, claimWithin(t, s, "w1", store.Caps{}), "the session is still queued")
+}
