@@ -84,8 +84,12 @@ func (l *Login) Secrets() []string {
 
 // Message is what a caller shows of an error of a server's login: the Msg
 // of the *Error err holds, whatever wraps it (an *mcpclient.AuthError, a
-// dial's own words), or else err's own text. Msg is fixed words and names
-// from configuration. A nil error has no words: "".
+// dial's own words), or else err's own text. Msg is fixed words, names
+// from kojo.yaml and settings/mcp, the host (with its port) of an address
+// that the server's challenge, its metadata or an authorization server's
+// metadata named (shownHost: never a user, password, path or query), and
+// an OAuth error code an answer gave (answerCode). It is not scrubbed. A
+// nil error has no words: "".
 func Message(err error) string {
 	if err == nil {
 		return ""
