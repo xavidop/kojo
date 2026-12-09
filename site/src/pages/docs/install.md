@@ -432,11 +432,12 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `budgets` | `per session $X, per day $Y, per month $Z`. No per-session or per-day cap fails (a monthly cap alone does not bound a runaway day); a tier without a price is a warning. |
 | `model provider <name>` | where the credentials came from, and `<model> answers`. One line per provider a tier, a fallback or the embedder uses. |
 | `model tier <tier>` | `<provider>/<model> answers` |
+| `mcp <server>` | `connected, N tools offered, login: <kind>`, and `, signed in as <account>` for an OAuth sign-in, one line per remote MCP server of `settings/mcp`. A local server passes with `a command server runs in the session's sandbox: checked at first use`. What each failure says is in [Logins for MCP servers](/docs/mcp-servers/logins/#when-it-does-not-work). |
 | `chat <name>` | `tokens work` |
 | `dashboard sign-in` | `OIDC with <issuer>`. API tokens without OIDC are a warning. |
 | `session reports` | `links are signed with a key derived from server.auth.session_secret`. Without a session secret it is a warning: no link to a [shareable report](/docs/observability/reports/) is made. |
 
-Other lines appear only when something is off: `sandbox docker` (sandboxes cannot run their own Docker daemon), `repositories` (none is enabled yet), `forges` (none is configured), `dashboard admins` (nobody has the admin role), `public URL` (not https) and `network policies` (the Helm chart's NetworkPolicies are off).
+Other lines appear only when something is off: `sandbox docker` (sandboxes cannot run their own Docker daemon), `repositories` (none is enabled yet), `forges` (none is configured), `dashboard admins` (nobody has the admin role), `public URL` (not https), `network policies` (the Helm chart's NetworkPolicies are off), `database pool` (fewer than 4 connections), `mcp login <scope>/<server>` (an MCP server's OAuth login that no server signs in with any more) and `mcp logins` (logins still sealed under a key of `secrets.previous_keys`, or logins that cannot be read).
 
 The egress probe creates a real sandbox with an empty allowlist and tries to reach `example.com` through the proxy and around it. `--skip-probe` leaves it out.
 

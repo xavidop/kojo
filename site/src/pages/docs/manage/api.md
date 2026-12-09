@@ -222,7 +222,7 @@ The times in `since` and `until` are RFC 3339. `before` is the ID of the last ro
 
 ## MCP servers' logins
 
-kōjō signs in to an [MCP server](/docs/mcp-servers/) whose entry in `settings/mcp` has an `oauth` block; a login an admin connects is kept sealed with `secrets.key`. These six routes connect, list and remove those logins and name the credentials of `kojo.yaml`.
+kōjō signs in to an [MCP server](/docs/mcp-servers/) whose entry in `settings/mcp` has an `oauth` block; a login an admin connects is kept sealed with `secrets.key` ([Logins for MCP servers](/docs/mcp-servers/logins/)). These six routes connect, list and remove those logins and name the credentials of `kojo.yaml`.
 
 | Method | Path | Role | Does |
 |---|---|---|---|

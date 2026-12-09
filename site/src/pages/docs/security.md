@@ -41,16 +41,25 @@ The rules that keep the two apart:
 
 ### Where secrets live
 
-Secrets are in `kojo.yaml` and its environment, and nowhere else. They are never stored in Postgres, never shown in the dashboard and never part of the runtime config. One exception: what an OAuth sign-in to an MCP server gives kōjō (access and refresh tokens, a dynamic registration's client secret) is kept in Postgres, in the `mcp_logins` table, sealed with a key derived from `secrets.key`. When kōjō prints its config, these values are masked: API tokens, the session secret, the OIDC client secret, the database password, the GitHub private key, forge tokens and webhook secrets, Slack tokens and the signing secret, issue trackers' API keys, tokens and webhook secrets, model provider keys, the gateway key and the proxy admin token.
+Secrets are in `kojo.yaml` and its environment, and nowhere else. They are never stored in Postgres, never shown in the dashboard and never part of the runtime config. One exception: what an OAuth sign-in to an MCP server gives kōjō is kept in Postgres, sealed under `secrets.key` ([MCP logins](#mcp-logins)). When kōjō prints its config, these values are masked: API tokens, the session secret, the secrets key and its previous keys, the values of named credentials (an `oauth_client`'s secret included), the OIDC client secret, the database password, the GitHub private key, forge tokens and webhook secrets, Slack tokens and the signing secret, issue trackers' API keys, tokens and webhook secrets, model provider keys, the gateway key and the proxy admin token.
 
 Skill kits and the runtime config name credentials; they do not hold them. A credential name resolves when it is the name of a configured forge (`github`, `gitlab`, `forgejo`, `bitbucket`), and then only for a session whose repository, or one of whose reference repositories, is on that forge; or when it is the name of an entry of `credentials` in `kojo.yaml`. A kit cannot name its way to another secret. Which names a kit may use at all is limited by the admin's `settings/egress` object; see [Runtime config objects](/docs/manage/objects/#settingsegress).
 
 ### Named credentials
 
-An entry of [`credentials`](/docs/config-reference/#credentials) in `kojo.yaml` is an API key with a name. A coding-agent engine names one for its key, an MCP server for its header or for a variable of its environment, a plugin for its fetch, and a kit for the hosts it lists. Each of those says which host the key is sent to, and each is a runtime config object.
+An entry of [`credentials`](/docs/config-reference/#credentials) in `kojo.yaml` is a secret with a name, or a way to get one. Its `type` says what it is and who may name it:
 
-- **`hosts`** on the entry lists the only hosts the key may be sent to, written as egress entries: `api.anthropic.com`, `*.example.com`, or either with `:port` for a port other than 443 and 80. A use that names another host is refused where the name is resolved: an engine with that key does not run (its skills run on kōjō's agent), a remote MCP server is not dialed, a kit, a local server or a plugin that names the key for another host fails when the sandbox's policy is set, with an error that names the credential and the host, and `kojo doctor` sends no probe there. A host is matched as it is written, its ASCII letters in any case: write an internationalized name in its `xn--` form, since a host that holds any other character, or a percent-escape, is sent no credential and matches no entry, with or without `hosts`.
-- **Without `hosts`** the key goes to whatever host those objects name. Whoever may write `settings/agents` (an engine's `base_url`, a plugin's `source`), `settings/mcp` (a server's `url`, or a local server's `env` hosts) or `settings/egress` (`allowed_credentials`, after which any kit of the scope may name the key for a host on the allowlist) then decides where a named credential is sent. `kojo doctor` warns about each credential that an engine or an MCP server uses and that lists no hosts (`credential <name>`). Set `hosts` on every credential.
+- `header` (the default): a value sent in one header. A coding-agent engine names one for its key, a plugin for its fetch, a kit for the hosts it lists, a local MCP server for a variable of its environment, and a remote MCP server for its login.
+- `basic`: a user name and password, sent as `Authorization: Basic`. Anything but an engine may name one.
+- `query`, `aws`, `google`, `azure`, `client_cert` and `oauth_client`: only for a remote MCP server, which kōjō dials from its own process: a key in the query string, kōjō's own AWS, Google or Azure identity, a client certificate's files, an OAuth client's ID and secret ([Logins for MCP servers](/docs/mcp-servers/logins/)). None of them reaches a sandbox.
+
+kojo-proxy sets a `header` or `basic` credential on a sandbox's requests, where the sandbox sees a placeholder; kōjō sets it itself on a remote MCP server's requests.
+
+Each use says which host the credential is sent to, and each is a runtime config object.
+
+- **`hosts`** on the entry lists the only hosts the credential may be sent to, written as egress entries: `api.anthropic.com`, `*.example.com`, or either with `:port` for a port other than 443 and 80. A use that names another host is refused where the name is resolved: an engine with that key does not run (its skills run on kōjō's agent), a remote MCP server is not dialed, a kit, a local server or a plugin that names the key for another host fails when the sandbox's policy is set, with an error that names the credential and the host, and `kojo doctor` sends no probe there. A host is matched as it is written, its ASCII letters in any case: write an internationalized name in its `xn--` form, since a host that holds any other character, or a percent-escape, is sent no credential and matches no entry, with or without `hosts`.
+- **`hosts` is required** for every type but `header`, and an `oauth_client` also needs `token_hosts`, the only hosts its secret is sent to ([Where a credential may go](/docs/mcp-servers/logins/#where-a-credential-may-go)).
+- **A `header` credential without `hosts`** goes to whatever host those objects name. Whoever may write `settings/agents` (an engine's `base_url`, a plugin's `source`), `settings/mcp` (a server's `url`, or a local server's `env` hosts) or `settings/egress` (`allowed_credentials`, after which any kit of the scope may name the key for a host on the allowlist) then decides where a named credential is sent. `kojo doctor` warns about each credential that an engine or an MCP server uses and that lists no hosts (`credential <name>`). Set `hosts` on every credential.
 
 ### Forge credentials
 
@@ -223,11 +232,40 @@ A plugin is pinned to a full commit SHA, fetched once per sandbox and engine und
 
 ### MCP servers
 
-- **Remote servers** are reached from kōjō's process, so their credentials never enter a sandbox. kōjō refuses addresses that are not public unless the host is in `mcp.private_hosts`, and always refuses link-local and metadata addresses. A redirect to another origin is an error and the credential's header is sent only to the configured address, so configure each server at its final address.
+- **Remote servers** are reached from kōjō's process, so their logins never enter a sandbox. kōjō refuses addresses that are not public unless the host is in `mcp.private_hosts`, and always refuses link-local and metadata addresses. A redirect to another origin is an error and the login is sent only to the configured address, so configure each server at its final address. A server that signs in with OAuth acts as one account for every session that may use it; see [MCP logins](#mcp-logins).
 - **Local servers** run in the sandbox. Their credentials are placeholders that kojo-proxy swaps on the hosts the server names, and while the server runs any process in the sandbox, including the subagent's own `exec`, can use them there. A local server whose environment names a credential does not start on a fork's code (`mcp.skip`). The server runs in a directory of its own, and a server orphaned by a restart of kōjō lives until its sandbox ends.
 - **Trust.** An untrusted request gets no MCP tools. Alert and red-CI sessions do, and their text comes from outside, so list tools with care for a repository that maps alerts. What a server says about its tools, and what its tools return, reaches a model as data: descriptions inside a fence, schemas by structure only, results as tool results.
 - **A call's arguments** are model output. They go to a server as JSON and never become shell syntax.
 - While a CLI runs, any process in the sandbox can call the tools kōjō offers the skill through the bridge's pipes, and use the engine's key.
+
+## MCP logins
+
+A remote MCP server's login is used in kōjō's process, never in a sandbox ([Logins for MCP servers](/docs/mcp-servers/logins/)). Most logins keep nothing: a header, Basic auth or a key in the query string is `kojo.yaml`'s; a client certificate is the files `kojo.yaml` names; an AWS, Google or Azure identity is the kōjō process's own; a client credentials token is kept in the memory of the kōjō server that asked for it. Only an OAuth sign-in, which an admin connects in the dashboard, keeps something.
+
+### What is in Postgres
+
+The table `mcp_logins` holds one row per scope and server.
+
+- **In clear:** the scope and server, the status (`registered`, `connected`, `needs_login`), the address the login is for, the issuer, the token and revocation endpoints, the client ID and how it was registered, the scopes granted, when the access token expires, whether a refresh token is kept, who connected it and when, the account the provider named, the last failure in kōjō's own words, and the IDs of the keys that sealed the rest.
+- **Sealed:** the access token, the refresh token and a dynamic registration's client secret; and, while a sign-in is under way, its pending part (a hash of its state value, when it ends, its endpoints, client and scopes).
+
+Each sealed part is AES-256-GCM under a key derived from `secrets.key` with HKDF-SHA256, with a random 12-byte nonce. Its additional data binds it to the row's scope, server and address, and to its issuer, client ID, registration and endpoints. Beside it is a key ID of 16 hex characters, derived from the key through a second HKDF and giving nothing of it away. `secrets.key` is at least 32 bytes and lives in `kojo.yaml` and its environment, where the Helm chart gives it to the kōjō pods and not to kojo-proxy's ([The secrets key](/docs/deploy/helm/#the-secrets-key)); when kōjō prints its config the key and its previous keys are masked. The browser's part of a sign-in, the `kojo_mcp_oauth` cookie with the PKCE verifier and the state, is sealed under the same key, HttpOnly, SameSite=Lax and valid 10 minutes.
+
+### One account per server
+
+An OAuth sign-in is the admin's, at the provider, and every session that may use the server acts as that account, whoever asked for the session. A server in the org's `settings/mcp` has one login for every repository that inherits it. Sign in with a service account made for kōjō, with the access the skills that use the server need, and narrow those skills with the server's `skills` list ([Which skills](/docs/mcp-servers/#declare-a-server)). The account name the page shows is read from the ID token the provider sent, unverified, and is a label for people, not an identity kōjō checks.
+
+### Who can do what
+
+- **Someone who reads the database** sees which servers are connected, the addresses and endpoints, the account names, who connected them and when. Without `secrets.key` (or a key still in `secrets.previous_keys`) the tokens and client secrets are unreadable.
+- **Someone who can also write the database** cannot turn a row into a login for another server: a sealed part copied to another row, or a row whose address, issuer, client or endpoints were changed, does not open, so kōjō sends its tokens neither to another server nor to another token endpoint. Deleting a row, or changing its status, can stop the server's tools until an admin connects it again.
+- **Someone with the key and a copy of the database** has the tokens. If both may have leaked, disconnect each server, which revokes its tokens where the provider allows it (otherwise revoke them at the provider: Connect again does not revoke the tokens it replaces), connect it again, and [rotate the key](/docs/mcp-servers/logins/#rotating-the-key).
+- **A dashboard admin** can connect a server as any account they can sign in to at the provider, connect it again, disconnect it, remove a login without a server, and edit `settings/mcp`. A changed address, issuer or client no longer matches the stored login, so editing an entry does not send its tokens anywhere new. Only a person signed in to the dashboard can connect; an API token with the admin role can list and remove logins (`kojo mcp logins`, `kojo mcp logout`, the MCP tools `kojo_mcp_logins` and `kojo_mcp_login_remove`) and gets `403` on Connect. The callback finishes a sign-in only in the browser that started it and for the admin who started it. No page, API answer, CLI command or MCP tool shows a token or a client secret, and none is written into the audit log, a session's steps or doctor's details.
+- **A session** gets the server's tools and never its login: kōjō sets the token on its own requests to the server, and takes the values of the server's credentials out of what the server answers.
+
+### The limit that stays
+
+kōjō is one public client everywhere it signs in with its client ID metadata document. An authorization server that passes the sign-in on to another provider can then have that provider's code sent to its own token endpoint, and only a provider that sends `iss` lets kōjō see that. The Connect dialog names the host the browser is sent to: sign in only at the provider of the server you are connecting.
 
 ## Prompt injection
 
@@ -406,6 +444,7 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 |---|---|---|
 | `mode` | `dev: true` is set | |
 | `database` | Postgres is unreachable, or migrations are pending | The store is not Postgres |
+| `database pool` | | The pool holds fewer than 4 connections (`database.max_conns`): the config watcher, the scheduler and a login's refresh can leave none for sessions |
 | `team memory` | | pgvector is not installed: memory search uses full-text search only |
 | `sandbox driver` | The driver's backend is not usable | |
 | `sandbox isolation` | The isolation is not a microVM or gVisor | |
@@ -424,9 +463,11 @@ Every key is listed in the [kojo.yaml reference](/docs/config-reference/). How t
 | `model tier <name>` | The tier's model does not answer within 60 seconds | |
 | `agents <engine>` | The engine has no credential, the credential is not one of `kojo.yaml`'s or its `hosts` do not cover the engine's API host, a plugin's `ref` is not a full commit SHA, `base_url` is not an http(s) address or is plain http outside dev mode, the API host resolves to an address that is not public and `sandbox.proxy` does not name it, or the provider refuses the key or cannot be reached (a model-list request from the kōjō host, so it needs egress to the provider) | `web` is on; a rate of the `price` is 0, so the tokens it prices cost nothing and no budget or limit counts them; an `agy` engine has no `version`; a Codex engine has no `timeout` |
 | `agents <engine> <repo>` | The same, for an enabled repository's own entry that differs from the org's | |
-| `mcp <server>` | A remote server cannot be reached (in fixed words: timed out, TLS failure, refused, an HTTP status, a redirect to another host, which is not named: the host the server redirected to is in the server's log only), does not offer a tool the object lists, a remote server's credential is not one of `kojo.yaml`'s credentials or its `hosts` do not cover the server's host, or a local server's environment names a credential `kojo.yaml` does not hold or names it for a host outside its `hosts`. A local server is "checked at first use": it only runs in a sandbox | |
+| `mcp <server>` | A remote server cannot be reached (in fixed words: timed out, TLS failure, refused, an HTTP status, a redirect to another host, which is not named: the host the server redirected to is in the server's log only), does not offer a tool the object lists, a remote server's credential is not one of `kojo.yaml`'s credentials or its `hosts` do not cover the server's host, or a local server's environment names a credential `kojo.yaml` does not hold or names it for a host outside its `hosts`; a credential of a type the field does not take; a client certificate that does not parse, does not match its key or has expired; for an OAuth sign-in, no `secrets.key`, no https `server.public_url`, a login that expired, is not connected or is sealed under a key `kojo.yaml` does not list, or a token the server refuses (HTTP 401 or 403); a cloud identity that does not resolve. A local server is "checked at first use": it only runs in a sandbox, and an OAuth server is skipped when doctor has no database to read its login from. The words are in [When it does not work](/docs/mcp-servers/logins/#when-it-does-not-work) | The client certificate expires within 14 days |
 | `mcp <server> <repo>` | The same, for an enabled repository's own server that differs from the org's | |
 | `mcp <server> skill <skill>` | | The skill's front matter names the server (`mcp:`), and the server's `skills` list does not name the skill: the list is a [limit](/docs/mcp-servers/), so the skill runs without the server's tools. An admin adds the skill to the server's `skills`, or the skill takes the server out of its `mcp` list. Also a skill from a repository's `.factory` that names a server whose list is in the org's `settings/mcp`, or whose name is on that list: the org's list covers no `.factory` skill, so an admin writes an entry for the server in the repository's own `settings/mcp`. Checked for the built-in skills and the org's, and with ` <repo>` at the end for an enabled repository's own skills and servers where they differ from the org's |
+| `mcp login <scope>/<server>` | | A stored OAuth login that no server signs in with any more, with the reason; remove it in Settings › MCP or with `kojo mcp logout` |
+| `mcp logins` | The logins cannot be read from the database | Logins are still sealed under a key of `secrets.previous_keys`: restart a kōjō server before that key is removed |
 | `credential <name>` | | An engine, a plugin or an MCP server, in the org or an enabled repository, uses the credential and `kojo.yaml` lists no `hosts` for it |
 | `chat <name>` | The chat tokens do not work | |
 | `dashboard sign-in` | Neither OIDC nor an API token is configured | OIDC is not configured; or `server.auth.session_secret` is not set |
@@ -494,6 +535,7 @@ These are the places where the build is weaker than the model above reads.
 - A plugin directory that is already fetched is not checked again. An earlier skill with a shell can write there, and so can an earlier run on a CLI that had the editing tools and no shell: the CLI's own write tool reaches any path in the sandbox. On `sbx` a plugin that names a credential fails at its fetch: the session fails with that reason and is not tried again, since sbx cannot give a sandbox a credential after it is created. Fetch the plugin from a source that needs no credential there.
 - A skill's limit stops a Codex run only after it. During a run the engine's `timeout` is the bound.
 - Provenance within a CLI's run is best effort.
+- A remote MCP server that signs in with OAuth acts as one account for every session that may use it, and kōjō sees a provider that mixes up sign-ins only when the provider sends `iss` ([MCP logins](#mcp-logins)). Disconnect revokes a login's tokens only where the provider has a revocation endpoint that answers; otherwise they stay valid at the provider until they expire there.
 
 ### Limits of the audit log and budgets
 

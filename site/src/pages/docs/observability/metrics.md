@@ -56,6 +56,7 @@ These are registered by the engine (`internal/core/metrics.go`). All counters st
 | `kojo_agent_runs_total` | counter | `engine`, `outcome` | Runs of a skill on a [coding-agent CLI](/docs/agents/). `outcome` is `ok`, `error`, `timeout`, `cancelled`, `step_limit`, `skill_limit`, `budget` or `unverified_tools`. |
 | `kojo_agent_run_seconds` | histogram | `engine` | How long a CLI ran for one attempt of a skill. |
 | `kojo_mcp_calls_total` | counter | `server`, `outcome` | Calls of [external MCP servers'](/docs/mcp-servers/) tools. `outcome` is `ok`, `tool_error` (the tool reported a failure), `failed` (no answer), `refused` (the tool is not listed for the server, or is not one the run was offered) or `dry_run`. |
+| `kojo_mcp_login_refresh_total` | counter | `server`, `outcome` | Refreshes of the stored [OAuth logins of MCP servers](/docs/mcp-servers/logins/#what-a-session-does-with-it). `outcome` is `ok`, `failed` (the provider did not answer or refused for a reason that may pass, another refusal, or the login could not be written) or `lost` (the provider refused the refresh token with `invalid_grant`, or a login without a refresh token expired: an admin connects the server again). |
 | `kojo_sandbox_startup_seconds` | histogram | `driver` | Time the driver took to create a sandbox. |
 | `kojo_pull_requests_opened_total` | counter | `draft` | Pull requests opened. |
 | `kojo_pull_requests_merged_total` | counter | none | Pull requests merged by the merge policy. |

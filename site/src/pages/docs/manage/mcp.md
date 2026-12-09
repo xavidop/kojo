@@ -59,7 +59,7 @@ Tokens are listed under `server.auth.tokens` in `kojo.yaml`, each with one role.
 | `viewer` | Read everything: sessions and their steps, skills, drafts, config and its history, schedules, evals, memory, the audit log |
 | `skill:edit` | Also create, edit, test and eval skill drafts |
 | `operator` | Also start, message and cancel sessions, activate drafts, change models, repositories and schedules, roll those back, and manage memory |
-| `admin` | Also change merge policy, egress limits, the limits per team and repository, the activation policy, the skills source and access, and export and apply the whole config |
+| `admin` | Also change merge policy, egress limits, the limits per team and repository, the activation policy, the skills source and access, export and apply the whole config, list and remove MCP servers' logins, and list the names of `kojo.yaml`'s credentials |
 
 A tool the role does not cover answers with the API's `403` and changes nothing. Each tool carries the MCP hints for read-only and destructive operations, so a client can ask before it runs one that changes something.
 
