@@ -433,6 +433,8 @@ Each line is a status (`ok`, `warn`, `FAIL` or `skip`), the name of the check an
 | `model provider <name>` | where the credentials came from, and `<model> answers`. One line per provider a tier, a fallback or the embedder uses. |
 | `model tier <tier>` | `<provider>/<model> answers` |
 | `chat <name>` | `tokens work` |
+| `knowledge` | `curation is off; flags are recorded`, or `N scope(s) curated` and, with `flags: false`, `flags are off`. It fails for each curate source of the organization's `settings/knowledge` that is not a `url` server of `settings/mcp`. It warns when curation is on with no `notify` or with a chat surface that is not configured, when it is on anywhere with no embedder (near duplicates are then found by text only), and for an approved proposal whose pull request is still open past the scope's `expire`. |
+| `knowledge <repo>` | The same findings for an enabled repository's own settings: its sources against its own servers, `git: pull_request` on a forge that is not configured, and its own `notify` and approved proposals. |
 | `dashboard sign-in` | `OIDC with <issuer>`. API tokens without OIDC are a warning. |
 | `session reports` | `links are signed with a key derived from server.auth.session_secret`. Without a session secret it is a warning: no link to a [shareable report](/docs/observability/reports/) is made. |
 
