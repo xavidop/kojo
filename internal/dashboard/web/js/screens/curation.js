@@ -34,8 +34,11 @@ export default function curation({ params }) {
     try {
       const res = await api.get(`/knowledge/proposals/${encodeURIComponent(params.id)}`);
       if (disposed) return;
+      // A quiet reload replaces what had focus: the heading takes it, not
+      // the page's body.
+      const had = root.contains(document.activeElement);
       set(root, view(res, choice, () => load(true)));
-      if (!quiet) landed();
+      if (!quiet || (had && !root.contains(document.activeElement))) landed();
       // While it is written, or an approval is at work on it, the page follows it.
       if (res.proposal.status === 'proposing' || res.proposal.approving) {
         timer = setTimeout(() => { if (!disposed) load(true); }, 5000);
