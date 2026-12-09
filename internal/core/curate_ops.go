@@ -534,9 +534,9 @@ func (c *opCheck) addition(k *candidate, raw store.CurationOp) string {
 	}
 	for _, ref := range k.op.Evidence {
 		if slices.Contains(c.in.SourceLinks[ref], link) {
-			// Stored as the source gave it. Mentions in it are defused by
-			// what writes it into a chat message or a pull request
-			// description, as every outside text is there.
+			// Stored as the source gave it, as the link of the memory the
+			// add makes. Nothing writes it into a chat message or a pull
+			// request description.
 			k.op.URL = link
 			return ""
 		}
