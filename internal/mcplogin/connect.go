@@ -179,6 +179,11 @@ type sealedLogin struct {
 	// secret included; nil for every other client (a client's secret is
 	// kojo.yaml's, read when it is sent).
 	Client *registration `json:"client,omitempty"`
+	// Lifetime is how long the access token lived when it was given (its
+	// answer's expires_in), which decides how early it is refreshed
+	// (loginMargin). Zero when the answer had no expires_in, and in a part
+	// sealed before 2026-12-09.
+	Lifetime time.Duration `json:"lifetime,omitempty"`
 }
 
 // loginAAD is the additional data of the row l's sealed part: its scope,
@@ -746,7 +751,12 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 	// The columns the seal binds (loginAAD), as the update writes them.
 	bound := store.MCPLogin{Scope: f.Scope, Server: f.Server, Resource: f.Resource, Issuer: f.Issuer,
 		ClientID: f.ClientID, Registration: p.Registration, TokenEndpoint: p.TokenEndpoint, RevocationEndpoint: p.RevocationEndpoint}
-	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client},
+	var lifetime time.Duration
+	if !tok.Expiry.IsZero() {
+		// x/oauth2 counts expires_in from its own clock, a moment ago.
+		lifetime = max(time.Until(tok.Expiry).Round(time.Second), 0)
+	}
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client, Lifetime: lifetime},
 		loginAAD(&bound))
 	if err != nil {
 		r.d.Log.Error("mcp login: the login could not be sealed", "server", f.Server, "scope", f.Scope, "err", errors.Unwrap(err))

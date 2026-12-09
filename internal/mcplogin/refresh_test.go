@@ -478,7 +478,7 @@ func TestTwentyDialsSendOneRefresh(t *testing.T) {
 func TestA401ForcesOneRefreshAndOneRetry(t *testing.T) {
 	e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
 	c, _ := e.works(t, "the dial")
-	require.False(t, e.r.due(e.row(t).Expiry), "the stored expiry is still ahead")
+	require.False(t, e.r.due(e.row(t).Expiry, refreshMargin), "the stored expiry is still ahead")
 	counts := e.fake.Requests()
 	e.fake.ExpireAll()
 	whoami(t, c)

@@ -50,6 +50,8 @@ const (
 const (
 	// refreshMargin is how much of an access token must be left for a
 	// request to be sent with it; with less, the login is refreshed first.
+	// A token that lives two minutes or less needs half its lifetime
+	// (loginMargin).
 	refreshMargin = time.Minute
 	// maxShownScope bounds the scope a 403's challenge asks for that the
 	// last failure repeats.
@@ -138,8 +140,9 @@ func (r *Resolver) sameClient(row *store.MCPLogin, o *config.MCPOAuth) bool {
 // in scope through its oauth block (Connect). It is used only when its row
 // is connected and matches the entry as it is now (match); nothing is
 // discovered at a dial. Its requests carry the access token, which is
-// refreshed under the row (renew) when less than a minute of it is left,
-// and once after a 401 for it. Without secrets.key, or with a row sealed
+// refreshed under the row (renew) when less of it is left than its
+// margin (loginMargin: a minute, or half the token's lifetime when that is
+// less), and once after a 401 for it. Without secrets.key, or with a row sealed
 // under a key kojo.yaml does not list, it is NoKey; any other login that
 // cannot be used is NotConnected with the note of a server not connected.
 // A database that fails is kōjō's own failure (no Kind).
@@ -168,7 +171,7 @@ func (r *Resolver) storedLogin(ctx context.Context, scope, name string, srv conf
 	if err != nil {
 		return nil, err
 	}
-	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == ""}
+	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == "", margin: loginMargin(s.Lifetime)}
 	a.seen.add(s.AccessToken, s.RefreshToken)
 	var regSecret []string
 	if s.Client != nil && s.Client.ClientSecret != "" {
@@ -197,10 +200,23 @@ func (r *Resolver) openLogin(l *store.MCPLogin) (sealedLogin, error) {
 }
 
 // due reports whether an access token that expires at expiry has less
-// than refreshMargin left. A zero expiry (the token answer had no
+// than margin left (loginMargin). A zero expiry (the token answer had no
 // expires_in) is never due: the token is used until a 401.
-func (r *Resolver) due(expiry time.Time) bool {
-	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < refreshMargin
+func (r *Resolver) due(expiry time.Time, margin time.Duration) bool {
+	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < margin
+}
+
+// loginMargin is how much of a stored login's access token that lived
+// lifetime when it was given must be left for it to be used: as for a
+// client credentials token (tokenMargin), the lesser of refreshMargin and
+// half its lifetime, so a token that lives a minute or less is not
+// refreshed before every request. Without a lifetime (no expires_in, or a
+// sealed part from before it was kept), refreshMargin.
+func loginMargin(lifetime time.Duration) time.Duration {
+	if lifetime <= 0 {
+		return refreshMargin
+	}
+	return tokenMargin(lifetime)
 }
 
 // renewGuard holds a dial's rules for renewing its token, the same for a
@@ -293,19 +309,22 @@ type storedAuth struct {
 	access string
 	expiry time.Time
 	bare   bool
+	// margin is how much of access must be left for it to be used
+	// (loginMargin).
+	margin time.Duration
 	// guard holds the dial's 401 and failed-renewal rules.
 	guard renewGuard
 }
 
 // Authorize sets the access token, renewed first when it is due. A token
 // with no refresh token is sent as it is until its expiry: in its last
-// minute there is nothing to renew it with, and at its expiry the renewal
+// margin there is nothing to renew it with, and at its expiry the renewal
 // finds the login lost.
 func (a *storedAuth) Authorize(req *http.Request) error {
 	a.mu.Lock()
-	token, expiry, bare := a.access, a.expiry, a.bare
+	token, expiry, bare, margin := a.access, a.expiry, a.bare, a.margin
 	a.mu.Unlock()
-	if a.r.due(expiry) && (!bare || !a.r.d.Now().Before(expiry)) {
+	if a.r.due(expiry, margin) && (!bare || !a.r.d.Now().Before(expiry)) {
 		var err error
 		if token, err = a.renew(req.Context(), token); err != nil {
 			return err
@@ -434,9 +453,11 @@ func shownScope(s string) bool {
 
 // renewal is what one renewal found, for after the row is let go.
 type renewal struct {
-	// token, refresh and expiry are the dial's tokens from now on.
+	// token, refresh and expiry are the dial's tokens from now on, and
+	// lifetime how long the access token lived when it was given.
 	token, refresh string
 	expiry         time.Time
+	lifetime       time.Duration
 	// outcome is what Deps.OnRefresh is told: ok, failed or lost; "" when
 	// nobody was asked.
 	outcome string
@@ -525,7 +546,7 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.d.Log.Info("mcp login: refreshed", "server", a.name, "scope", a.scope)
 	}
 	a.mu.Lock()
-	a.access, a.expiry, a.bare = res.token, res.expiry, res.refresh == ""
+	a.access, a.expiry, a.bare, a.margin = res.token, res.expiry, res.refresh == "", loginMargin(res.lifetime)
 	a.mu.Unlock()
 	a.guard.succeeded()
 	a.seen.add(res.token, res.refresh)
@@ -559,8 +580,8 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		res.fail = err
 		return errNoWrite
 	}
-	if s.AccessToken != used && !r.due(l.Expiry) {
-		res.token, res.refresh, res.expiry = s.AccessToken, s.RefreshToken, l.Expiry
+	if s.AccessToken != used && !r.due(l.Expiry, loginMargin(s.Lifetime)) {
+		res.token, res.refresh, res.expiry, res.lifetime = s.AccessToken, s.RefreshToken, l.Expiry, s.Lifetime
 		return errNoWrite
 	}
 	if s.RefreshToken == "" {
@@ -569,8 +590,8 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 			lose(l, lostExpired, res)
 			return nil
 		case s.AccessToken != used:
-			// The row's own token, in its last minute: used as it is.
-			res.token, res.expiry = s.AccessToken, l.Expiry
+			// The row's own token, in its last margin: used as it is.
+			res.token, res.expiry, res.lifetime = s.AccessToken, l.Expiry, s.Lifetime
 			return errNoWrite
 		}
 		res.fail = errNothingToRefresh
@@ -603,7 +624,7 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		// No refresh_token in the answer: the one sent stays valid.
 		got.refresh = s.RefreshToken
 	}
-	res.token, res.refresh, res.expiry, res.from = got.access, got.refresh, got.expiry, s
+	res.token, res.refresh, res.expiry, res.lifetime, res.from = got.access, got.refresh, got.expiry, got.lifetime, s
 	if err := r.writeRefresh(l, s, res); err != nil {
 		res.outcome, res.fail = outcomeFailed, r.logged(l.Scope, name, err)
 		return errNoWrite
@@ -619,7 +640,7 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 // Nothing else is written: the pending part of a sign-in under way is
 // left byte for byte.
 func (r *Resolver) writeRefresh(l *store.MCPLogin, s sealedLogin, res *renewal) error {
-	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: res.token, RefreshToken: res.refresh, AuthStyle: s.AuthStyle, Client: s.Client},
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: res.token, RefreshToken: res.refresh, AuthStyle: s.AuthStyle, Client: s.Client, Lifetime: res.lifetime},
 		loginAAD(l))
 	if err != nil {
 		return err
@@ -687,8 +708,10 @@ func (r *Resolver) lost(ctx context.Context, scope, name, reason string) {
 // refreshed is what a refresh's answer gave.
 type refreshed struct {
 	access, refresh string
-	// expiry is zero when the answer had no expires_in.
-	expiry time.Time
+	// expiry is zero when the answer had no expires_in; lifetime is its
+	// expires_in, then zero too.
+	expiry   time.Time
+	lifetime time.Duration
 }
 
 // refreshFailure is a refresh that gave no token: refused by kōjō before
@@ -863,7 +886,8 @@ func (r *Resolver) tokenAnswer(contentType string, body []byte) (refreshed, bool
 	}
 	got := refreshed{access: t.AccessToken, refresh: t.RefreshToken}
 	if n, err := t.ExpiresIn.Int64(); err == nil && n > 0 {
-		got.expiry = r.d.Now().Add(time.Duration(min(n, math.MaxInt32)) * time.Second)
+		got.lifetime = time.Duration(min(n, math.MaxInt32)) * time.Second
+		got.expiry = r.d.Now().Add(got.lifetime)
 	}
 	return got, true
 }

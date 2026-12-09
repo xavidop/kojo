@@ -169,7 +169,7 @@ flowchart TD
     K -- "no" --> B["Read the login's row"]
     B --> C{"Connected, made for the entry as it is now, sealed under a listed key?"}
     C -- "no" --> X
-    C -- "yes" --> D{"Less than a minute left on the access token, or, with no refresh token, past its expiry?"}
+    C -- "yes" --> D{"Less than a minute (or half its lifetime) left on the access token, or, with no refresh token, past its expiry?"}
     D -- "no" --> F["Send the request with the access token"]
     D -- "yes" --> E["Hold the row and refresh at the stored token endpoint, or take a newer token another server wrote; with no refresh token, the login is lost"]
     E -- "new token written" --> F
@@ -183,7 +183,7 @@ flowchart TD
     J --> H
 ```
 
-- **Refresh.** A token with less than a minute left is refreshed first, holding the login's row in Postgres for the refresh and the write, so several sessions and several kōjō servers refresh it once: whoever comes second takes the new token from the row. A token whose answer gave no expiry is used until the server answers `401`.
+- **Refresh.** A token with less than a minute left, or less than half its lifetime when it lives under two minutes, is refreshed first, holding the login's row in Postgres for the refresh and the write, so several sessions and several kōjō servers refresh it once: whoever comes second takes the new token from the row. A token whose answer gave no expiry is used until the server answers `401`.
 - **A `401`** renews the token once and sends the request again; that answer, a second `401` included, is the answer. A login without a refresh token has nothing to renew with: the request is sent once more only when the row holds another token than the one refused (a later Connect's), and otherwise the `401` is the answer.
 - **A refresh that may pass** (no answer, a timeout, `5xx`, `408`, `429`) changes nothing and fails only that dial or call.
 - **A lost grant.** When the provider refuses the refresh token with `invalid_grant`, or a login without a refresh token reaches its expiry, the login becomes `needs_login`, its tokens are dropped, and `mcp.login.lost` is audited by `kojo`. An admin connects the server again.
