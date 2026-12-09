@@ -179,3 +179,44 @@ func TestDiscardedTokensAreRevokedWithTheEntrysCertificate(t *testing.T) {
 		}
 	}
 }
+
+// A Disconnect while a sign-in's code is exchanged ends that sign-in,
+// unless a newer sign-in with the same client began before its tokens came
+// back: the row then holds that client's attempt again (holds), so the
+// older sign-in's login is stored and nothing is revoked. A dynamic
+// registration goes with the deleted row, so the newer sign-in registers
+// another client and the older one's tokens are discarded.
+func TestASignInBegunAfterADisconnectWithTheSameClientKeepsTheOlderOne(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		o      mcplogintest.Options
+		oauth  config.MCPOAuth
+		stored bool
+	}{
+		{"a client_id", mcplogintest.Options{PublicClients: []string{"kojo-public"}}, config.MCPOAuth{ClientID: "kojo-public"}, true},
+		{"a dynamic registration", mcplogintest.Options{}, config.MCPOAuth{Registration: config.RegistrationDynamic}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newConnect(t, tc.o, tc.oauth, Deps{})
+			s := e.begin(t)
+			q := e.approve(t, s)
+			from := len(e.fake.Seen())
+			e.st.setUpdate(onCall(2, func() {
+				_, err := e.r.Disconnect(ctx, store.ScopeOrg, "tracker", "ana@acme.test")
+				require.NoError(t, err)
+				e.begin(t)
+			}))
+			got := e.finish(s, q, ana).Result
+			if !tc.stored {
+				assert.Equal(t, ResultState, got)
+				assert.Len(t, e.revocations(from), 2, "the older sign-in's tokens are revoked")
+				assert.NotEqual(t, store.MCPLoginConnected, e.row(t).Status)
+				return
+			}
+			assert.Equal(t, ResultConnected, got)
+			assert.Empty(t, e.revocations(from))
+			assert.Equal(t, store.MCPLoginConnected, e.row(t).Status, "the older sign-in's login is stored")
+		})
+	}
+}
