@@ -80,6 +80,10 @@ func TestKnowledgeObjectIsGuarded(t *testing.T) {
 	refuse(org, source("jira"), "jira is not a server of settings/mcp")
 	refuse(repo, map[string]any{"flags": false}, "flags is the organization's key")
 	refuse(org, map[string]any{"git": "pull_request"}, "git is a repository's key")
+	// A refusal for the scope comes with the object's own errors, so one
+	// answer names them all.
+	refuse(org, map[string]any{"git": "pull_request", "curate": map[string]any{"cooldown": "30m"}}, "git is a repository's key")
+	assert.Contains(t, refused.Error, "curate.cooldown: 30m0s is outside 1h0m0s to 168h0m0s")
 
 	var ok map[string]any
 	assert.Equal(t, http.StatusOK, e.call(adminTok, "PUT", org, map[string]any{"content": source("notion")}, &ok), "%v", ok)
@@ -90,16 +94,20 @@ func TestKnowledgeObjectIsGuarded(t *testing.T) {
 
 	// A revision written past the API is not rolled back to.
 	ctx := context.Background()
-	for _, bad := range []config.KnowledgeSettings{
-		{Curate: config.CurateSettings{Sources: []config.CurateSource{{Server: "github-tools"}}}},
-		{Git: config.KnowledgeGitPR},
+	for _, bad := range []struct {
+		object config.KnowledgeSettings
+		reason string
+	}{
+		{config.KnowledgeSettings{Curate: config.CurateSettings{Sources: []config.CurateSource{{Server: "github-tools"}}}},
+			"settings/knowledge of org: curate.sources[0]: github-tools is a command server"},
+		{config.KnowledgeSettings{Git: config.KnowledgeGitPR}, "settings/knowledge of org: git is a repository's key"},
 	} {
-		rev, err := e.cfg.Put(ctx, store.ScopeOrg, config.ObjKnowledge, bad, "test", "")
+		rev, err := e.cfg.Put(ctx, store.ScopeOrg, config.ObjKnowledge, bad.object, "test", "")
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, e.call(adminTok, "PUT", org, map[string]any{"content": map[string]any{}}, &ok))
 		refused.Error = ""
 		assert.Equal(t, http.StatusBadRequest, e.call(adminTok, "POST", "/api/v1/revisions/"+rev.ID+"/activate", nil, &refused))
-		assert.NotEmpty(t, refused.Error)
+		assert.Contains(t, refused.Error, bad.reason)
 		cur, _ := e.cfg.Active(store.ScopeOrg, config.ObjKnowledge)
 		assert.JSONEq(t, `{}`, string(cur.Content), "the rollback changed nothing")
 	}
@@ -117,7 +125,7 @@ func TestKnowledgeObjectIsGuarded(t *testing.T) {
 	}
 	code, msg := apply(object("repo:"+api, config.ObjKnowledge, map[string]any{"flags": false}))
 	assert.Equal(t, http.StatusBadRequest, code)
-	assert.Contains(t, msg, "flags is the organization's key")
+	assert.Contains(t, msg, "settings/knowledge of repo:"+api+": flags is the organization's key", "the refusal names the scope")
 	code, msg = apply(object("org", config.ObjKnowledge, source("github-tools")))
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Contains(t, msg, "github-tools is a command server")

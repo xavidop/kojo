@@ -223,7 +223,12 @@ func (s *Server) guard(ctx context.Context, id *Identity, scope, object string, 
 			problems = append(problems, err.Error())
 		}
 		if len(problems) > 0 {
-			return bad("settings/knowledge: " + strings.Join(problems, "; "))
+			// With the object's own errors, which PutRaw would report
+			// next, so that one answer names them all.
+			if err := next.Validate(); err != nil {
+				problems = append(problems, strings.Split(err.Error(), "\n")...)
+			}
+			return bad(fmt.Sprintf("settings/knowledge of %s: %s", scope, strings.Join(problems, "; ")))
 		}
 	}
 	return nil
