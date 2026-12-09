@@ -7,9 +7,12 @@ import (
 	"regexp"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode"
 
 	"github.com/spf13/cobra"
+
+	"github.com/xavidop/kojo/internal/client"
 )
 
 func agentsCmd(g *globals) *cobra.Command {
@@ -112,6 +115,133 @@ characters from them. --json prints them as they came.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the server's JSON")
 	cmd.Flags().StringVar(&scope, "scope", "org", "org or repo:<forge>/<owner>/<name>")
+	return cmd
+}
+
+func mcpLoginsCmd(g *globals) *cobra.Command {
+	var asJSON bool
+	var scope string
+	cmd := &cobra.Command{
+		Use: "logins", Args: cobra.NoArgs,
+		Short: "List the logins of MCP servers that sign in with OAuth or client credentials",
+		Long: `List the login of each server of settings/mcp that signs in with OAuth or
+client credentials: its status (connected, not_connected, needs_login or
+no_key), the account, who connected it and when, and when its token expires.
+--scope is org or repo:<forge>/<owner>/<name> (a repository's servers merged
+over the org's); without it, the org's logins. Under "Logins without a
+server:" come the stored logins that no server signs in with any more, with
+the reason: of every scope without --scope, of that scope with it. Remove
+one with kojo mcp logout. The last line says when kojo.yaml has no
+secrets.key, without which no login is kept.
+
+It reads what the server stored and asks no MCP server. No token or secret
+is shown. Connecting a server is done in the dashboard (Settings › MCP).
+Needs the admin role.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := g.client()
+			if err != nil {
+				return err
+			}
+			l, err := c.MCPLogins(cmd.Context(), scope)
+			if err != nil {
+				return remoteErr(err)
+			}
+			if asJSON {
+				g.println(strings.TrimSpace(string(l.Raw)))
+				return nil
+			}
+			printLogins(g.out, l, scope)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the server's JSON")
+	cmd.Flags().StringVar(&scope, "scope", "", "org or repo:<forge>/<owner>/<name>; empty for the org's logins and every scope's logins without a server")
+	return cmd
+}
+
+// printLogins writes the logins of scope as a table, then the logins
+// without a server, then a line when there is no secrets key.
+func printLogins(out io.Writer, l *client.MCPLogins, scope string) {
+	if len(l.Logins) == 0 {
+		if scope == "" {
+			scope = "org"
+		}
+		row(out, "no MCP server of %s signs in with OAuth or client credentials\n", plain(scope))
+	} else {
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		rowln(w, "SERVER\tSCOPE\tSTATUS\tACCOUNT\tBY\tSINCE\tEXPIRES")
+		for _, s := range l.Logins {
+			row(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", cell(s.Server), cell(s.Scope), cell(s.Status), cell(s.Account),
+				cell(s.ConnectedBy), when(s.ConnectedAt), when(s.Expiry))
+		}
+		_ = w.Flush()
+	}
+	if len(l.Leftovers) > 0 {
+		rowln(out)
+		rowln(out, "Logins without a server:")
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		rowln(w, "SERVER\tSCOPE\tBY\tSINCE\tREASON")
+		for _, s := range l.Leftovers {
+			row(w, "%s\t%s\t%s\t%s\t%s\n", cell(s.Server), cell(s.Scope), cell(s.ConnectedBy), when(s.ConnectedAt), cell(s.Reason))
+		}
+		_ = w.Flush()
+	}
+	if !l.SecretsKey {
+		rowln(out)
+		rowln(out, "no secrets key: set secrets.key in kojo.yaml")
+	}
+}
+
+// cell is s for a table: plain, on one line, and - when empty.
+func cell(s string) string {
+	s = oneLine(plain(s), 80)
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// when is t in UTC for a table, and - when it is not set.
+func when(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func mcpLogoutCmd(g *globals) *cobra.Command {
+	scope := "org"
+	cmd := &cobra.Command{
+		Use: "logout <server>", Args: cobra.ExactArgs(1),
+		Short: "Remove the login of an MCP server and revoke its tokens",
+		Long: `Remove the login of the MCP server called <server> kept under --scope (org,
+the default, or repo:<forge>/<owner>/<name>), a login without a server
+included, and revoke its tokens at the provider where it has a revocation
+endpoint. It says whether they were revoked. Sessions then cannot call the
+server until an admin connects it again in the dashboard (Settings › MCP).
+No login of that name exits 1. Needs the admin role.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := g.client()
+			if err != nil {
+				return err
+			}
+			server := args[0]
+			if scope == "" {
+				scope = "org"
+			}
+			revoked, err := c.MCPLogout(cmd.Context(), scope, server)
+			if err != nil {
+				return remoteErr(err)
+			}
+			if revoked {
+				g.printf("removed the login of %s (%s); its tokens were revoked at the provider\n", server, scope)
+			} else {
+				g.printf("removed the login of %s (%s); they were not revoked at the provider\n", server, scope)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&scope, "scope", scope, "org or repo:<forge>/<owner>/<name>")
 	return cmd
 }
 

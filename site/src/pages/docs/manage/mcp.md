@@ -176,6 +176,9 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
 | `kojo_agents` | `repo` (optional) | Lists the coding-agent engines that apply to the org, or to the repository: `kojo` and each configured CLI, with its skills, whether it is the default, and doctor's verdict. A verdict is kept for 60 seconds. | `operator` |
 | `kojo_mcp_servers` | `scope` (optional: `org` or `repo:forge/owner/name`) | Lists the external MCP servers that apply in the scope, with the tools each `url` server offers now. A server that cannot be reached has no tools and an error. Credentials are not shown. | `admin` |
+| `kojo_mcp_logins` | `scope` (optional: `org` or `repo:forge/owner/name`) | Lists the login of each MCP server of the scope that signs in with OAuth or client credentials, with its status (`connected`, `not_connected`, `needs_login` or `no_key`); the stored logins no server signs in with any more, with the reason (of every scope when `scope` is left out); and whether `kojo.yaml` sets `secrets.key`. It reads what kōjō stored, asks no server, and shows no token or secret. | `admin` |
+| `kojo_mcp_login_remove` | `server` (required), `scope` (`org` by default) | Removes the login of an MCP server, or a login without a server, and revokes its tokens at the provider when the provider has a revocation endpoint. The answer says whether they were revoked. | `admin` |
+| `kojo_credentials` | none | Lists the names, types and hosts of `kojo.yaml`'s credentials, never a value. | `admin` |
 | `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
 
 ## What it looks like in use
@@ -207,6 +210,7 @@ Changing a setting is two calls: read the object, send it back with the change. 
 ## What MCP does not do
 
 - Sign-in. The token comes from `kojo.yaml`; MCP has no OIDC flow.
+- Connecting an MCP server that signs in with OAuth. An admin does it in the [dashboard](/docs/manage/dashboard/#coding-agent-engines-and-mcp-servers) (Settings › MCP), because the sign-in happens in that admin's browser and comes back to it. `kojo_mcp_logins` shows the login, and `kojo_mcp_login_remove` removes it.
 - Approvals of the merge policy. A merge or a pull request that waits for a person is decided in chat, and a skill proposal kōjō made is approved in the dashboard. A session's [plan](/docs/plan-first/) is the exception: `kojo_plan_approve` and `kojo_plan_decline` decide it.
 - Setup. `kojo setup`, `kojo migrate` and `kojo config validate` work on a machine, not through a running server, so they stay in the [CLI](/docs/cli/).
 - A session's report page as a file. `GET /api/v1/sessions/{id}/report` is a download, like the audit export; use `kojo sessions report --html`, or open a link `kojo_session_report_link` made.
