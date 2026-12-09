@@ -291,7 +291,8 @@ func knowledgeCurateCmd(g *globals) *cobra.Command {
 			}
 			g.printf("Proposal %s (%s) is being written by session %s\n", cell(body.Proposal.ID, 40), cell(body.Proposal.Scope, 60), cell(body.Session.ID, 40))
 			g.printf("Follow the session: %s/sessions/%s\n", strings.TrimSuffix(g.server, "/"), url.PathEscape(body.Session.ID))
-			g.printf("It waits for a person to approve or reject it in the dashboard.\n")
+			g.printf("It waits for a person to approve or reject it in the dashboard: %s/memory/proposals/%s\n",
+				strings.TrimSuffix(g.server, "/"), url.PathEscape(body.Proposal.ID))
 			return nil
 		},
 	}

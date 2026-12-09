@@ -171,6 +171,7 @@ func TestKnowledgeCurate(t *testing.T) {
 	assert.Contains(t, out, "cur_3")
 	assert.Contains(t, out, "ses_7")
 	assert.Contains(t, out, srv.URL+"/sessions/ses_7")
+	assert.Contains(t, out, srv.URL+"/memory/proposals/cur_3", "the proposal's page, where a person decides it")
 
 	// The default scope is the organization's.
 	code, _, errOut = run(t, at...)
