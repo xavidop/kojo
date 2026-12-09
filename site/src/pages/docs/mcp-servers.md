@@ -147,7 +147,7 @@ A tool list says what a server can do, not what lives behind it: which Linear te
 ## Look at them
 
 <figure>
-  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: the tracker server with its URL, the Login select set to OAuth sign-in, the Client and Client ID fields, a client certificate select, and a state line saying connected as kojo-bot, by ana@acme.test, with the buttons Connect again and Disconnect, above a checklist of the tools the server offers and the skills that may use it." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: the tracker server with its note line, which says there is no note yet and links to Memory, Sources to write one, then its URL, the Login select set to OAuth sign-in, the Client and Client ID fields, a client certificate select, and a state line saying connected as kojo-bot, by ana@acme.test, with the buttons Connect again and Disconnect, above a checklist of the tools the server offers and the skills that may use it, and the object's history on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Settings, MCP servers: a server that signs in with OAuth, connected.</figcaption>
 </figure>
 
