@@ -261,3 +261,260 @@ console.log(JSON.stringify({
 	assert.Equal(t, "The source linear says what to look for in 501 characters: at most 500.", got.Problems[3])
 	assert.Equal(t, "linear is a source twice: keep one row for it.", got.Problems[4])
 }
+
+// The Memory page sends the API only what it offers itself: a kind of the
+// team view's select (never source, which the API refuses with q, nor an
+// unknown one), an enabled repository, a skill's name, a flag status of
+// the select, retired as the checkbox writes it. Anything else of the
+// address is dropped, and the page shows its default for it.
+func TestKnowledgeUIMemoryFiltersKeepOnlyWhatThePageOffers(t *testing.T) {
+	type filters struct {
+		Tab     string `json:"tab"`
+		View    string `json:"view"`
+		Repo    string `json:"repo"`
+		Skill   string `json:"skill"`
+		Kind    string `json:"kind"`
+		Retired bool   `json:"retired"`
+		Q       string `json:"q"`
+		Status  string `json:"status"`
+	}
+	var got []filters
+	runJS(t, "components/knowledge.js's memoryFilters", `const { memoryFilters } = await import('./components/knowledge.js');
+const repos = ['github/acme/api', 'github/acme/web'];
+const f = (qs, r = repos) => memoryFilters(new URLSearchParams(qs), r);
+console.log(JSON.stringify([
+  f(''),
+  f('kind=source&q=deploys'),
+  f('kind=bogus'),
+  f('kind=procedure&repo=github/acme/api&skill=fix-bug&q=%20tests%20'),
+  f('view=mine&kind=fact&retired=1&q=mine'),
+  f('view=lessons&kind=fact'),
+  f('retired=1&q=deploys'),
+  f('retired=true'),
+  f('tab=flags&status=bogus&repo=github/evil/x&skill=Fix%20Bug&about=memory&limit=9999'),
+  f('tab=flags&status=all'),
+  f('tab=flags&status=dismissed&repo=github/acme/web'),
+  f('tab=sources&repo=github/acme/api', null),
+  f('tab=bogus&view=bogus'),
+]));`, &got)
+	def := filters{Tab: "memories", View: "team", Status: "open"}
+	with := func(change func(*filters)) filters {
+		f := def
+		change(&f)
+		return f
+	}
+	require.Len(t, got, 13)
+	assert.Equal(t, def, got[0])
+	assert.Equal(t, with(func(f *filters) { f.Q = "deploys" }), got[1], "kind=source is never sent, so q is never sent with it")
+	assert.Equal(t, def, got[2], "an unknown kind is dropped")
+	assert.Equal(t, with(func(f *filters) { f.Kind, f.Repo, f.Skill, f.Q = "procedure", "github/acme/api", "fix-bug", "tests" }), got[3])
+	assert.Equal(t, with(func(f *filters) { f.View, f.Q = "mine", "mine" }), got[4], "a person's own memories have no kind select and no retired ones")
+	assert.Equal(t, with(func(f *filters) { f.View = "lessons" }), got[5], "the lessons view has no kind select")
+	assert.Equal(t, with(func(f *filters) { f.Retired = true }), got[6], "retired memories are listed, not searched")
+	assert.Equal(t, def, got[7], "the checkbox writes retired=1")
+	assert.Equal(t, with(func(f *filters) { f.Tab = "flags" }), got[8], "an unknown status, repository and skill name are dropped, and about and limit are not read")
+	assert.Equal(t, with(func(f *filters) { f.Tab, f.Status = "flags", "all" }), got[9])
+	assert.Equal(t, with(func(f *filters) { f.Tab, f.Status, f.Repo = "flags", "dismissed", "github/acme/web" }), got[10])
+	assert.Equal(t, with(func(f *filters) { f.Tab = "sources" }), got[11], "a repository is dropped when the enabled ones could not be read")
+	assert.Equal(t, def, got[12])
+}
+
+// The banner of a decided proposal names who did what and when from the
+// answer's own fields: an approval in git mode is decided_by at
+// updated_at; a pull request that merged or closed is closed_at, with the
+// approver beside it and no time of approval (which the answer no longer
+// has); a person's rejection is decided_by at closed_at with the reason;
+// an expiry names nobody.
+func TestKnowledgeUIOutcomeWordsNameWhoDidWhatAndWhen(t *testing.T) {
+	type banner struct {
+		Kind  string `json:"kind"`
+		Title string `json:"title"`
+		Text  string `json:"text"`
+	}
+	var got map[string]banner
+	runJS(t, "components/knowledge.js's outcomeWords", `const { outcomeWords } = await import('./components/knowledge.js');
+const words = (p) => {
+  const o = outcomeWords(p);
+  if (!o) return null;
+  const text = o.parts.map((x) => (typeof x === 'string' ? x : x.time ? '<' + x.time + '>' : x.pr ? '<pr>' : x.quote ? '<q:' + x.quote + '>' : '<?>')).join('');
+  return { kind: o.kind, title: o.title, text };
+};
+const pr = { number: 12, url: 'https://github.test/acme/api/pull/12' };
+console.log(JSON.stringify({
+  waiting: words({ status: 'approved', git: true, decided_by: 'ana@acme.test', updated_at: 'T1', pull_request: pr,
+    operations: [{ id: 'O1', op: 'file', decision: 'approved' }] }),
+  nobody: words({ status: 'approved', git: true, updated_at: 'T1', pull_request: pr }),
+  store: words({ status: 'applied', git: false, decided_by: 'ana@acme.test', updated_at: 'T2', closed_at: 'T2',
+    operations: [{ id: 'O1', op: 'merge', decision: 'applied' }] }),
+  merged: words({ status: 'applied', git: true, decided_by: 'ana@acme.test', updated_at: 'T3', closed_at: 'T3', pull_request: pr,
+    operations: [{ id: 'O1', op: 'file', decision: 'applied' }] }),
+  part: words({ status: 'partly_applied', git: true, decided_by: 'ana@acme.test', closed_at: 'T4', pull_request: pr,
+    operations: [{ id: 'O1', op: 'file', decision: 'applied' }, { id: 'O2', op: 'dismiss', decision: 'declined' }] }),
+  closed: words({ status: 'rejected', git: true, decided_by: 'ana@acme.test', reason: 'its pull request was closed without merging',
+    closed_at: 'T5', pull_request: pr, operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'declined' }] }),
+  rejected: words({ status: 'rejected', git: true, decided_by: 'bo@acme.test', reason: 'The two memories differ on purpose.',
+    closed_at: 'T6', pull_request: pr, operations: [{ id: 'O1', op: 'file' }] }),
+  bare: words({ status: 'rejected', git: false, decided_by: 'bo@acme.test', reason: 'They differ on purpose', closed_at: 'T8', operations: [] }),
+  expired: words({ status: 'expired', closed_at: 'T7', note: 'Nobody decided it within 336h0m0s: nothing was applied.', operations: [{ id: 'O1', op: 'merge' }] }),
+  ready: words({ status: 'ready', operations: [] }),
+}));`, &got)
+	assert.Equal(t, banner{Title: "Approved: it waits for its pull request",
+		Text: "ana@acme.test approved it <T1>. It is applied when <pr> merges into the default branch; closing it unmerged applies nothing."}, got["waiting"])
+	assert.Equal(t, "A person approved it <T1>. It is applied when <pr> merges into the default branch; closing it unmerged applies nothing.", got["nobody"].Text)
+	assert.Equal(t, banner{Kind: "ok", Title: "Applied", Text: "ana@acme.test approved it <T2>, and it was applied then."}, got["store"])
+	assert.Equal(t, banner{Kind: "ok", Title: "Applied", Text: "Applied <T3>, when <pr> merged. ana@acme.test approved it."}, got["merged"],
+		"the merge's time is not the approval's")
+	assert.Equal(t, banner{Kind: "ok", Title: "Partly applied",
+		Text: "Applied in part <T4>, when <pr> merged. ana@acme.test approved it. The operations that were not applied are struck through below, each with the reason."}, got["part"])
+	assert.Equal(t, banner{Title: "Its pull request was closed without merging",
+		Text: "ana@acme.test approved it; <pr> was then closed without merging <T5>, so nothing was applied."}, got["closed"],
+		"the approver did not turn it down")
+	assert.Equal(t, banner{Title: "Rejected",
+		Text: "bo@acme.test turned it down <T6>: <q:The two memories differ on purpose.> The next pass reads the reason."}, got["rejected"])
+	assert.Equal(t, "bo@acme.test turned it down <T8>: <q:They differ on purpose>. The next pass reads the reason.", got["bare"].Text)
+	assert.Equal(t, banner{Title: "Expired", Text: "Expired <T7>. Nobody decided it within 336h0m0s: nothing was applied."}, got["expired"])
+	assert.Equal(t, banner{}, got["ready"], "a ready proposal with no note has no banner")
+}
+
+// A ticked operation whose box a person emptied stops the approval, with
+// the reason at that operation, and nothing is sent: the server keeps
+// kōjō's text for an empty field, and cannot remove a topic.
+func TestKnowledgeUIAnEmptiedBoxStopsTheApproval(t *testing.T) {
+	var got []any
+	runJS(t, "components/knowledge.js's approvalProblems and selection", `const { approvalProblems, selection } = await import('./components/knowledge.js');
+const p = { git: false, operations: [
+  { id: 'O1', op: 'merge', content: 'Releases are cut on Tuesdays.', topic: 'release' },
+  { id: 'O2', op: 'add', content: 'Hotfixes branch from the release tag.' },
+  { id: 'O3', op: 'for_people', flag: 'flag_1', content: 'Change the runbook.' },
+  { id: 'O4', op: 'retire', ids: ['mem_1'] },
+] };
+const git = { git: true, operations: [{ id: 'O1', op: 'note', server: 'linear', content: 'Search the project.' }] };
+console.log(JSON.stringify([
+  approvalProblems(p, ['O1'], { O1: { content: '   ' } }),
+  approvalProblems(p, ['O1'], { O1: { topic: '' } }),
+  approvalProblems(p, ['O2'], { O2: { topic: '' } }),
+  approvalProblems(p, ['O3'], { O3: { content: '' } }),
+  approvalProblems(p, ['O2'], { O1: { content: '' } }),
+  approvalProblems(p, ['O4'], { O4: { content: '' } }),
+  approvalProblems(git, ['O1'], { O1: { content: '' } }),
+  approvalProblems(p, ['O1'], { O1: { content: 'Releases are cut every Tuesday.', topic: 'releases' } }),
+  selection(p, ['O1', 'O3'], { O1: { content: '' } }),
+  selection(p, ['O1', 'O2', 'O3', 'O4'], { O3: { content: ' ' } }),
+  selection(p, ['O1', 'O3'], { O1: { content: 'Releases are cut every Tuesday.' } }),
+]));`, &got)
+	require.Len(t, got, 11)
+	assert.Equal(t, map[string]any{"O1": "The text is empty: write it, or untick the operation. An empty box would store kōjō’s text, which this page no longer shows."}, got[0])
+	assert.Equal(t, map[string]any{"O1": "The topic is empty, and a topic cannot be removed here: write one, or untick the operation."}, got[1])
+	assert.Equal(t, map[string]any{}, got[2], "a topic kōjō left empty and the box left empty is no change")
+	assert.Equal(t, map[string]any{"O3": "The text is empty: write it, or untick “Handed over”. An empty box would store kōjō’s text, which this page no longer shows."}, got[3])
+	assert.Equal(t, map[string]any{}, got[4], "an operation that is not ticked is not approved")
+	assert.Equal(t, map[string]any{}, got[5], "a retire has no box")
+	assert.Equal(t, map[string]any{}, got[6], "in git mode a note has no box here")
+	assert.Equal(t, map[string]any{}, got[7])
+	assert.Nil(t, got[8], "nothing is sent while a ticked box is empty")
+	assert.Nil(t, got[9], "approving all sends nothing either")
+	assert.Equal(t, map[string]any{"operations": []any{"O1", "O3"},
+		"edits": map[string]any{"O1": map[string]any{"content": "Releases are cut every Tuesday."}}}, got[10])
+}
+
+// One rule says which clicks on a link the router follows in place, for
+// the router and for a dialog that closes when the page changes: a link
+// of the dashboard, with the main button and no modifier, that no other
+// handler took; not the server's /api/ and /auth/ paths, another origin,
+// a target or a download.
+func TestKnowledgeUIAppLinkIsTheRoutersRule(t *testing.T) {
+	var got map[string]any
+	runJS(t, "router.js's appLink", `const { appLink } = await import('./router.js');
+const here = 'https://kojo.example/memory?tab=sources';
+const link = (href, attrs = {}) => ({ href, target: attrs.target || '', hasAttribute: (n) => n === 'download' && !!attrs.download });
+const click = (a, e = {}) => ({ defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false,
+  target: { closest: (sel) => (sel === 'a[href]' ? a : null) }, ...e });
+console.log(JSON.stringify({
+  app: appLink(click(link('/sessions/ses_1?step=st_2#top')), here),
+  absolute: appLink(click(link('https://kojo.example/memory/proposals/cur_1')), here),
+  api: appLink(click(link('/api/v1/memory')), here),
+  auth: appLink(click(link('https://kojo.example/auth/logout')), here),
+  other: appLink(click(link('https://github.test/acme/api/pull/12')), here),
+  ctrl: appLink(click(link('/sessions'), { ctrlKey: true }), here),
+  meta: appLink(click(link('/sessions'), { metaKey: true }), here),
+  shift: appLink(click(link('/sessions'), { shiftKey: true }), here),
+  alt: appLink(click(link('/sessions'), { altKey: true }), here),
+  middle: appLink(click(link('/sessions'), { button: 1 }), here),
+  prevented: appLink(click(link('/sessions'), { defaultPrevented: true }), here),
+  blank: appLink(click(link('/sessions', { target: '_blank' })), here),
+  download: appLink(click(link('/sessions', { download: true })), here),
+  none: appLink(click(null), here),
+}));`, &got)
+	assert.Equal(t, "/sessions/ses_1?step=st_2", got["app"])
+	assert.Equal(t, "/memory/proposals/cur_1", got["absolute"])
+	for _, k := range []string{"api", "auth", "other", "ctrl", "meta", "shift", "alt", "middle", "prevented", "blank", "download", "none"} {
+		assert.Nil(t, got[k], k)
+	}
+}
+
+// Settings › Knowledge reads a duration's hours exactly, and saves the
+// hours a box holds exactly as typed, which settings/knowledge takes as a
+// Go duration; what is not a number of hours within the key's bounds is
+// said at the box and stops the save, where it used to be rounded to
+// whole hours without a word.
+func TestKnowledgeUIDurationsAreNotRounded(t *testing.T) {
+	var got map[string]any
+	runJS(t, "settings/knowledge.js's hours, durationOf and problems", `const { hours, durationOf, problems } = await import('./settings/knowledge.js');
+const every = { min: 24, max: 720 };
+console.log(JSON.stringify({
+  hours: ['168h0m0s', '36h30m0s', '36.5h', '90m', '1h30m', '', '0s', 'soon', '12', '1h30', undefined].map((d) => hours(d) ?? null),
+  oneSecond: hours('1h0m1s') === 1 + 1 / 3600,
+  durations: ['', ' 48 ', '36.5', '24', '720', '720.5', '23.5', '1e3', '-48', '48h', undefined].map((t) => durationOf(t, every)),
+  problems: [
+    problems({ sources: [], durationErrors: { cooldown: '0.5 hours is outside 1 to 168.' } }),
+    problems({ sources: [], durationErrors: { every: '' } }),
+  ],
+}));`, &got)
+	assert.Equal(t, []any{168.0, 36.5, 36.5, 1.5, 1.5, nil, nil, nil, nil, nil, nil}, got["hours"])
+	assert.Equal(t, true, got["oneSecond"], "hours are not rounded")
+	bad := map[string]any{"error": "Write a number of hours from 24 to 720."}
+	assert.Equal(t, []any{
+		map[string]any{"value": ""},
+		map[string]any{"value": "48h"},
+		map[string]any{"value": "36.5h"},
+		map[string]any{"value": "24h"},
+		map[string]any{"value": "720h"},
+		map[string]any{"error": "720.5 hours is outside 24 to 720."},
+		map[string]any{"error": "23.5 hours is outside 24 to 720."},
+		bad, bad, bad,
+		bad,
+	}, got["durations"])
+	assert.Equal(t, []any{"Cooldown: 0.5 hours is outside 1 to 168.", ""}, got["problems"])
+}
+
+// Which operations a person edits on the page, the words and colour of
+// each status of a curator's proposal, and why a pass ran.
+func TestKnowledgeUIEditableStatusAndWhy(t *testing.T) {
+	var got map[string]any
+	runJS(t, "components/knowledge.js's editable, curationStatus and whyWords", `const k = await import('./components/knowledge.js');
+const row = { git: false };
+const git = { git: true };
+const ops = ['merge', 'rewrite', 'add', 'note', 'retire', 'dismiss', 'file', 'remove_file', 'for_people', 'bogus'];
+console.log(JSON.stringify({
+  row: ops.map((op) => k.editable(row, { op })),
+  git: ops.map((op) => k.editable(git, { op })),
+  none: k.editable(row, undefined),
+  status: ['proposing', 'ready', 'approved', 'applied', 'partly_applied', 'rejected', 'nothing_to_propose', 'failed', 'expired', 'some_new', '', 'constructor']
+    .map((s) => k.curationStatus(s)),
+  why: [{ why: 'flag' }, { why: 'unreviewed' }, { why: 'time' }, { why: 'manual', requested_by: 'ana@acme.test' }, { why: 'manual' }, { why: 'new_reason' }, {}, null]
+    .map((c) => k.whyWords(c)),
+}));`, &got)
+	assert.Equal(t, []any{true, true, true, true, false, false, false, false, true, false}, got["row"])
+	assert.Equal(t, []any{false, false, false, false, false, false, false, false, true, false}, got["git"],
+		"in git mode only a for_people item's text is edited here: the rest is edited in the pull request")
+	assert.Equal(t, false, got["none"])
+	assert.Equal(t, []any{
+		[]any{"being written", "signal"}, []any{"ready for review", "warn"}, []any{"waits for its pull request", "ink"},
+		[]any{"applied", "ok"}, []any{"partly applied", "ok"}, []any{"rejected", "line"}, []any{"nothing to propose", "line"},
+		[]any{"failed", "fail"}, []any{"expired", "line"}, []any{"some new", "line"}, []any{"unknown", "line"}, []any{"constructor", "line"},
+	}, got["status"])
+	assert.Equal(t, []any{
+		"flags no pass had read", "memories no pass had reviewed", "time since the last pass, with memories added since",
+		"asked for by ana@acme.test", "asked for by hand", "new_reason", "the periodic check", "the periodic check",
+	}, got["why"])
+}

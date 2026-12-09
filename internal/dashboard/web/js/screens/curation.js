@@ -14,8 +14,8 @@ import { openDialog } from '../components/dialog.js';
 import { toast } from '../components/toast.js';
 import { relative, shortDateTime } from '../format.js';
 import {
-  curationStatus, editable, evidenceLabel, groupOperations, hasTopic, lineDiff, memoryFile, opLabel,
-  origin, proposalPath, replacedBy, scopeName, selection, sourceStep, whyWords,
+  approvalProblems, curationStatus, editable, evidenceLabel, groupOperations, hasTopic, lineDiff, memoryFile, opLabel,
+  origin, outcomeWords, proposalPath, replacedBy, scopeName, selection, sourceStep, whyWords,
 } from '../components/knowledge.js';
 
 const MAX_REASON = 600;
@@ -77,42 +77,20 @@ function view(res, choice, reload) {
     decision(ctx)));
 }
 
-// How it ended, or what a person should know before deciding.
+// How it ended, or what a person should know before deciding, in the
+// words outcomeWords chooses from the proposal's own fields.
 function outcome(p) {
-  const who = p.decided_by || 'A person';
+  const o = outcomeWords(p);
+  if (!o) return null;
   const pr = p.pull_request;
-  const prLink = pr?.number ? externalLink(pr.url, `pull request #${pr.number}`) : 'its pull request';
-  switch (p.status) {
-    case 'proposing':
-      return banner('', 'kōjō is writing the proposal',
-        h('p', null, 'This page follows it. Nothing in team memory changes until a person approves an operation here.'));
-    case 'ready':
-      if (p.approving) {
-        return banner('', 'An approval is at work',
-          h('p', null, `${p.approving.by || 'Someone'} approved it ${relative(p.approving.at)}; kōjō is opening its pull request. This page follows it.`));
-      }
-      return p.note ? banner('', null, h('p', null, p.note)) : null;
-    case 'approved':
-      return banner('', 'Approved: it waits for its pull request',
-        h('p', null, `${who} approved it ${relative(p.closed_at || p.updated_at)}. It is applied when `, prLink,
-          ' merges into the default branch; closing it unmerged applies nothing.'));
-    case 'applied':
-      return banner('ok', 'Applied', h('p', null, `${who} approved it ${relative(p.closed_at)}.`, p.note ? ` ${p.note}` : ''));
-    case 'partly_applied':
-      return banner('ok', 'Partly applied',
-        h('p', null, `${who} approved it ${relative(p.closed_at)}. The operations that were not applied are struck through below, each with the reason.`));
-    case 'rejected':
-      return banner('', 'Rejected', h('p', null, `${who} turned it down ${relative(p.closed_at)}`,
-        p.reason ? [': ', h('q', null, p.reason)] : '.', ' The next pass reads the reason.'));
-    case 'nothing_to_propose':
-      return banner('', 'Nothing to propose', p.note && h('p', null, p.note));
-    case 'failed':
-      return banner('error', 'The pass failed', p.note && h('p', null, p.note));
-    case 'expired':
-      return banner('', 'Expired', h('p', null, p.note || 'Nobody decided on it in time. The next pass starts again from the flags and memories it left.'));
-    default:
-      return p.note ? banner('', null, h('p', null, p.note)) : null;
-  }
+  const parts = o.parts.map((part) => {
+    if (typeof part === 'string') return part;
+    if (part.time) return h('time', { datetime: part.time, title: shortDateTime(part.time) }, relative(part.time));
+    if (part.pr) return pr?.number ? externalLink(pr.url, `pull request #${pr.number}`) : 'its pull request';
+    if (part.quote) return h('q', null, part.quote);
+    return null;
+  });
+  return banner(o.kind, o.title, parts.length > 0 ? h('p', null, parts) : null);
 }
 
 function facts(p) {
@@ -156,9 +134,18 @@ function card(ctx, op) {
       op.skill && h('span', { class: 'mono faint' }, op.skill),
       decisionTag(op)),
     h('div', { class: 'op__body' }, body(ctx, op)),
+    ctx.decide && editable(p, op) && problemSlot(ctx, op),
     op.edited_by && h('p', { class: 'op__note' }, `${op.edited_by} edited it before approving.`),
     (op.note || leftOut(p, op)) && h('p', { class: 'op__note' }, op.note || leftOut(p, op)),
     evidenceRow(ctx, op));
+}
+
+// Where the page says why an operation stops the approval (an emptied
+// box); approve() fills it.
+function problemSlot(ctx, op) {
+  const el = h('p', { class: 'field__error', role: 'alert', id: `op-${op.id}-problem`, hidden: true });
+  (ctx.problems ||= new Map()).set(op.id, el);
+  return el;
 }
 
 // An operation declined with no note of kōjō's was not ticked when the
@@ -372,20 +359,30 @@ async function openEvidence(ctx, ref, e) {
 // recorded it, in the replay of the curator's session.
 async function openSource(ctx, ref, e, title) {
   const sid = ctx.p.session_id;
+  // A reading that failed is not kept: the next opening asks again.
+  let failed = null;
   try {
     if (sid && !ctx.steps) ctx.steps = (await api.get(`/sessions/${encodeURIComponent(sid)}/steps`)).steps || [];
-  } catch {
+  } catch (err) {
     ctx.steps = null;
+    failed = err;
   }
-  const step = sid && sourceStep(ctx.steps, ref);
+  const step = sid && !failed && sourceStep(ctx.steps, ref);
+  let where;
+  if (step) {
+    where = h('p', null, h('a', { href: `/sessions/${encodeURIComponent(sid)}?step=${encodeURIComponent(step.id)}` }, 'Open the call in the session’s replay'),
+      h('span', { class: 'faint' }, ' (the step keeps the first 4,096 bytes of the answer).'));
+  } else if (failed) {
+    where = h('p', { class: 'field__error' }, 'The session’s steps could not be read, so the call cannot be found in its replay',
+      failed.message ? [': ', failed.message] : '.');
+  } else {
+    where = h('p', { class: 'faint' }, sid ? 'The session’s replay has no step for it.' : 'The proposal names no session to look in.');
+  }
   openDialog({
     title,
     body: h('div', { class: 'formgrid' },
       h('p', null, `What the pass read with ${e.server || 'a source'}’s tool `, h('span', { class: 'mono' }, e.text || '—'), '.'),
-      step
-        ? h('p', null, h('a', { href: `/sessions/${encodeURIComponent(sid)}?step=${encodeURIComponent(step.id)}` }, 'Open the call in the session’s replay'),
-          h('span', { class: 'faint' }, ' (the step keeps the first 4,096 bytes of the answer).'))
-        : h('p', { class: 'faint' }, 'The session’s replay has no step for it.')),
+      where),
   });
 }
 
@@ -448,6 +445,21 @@ function decision(ctx) {
 
   async function approve(every) {
     const ticks = every ? ops.map((op) => op.id) : choice.ticks;
+    // A box a person emptied is refused at its operation: the server would
+    // keep kōjō's text there, which the page no longer shows.
+    const problems = approvalProblems(p, ticks, choice.edits);
+    for (const [id, el] of ctx.problems || []) {
+      el.textContent = problems[id] || '';
+      el.hidden = !problems[id];
+    }
+    const first = Object.keys(problems)[0];
+    if (first) {
+      set(refusal, banner('error', 'Not approved', h('p', null, 'An operation you approve has an empty box. Nothing was sent.')));
+      const card = document.getElementById(`op-${first}`);
+      card?.scrollIntoView({ block: 'center' });
+      [...(card?.querySelectorAll('textarea, input:not([type="checkbox"])') || [])].find((el) => !el.value.trim())?.focus({ preventScroll: true });
+      return;
+    }
     const body = selection(p, ticks, choice.edits);
     if (!body) return;
     set(refusal);

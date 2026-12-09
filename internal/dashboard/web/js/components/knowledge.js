@@ -67,22 +67,48 @@ export function editable(proposal, op) {
 
 const trimmed = (v) => (typeof v === 'string' ? v.trim() : '');
 
+const editOf = (edits, op) => (edits && Object.hasOwn(edits, op.id) ? edits[op.id] : null);
+
+/**
+ * What stops the approval of the operations ticked, by operation ID: a box
+ * a person emptied. The server keeps the curator's text or topic for a
+ * field an edit leaves empty, and cannot remove a topic, so approving then
+ * would store what the page no longer shows. Empty when nothing stops it.
+ */
+export function approvalProblems(proposal, ticks, edits) {
+  const ticked = new Set(ticks || []);
+  const out = {};
+  for (const op of operationsOf(proposal)) {
+    const e = editOf(edits, op);
+    if (!ticked.has(op.id) || !e || !editable(proposal, op)) continue;
+    const untick = op.op === 'for_people' ? 'untick “Handed over”' : 'untick the operation';
+    if (typeof e.content === 'string' && !e.content.trim() && trimmed(op.content)) {
+      out[op.id] = `The text is empty: write it, or ${untick}. An empty box would store kōjō’s text, which this page no longer shows.`;
+    } else if (hasTopic(op) && typeof e.topic === 'string' && !e.topic.trim() && trimmed(op.topic)) {
+      out[op.id] = `The topic is empty, and a topic cannot be removed here: write one, or ${untick}.`;
+    }
+  }
+  return out;
+}
+
 /**
  * The body of POST /knowledge/proposals/{id}/approve for the operations
  * ticked (a Set or an array of IDs) and the person's text (edits: by ID,
  * { content, topic }). It is { all: true } when every operation is ticked
  * and none edited; otherwise the ticked IDs in the proposal's order, with
- * the edits that change a ticked operation's text. A field left empty keeps
- * the curator's, so it is not sent. Null when nothing is ticked.
+ * the edits that change a ticked operation's text. Null when nothing is
+ * ticked, and when a ticked operation has a box a person emptied
+ * (approvalProblems): nothing is sent then.
  */
 export function selection(proposal, ticks, edits) {
   const ops = operationsOf(proposal);
   const ticked = new Set(ticks || []);
   const chosen = ops.filter((op) => ticked.has(op.id));
   if (chosen.length === 0) return null;
+  if (Object.keys(approvalProblems(proposal, ticks, edits)).length > 0) return null;
   const changes = {};
   for (const op of chosen) {
-    const e = edits && Object.hasOwn(edits, op.id) ? edits[op.id] : null;
+    const e = editOf(edits, op);
     if (!e || !editable(proposal, op)) continue;
     const change = {};
     const content = trimmed(e.content);
@@ -155,6 +181,45 @@ export function flagQuery(filters) {
   return q;
 }
 
+/** The Memory page's tabs, its Memories tab's views, and the kinds the team view's select offers. */
+export const MEMORY_TABS = ['memories', 'sources', 'flags', 'proposals'];
+const MEMORY_VIEWS = ['team', 'lessons', 'mine'];
+const MEMORY_KINDS = ['fact', 'procedure', 'lesson'];
+
+/** Whether s can be a skill's name (config.SkillNameRE). */
+export function isSkillName(s) {
+  return typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(s);
+}
+
+/**
+ * The Memory page's filters from its address (a URLSearchParams), each
+ * kept only when it is a value the page itself offers: a tab and a view of
+ * its own, a kind of the team view's select, a repository among repos (the
+ * enabled ones; none when they could not be read), a skill's name, a flag
+ * status of the Flags tab's select or "all", retired as the checkbox writes
+ * it. A value left out is never sent to the API: the page shows its
+ * default for it. Nothing else of the address (limit, about, scope, …) is
+ * read.
+ */
+export function memoryFilters(query, repos) {
+  const get = (key) => trimmed(query?.get?.(key) ?? '');
+  const view = MEMORY_VIEWS.includes(get('view')) ? get('view') : 'team';
+  // Retired memories are listed, not searched (the API refuses q with
+  // them), and a person's own memories have none to show.
+  const retired = view !== 'mine' && get('retired') === '1';
+  const status = get('status');
+  return {
+    tab: MEMORY_TABS.includes(get('tab')) ? get('tab') : 'memories',
+    view,
+    repo: Array.isArray(repos) && repos.includes(get('repo')) ? get('repo') : '',
+    skill: isSkillName(get('skill')) ? get('skill') : '',
+    kind: view === 'team' && MEMORY_KINDS.includes(get('kind')) ? get('kind') : '',
+    retired,
+    q: retired ? '' : get('q'),
+    status: status === 'all' || FLAG_STATUSES.includes(status) ? status : 'open',
+  };
+}
+
 /** A scope (org or repo:<id>) in words. */
 export function scopeName(scope) {
   const s = String(scope || 'org');
@@ -178,6 +243,83 @@ const CURATION_STATUS = {
 export function curationStatus(status) {
   const s = String(status || '');
   return Object.hasOwn(CURATION_STATUS, s) ? CURATION_STATUS[s] : [s.replace(/_/g, ' ') || 'unknown', 'line'];
+}
+
+/**
+ * Whether a rejected proposal ended because its pull request was closed
+ * without merging, not by a person's rejection. Only an approved git-mode
+ * proposal has a pull request that can close, and an approval gives every
+ * operation a decision (approved, or declined when it was not chosen),
+ * which closing keeps; a person rejects only a proposal that is ready,
+ * whose operations have none.
+ */
+export function closedUnmerged(p) {
+  return p?.status === 'rejected' && !!p.git && operationsOf(p).some((op) => op.decision);
+}
+
+/**
+ * The banner of a curator's proposal, worded from the answer's fields:
+ * { kind, title, parts } where parts are strings and the page's own
+ * tokens: { time } a moment, shown relative; { pr: true } the proposal's
+ * pull request; { quote } a person's words. Null when there is nothing to
+ * say. Who approved is decided_by, kept when its pull request later
+ * merges or closes; when is the decision's own time: closed_at in a
+ * scope whose approval applies at once, updated_at while an approval
+ * waits for its pull request (nothing writes the proposal in between),
+ * and no time once that pull request merged or closed, which is then
+ * closed_at.
+ */
+export function outcomeWords(p) {
+  if (!p) return null;
+  // A person's name or email is shown as it is written.
+  const Who = p.decided_by || 'A person';
+  const at = (t) => (t ? [' ', { time: t }] : []);
+  const pr = { pr: true };
+  const notApplied = ' The operations that were not applied are struck through below, each with the reason.';
+  switch (p.status) {
+    case 'proposing':
+      return { kind: '', title: 'kōjō is writing the proposal', parts: ['This page follows it. Nothing in team memory changes until a person approves an operation here.'] };
+    case 'ready':
+      if (p.approving) {
+        return {
+          kind: '', title: 'An approval is at work',
+          parts: [`${p.approving.by || 'Someone'} approved it`, ...at(p.approving.at), '; kōjō is opening its pull request. This page follows it.'],
+        };
+      }
+      return p.note ? { kind: '', title: null, parts: [p.note] } : null;
+    case 'approved':
+      return {
+        kind: '', title: 'Approved: it waits for its pull request',
+        parts: [`${Who} approved it`, ...at(p.updated_at), '. It is applied when ', pr, ' merges into the default branch; closing it unmerged applies nothing.'],
+      };
+    case 'applied':
+      if (p.git) return { kind: 'ok', title: 'Applied', parts: ['Applied', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.`] };
+      return { kind: 'ok', title: 'Applied', parts: [`${Who} approved it`, ...at(p.closed_at), ', and it was applied then.', ...(p.note ? [` ${p.note}`] : [])] };
+    case 'partly_applied':
+      if (p.git) return { kind: 'ok', title: 'Partly applied', parts: ['Applied in part', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.${notApplied}`] };
+      return { kind: 'ok', title: 'Partly applied', parts: [`${Who} approved it`, ...at(p.closed_at), `, and it was applied in part then.${notApplied}`] };
+    case 'rejected':
+      if (closedUnmerged(p)) {
+        return {
+          kind: '', title: 'Its pull request was closed without merging',
+          parts: [`${Who} approved it; `, pr, ' was then closed without merging', ...at(p.closed_at), ', so nothing was applied.'],
+        };
+      }
+      return {
+        kind: '', title: 'Rejected',
+        // A reason that ends its own sentence gets no second full stop.
+        parts: [`${Who} turned it down`, ...at(p.closed_at),
+          ...(p.reason ? [': ', { quote: p.reason }, `${/[.!?…]$/.test(p.reason.trim()) ? '' : '.'} The next pass reads the reason.`] : ['.'])],
+      };
+    case 'nothing_to_propose':
+      return { kind: '', title: 'Nothing to propose', parts: p.note ? [p.note] : [] };
+    case 'failed':
+      return { kind: 'error', title: 'The pass failed', parts: p.note ? [p.note] : [] };
+    case 'expired':
+      return { kind: '', title: 'Expired', parts: ['Expired', ...at(p.closed_at), '.', p.note ? ` ${p.note}` : ' Nobody decided it in time, and nothing was applied.'] };
+    default:
+      return p.note ? { kind: '', title: null, parts: [p.note] } : null;
+  }
 }
 
 /** Why a curator's pass ran, in words. */

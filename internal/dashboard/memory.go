@@ -151,7 +151,7 @@ func (s *Server) listMemory(w http.ResponseWriter, r *http.Request) {
 		files, err := s.d.Engine.SourceNoteFiles(r.Context(), repo)
 		switch {
 		case err != nil:
-			s.d.Log.Warn("source note files", "repo", repo, "err", err)
+			// The engine logged the forge's error (Engine.unavailable).
 			out["files_error"] = "the repository's .factory files could not be read on its forge"
 		case files != nil:
 			out["files"] = files

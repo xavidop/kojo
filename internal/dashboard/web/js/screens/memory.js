@@ -3,18 +3,18 @@
 // notes on its sources, the flags working sessions raised about what it
 // knows, and the curator's proposals to keep it current.
 
-import { h, externalLink, safeUrl } from '../dom.js';
+import { h, externalLink, safeUrl, set } from '../dom.js';
 import { api } from '../api.js';
-import { navigate } from '../router.js';
+import { landed, navigate, onLeave } from '../router.js';
 import { can, enabledRepoIds } from '../state.js';
 import { page, table, tag } from '../components/bits.js';
-import { banner, emptyState, loader } from '../components/states.js';
+import { banner, emptyState, loader, loadingState } from '../components/states.js';
 import { checkbox, choice, field, selectInput, textArea, textInput } from '../components/form.js';
 import { confirmDialog, openDialog } from '../components/dialog.js';
 import { toast, toastError } from '../components/toast.js';
 import { relative, shortDateTime } from '../format.js';
 import {
-  FLAG_STATUSES, byteLength, curationStatus, flagQuery, origin, proposalPath, replacedBy, scopeName, whyWords,
+  FLAG_STATUSES, byteLength, curationStatus, flagQuery, isSkillName, memoryFilters, origin, proposalPath, replacedBy, scopeName, whyWords,
 } from '../components/knowledge.js';
 import { serversOf } from '../settings/knowledge.js';
 
@@ -38,14 +38,27 @@ function href(tab, params = {}) {
   return `/memory${s ? `?${s}` : ''}`;
 }
 
+// The page reads its filters from the address once it knows the enabled
+// repositories, and keeps only what it offers itself (memoryFilters): a
+// hand-written address cannot make it ask the API for what it would never
+// ask, such as a search among notes.
 export default function memory({ query }) {
-  const tab = TABS.find((t) => t.id === query.get('tab')) || TABS[0];
-  const shown = { memories: memoriesTab, sources: sourcesTab, flags: flagsTab, proposals: proposalsTab }[tab.id](query);
-  return page({ title: 'Memory', sub: shown.sub, actions: shown.actions },
-    h('nav', { class: 'tabs', 'aria-label': 'Memory' }, TABS.map((t) => h('a', {
-      class: 'tab', href: href(t.id), 'aria-current': t.id === tab.id ? 'page' : null,
-    }, t.label))),
-    shown.node);
+  const root = h('div', null, loadingState('Loading memory…'));
+  let disposed = false;
+  onLeave(() => { disposed = true; });
+  enabledRepoIds().catch(() => null).then((ids) => {
+    if (disposed) return;
+    const f = memoryFilters(query, ids);
+    const tab = TABS.find((t) => t.id === f.tab) || TABS[0];
+    const shown = { memories: memoriesTab, sources: sourcesTab, flags: flagsTab, proposals: proposalsTab }[tab.id](f);
+    set(root, page({ title: 'Memory', sub: shown.sub, actions: shown.actions },
+      h('nav', { class: 'tabs', 'aria-label': 'Memory' }, TABS.map((t) => h('a', {
+        class: 'tab', href: href(t.id), 'aria-current': t.id === tab.id ? 'page' : null,
+      }, t.label))),
+      shown.node));
+    landed();
+  });
+  return root;
 }
 
 // A select of the enabled repositories that replaces its placeholder once
@@ -74,15 +87,12 @@ const KINDS = [
   { value: 'lesson', label: 'Lessons' },
 ];
 
-function memoriesTab(query) {
-  const view = VIEWS.find((v) => v.value === query.get('view')) || VIEWS[0];
+function memoriesTab(f) {
+  const view = VIEWS.find((v) => v.value === f.view) || VIEWS[0];
   const mine = view.value === 'mine';
-  const repo = query.get('repo') || '';
-  const skill = query.get('skill') || '';
-  const kind = view.value === 'team' ? query.get('kind') || '' : '';
-  // Retired memories are listed, not searched: the API refuses a search with them.
-  const retired = !mine && query.get('retired') === '1';
-  const q = retired ? '' : query.get('q') || '';
+  // Retired memories are listed, not searched: the API refuses a search
+  // with them, so memoryFilters leaves q out then.
+  const { repo, skill, kind, retired, q } = f;
   const params = (over) => ({ view: view.value === 'team' ? '' : view.value, q, repo, skill, kind, retired: retired ? '1' : '', ...over });
   const go = (over) => navigate(href('memories', params(over)));
   // Team memory is the operators' to change; your own is yours.
@@ -178,8 +188,10 @@ function became(m, live) {
   const r = replacedBy(m);
   if (!r) return 'retired with nothing in its place';
   if (r.file) return ['folded into ', h('span', { class: 'mono' }, r.file)];
+  // The page looked for it among the newest live memories only: one it
+  // did not find is named, with nothing said of its state.
   const next = live?.get(r.memory);
-  if (!next) return ['replaced by ', h('span', { class: 'mono' }, r.memory), ', itself retired since'];
+  if (!next) return ['replaced by ', h('span', { class: 'mono' }, r.memory)];
   return ['replaced by ', h('button', {
     class: 'linklike', type: 'button',
     on: { click: () => openDialog({ title: 'What replaced it', body: memoryCard(next) }) },
@@ -289,15 +301,16 @@ async function addDialog(refresh, mineFirst) {
 // One row per MCP server of the scope, with the team's note on it: what
 // lives there and how to query it, given to every skill offered the
 // server's tools.
-function sourcesTab(query) {
-  const repo = query.get('repo') || '';
+function sourcesTab(f) {
+  const { repo } = f;
   const scope = repo ? `repo:${repo}` : 'org';
   const list = loader(async () => {
     const [servers, notes] = await Promise.all([
       serversOf(scope),
       api.get('/memory', repo ? { kind: 'source', repo, limit: 200 } : { kind: 'source', limit: 500 }),
     ]);
-    // Without a repository the API lists every scope's notes: the organisation's have none.
+    // Without a repository the API lists every scope's notes, and has no
+    // filter for the organisation's alone: the organisation's have none.
     const rows = (notes.memories || []).filter((m) => (repo ? m.repo === repo : !m.repo));
     return { servers, notes: new Map(rows.map((m) => [m.server, m])), files: notes.files || {}, filesError: notes.files_error };
   }, ({ servers, notes, files, filesError }) => {
@@ -344,7 +357,7 @@ function noteDialog(server, note, repo, refresh) {
     wide: true,
     body: h('div', { class: 'formgrid' },
       h('p', { class: 'muted' }, note
-        ? 'Saving replaces the note: the one there now is retired, and can be restored from the retired memories.'
+        ? 'Saving replaces the note. The one there now is retired: it is kept in the store, and not shown here.'
         : `Every skill offered ${server}’s tools${repo ? ` in ${repo}` : ''} is given it.`),
       h('div', { class: 'field' },
         [...field('Note', textArea({
@@ -371,11 +384,9 @@ const FLAG_STATUS_TAG = { open: 'warn', used: 'ok', dismissed: 'line', expired: 
 
 // The flags working sessions raised: knowledge they found missing, wrong
 // or outdated, which the curator reads.
-function flagsTab(query) {
-  const repo = query.get('repo') || '';
-  const skill = query.get('skill') || '';
+function flagsTab(f) {
   // Open flags unless another status, or any, is asked for.
-  const status = query.get('status') || 'open';
+  const { repo, skill, status } = f;
   const go = (over) => navigate(href('flags', { repo, skill, status: status === 'open' ? '' : status, ...over }));
   const list = loader(() => api.get('/knowledge/flags', flagQuery({ repo, skill, status })).then((r) => r.flags || []), (rows) => {
     if (rows.length === 0) {
@@ -409,12 +420,28 @@ function flagsTab(query) {
     ], rows, { caption: 'Flags' });
   });
   let skillText = skill;
+  // A skill's name is what the page filters by: anything else is said
+  // here, not dropped without a word on the way to the address.
+  const skillProblem = h('p', { class: 'field__error', role: 'alert', hidden: true });
+  const skillField = field('Skill', textInput({ value: skill, mono: true, placeholder: 'fix-bug', onChange: (v) => { skillText = v; } }));
+  skillField.append(skillProblem);
   const filters = h('form', {
     class: 'filters', role: 'search',
-    on: { submit: (e) => { e.preventDefault(); go({ skill: skillText.trim() }); } },
+    on: {
+      submit: (e) => {
+        e.preventDefault();
+        const name = skillText.trim();
+        skillProblem.hidden = !name || isSkillName(name);
+        if (!skillProblem.hidden) {
+          skillProblem.textContent = 'A skill’s name is lowercase letters, digits and hyphens, such as fix-bug.';
+          return;
+        }
+        go({ skill: name });
+      },
+    },
   },
   repoSelect('Repository', repo, 'All', (v) => go({ repo: v })),
-  field('Skill', textInput({ value: skill, mono: true, placeholder: 'fix-bug', onChange: (v) => { skillText = v; } })),
+  skillField,
   field('Status', selectInput([...FLAG_STATUSES.map((s) => ({ value: s, label: s })), { value: 'all', label: 'any status' }], status, {
     name: 'status', onChange: (v) => go({ status: v === 'open' ? '' : v }),
   })),

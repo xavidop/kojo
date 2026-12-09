@@ -5,7 +5,7 @@
 import { h, set } from '../dom.js';
 import { api } from '../api.js';
 import { panel } from '../components/bits.js';
-import { checkbox, checklist, choice, field, listEditor, numberInput, selectInput, textArea, textInput } from '../components/form.js';
+import { checkbox, checklist, choice, field, listEditor, selectInput, textArea, textInput } from '../components/form.js';
 
 export const meta = {
   object: 'settings/knowledge',
@@ -20,13 +20,46 @@ export const meta = {
   intro: 'Working sessions flag knowledge they found missing, wrong or outdated. The curator reads those flags and the team memory of one scope, and proposes changes that a person approves under Memory. Nothing is curated until the curator is turned on here.',
 };
 
-// Hours a duration holds, as the server writes it ("168h0m0s") or as this
-// form does ("12h", "90m").
+// Hours in each unit of a Go duration.
+const UNIT_HOURS = { h: 1, m: 1 / 60, s: 1 / 3600, ms: 1 / 3.6e6, us: 1 / 3.6e9, 'µs': 1 / 3.6e9, 'μs': 1 / 3.6e9, ns: 1 / 3.6e12 };
+
+/**
+ * The hours a duration holds, not rounded: a Go duration as the server
+ * writes it ("168h0m0s", "36h30m0s") or as a person or this form does
+ * ("36.5h", "90m"). Undefined for an empty, zero or unreadable one.
+ */
 export function hours(d) {
-  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(String(d || ''));
-  if (!m || !String(d || '')) return undefined;
-  const n = Number(m[1] || 0) + Number(m[2] || 0) / 60 + Number(m[3] || 0) / 3600;
-  return n > 0 ? Math.round(n * 100) / 100 : undefined;
+  const s = String(d ?? '');
+  const part = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/y;
+  let n = 0;
+  let at = 0;
+  while (at < s.length) {
+    part.lastIndex = at;
+    const m = part.exec(s);
+    if (!m) return undefined;
+    n += Number(m[1]) * UNIT_HOURS[m[2]];
+    at = part.lastIndex;
+  }
+  return n > 0 ? n : undefined;
+}
+
+/**
+ * What a box of hours saves: { value } the hours exactly as typed, as a Go
+ * duration ("36.5h"), which settings/knowledge takes as it is (any
+ * duration within the key's bounds), or '' for an empty box (the default,
+ * or the organisation's); { error } and nothing saved for what is not a
+ * number of hours within min to max. text is the box's text; undefined
+ * when the browser could not read it as a number (the box's badInput),
+ * which it would otherwise hand over as an empty box.
+ */
+export function durationOf(text, { min, max }) {
+  if (typeof text !== 'string') return { error: `Write a number of hours from ${min} to ${max}.` };
+  const s = text.trim();
+  if (s === '') return { value: '' };
+  if (!/^\d+(\.\d+)?$/.test(s)) return { error: `Write a number of hours from ${min} to ${max}.` };
+  const n = Number(s);
+  if (n < min || n > max) return { error: `${s} hours is outside ${min} to ${max}.` };
+  return { value: `${s}h` };
 }
 
 const MAX_ABOUT = 500;
@@ -65,6 +98,10 @@ export function cleanKnowledge(state, { inRepo } = {}) {
 
 /** What stops a save, in words, or '' for nothing. */
 export function problems(state) {
+  for (const d of DURATIONS) {
+    const why = state.durationErrors?.[d.key];
+    if (why) return `${d.label}: ${why}`;
+  }
   const seen = new Set();
   for (const [i, s] of (state.sources || []).entries()) {
     const server = trimmed(s.server);
@@ -135,13 +172,31 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
       hint: 'Every enabled repository takes this too, with a pass of its own, unless its own settings turn it off. Each pass costs calls on the strong tier.',
       onChange: (v) => { state.enabled = v; changed(); },
     });
+  // A box saves the hours exactly as typed (durationOf), or says at the
+  // box why it will not, and the form then saves nothing (problems).
+  state.durationErrors = {};
   const durations = h('div', { class: 'fields' }, DURATIONS.map((d) => {
     const orgHours = hours(orgCurate[d.key]);
-    return field(`${d.label} (hours)`, numberInput({
-      value: hours(state[d.key]), min: d.min, max: d.max, step: 1, readOnly,
+    const error = h('span', { class: 'field__error', role: 'alert', hidden: true });
+    const box = h('input', {
+      class: 'input input--mono input--short', type: 'number', inputmode: 'decimal', min: d.min, max: d.max, step: 'any', readOnly,
+      value: hours(state[d.key]) ?? '',
       placeholder: String(inRepo && orgHours ? orgHours : d.def),
-      onChange: (v) => { state[d.key] = v ? `${Math.round(v)}h` : ''; changed(); },
-    }), { hint: `${d.hint}${inRepo ? ' Empty: the organisation’s.' : ` Empty: ${d.def}.`}` });
+      on: {
+        input: (e) => {
+          const r = durationOf(e.target.validity?.badInput ? undefined : e.target.value, d);
+          state.durationErrors[d.key] = r.error || '';
+          error.textContent = r.error || '';
+          error.hidden = !r.error;
+          box.setAttribute('aria-invalid', r.error ? 'true' : 'false');
+          if (!r.error) state[d.key] = r.value;
+          changed();
+        },
+      },
+    });
+    const f = field(`${d.label} (hours)`, box, { hint: `${d.hint}${inRepo ? ' Empty: the organisation’s.' : ` Empty: ${d.def}.`}` });
+    f.append(error);
+    return f;
   }));
   const notify = field('Chat channel', textInput({
     value: state.notify, mono: true, readOnly,
