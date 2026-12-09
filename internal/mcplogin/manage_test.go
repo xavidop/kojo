@@ -18,6 +18,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcplogin/mcplogintest"
 	"github.com/xavidop/kojo/internal/secrets"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/store/memory"
 )
 
 // repoScope is a repository's scope in these tests.
@@ -206,6 +207,33 @@ func TestDisconnectIsBestEffort(t *testing.T) {
 			e.noSecretIn(t, "the log", e.log.Bytes())
 		})
 	}
+}
+
+// Outside dev mode a revocation endpoint is https: a login made in dev
+// mode against a plain-http fake on loopback, then disconnected by a
+// server that is not in dev mode (127.0.0.1 listed in mcp.private_hosts,
+// so the address alone would pass), sends no token. The address guard does
+// not look at the scheme; checkEndpoint does.
+func TestDisconnectSendsNoTokenOverPlainHTTPOutsideDevMode(t *testing.T) {
+	ctx := context.Background()
+	fake := mcplogintest.New(t, mcplogintest.Options{})
+	e := &connectEnv{fake: fake, st: &hookStore{Store: memory.New()}, clock: newTestClock(),
+		entries: map[string]config.MCPServer{"org/tracker": oauthEntry(fake.URL, config.MCPOAuth{})}}
+	e.r, e.log = devResolver(Deps{Store: e.st, Keys: testKeys(t), Now: e.clock.Now})
+	e.connect(t)
+	row := e.row(t)
+	require.True(t, strings.HasPrefix(row.RevocationEndpoint, "http://127.0.0.1:"), "the fake's revocation endpoint is plain http on loopback")
+	require.NotEmpty(t, e.sealed(t, row).RefreshToken)
+	from := len(e.fake.Seen())
+
+	e.r.d.Dev, e.r.d.PrivateHosts = false, []string{"127.0.0.1"}
+	revoked, err := e.r.Disconnect(ctx, store.ScopeOrg, "tracker", "ana@acme.test")
+	require.NoError(t, err)
+	assert.False(t, revoked)
+	assert.Empty(t, e.revocations(from), "no token goes over plain http")
+	e.gone(t, "the row is deleted all the same")
+	assert.Contains(t, e.log.String(), "plain http")
+	e.noSecretIn(t, "the log", e.log.Bytes())
 }
 
 // A login of an oauth_client revokes with the secret kojo.yaml holds, as
@@ -692,4 +720,82 @@ func TestResealWhenTheDatabaseFails(t *testing.T) {
 	assert.True(t, errors.Is(err, errDatabase), "the cause is kept")
 	assert.NotContains(t, err.Error(), errDatabase.Error())
 	assert.True(t, bytes.Contains(e.log.Bytes(), []byte(errDatabase.Error())), "the cause is logged")
+}
+
+// listingByContext is a store whose listing fails once its context ends,
+// as Postgres's does.
+type listingByContext struct{ store.Store }
+
+func (l listingByContext) ListMCPLogins(ctx context.Context, scope string) ([]store.MCPLogin, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return l.Store.ListMCPLogins(ctx, scope)
+}
+
+// cancelAfterWrite ends a context once a row was written.
+type cancelAfterWrite struct {
+	store.Store
+	cancel func()
+}
+
+func (c cancelAfterWrite) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	l, err := c.Store.UpdateMCPLogin(ctx, scope, server, fn)
+	c.cancel()
+	return l, err
+}
+
+// A pass whose context ends stops there: it returns the rows written so
+// far with the context's error, logs nothing at Error, and leaves the rows
+// it did not reach under their key. The context may end while a row is
+// written, between two rows, or before the listing.
+func TestResealStopsWithItsContext(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// during is the update hook, given the pass's cancel.
+		during  func(cancel func(), ctx context.Context) func() error
+		between bool
+		before  bool
+		written int
+	}{
+		{name: "while a row is written", written: 0, during: func(cancel func(), ctx context.Context) func() error {
+			return func() error { cancel(); return ctx.Err() }
+		}},
+		{name: "between two rows", written: 1, between: true},
+		{name: "before the listing", before: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+			e.connect(t)
+			_, err := e.r.Begin(ctx, repoScope, "tracker", e.srv(), ana)
+			require.NoError(t, err)
+			a := e.r.d.Keys
+			e.r.d.Keys = keysOf(t, "b", "s")
+			e.r.d.Store = listingByContext{e.st}
+			if tc.between {
+				e.r.d.Store = listingByContext{cancelAfterWrite{e.st, cancel}}
+			}
+			if tc.during != nil {
+				e.st.setUpdate(tc.during(cancel, ctx))
+			}
+			if tc.before {
+				cancel()
+			}
+			n, err := e.r.Reseal(ctx)
+			assert.Equal(t, tc.written, n)
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.NotContains(t, e.log.String(), "level=ERROR")
+			rows, err := e.st.ListMCPLogins(context.Background(), "")
+			require.NoError(t, err)
+			under := 0
+			for _, l := range rows {
+				if l.PendingKeyID == a.KeyID() {
+					under++
+				}
+			}
+			assert.Equal(t, 2-tc.written, under, "the rows not reached stay under their key")
+		})
+	}
 }

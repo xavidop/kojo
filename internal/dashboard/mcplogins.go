@@ -126,21 +126,32 @@ func personOf(id *Identity) mcplogin.Person {
 
 // ownMCPServer is the entry of the server called name in scope's own
 // settings/mcp as it is now: not one the scope inherits, and false when
-// there is none or the object does not decode.
+// there is none or the object does not decode. A Connect and its callback
+// read it; they do not ask whether a repository is still in repos.
 func (s *Server) ownMCPServer(scope, name string) (config.MCPServer, bool) {
-	if s.d.Config == nil {
-		return config.MCPServer{}, false
-	}
-	rev, ok := s.d.Config.Active(scope, config.ObjMCP)
+	v, ok := s.ownMCPObject(scope)
 	if !ok {
-		return config.MCPServer{}, false
-	}
-	var v config.MCPSettings
-	if json.Unmarshal(rev.Content, &v) != nil {
 		return config.MCPServer{}, false
 	}
 	srv, ok := v.Servers[name]
 	return srv, ok
+}
+
+// ownMCPObject is scope's own settings/mcp as it is now, and false when
+// there is none or it does not decode.
+func (s *Server) ownMCPObject(scope string) (config.MCPSettings, bool) {
+	if s.d.Config == nil {
+		return config.MCPSettings{}, false
+	}
+	rev, ok := s.d.Config.Active(scope, config.ObjMCP)
+	if !ok {
+		return config.MCPSettings{}, false
+	}
+	var v config.MCPSettings
+	if json.Unmarshal(rev.Content, &v) != nil {
+		return config.MCPSettings{}, false
+	}
+	return v, true
 }
 
 // mcpEntryScopes are the scopes whose own settings/mcp has a server called
@@ -228,8 +239,11 @@ type loginsAnswer struct {
 // scope whose entry it signs in with, sorted by server; the stored logins
 // that no entry signs in with any more (the scope's own, or every scope's
 // when scope is left out, when the logins are the org's); and whether
-// secrets.key is set. It reads the stored rows and the configuration, and
-// dials nothing: no token, secret or sealed part is in the answer.
+// secrets.key is set. A repository that is no longer in repos has no
+// servers of its own (ownMCPServers): the servers listed for it are the
+// org's, and every login stored under its scope is a leftover. It reads
+// the stored rows and the configuration, and dials nothing: no token,
+// secret or sealed part is in the answer.
 func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
 	if s.d.Config == nil {
 		writeError(w, http.StatusServiceUnavailable, "no config: MCP servers' logins are not available")
@@ -247,6 +261,11 @@ func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
 	repo := ""
 	if scope != store.ScopeOrg {
 		repo = scope[len("repo:"):]
+	}
+	if repo != "" && !s.configuredRepo(repo) {
+		// No servers of its own (ownMCPServers): its logins are leftovers,
+		// and the servers that apply are the org's.
+		repo = ""
 	}
 	mcp := s.d.Config.Snapshot(repo).MCP
 	names := make([]string, 0, len(mcp.Servers))
@@ -275,18 +294,24 @@ func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
 }
 
 // ownMCPServers are the servers of scope's own settings/mcp as it is now,
-// and false when the scope has no such object (or it does not decode):
-// every login stored under the scope is then one without a server.
+// for Leftovers, and false when the scope has none: no such object, one
+// that does not decode, or a repository that is no longer in repos, whose
+// settings/mcp may still be active but which has no servers of its own (a
+// disabled repository is still configured and keeps them). Every login
+// stored under such a scope is one without a server.
 func (s *Server) ownMCPServers(scope string) (map[string]config.MCPServer, bool) {
-	rev, ok := s.d.Config.Active(scope, config.ObjMCP)
-	if !ok {
+	if repo, ok := strings.CutPrefix(scope, "repo:"); ok && !s.configuredRepo(repo) {
 		return nil, false
 	}
-	var v config.MCPSettings
-	if json.Unmarshal(rev.Content, &v) != nil {
-		return nil, false
-	}
-	return v.Servers, true
+	v, ok := s.ownMCPObject(scope)
+	return v.Servers, ok
+}
+
+// configuredRepo reports whether repo is in the org's repos object, enabled
+// or not.
+func (s *Server) configuredRepo(repo string) bool {
+	_, ok := s.d.Config.Snapshot("").Repos.Repos[repo]
+	return ok
 }
 
 // logoutMCP is DELETE /api/v1/mcp/logins?scope=&server=: the login of the
@@ -317,27 +342,14 @@ func (s *Server) logoutMCP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": true, "revoked": revoked})
 }
 
-// credentialRow is one credential of kojo.yaml as GET /api/v1/credentials
-// shows it.
-type credentialRow struct {
-	Name  string   `json:"name"`
-	Type  string   `json:"type"`
-	Hosts []string `json:"hosts"`
-}
-
 // credentials is GET /api/v1/credentials: the name, type and hosts of each
-// credential of kojo.yaml, sorted by name, for the settings page's
-// credential select. Nothing else of a credential is shown: no value,
+// credential of kojo.yaml, sorted by name (config.Boot.CredentialList), for
+// the settings page's credential select. Nothing else of a credential is shown: no value,
 // username, file path, client ID or token host.
 func (s *Server) credentials(w http.ResponseWriter, _ *http.Request) {
-	var creds map[string]config.NamedCredential
+	list := []config.CredentialInfo{}
 	if s.d.Boot != nil {
-		creds = s.d.Boot.Credentials
+		list = s.d.Boot.CredentialList()
 	}
-	rows := make([]credentialRow, 0, len(creds))
-	for n, c := range creds {
-		rows = append(rows, credentialRow{Name: n, Type: c.Kind(), Hosts: nonNil(slices.Clone(c.Hosts))})
-	}
-	slices.SortFunc(rows, func(a, b credentialRow) int { return strings.Compare(a.Name, b.Name) })
-	writeJSON(w, http.StatusOK, rows)
+	writeJSON(w, http.StatusOK, list)
 }

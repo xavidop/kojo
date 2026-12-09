@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,67 +36,127 @@ func keyring(t *testing.T, current string, previous ...string) *secrets.Keyring 
 	return k
 }
 
-// connectUnder stores the org's login of tracker, at a fake authorization
-// server on loopback (dev mode), sealed under keys.
-func connectUnder(t *testing.T, st store.Store, keys *secrets.Keyring) {
+// devEntry is a url server at the fake that signs in with OAuth.
+func devEntry(fake *mcplogintest.Server) config.MCPServer {
+	return config.MCPServer{URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}}
+}
+
+// connectUnder stores the org's login of server, at a fake authorization
+// server on loopback (dev mode), sealed under keys, and returns the fake.
+func connectUnder(t *testing.T, st store.Store, keys *secrets.Keyring, server string) *mcplogintest.Server {
 	t.Helper()
 	ctx := context.Background()
 	fake := mcplogintest.New(t, mcplogintest.Options{})
-	srv := config.MCPServer{URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}}
+	srv := devEntry(fake)
 	r := mcplogin.New(mcplogin.Deps{Store: st, Keys: keys, PublicURL: "https://kojo.test", Dev: true})
 	ana := mcplogin.Person{Subject: "ana", Actor: "ana@acme.test", Label: "ana@acme.test"}
-	started, err := r.Begin(ctx, store.ScopeOrg, "tracker", srv, ana)
+	started, err := r.Begin(ctx, store.ScopeOrg, server, srv, ana)
 	require.NoError(t, err)
 	cb, err := fake.Approve(ctx, started.AuthorizeURL)
 	require.NoError(t, err)
-	done := r.Finish(ctx, started.Cookie, cb.Query(), ana, func(scope, server string) (config.MCPServer, bool) {
-		return srv, scope == store.ScopeOrg && server == "tracker"
+	done := r.Finish(ctx, started.Cookie, cb.Query(), ana, func(scope, name string) (config.MCPServer, bool) {
+		return srv, scope == store.ScopeOrg && name == server
 	})
 	require.Equal(t, mcplogin.ResultConnected, done.Result)
+	return fake
 }
 
-// leads records the leads a store was asked for. With failList, its
-// logins of MCP servers cannot be listed.
-type leads struct {
+// watched is a store that fails the test when it is asked for a lead, and
+// that can fail its listing of logins, hold every caller of ListMCPLogins
+// until both of two have listed, count the writes of UpdateMCPLogin per
+// row, and hold an UpdateMCPLogin from the nth on until its context ends.
+type watched struct {
 	store.Store
+	t        *testing.T
 	failList bool
-	mu       sync.Mutex
-	names    []string
+	// pair makes the first two listings wait for each other.
+	pair bool
+	// holdFrom, when above 0, is the first call of UpdateMCPLogin (from 1)
+	// that waits for its context to end; held is closed when it starts.
+	holdFrom int
+	held     chan struct{}
+
+	mu     sync.Mutex
+	listed int
+	both   chan struct{}
+	calls  int
+	writes map[string]int
 }
 
-func (l *leads) ListMCPLogins(ctx context.Context, scope string) ([]store.MCPLogin, error) {
-	if l.failList {
+func newWatched(t *testing.T, st store.Store) *watched {
+	return &watched{Store: st, t: t, both: make(chan struct{}), held: make(chan struct{}), writes: map[string]int{}}
+}
+
+func (w *watched) TryLead(ctx context.Context, name string) (func(), bool, error) {
+	w.t.Errorf("the store was asked for the lead %q", name)
+	return w.Store.TryLead(ctx, name)
+}
+
+func (w *watched) ListMCPLogins(ctx context.Context, scope string) ([]store.MCPLogin, error) {
+	if w.failList {
 		return nil, errors.New("the database is down")
 	}
-	return l.Store.ListMCPLogins(ctx, scope)
-}
-
-func (l *leads) TryLead(ctx context.Context, name string) (func(), bool, error) {
-	l.mu.Lock()
-	l.names = append(l.names, name)
-	l.mu.Unlock()
-	return l.Store.TryLead(ctx, name)
-}
-
-func (l *leads) asked(name string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, n := range l.names {
-		if n == name {
-			return true
+	rows, err := w.Store.ListMCPLogins(ctx, scope)
+	if w.pair {
+		w.mu.Lock()
+		w.listed++
+		if w.listed == 2 {
+			close(w.both)
+		}
+		w.mu.Unlock()
+		select {
+		case <-w.both:
+		case <-time.After(10 * time.Second):
+			w.t.Error("the second pass did not list the logins")
 		}
 	}
-	return false
+	return rows, err
 }
 
-// serving runs a.Serve, with its log in a buffer and its store asked for
-// leads through l, until stop or the end of the test. Serve returns once
-// every routine it started has, so after stop the secrets routine is over.
-func serving(t *testing.T, a *app.App, l *leads) (log *syncBuffer, stop func()) {
-	t.Helper()
-	log = &syncBuffer{}
+func (w *watched) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	w.mu.Lock()
+	w.calls++
+	hold := w.holdFrom > 0 && w.calls == w.holdFrom
+	w.mu.Unlock()
+	if hold {
+		close(w.held)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return w.Store.UpdateMCPLogin(ctx, scope, server, func(l *store.MCPLogin) error {
+		if err := fn(l); err != nil {
+			return err
+		}
+		w.mu.Lock()
+		w.writes[scope+"/"+server]++
+		w.mu.Unlock()
+		return nil
+	})
+}
+
+func (w *watched) written() map[string]int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range w.writes {
+		out[k] = v
+	}
+	return out
+}
+
+// logTo sends a's log, and the resolver's, to a buffer.
+func logTo(a *app.App) *syncBuffer {
+	log := &syncBuffer{}
 	a.Log = slog.New(slog.NewTextHandler(log, nil))
-	a.Store = l
+	return log
+}
+
+// serving runs a.Serve, with its log in a buffer, until stop or the end of
+// the test. Serve returns once every routine it started has, so after stop
+// the secrets routine is over.
+func serving(t *testing.T, a *app.App) (log *syncBuffer, stop func()) {
+	t.Helper()
+	log = logTo(a)
 	a.Boot.Server.Listen = freeAddr(t)
 	a.Boot.Server.MetricsListen = "off"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -126,96 +188,191 @@ func healthy(addr string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// At start, one kōjō server (the lead "secrets") seals again under the
-// current key every login a previous key sealed. Without a key nothing is
-// done and no lead is taken; when another server holds the lead, this one
-// leaves the logins alone. Nothing of it stops the start.
+var sealedAgain = regexp.MustCompile(`sealed_again=(\d+)`)
+
+// sealedCounts are the counts a log says were sealed again.
+func sealedCounts(log string) []int {
+	var out []int
+	for _, m := range sealedAgain.FindAllStringSubmatch(log, -1) {
+		n, _ := strconv.Atoi(m[1])
+		out = append(out, n)
+	}
+	return out
+}
+
+// At start, every kōjō server seals again under the current key every
+// login a previous key sealed, beside the rest of the start and without a
+// lead, which would hold a pool connection for the whole pass.
 func TestServeResealsAtStart(t *testing.T) {
 	ctx := context.Background()
 	a, _, _ := newApp(t)
-	connectUnder(t, a.Store, keyring(t, "a"))
+	connectUnder(t, a.Store, keyring(t, "a"), "tracker")
 	before, err := a.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 	require.NoError(t, err)
 	current := keyring(t, "b", "a")
 	require.NotEqual(t, current.KeyID(), before.KeyID)
 
-	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: a.Store, Keys: current})
-	log, _ := serving(t, a, &leads{Store: a.Store})
+	w := newWatched(t, a.Store)
+	a.Store = w
+	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: current})
+	log, _ := serving(t, a)
 	require.Eventually(t, func() bool {
-		l, err := a.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+		l, err := w.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 		return err == nil && l.KeyID == current.KeyID()
 	}, 10*time.Second, 20*time.Millisecond)
 	require.Eventually(t, func() bool { return strings.Contains(log.String(), "sealed_again=1") }, 10*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool {
-		release, ok, err := a.Store.TryLead(ctx, "secrets")
-		if ok {
-			release()
-		}
-		return err == nil && ok
-	}, 10*time.Second, 20*time.Millisecond, "the lead is let go")
-	after, err := a.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	after, err := w.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 	require.NoError(t, err)
 	assert.NotEqual(t, before.Sealed, after.Sealed)
 	assert.Equal(t, before.Issuer, after.Issuer)
 	assert.Equal(t, before.Status, after.Status)
+	assert.NotContains(t, log.String(), "lead")
 }
 
-func TestServeResealsOnlyWithAKeyAndTheLead(t *testing.T) {
+// Without a key, or without a resolver, nothing is sealed or logged.
+func TestServeResealsOnlyWithAKey(t *testing.T) {
+	for name, logins := range map[string]func(st store.Store) *mcplogin.Resolver{
+		"no key":      func(st store.Store) *mcplogin.Resolver { return mcplogin.New(mcplogin.Deps{Store: st}) },
+		"no resolver": func(store.Store) *mcplogin.Resolver { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, _ := newApp(t)
+			w := newWatched(t, a.Store)
+			a.Store = w
+			a.Engine.Logins = logins(w)
+			log, stop := serving(t, a)
+			require.Eventually(t, func() bool { return healthy(a.Boot.Server.Listen) }, 10*time.Second, 20*time.Millisecond)
+			stop()
+			assert.NotContains(t, log.String(), "sealed again")
+		})
+	}
+}
+
+// A pass that fails is logged at Error with fixed words and the count, and
+// the server serves all the same.
+func TestServeResealsWhenTheDatabaseFails(t *testing.T) {
+	a, _, _ := newApp(t)
+	connectUnder(t, a.Store, keyring(t, "a"), "tracker")
+	w := newWatched(t, a.Store)
+	w.failList = true
+	a.Store = w
+	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a")})
+	log, stop := serving(t, a)
+	require.Eventually(t, func() bool { return strings.Contains(log.String(), "sealed_again=0") }, 10*time.Second, 20*time.Millisecond)
+	assert.True(t, healthy(a.Boot.Server.Listen), "the server serves")
+	stop() // Serve returns no error
+	assert.Contains(t, log.String(), "level=ERROR")
+	assert.Contains(t, log.String(), "could not be sealed again under the current key")
+	assert.NotContains(t, log.String(), "the database is down", "fixed words, not the cause")
+}
+
+// Two servers that start at once both run the pass, both list the logins
+// before either writes, and each row is still sealed once, under the
+// current key, where a resolver with that key alone opens it.
+func TestResealLoginsTwoAtOnce(t *testing.T) {
 	ctx := context.Background()
+	a, _, _ := newApp(t)
+	fakes := map[string]*mcplogintest.Server{}
+	for _, server := range []string{"tracker", "wiki"} {
+		fakes[server] = connectUnder(t, a.Store, keyring(t, "a"), server)
+	}
+	w := newWatched(t, a.Store)
+	w.pair = true
+	current := keyring(t, "b", "a")
+	b, _, _ := newApp(t)
+	logs := []*syncBuffer{logTo(a), logTo(b)}
+	for _, x := range []*app.App{a, b} {
+		x.Store = w
+		x.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: current})
+	}
 
-	t.Run("no key", func(t *testing.T) {
-		a, _, _ := newApp(t)
-		a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: a.Store})
-		l := &leads{Store: a.Store}
-		_, stop := serving(t, a, l)
-		require.Eventually(t, func() bool { return healthy(a.Boot.Server.Listen) }, 10*time.Second, 20*time.Millisecond)
-		stop()
-		assert.False(t, l.asked("secrets"))
-	})
+	var wg sync.WaitGroup
+	for _, x := range []*app.App{a, b} {
+		wg.Go(func() { assert.NoError(t, x.ResealLogins(ctx)) })
+	}
+	wg.Wait()
 
-	t.Run("no resolver", func(t *testing.T) {
-		a, _, _ := newApp(t)
-		a.Engine.Logins = nil
-		l := &leads{Store: a.Store}
-		_, stop := serving(t, a, l)
-		require.Eventually(t, func() bool { return healthy(a.Boot.Server.Listen) }, 10*time.Second, 20*time.Millisecond)
-		stop()
-		assert.False(t, l.asked("secrets"))
-	})
+	assert.Equal(t, map[string]int{"org/tracker": 1, "org/wiki": 1}, w.written(), "each row is written once")
+	total := 0
+	for _, log := range logs {
+		counts := sealedCounts(log.String())
+		require.Len(t, counts, 1, log.String())
+		total += counts[0]
+		assert.NotContains(t, log.String(), "level=ERROR")
+	}
+	assert.Equal(t, 2, total)
 
-	t.Run("a database that fails", func(t *testing.T) {
-		a, _, _ := newApp(t)
-		connectUnder(t, a.Store, keyring(t, "a"))
-		l := &leads{Store: a.Store, failList: true}
-		a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: l, Keys: keyring(t, "b", "a")})
-		log, stop := serving(t, a, l)
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "sealed_again=0") }, 10*time.Second, 20*time.Millisecond)
-		assert.True(t, healthy(a.Boot.Server.Listen), "the server serves")
-		stop() // Serve returns no error
-		assert.Contains(t, log.String(), "could not be sealed again under the current key")
-		assert.NotContains(t, log.String(), "the database is down", "fixed words, not the cause")
-	})
-
-	t.Run("another server leads", func(t *testing.T) {
-		a, _, _ := newApp(t)
-		connectUnder(t, a.Store, keyring(t, "a"))
-		before, err := a.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	only := mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b"), PublicURL: "https://kojo.test", Dev: true})
+	for server, fake := range fakes {
+		l, err := w.GetMCPLogin(ctx, store.ScopeOrg, server)
 		require.NoError(t, err)
-		release, ok, err := a.Store.TryLead(ctx, "secrets")
+		assert.Equal(t, current.KeyID(), l.KeyID, server)
+		revoked, err := only.Disconnect(ctx, store.ScopeOrg, server, "test")
 		require.NoError(t, err)
-		require.True(t, ok)
-		defer release()
+		assert.True(t, revoked, "%s opens under the current key alone", server)
+		assert.Equal(t, 2, fake.Requests().Revocation, server)
+	}
+}
 
-		a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: a.Store, Keys: keyring(t, "b", "a")})
-		l := &leads{Store: a.Store}
-		log, stop := serving(t, a, l)
-		require.Eventually(t, func() bool { return healthy(a.Boot.Server.Listen) }, 10*time.Second, 20*time.Millisecond)
-		stop()
-		assert.True(t, l.asked("secrets"))
-		assert.Contains(t, log.String(), "another kōjō server")
-		after, err := a.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+// A pass that the server's shutdown cuts is no failure: it says at Info how
+// many rows it sealed and that it stopped with the server.
+func TestResealLoginsStopsWithTheServer(t *testing.T) {
+	a, _, _ := newApp(t)
+	for _, server := range []string{"tracker", "wiki"} {
+		connectUnder(t, a.Store, keyring(t, "a"), server)
+	}
+	w := newWatched(t, a.Store)
+	w.holdFrom = 2
+	a.Store = w
+	log := logTo(a)
+	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a"), Log: a.Log})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.ResealLogins(ctx) }()
+	select {
+	case <-w.held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass did not reach its second row")
+	}
+	cancel()
+	select {
+	case err := <-done:
 		require.NoError(t, err)
-		assert.Equal(t, before.KeyID, after.KeyID)
-		assert.Equal(t, before.Sealed, after.Sealed)
-	})
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass did not stop with its context")
+	}
+	assert.NotContains(t, log.String(), "level=ERROR")
+	assert.NotContains(t, log.String(), "level=WARN")
+	assert.Contains(t, log.String(), "level=INFO")
+	assert.Contains(t, log.String(), "stopped with the server")
+	assert.Equal(t, []int{1}, sealedCounts(log.String()))
+}
+
+// A pass has a bound of its own: one that a stalled database holds past it
+// gives way, says how many rows it sealed, and that the next start goes on.
+func TestResealLoginsHasABound(t *testing.T) {
+	app.SetResealTimeout(t, 300*time.Millisecond)
+	a, _, _ := newApp(t)
+	for _, server := range []string{"tracker", "wiki"} {
+		connectUnder(t, a.Store, keyring(t, "a"), server)
+	}
+	w := newWatched(t, a.Store)
+	w.holdFrom = 2
+	a.Store = w
+	log := logTo(a)
+	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a"), Log: a.Log})
+
+	done := make(chan error, 1)
+	go func() { done <- a.ResealLogins(context.Background()) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass did not give way at its bound")
+	}
+	assert.NotContains(t, log.String(), "level=ERROR")
+	assert.Contains(t, log.String(), "level=WARN")
+	assert.Contains(t, log.String(), "the next start goes on")
+	assert.Equal(t, []int{1}, sealedCounts(log.String()))
 }

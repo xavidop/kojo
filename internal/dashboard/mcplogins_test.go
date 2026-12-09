@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -338,6 +340,8 @@ func orgServers(t *testing.T, e *env, fake *mcplogintest.Server, names ...string
 func TestMCPLoginsAPI(t *testing.T) {
 	e, fake := loginEnv(t, true)
 	orgServers(t, e, fake)
+	// Configured, though disabled: it keeps its servers.
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/api": {}})
 	put(t, e, "repo:forgejo/acme/api", config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
 	}})
@@ -539,4 +543,73 @@ func TestMCPServersRowsCarryLogin(t *testing.T) {
 	}, logins())
 	connectTracker(t, e, fake)
 	assert.Equal(t, login{Kind: "oauth", Status: "connected"}, logins()["tracker"])
+}
+
+// repos puts the org's repos object.
+func repos(t *testing.T, e *env, entries map[string]config.RepoEntry) {
+	t.Helper()
+	put(t, e, store.ScopeOrg, config.ObjRepos, config.Repos{Repos: entries})
+}
+
+// A repository that is no longer in repos has no servers of its own: its
+// settings/mcp revision may still be active, but every login stored under
+// its scope is one without a server, and its logins list is the org's. A
+// disabled repository is still configured and keeps its servers.
+func TestMCPLoginsOfARepositoryThatIsGone(t *testing.T) {
+	const scope = "repo:forgejo/acme/api"
+	e, fake := loginEnv(t, true)
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/api": {Enabled: true}, "forgejo/acme/web": {Enabled: true}})
+	put(t, e, scope, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+	}})
+	resp, out := connectAs(t, e, "", map[string]string{"scope": scope, "server": "wiki"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out["error"])
+	cb, err := fake.Approve(context.Background(), out["authorize_url"])
+	require.NoError(t, err)
+	resp = callback(t, e, cb.RawQuery, cookieNamed(resp, flowCookie))
+	require.Equal(t, "/settings/mcp?scope="+url.QueryEscape(scope)+"&login=wiki&result=connected", resp.Header.Get("Location"))
+
+	read := func(path string) loginsAnswer {
+		t.Helper()
+		var got loginsAnswer
+		require.Equal(t, http.StatusOK, e.call(adminTok, "GET", path, nil, &got))
+		return got
+	}
+	servers := func(a loginsAnswer) map[string]string {
+		out := map[string]string{}
+		for _, l := range a.Logins {
+			out[l.Server] = l.Scope + " " + l.Status
+		}
+		return out
+	}
+	for i, entries := range []map[string]config.RepoEntry{
+		nil, // as put above: enabled
+		{"forgejo/acme/api": {}, "forgejo/acme/web": {Enabled: true}},
+	} {
+		if i > 0 {
+			repos(t, e, entries)
+		}
+		got := read("/api/v1/mcp/logins?scope=" + scope)
+		assert.Equal(t, map[string]string{"tracker": "org not_connected", "wiki": scope + " connected"}, servers(got))
+		assert.Empty(t, got.Leftovers)
+		assert.Empty(t, read("/api/v1/mcp/logins").Leftovers)
+	}
+
+	// The repository removed from repos; its settings/mcp is still active.
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/web": {Enabled: true}})
+	_, ok := e.cfg.Active(scope, config.ObjMCP)
+	require.True(t, ok)
+	want := []mcplogin.Leftover{{Scope: scope, Server: "wiki", Resource: fake.URL, Issuer: fake.Issuer,
+		ConnectedBy: "dev@localhost", Reason: "no server of this name"}}
+	for _, path := range []string{"/api/v1/mcp/logins", "/api/v1/mcp/logins?scope=" + scope} {
+		got := read(path)
+		for i := range got.Leftovers {
+			assert.False(t, got.Leftovers[i].ConnectedAt.IsZero())
+			got.Leftovers[i].ConnectedAt = time.Time{}
+		}
+		assert.Equal(t, want, got.Leftovers, path)
+	}
+	got := read("/api/v1/mcp/logins?scope=" + scope)
+	assert.Equal(t, map[string]string{"tracker": "org not_connected"}, servers(got),
+		"a repository that is gone lists the org's servers only")
 }

@@ -377,18 +377,25 @@ var errUnchanged = errors.New("mcplogin: nothing to seal again")
 // wrote meanwhile was sealed under the current key by that write. It
 // returns how many rows it wrote. Without secrets.key it does nothing. A
 // database or a seal that fails is kōjō's own failure (no Kind), after the
-// other rows were tried.
+// other rows were tried. A pass that ctx ends stops there, logs nothing,
+// and returns the rows written so far with ctx's error.
 func (r *Resolver) Reseal(ctx context.Context) (int, error) {
 	if r.d.Keys == nil || r.d.Store == nil {
 		return 0, nil
 	}
 	rows, err := r.d.Store.ListMCPLogins(ctx, "")
-	if err != nil {
+	switch {
+	case ctx.Err() != nil:
+		return 0, ctx.Err()
+	case err != nil:
 		return 0, r.logged("", "", &Error{Msg: "kōjō could not read the logins of the MCP servers from its database to seal them again", cause: err})
 	}
 	n := 0
 	var errs []error
 	for i := range rows {
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
 		listed := &rows[i]
 		if !r.stale(listed.Sealed, listed.KeyID) && !r.stale(listed.Pending, listed.PendingKeyID) {
 			continue
@@ -426,6 +433,8 @@ func (r *Resolver) Reseal(ctx context.Context) (int, error) {
 		case err == nil:
 			n++
 		case errors.Is(err, errUnchanged):
+		case ctx.Err() != nil:
+			return n, ctx.Err()
 		default:
 			errs = append(errs, err)
 			r.d.Log.Error("mcp login: a login could not be sealed again under the current key", "server", listed.Server, "scope", listed.Scope, "err", err)
