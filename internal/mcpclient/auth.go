@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -26,7 +27,8 @@ type Auth interface {
 // the server's origin the transport calls Unauthorized once; nil means the
 // request is authorized again and sent once more, and that answer, a
 // second 401 included, is the answer. An error leaves the 401 as the
-// answer, and nothing is sent again. A request with a body it cannot read
+// answer, and nothing is sent again. The 401's body is read (up to 64 KiB,
+// what that answer then carries) and closed before Unauthorized is called. A request with a body it cannot read
 // again (no GetBody) is not sent again, and Unauthorized is not called for
 // it.
 //
@@ -299,9 +301,13 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		if ref, ok := a.auth.(Refresher); ok && replayable(r) && ref.Unauthorized(r.Context(), sent) == nil {
-			discard(resp)
+	if ref, ok := a.auth.(Refresher); ok && resp.StatusCode == http.StatusUnauthorized && replayable(r) {
+		// The 401 is read and closed first, so its connection is not held
+		// while Unauthorized renews the credential (over the network,
+		// perhaps to this same host); it stays the answer, with what was
+		// read of its body, when the renewal fails.
+		resp.Body = held(resp.Body)
+		if ref.Unauthorized(r.Context(), sent) == nil {
 			body := r.Body
 			if body != nil && body != http.NoBody {
 				if body, err = r.GetBody(); err != nil {
@@ -366,6 +372,17 @@ func replayable(r *http.Request) bool {
 
 // discard reads a little of an answer that is not used, so its connection
 // can carry the next request, and closes it.
+// maxHeld401 bounds what is kept of a 401's body while the credential is
+// renewed: an error page, which the SDK reads only to report it.
+const maxHeld401 = 64 << 10
+
+// held reads up to maxHeld401 of body, closes it, and gives what it read.
+func held(body io.ReadCloser) io.ReadCloser {
+	b, _ := io.ReadAll(io.LimitReader(body, maxHeld401))
+	_ = body.Close()
+	return io.NopCloser(bytes.NewReader(b))
+}
+
 func discard(resp *http.Response) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	_ = resp.Body.Close()
