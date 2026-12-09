@@ -31,8 +31,9 @@ const demoOnly = "the demo signs in to its own fake server only"
 //
 // The guard's look at the entry and the route's own read of it have to see
 // the same entry, so a Connect holds mu for writing from the look to its
-// answer, and every request that can write (any method but GET and HEAD)
-// holds it for reading: a save of settings/mcp cannot land in between.
+// answer (its body is read before), and every request that can write (any
+// method but GET and HEAD) holds it for reading: a save of settings/mcp
+// cannot land in between.
 //
 // Known and accepted: only the server's address and its oauth.issuer are
 // looked at. A service on loopback whose metadata names an authorization
@@ -47,10 +48,11 @@ type loginGuard struct {
 // connect is the guard in front of POST /api/v1/mcp/logins/connect.
 func (g *loginGuard) connect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// What the route's own decode reads: the first 4 MiB, read before
+		// the lock, so a body that is slow to come holds no other write.
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		// What the route's own decode reads: the first 4 MiB.
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if err != nil || !g.allows(body) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)

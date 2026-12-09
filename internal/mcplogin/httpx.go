@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,7 @@ const (
 // person, unanswered gives the words a person reads.
 var (
 	errCrossOrigin      = errors.New("mcplogin: a redirect to another origin")
-	errTooManyRedirects = errors.New("mcplogin: more than 10 redirects")
+	errTooManyRedirects = errors.New("mcplogin: 10 redirects in a row")
 	errAnswerTooLarge   = errors.New("mcplogin: an answer over 64 KiB")
 )
 
@@ -122,8 +123,9 @@ func (t *byOrigin) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // sameOriginRedirects follows a redirect on the first request's origin
-// only, and at most maxRedirects times: a token, a client secret or a
-// certificate never goes where a redirect sends it.
+// only, and refuses the maxRedirects-th in a row (so nine are followed): a
+// token, a client secret or a certificate never goes where a redirect
+// sends it.
 func sameOriginRedirects(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
@@ -255,6 +257,24 @@ type answer struct {
 	late bool
 	// redirect is a redirect kōjō refused.
 	redirect error
+	// sent is the secrets the request carried (carrying): an error code
+	// that holds one is not repeated (answerCode).
+	sent []string
+}
+
+// carrying notes the secrets a's request carries: a token, a code, a
+// client's secret.
+func (a *answer) carrying(secrets ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sent = append(a.sent, secrets...)
+}
+
+// secrets is what carrying noted.
+func (a *answer) secrets() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.sent)
 }
 
 func (a *answer) start(resp *http.Response, err error, late bool) {
@@ -377,7 +397,7 @@ func unanswered(err error, dev bool) (Kind, string) {
 	case errors.Is(err, errCrossOrigin):
 		return Refused, "it redirected to another origin, which kōjō does not follow"
 	case errors.Is(err, errTooManyRedirects):
-		return Upstream, "it redirected more than 10 times"
+		return Upstream, "it redirected 10 times in a row"
 	case errors.Is(err, errAnswerTooLarge):
 		return Upstream, "its answer is over 64 KiB"
 	case errors.Is(err, mcpclient.ErrBlockedAddress) && dev:
@@ -397,9 +417,10 @@ func unanswered(err error, dev bool) (Kind, string) {
 }
 
 // answered is the words of an answer with an HTTP status kōjō does not use:
-// the status, and the body's OAuth error code when it has one.
-func answered(status int, body []byte) string {
-	if code := answerCode(body); code != "" {
+// the status, and the body's OAuth error code when it has one that holds
+// none of the secrets.
+func answered(status int, body []byte, secrets []string) string {
+	if code := answerCode(body, secrets...); code != "" {
 		return fmt.Sprintf("it answered HTTP %d (%s)", status, code)
 	}
 	return fmt.Sprintf("it answered HTTP %d", status)
@@ -430,7 +451,7 @@ func (r *Resolver) failed(ctx context.Context, name, what, host string, a *answe
 	case status == 0:
 		words = "it could not be reached"
 	case status != http.StatusOK && status != http.StatusCreated:
-		words = answered(status, body)
+		words = answered(status, body, a.secrets())
 	default:
 		words = "it answered with a document kōjō cannot read"
 	}
@@ -442,15 +463,16 @@ func (r *Resolver) failed(ctx context.Context, name, what, host string, a *answe
 var codePattern = regexp.MustCompile(`^[a-z_]{1,40}$`)
 
 // answerCode is the error member of a JSON object body when it is a string
-// that looks like an OAuth error code (^[a-z_]{1,40}$), else "". It is all
-// kōjō ever repeats of an answer's body: never its description.
-func answerCode(body []byte) string {
+// that looks like an OAuth error code (^[a-z_]{1,40}$) and holds none of
+// the secrets (Redact leaves it as it is), else "". It is all kōjō ever
+// repeats of an answer's body: never its description.
+func answerCode(body []byte, secrets ...string) string {
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(body, &doc) != nil {
 		return ""
 	}
 	var code string
-	if json.Unmarshal(doc["error"], &code) != nil || !codePattern.MatchString(code) {
+	if json.Unmarshal(doc["error"], &code) != nil || !codePattern.MatchString(code) || Redact(code, secrets) != code {
 		return ""
 	}
 	return code

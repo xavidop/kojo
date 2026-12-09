@@ -37,6 +37,7 @@ Written by the engine:
 | `mcp.call` | `<server>__<tool>` | `server`, `tool`, `skill`, `outcome` (`ok`, `tool_error`, `failed`, `refused`, `dry_run`). A call of an [external MCP server](/docs/mcp-servers/)'s tool; the arguments are not recorded. |
 | `mcp.skip` | Server name | `server`, `skill`, `reason` (`fork`). A local MCP server that names a credential was not offered because the workspace holds a fork's code. |
 | `mcp.login.lost` | `<scope>/<server>` | `scope`, `server`, `reason`. A login lost its grant (the provider refused the refresh token, or a login without one expired), by `kojo`; an admin connects the server again. |
+| `mcp.login.discard` | `<scope>/<server>` | `scope`, `server`, `issuer`, `revoked`. A sign-in got its tokens after the login was disconnected, or after a newer sign-in began; nothing was stored, and `kojo` revoked the tokens at the provider (`revoked` says whether that was answered). |
 | `sandbox.create` | Sandbox ID | `image`, `skill` |
 | `sandbox.destroy` | Sandbox ID | none |
 | `skill.run` | Skill name | `passed`, `attempts`, `changed_files` |

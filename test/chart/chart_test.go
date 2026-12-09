@@ -354,7 +354,9 @@ const lookupExpr = `(lookup "v1" "Secret" .Release.Namespace $name)`
 // Secret it looks up, in the lines the session secret uses; rendered with a
 // Secret in the lookup's place, the chart keeps that Secret's key, and
 // generates one beside the values it keeps when the Secret has none (a
-// release installed before the chart had the key).
+// release installed before the chart had the key). Turned off while
+// another generator stays on, it still keeps the key it finds there, so
+// the upgrade does not delete it; it gives the pods none.
 func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(chartDir, "templates", "secret-generated.yaml"))
 	require.NoError(t, err)
@@ -375,9 +377,12 @@ func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
 		name    string
 		data    string
 		keepKey bool
+		set     []string
 	}{
-		{"a release with the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q "KOJO_SECRETS_KEY" %q`, b64([]byte(keptSession)), b64([]byte(keptKey))), true},
-		{"a release from before the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q`, b64([]byte(keptSession))), false},
+		{"a release with the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q "KOJO_SECRETS_KEY" %q`, b64([]byte(keptSession)), b64([]byte(keptKey))), true, nil},
+		{"a release from before the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q`, b64([]byte(keptSession))), false, nil},
+		{"the generator turned off on a release with the key", fmt.Sprintf(`"KOJO_SESSION_SECRET" %q "KOJO_SECRETS_KEY" %q`, b64([]byte(keptSession)), b64([]byte(keptKey))), true,
+			[]string{"secretsKey.generate=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "kojo")
@@ -385,7 +390,7 @@ func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
 			running := `(dict "data" (dict ` + tc.data + `))`
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "templates", "secret-generated.yaml"),
 				[]byte(strings.Replace(text, lookupExpr, running, 1)), 0o644))
-			objs, err := renderChart(t, dir)
+			objs, err := renderChart(t, dir, tc.set...)
 			require.NoError(t, err)
 
 			session := get(find(t, objs, "Secret", generatedSecret), "data", "KOJO_SESSION_SECRET")
@@ -394,6 +399,8 @@ func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
 			require.True(t, ok)
 			if tc.keepKey {
 				assert.True(t, key == keptKey, "the key is kept")
+				_, given := envOf(container(t, find(t, objs, "Deployment", "kojo")))["KOJO_SECRETS_KEY"]
+				assert.Equal(t, tc.set == nil, given, "the pods get the generated key only while the generator is on")
 				return
 			}
 			assert.Equal(t, 64, len(key), "a key is generated")

@@ -284,7 +284,7 @@ server:
 | Key | Type | Description |
 |---|---|---|
 | `url` | string |  |
-| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 2, because a campaign update holds one connection while it uses another. |
+| `max_conns` | integer | MaxConns is the size of the connection pool: 0 for pgx's default (the larger of 4 and the number of CPUs), otherwise at least 3, because the config watcher holds one connection for good, and a lead, a campaign update or a login update holds one while it uses another. |
 
 The password comes from a variable, and the pool is capped at 20 connections.
 

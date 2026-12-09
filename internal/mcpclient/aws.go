@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -46,11 +47,21 @@ const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca49599
 
 var errBodyNotReplayable = errors.New("mcp auth: the request's body cannot be read again to sign it")
 
+// errQueryDoesNotDecode refuses an address whose query has a part that does
+// not decode, which SigV4 signing would drop. The query is not quoted: it
+// may hold a key.
+var errQueryDoesNotDecode = errors.New("mcp auth: the server's address has a query parameter that does not decode, which a SigV4 signature would drop: write it percent-encoded")
+
 // Authorize signs r in place. The signer also writes r's query again in
 // SigV4's canonical form (parameters sorted, escaped as SigV4 escapes
 // them) and drops a default port from the host it signs (setting r.Host),
-// so the request that goes out is exactly the one signed.
+// so the request that goes out is exactly the one signed. The signer
+// writes it from the parameters that decode and drops the others, so a
+// query with a part that does not decode is refused here instead.
 func (a awsAuth) Authorize(r *http.Request) error {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		return errQueryDoesNotDecode
+	}
 	hash, err := payloadHash(r)
 	if err != nil {
 		return err

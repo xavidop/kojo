@@ -171,8 +171,9 @@ func (s *Server) mcpEntryScopes(name string) []string {
 // mcpCallback is GET /mcp/oauth/callback, where an authorization server
 // sends back the browser of an admin who connects an MCP server. It
 // finishes the sign-in (mcplogin.Resolver.Finish) with the flow cookie and
-// whoever is signed in to this browser, clears the cookie whatever became
-// of it, and redirects to Settings › MCP with the result:
+// whoever is signed in to this browser, clears the cookie unless the
+// callback was not the attempt's own (KeepFlow: another admin, or a state
+// that is not the cookie's), and redirects to Settings › MCP with the result:
 // /settings/mcp?scope=<scope>&login=<server>&result=<result>, or
 // /settings/mcp?result=<result> when the cookie did not open. The code and
 // the state go no further: they are not in the redirect, and with
@@ -190,7 +191,11 @@ func (s *Server) mcpCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	f := s.d.Logins.Finish(ctx, cookie, r.URL.Query(), personOf(s.auth.identify(r)), s.ownMCPServer)
 
-	s.auth.setCookie(w, cookieMCPFlow, "", -time.Second)
+	if !f.KeepFlow {
+		// Only a callback with the attempt's own state, or one past its
+		// time, ends it: any site can send a browser here.
+		s.auth.setCookie(w, cookieMCPFlow, "", -time.Second)
+	}
 	q := "result=" + url.QueryEscape(f.Result)
 	if f.Scope != "" {
 		q = "scope=" + url.QueryEscape(f.Scope) + "&login=" + url.QueryEscape(f.Server) + "&" + q

@@ -28,9 +28,15 @@ const (
 	NotFound
 )
 
-// Error is every error the package returns. Msg is fixed words and names
-// from configuration, never a secret and never a server's own text, so a
-// caller may show it as it is.
+// Error is every error the package returns. Msg is fixed words, names
+// from configuration, and two things a far end chose that the words need:
+// a host an MCP server's challenge or an authorization server's metadata
+// named (shownHost: printable ASCII, from an address of at most 512
+// bytes) and an OAuth error code (answerCode: ^[a-z_]{1,40}$, holding
+// none of the login's secrets). It is never a secret kōjō holds and never
+// a server's own text, so a caller may show it as it is to whoever may
+// see the login's state: an admin on Settings › MCP, an operator running
+// doctor.
 type Error struct {
 	Kind Kind
 	Msg  string

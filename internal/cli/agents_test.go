@@ -72,7 +72,9 @@ func TestMCPServersTableStripsEscapes(t *testing.T) {
 
 // loginsDocument is an answer of GET /api/v1/mcp/logins: two logins, one
 // connected and one never connected, and a login without a server.
-const loginsDocument = `{"secrets_key":false,"logins":[` +
+// loginsDocument holds a key no version of the CLI knows (later), so --json
+// shows it is printed as the API sent it, not decoded and written again.
+const loginsDocument = `{"secrets_key":false,"later":{"kept":true},"logins":[` +
 	`{"scope":"org","server":"billing","kind":"client_credentials","status":"connected"},` +
 	`{"scope":"org","server":"tracker","kind":"oauth","status":"connected","issuer":"https://auth.tracker.example",` +
 	`"account":"ana@acme.test","connected_by":"ana@acme.test","connected_at":"2026-12-01T09:30:00Z",` +

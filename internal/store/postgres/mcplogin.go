@@ -64,9 +64,11 @@ func (s *Store) ListMCPLogins(ctx context.Context, scope string) ([]store.MCPLog
 //
 // fn may wait on an authorization server, so an update holds a connection
 // for longer than most. An update of this process waits for another of the
-// same login before it takes a connection (loginLocks), and login updates
-// hold at most half the pool's connections at once (loginSlots), so the rest
-// of kōjō keeps the other half.
+// same login before it takes a connection (loginLocks); login updates take
+// at most half of the holders' places at once (loginSlots, at least one),
+// so leads and campaign updates keep the rest; and each takes one of those
+// places before its connection (holders), so fn's own store calls get a
+// connection in the end. fn must not update another login or a campaign.
 func (s *Store) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
 	unlock, err := s.loginLocks.Lock(ctx, scope+"\x00"+server)
 	if err != nil {
@@ -79,6 +81,11 @@ func (s *Store) UpdateMCPLogin(ctx context.Context, scope, server string, fn fun
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	unhold, err := s.hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unhold()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

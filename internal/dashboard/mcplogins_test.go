@@ -319,6 +319,41 @@ func TestCallbackRedirectsToSettings(t *testing.T) {
 	cleared(resp, "no cookie")
 }
 
+// A callback that is not the attempt's own leaves the flow's cookie: any
+// site's link to the callback with a state of its own, or the callback of
+// an older Connect in another tab, does not end the sign-in under way.
+func TestAStrayCallbackLeavesTheFlowCookie(t *testing.T) {
+	ctx := context.Background()
+	e, fake := loginEnv(t, true)
+	begin := func() (*http.Cookie, string) {
+		resp, out := connectAs(t, e, "", map[string]string{"scope": "org", "server": "tracker"})
+		require.Equal(t, http.StatusOK, resp.StatusCode, out["error"])
+		c := cookieNamed(resp, flowCookie)
+		require.NotNil(t, c)
+		return c, out["authorize_url"]
+	}
+
+	_, olderURL := begin()
+	c, authorize := begin()
+	resp := callback(t, e, "state=x&code=y", c)
+	assert.Equal(t, "/settings/mcp?scope=org&login=tracker&result=state", resp.Header.Get("Location"))
+	assert.Nil(t, cookieNamed(resp, flowCookie), "a state of another's leaves the cookie")
+
+	cb, err := fake.Approve(ctx, olderURL)
+	require.NoError(t, err)
+	resp = callback(t, e, cb.RawQuery, c)
+	assert.Equal(t, "/settings/mcp?scope=org&login=tracker&result=state", resp.Header.Get("Location"))
+	assert.Nil(t, cookieNamed(resp, flowCookie), "the older Connect's callback leaves the newer one's cookie")
+
+	cb, err = fake.Approve(ctx, authorize)
+	require.NoError(t, err)
+	resp = callback(t, e, cb.RawQuery, c)
+	assert.Equal(t, "/settings/mcp?scope=org&login=tracker&result=connected", resp.Header.Get("Location"))
+	cleared := cookieNamed(resp, flowCookie)
+	require.NotNil(t, cleared, "the attempt's own callback ends it")
+	assert.Negative(t, cleared.MaxAge)
+}
+
 func TestClientDocumentIsPublic(t *testing.T) {
 	want := mcplogin.New(mcplogin.Deps{PublicURL: "https://kojo.test"}).ClientDocument()
 	require.NotEmpty(t, want)

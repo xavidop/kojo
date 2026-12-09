@@ -61,9 +61,11 @@ type Pool interface {
 	PoolSize() int
 }
 
-// minPool is the smallest pool doctor does not warn about: the config
-// watcher, the scheduler and an MCP login's refresh can each hold a
-// connection while sessions need theirs.
+// minPool is the smallest pool doctor does not warn about. The store keeps
+// one connection for the config watcher's LISTEN and one free, and lets the
+// pool's size minus two holders (leads, campaign updates, MCP login updates)
+// hold one each while they call the store: below 4 they take turns, and
+// sessions share the free connection with the one at work.
 const minPool = 4
 
 // SkillResolver resolves the skills of a scope ("" for the org); the
@@ -170,7 +172,7 @@ func Run(ctx context.Context, d Deps) *Report {
 		}
 		if p, ok := d.Store.(Pool); ok && pingErr == nil {
 			if n := p.PoolSize(); n < minPool {
-				add("database pool", Warn, "the database pool holds %d connections: with fewer than %d, the config watcher, the scheduler and a login's refresh can leave none for sessions; set database.max_conns to %d or more",
+				add("database pool", Warn, "the database pool holds %d connections: with fewer than %d, the scheduler, self-improvement, the curator, campaign updates and login refreshes run one at a time, and while one runs, sessions share one connection with it; set database.max_conns to %d or more",
 					n, minPool, minPool)
 			}
 		}
@@ -385,6 +387,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	checkMCP(ctx, d, add)
 	checkMCPLogins(ctx, d, add)
 	checkMCPSkills(ctx, d, add)
+	checkMCPLoginSkills(d, add)
 	// Knowledge: flags, the curator, its sources.
 	checkKnowledge(ctx, d, add)
 	checkCredentialHosts(d, add)

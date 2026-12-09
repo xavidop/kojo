@@ -42,7 +42,7 @@ func TestACredentialNeverFollowsAFoldedHost(t *testing.T) {
 		{"https://EVIL.kojo-cİ.example:8443/mcp", "evil.kojo-c%C4%B0.example:8443"},
 		{"https://evil.kojo-%E2%84%AAi.example/mcp", "evil.kojo-%E2%84%AAi.example"},
 		{"https://evil.kojo-Ki.example/mcp", "evil.kojo-%E2%84%AAi.example"},
-		{"https://a%25b.kojo-ci.example/mcp", "a%b.kojo-ci.example"},
+		{"https://a%25b.kojo-ci.example/mcp", "a%25b.kojo-ci.example"},
 	} {
 		for _, c := range []struct {
 			name string

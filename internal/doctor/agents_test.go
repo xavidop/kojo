@@ -363,26 +363,28 @@ func (c *doctorCloud) sources() cloudid.Sources {
 // words go to the log only.
 func TestCheckMCPServerWithACloudIdentityThatDoesNotResolve(t *testing.T) {
 	const fixed = "the Azure identity did not resolve: see the server log"
-	for _, failLookup := range []bool{true, false} {
-		var hits atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
-		creds := map[string]config.NamedCredential{"graph": {Type: config.CredentialAzure, Scope: "api://0000/.default",
-			Hosts: []string{strings.TrimPrefix(srv.URL, "http://")}}}
-		var log bytes.Buffer
-		cloud := &doctorCloud{failLookup: failLookup}
-		p := doctor.MCPProbe{Boot: devBoot(nil), Scope: store.ScopeOrg,
-			Logins: mcplogin.New(mcplogin.Deps{Credentials: creds, Cloud: cloud.sources(), Log: slog.New(slog.NewTextHandler(&log, nil))})}
-		server := config.MCPServer{URL: srv.URL + "/mcp", Credential: "graph", Tools: []string{"*"}}
+	for name, failLookup := range map[string]bool{"at the lookup": true, "at the token": false} {
+		t.Run(name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+			defer srv.Close()
+			creds := map[string]config.NamedCredential{"graph": {Type: config.CredentialAzure, Scope: "api://0000/.default",
+				Hosts: []string{strings.TrimPrefix(srv.URL, "http://")}}}
+			var log bytes.Buffer
+			cloud := &doctorCloud{failLookup: failLookup}
+			p := doctor.MCPProbe{Boot: devBoot(nil), Scope: store.ScopeOrg,
+				Logins: mcplogin.New(mcplogin.Deps{Credentials: creds, Cloud: cloud.sources(), Log: slog.New(slog.NewTextHandler(&log, nil))})}
+			server := config.MCPServer{URL: srv.URL + "/mcp", Credential: "graph", Tools: []string{"*"}}
 
-		s, d := doctor.CheckMCPServer(context.Background(), p, "graph", server)
-		assert.Equal(t, doctor.Fail, s)
-		assert.Equal(t, fixed, d, "looked up: %v", failLookup)
-		_, failed := doctor.ListMCPTools(context.Background(), p, "graph", server)
-		assert.Equal(t, fixed, failed)
-		assert.Contains(t, log.String(), cloudMarker, "the cause is in the log")
-		assert.Positive(t, cloud.lookups.Load(), "the given resolver was asked")
-		assert.Zero(t, hits.Load(), "nothing reached the server")
-		srv.Close()
+			s, d := doctor.CheckMCPServer(context.Background(), p, "graph", server)
+			assert.Equal(t, doctor.Fail, s)
+			assert.Equal(t, fixed, d, "looked up: %v", failLookup)
+			_, failed := doctor.ListMCPTools(context.Background(), p, "graph", server)
+			assert.Equal(t, fixed, failed)
+			assert.Contains(t, log.String(), cloudMarker, "the cause is in the log")
+			assert.Positive(t, cloud.lookups.Load(), "the given resolver was asked")
+			assert.Zero(t, hits.Load(), "nothing reached the server")
+		})
 	}
 }
 

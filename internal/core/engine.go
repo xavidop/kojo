@@ -51,9 +51,10 @@ type Engine struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the configured issue trackers, by name (tickets.go).
 	Trackers map[string]tracker.Tracker
-	// NamedCredentials are the API keys of kojo.yaml's `credentials`, by
-	// name. Credentials() resolves a kit's reference to one into a host
-	// credential for kojo-proxy. Values are never logged.
+	// NamedCredentials are kojo.yaml's `credentials`, by name. They are
+	// read only through the resolver logins() builds when Logins is nil;
+	// with Logins set, its own copy is the one used. Values are never
+	// logged.
 	NamedCredentials map[string]config.NamedCredential
 	// Logins resolves kojo.yaml's named credentials for whoever names
 	// them (internal/mcplogin). Nil is a resolver of NamedCredentials,
@@ -249,6 +250,12 @@ func (e *Engine) worker(ctx context.Context) {
 		ran, err := e.RunOne(ctx)
 		if err != nil && ctx.Err() == nil {
 			e.Log.Error("worker", "err", err)
+		}
+		// A session that ran into the end of ctx was released for another
+		// worker to resume: claiming again would take it back and release
+		// it at once, for as long as the store answers.
+		if ctx.Err() != nil {
+			return
 		}
 		if ran {
 			continue

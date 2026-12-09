@@ -208,6 +208,11 @@ func (r *Resolver) dynamic(ctx context.Context, name string, srv config.MCPServe
 		r.d.Log.Warn("mcp login: the authorization server gave a client ID kōjō does not keep", "server", name, "host", host)
 		return oauthClient{}, nil, &Error{Kind: Upstream, Msg: "registering kōjō with the authorization server at " + host + " failed: it gave a client ID kōjō does not keep (over 512 bytes, or with control characters)"}
 	}
+	if Redact(id, []string{resp.ClientSecret}) != id {
+		// The ID goes into the authorize address and onto every page.
+		r.d.Log.Warn("mcp login: the authorization server gave a client ID that holds its client secret", "server", name, "host", host)
+		return oauthClient{}, nil, &Error{Kind: Upstream, Msg: "registering kōjō with the authorization server at " + host + " failed: it gave a client ID that holds the client secret it gave"}
+	}
 	method := resp.TokenEndpointAuthMethod
 	if method == "" {
 		// RFC 7591 §2: a client registered without a method uses

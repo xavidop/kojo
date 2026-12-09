@@ -1017,6 +1017,7 @@ func TestASessionNeverWaitsForAPerson(t *testing.T) {
 	assert.Empty(t, approvals, "no approval was asked for")
 	slack := f.engine.Chats["slack"].(*noChat)
 	assert.Empty(t, slack.posts, "no question was posted in chat")
+	assert.Empty(t, slack.asks, "no approval was shown in chat")
 	// The positive controls: the same recorder saw the session's end, and
 	// it and the chat keep an approval and a post made through them.
 	assert.Contains(t, statuses, ses.Status, "the recorder keeps the statuses the engine writes")
@@ -1026,6 +1027,9 @@ func TestASessionNeverWaitsForAPerson(t *testing.T) {
 	_, err = slack.Post(context.Background(), chat.Thread{Surface: "slack", Channel: "control"}, chat.Outgoing{Text: "control"})
 	require.NoError(t, err)
 	assert.Len(t, slack.posts, 1, "the chat keeps a post made through it")
+	_, err = slack.AskApproval(context.Background(), chat.Thread{Surface: "slack", Channel: "control"}, chat.Approval{Title: "control"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"control"}, slack.asks, "the chat keeps an approval shown through it")
 	assert.Zero(t, fake.Requests().Authorize+fake.Requests().Token, "no sign-in was started at tracker's authorization server")
 }
 

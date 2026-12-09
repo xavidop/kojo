@@ -75,11 +75,12 @@ func (s *Store) ListCampaigns(ctx context.Context, f store.CampaignFilter) ([]st
 // update holds one for its transaction. Two things keep the pool from
 // running dry: an update of this process waits for another of the same
 // campaign before it takes a connection (campaignLocks), so at most one
-// per campaign holds a connection while waiting for the row lock; and
-// campaign updates hold at most one connection fewer than the pool's size
-// at once (campaignSlots), so fn always gets one in the end. That is why
-// fn must not update a campaign: it would take a second slot, and with a
-// pool of 2 there is only one, so it would wait until ctx ends.
+// per campaign holds a connection while waiting for the row lock; and an
+// update takes one of the holders' places before its connection (holders:
+// the pool's size minus the config watcher's connection and one kept free),
+// so fn always gets a connection in the end. That is why fn must not update
+// a campaign, nor a login: it would wait for a second place, and at the
+// smallest pool there is one, so it would wait until ctx ends.
 func (s *Store) UpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
 	unlock, err := s.campaignLocks.Lock(ctx, id)
 	if err != nil {
@@ -90,7 +91,8 @@ func (s *Store) UpdateCampaign(ctx context.Context, id string, fn func(*store.Ca
 }
 
 // TryUpdateCampaign implements store.Store: UpdateCampaign with SKIP
-// LOCKED on the row.
+// LOCKED on the row. When none of the holders' places is free it answers
+// as for a held row.
 func (s *Store) TryUpdateCampaign(ctx context.Context, id string, fn func(*store.Campaign) error) (*store.Campaign, error) {
 	unlock, ok := s.campaignLocks.TryLock(id)
 	if !ok {
@@ -104,12 +106,22 @@ func (s *Store) TryUpdateCampaign(ctx context.Context, id string, fn func(*store
 }
 
 func (s *Store) updateCampaign(ctx context.Context, id string, skipLocked bool, fn func(*store.Campaign) error) (*store.Campaign, error) {
-	select {
-	case s.campaignSlots <- struct{}{}:
-		defer func() { <-s.campaignSlots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	var unhold func()
+	if skipLocked {
+		var ok bool
+		if unhold, ok = s.tryHold(); !ok {
+			if _, err := s.GetCampaign(ctx, id); err != nil {
+				return nil, err
+			}
+			return nil, store.ErrLocked
+		}
+	} else {
+		var err error
+		if unhold, err = s.hold(ctx); err != nil {
+			return nil, err
+		}
 	}
+	defer unhold()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

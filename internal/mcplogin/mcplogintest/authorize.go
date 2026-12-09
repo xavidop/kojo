@@ -62,6 +62,12 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request, form url
 // with error and state.
 func (s *Server) authorizeRequest(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if p := repeated(q); p != "" {
+		// Which of two client_id or redirect_uri values to trust is not
+		// known, so this is a page, not a redirect.
+		s.render(w, http.StatusBadRequest, page{Error: "invalid_request: the parameter " + p + " is repeated"})
+		return
+	}
 	redirect := q.Get("redirect_uri")
 	c, oerr := s.authorizeClient(r.Context(), q.Get("client_id"), redirect)
 	if oerr != nil {

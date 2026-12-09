@@ -197,6 +197,7 @@ func TestAClaimedSandboxNameIsRecordedEscaped(t *testing.T) {
 		{"sb\u202e1", "tok", ReasonUnauthenticated, "sb%E2%80%AE1"},
 		{"sb 1\x1b[2J", "tok", ReasonUnauthenticated, "sb%201%1B[2J"},
 		{"not sb1", "tok", ReasonUnauthenticated, "not sb1"},
+		{"sb%C4%B0", "tok", ReasonUnauthenticated, "sb%25C4%25B0"},
 		{"sb1", "wrong", ReasonUnauthenticated, "sb1"},
 		{"sb1", "tok", ReasonDeniedHost, "sb1"},
 	} {

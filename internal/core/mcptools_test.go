@@ -733,6 +733,44 @@ func TestACommandServersAnswerIsScrubbedOfItsCredential(t *testing.T) {
 	assert.NotContains(t, string(steps[0].Output), secret, "nor is it stored with the step")
 }
 
+// An answer longer than the server's max_result_bytes is scrubbed before
+// it is cut: a credential that the cut would split is taken out whole, so
+// no first part of it is kept.
+func TestAnAnswerIsScrubbedBeforeItIsCut(t *testing.T) {
+	const secret = "local-key-SECRET-42"
+	h, mw := localHarness(t, `
+- purpose: subagent:local-tools
+  turns:
+    - tool_calls:
+        - { name: local__env, input: { name: UPSTREAM } }
+    - text: "The host sent the key back."
+`, secret)
+	// The cut falls ten bytes into the credential: 100 bytes before it,
+	// then the marker of a cut result.
+	pad := strings.Repeat("x", 100)
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"local": {Command: []string{fakeagent(t), "mcp-server"},
+			Env: map[string]config.MCPEnv{"TOKEN": {Credential: "local-key", Hosts: []string{"api.example.com"}},
+				"UPSTREAM": {Value: pad + secret + strings.Repeat("y", 100)}},
+			Egress: []string{"api.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"},
+			MaxResultBytes: len(pad) + 10 + len("\n[result truncated]")},
+	}}, "test", "")
+	require.NoError(t, err)
+	id := submitLocal(t, h)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	reqs := mw.requests("subagent:local-tools")
+	require.Len(t, reqs, 2)
+	answer := toolResult(reqs[1], "local__env")
+	assert.Contains(t, answer, pad, "the call went through")
+	assert.Contains(t, answer, "[result truncated]", "the answer was cut")
+	assert.NotContains(t, answer, secret[:10], "no first part of the credential is kept")
+	steps := toolSteps(h, id, "local__env")
+	require.Len(t, steps, 1)
+	assert.NotContains(t, string(steps[0].Output), secret[:10], "nor is it stored with the step")
+}
+
 // A command server that exits between two calls leaves its client closed
 // for good (sdk.ErrConnectionClosed): the server is started again once and
 // the call goes through.

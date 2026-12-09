@@ -63,10 +63,14 @@ type Token func(ctx context.Context) (value string, expiry time.Time, err error)
 //     when they find none (no key file, no metadata server). An identity
 //     found whose token is then refused fails at the Token's call.
 //   - AWS and Azure do not fail when called for want of an identity: the
-//     AWS chain always ends with the instance metadata service and
-//     DefaultAzureCredential always holds managed identity. A missing
-//     identity, or a role that cannot be assumed, fails at the first
-//     Retrieve or at the Token's call, that is during the request.
+//     AWS chain always ends with the instance metadata service, and
+//     DefaultAzureCredential keeps a credential that cannot be built (by
+//     default managed identity is one of them; AZURE_TOKEN_CREDENTIALS may
+//     narrow the chain to developer tools or to one credential) as an
+//     error its GetToken returns. Azure fails when called only for a value
+//     of AZURE_TOKEN_CREDENTIALS it does not know. A missing identity, or
+//     a role that cannot be assumed, fails at the first Retrieve or at the
+//     Token's call, that is during the request.
 //
 // A Token asks the cloud's library for a token at each call; keeping
 // tokens between calls is the caller's part.
@@ -123,6 +127,9 @@ func Default() Sources {
 	}
 }
 
+// roleSessionName is the session name of an assumed role.
+const roleSessionName = "kojo"
+
 // roleExpiryWindow is how long before they expire a role's credentials are
 // fetched again.
 const roleExpiryWindow = time.Minute
@@ -145,7 +152,11 @@ func defaultAWS(ctx context.Context, region, roleARN string) (aws.CredentialsPro
 	if roleARN == "" {
 		return cfg.Credentials, nil
 	}
-	role := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(cfg), roleARN)
+	role := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(cfg), roleARN, func(o *stscreds.AssumeRoleOptions) {
+		// The SDK's default is aws-go-sdk-<time>; a fixed name says in
+		// CloudTrail who assumed the role.
+		o.RoleSessionName = roleSessionName
+	})
 	return aws.NewCredentialsCache(role, func(o *aws.CredentialsCacheOptions) {
 		o.ExpiryWindow = roleExpiryWindow
 	}), nil

@@ -147,20 +147,20 @@ func ASCIIHost(host string) bool {
 // message.
 const XNForm = "write an internationalized name in its xn-- form"
 
-// Printable is s with each byte that is a control character, a space or
-// outside ASCII written as %XX, and every other byte as it is: what a
-// message, a log line or an audit entry shows of a host, or a name,
+// Printable is s with each byte that is a control character, a space,
+// outside ASCII or '%' written as %XX, and every other byte as it is: what
+// a message, a log line or an audit entry shows of a host, or a name,
 // kōjō did not choose, so that one written outside ASCII never reads like
 // an ASCII one (U+0130 beside an ASCII host) and cannot turn the text
-// around (U+202E). A '%' is left as it is, so a host that holds one reads
-// like one escaped here.
+// around (U+202E). A '%' is written %25, so a host that holds the text
+// %C4%B0 does not read like the one that holds U+0130.
 func Printable(s string) string {
 	if !strings.ContainsFunc(s, notPrintable) {
 		return s
 	}
 	var b strings.Builder
 	for i := range len(s) {
-		if c := s[i]; c <= ' ' || c >= 0x7f {
+		if c := s[i]; c <= ' ' || c >= 0x7f || c == '%' {
 			fmt.Fprintf(&b, "%%%02X", c)
 		} else {
 			b.WriteByte(c)
@@ -170,9 +170,9 @@ func Printable(s string) string {
 }
 
 // notPrintable is a character Printable escapes: a control character, a
-// space, or anything outside ASCII (a byte that is not UTF-8 reads as
+// space, '%', or anything outside ASCII (a byte that is not UTF-8 reads as
 // U+FFFD).
-func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f }
+func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f || c == '%' }
 
 // NormalizeHost prepares a host for matching: A to Z lower-cased (nothing
 // else), no brackets, no trailing dot.

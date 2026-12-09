@@ -9,8 +9,12 @@ import (
 )
 
 // ClaimWithin implements store.Store. The store's one mutex makes the count
-// of running sessions and the claim one step.
-func (s *Store) ClaimWithin(_ context.Context, worker string, lease time.Duration, caps store.Caps) (*store.Session, error) {
+// of running sessions and the claim one step. A context that has ended
+// claims nothing, as on Postgres.
+func (s *Store) ClaimWithin(ctx context.Context, worker string, lease time.Duration, caps store.Caps) (*store.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()

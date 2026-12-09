@@ -949,6 +949,17 @@ func (e *oauthError) write(w http.ResponseWriter) {
 	writeJSON(w, e.status, map[string]string{"error": e.code, "error_description": e.desc})
 }
 
+// repeated is the first parameter, by name, that v holds more than once:
+// RFC 6749 §3.1 says a request's parameters must not be.
+func repeated(v url.Values) string {
+	for _, name := range slices.Sorted(maps.Keys(v)) {
+		if len(v[name]) > 1 {
+			return name
+		}
+	}
+	return ""
+}
+
 func invalidRequest(desc string) *oauthError {
 	return &oauthError{status: http.StatusBadRequest, code: "invalid_request", desc: desc}
 }
@@ -1249,6 +1260,10 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request, form url.Val
 		invalidRequest("the body is not a form").write(w)
 		return
 	}
+	if p := repeated(form); p != "" {
+		invalidRequest("the parameter " + p + " is repeated").write(w)
+		return
+	}
 	c, oerr := s.authenticate(r, form)
 	if oerr != nil {
 		oerr.write(w)
@@ -1460,6 +1475,10 @@ func (s *Server) serveRevocation(w http.ResponseWriter, r *http.Request, form ur
 	}
 	if form == nil {
 		invalidRequest("the body is not a form").write(w)
+		return
+	}
+	if p := repeated(form); p != "" {
+		invalidRequest("the parameter " + p + " is repeated").write(w)
 		return
 	}
 	c, oerr := s.authenticate(r, form)

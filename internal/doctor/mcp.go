@@ -116,9 +116,9 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 	case err != nil:
 		add("mcp logins", Fail, "%s", said(err))
 	case n == 1:
-		add("mcp logins", Warn, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys")
+		add("mcp logins", Warn, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)")
 	case n > 1:
-		add("mcp logins", Warn, "%d logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys", n)
+		add("mcp logins", Warn, "%d logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)", n)
 	}
 }
 
@@ -202,6 +202,48 @@ func checkMCPSkills(ctx context.Context, d Deps, add func(name, status, format s
 	}
 }
 
+// checkMCPLoginSkills warns about each server that signs in with an
+// admin's OAuth login (LoginKind oauth) and has no skills list, or "*" in
+// it: every skill whose front matter names it (with "*", every skill), a
+// repository's .factory skill included, acts as that account. One line for
+// each of the org's, "mcp <server> skills", then one for each enabled
+// repository's entry that differs from the org's, "mcp <server> skills
+// <repo>". Never a failure: a server open to every skill is allowed.
+func checkMCPLoginSkills(d Deps, add func(name, status, format string, a ...any)) {
+	if d.Config == nil {
+		return
+	}
+	warn := func(name, server string, srv config.MCPServer) {
+		if srv.LoginKind() != "oauth" {
+			return
+		}
+		var how, who string
+		switch {
+		case len(srv.Skills) == 0:
+			how, who = "has no skills list in settings/mcp", "every skill whose front matter names it"
+		case slices.Contains(srv.Skills, "*"):
+			how, who = `has "*" in its skills list in settings/mcp`, "every skill"
+		default:
+			return
+		}
+		add(name, Warn, "the MCP server %s signs in with an admin's OAuth login and %s, so %s acts as that account, a skill from a repository's .factory included: an admin gives the server a skills list that names the skills that need it",
+			server, how, who)
+	}
+	org := d.Config.Snapshot("").MCP.Servers
+	for _, name := range sortedKeys(org) {
+		warn("mcp "+name+" skills", name, org[name])
+	}
+	for _, id := range enabledRepos(d) {
+		servers := d.Config.Snapshot(id).MCP.Servers
+		for _, name := range sortedKeys(servers) {
+			if o, ok := org[name]; ok && reflect.DeepEqual(o, servers[name]) {
+				continue
+			}
+			warn("mcp "+name+" skills "+id, name, servers[name])
+		}
+	}
+}
+
 // certWarning is how long before its certificate expires a server whose
 // entry names a client_cert is a warning.
 const certWarning = 14 * 24 * time.Hour
@@ -234,9 +276,9 @@ const certWarning = 14 * 24 * time.Hour
 //     the account the sign-in was made as, when the provider gave one.
 //
 // Dates are UTC. No secret of the login and nothing the server or a
-// provider said appears in the detail; the server's own names, and the
-// resolver's words with the names and hosts they hold, are cleaned and
-// bounded (clip, said).
+// provider said appears in the detail, but for an OAuth error code in the
+// resolver's words; the server's own names, and the resolver's words with
+// the names and hosts they hold, are cleaned and bounded (clip, said).
 func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (status, detail string) {
 	logins := p.logins()
 	if srv.URL == "" {
@@ -373,8 +415,9 @@ func day(t time.Time) string { return t.UTC().Format("2 Jan 2006") }
 // secrets taken out); a login that does not resolve, or whose cloud
 // identity does not, is said in the resolver's words, cleaned and bounded
 // (said); a 401 or 403 on an OAuth login (authorization_code or
-// client_credentials) is "the sign-in was refused (HTTP <code>)". srv must
-// be a url server.
+// client_credentials) is "the sign-in was refused (HTTP <code>)". The
+// tools are scrubbed of the login's secrets (scrubTools). srv must be a url
+// server.
 func ListMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
 	tools, _, _, failed = listMCPTools(ctx, p, name, srv)
 	return tools, failed
@@ -409,24 +452,32 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 			inURL = append(inURL, u.User.String(), pw)
 		}
 	}
-	// This is for the log: the values are taken out as they are written,
-	// which a server that got them can get around (another case, another
+	// This is for the log: the values are taken out as they are written
+	// and query-escaped, longest first (so a credential inside the
+	// address's query does not leave the rest of the query), which a
+	// server that got them can get around (another case, another
 	// encoding), so nothing the server chose goes into the detail.
 	scrub := func(s string) string {
-		s = mcplogin.Redact(s, secretsNow())
-		for _, part := range inURL {
-			s = redact(s, part)
-		}
-		return s
+		return mcplogin.Redact(s, append(secretsNow(), inURL...))
 	}
-	// The detail is fixed words, so nothing is taken out of it.
+	// The detail is fixed words, or the resolver's (mcplogin.Error), so
+	// nothing is taken out of it.
 	fail := func(what string, err error) ([]mcpclient.Tool, *mcplogin.Login, []string, string) {
-		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", clip(scrub(err.Error())))
+		attrs := []any{"server", name, "step", what, "error", clip(scrub(err.Error()))}
+		// The redirect's host is not in the error's text; it is here.
+		if redirect := (*mcpclient.RedirectError)(nil); errors.As(err, &redirect) {
+			attrs = append(attrs, "redirected_to", clip(scrub(redirect.Host)))
+		}
+		slog.Warn("doctor: mcp server check failed", attrs...)
 		var le *mcplogin.Error
 		var status *mcpclient.StatusError
 		switch {
 		case errors.As(err, &le):
-			// The login failed at a request: the resolver logged why.
+			// The login failed at a request: the resolver logged why. Its
+			// words are not fixed: they may name a host a server or an
+			// authorization server chose, and an OAuth error code
+			// (mcplogin.Error), which doctor shows to an operator as they
+			// are, cleaned and bounded.
 			return nil, login, secretsNow(), clipTo(le.Msg, maxSaid)
 		case signsIn(login) && errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):
 			// The token was sent and not taken (after a 401, the resolver
@@ -456,10 +507,23 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 	if err != nil {
 		return fail("cannot list its tools", err)
 	}
-	if tools == nil {
-		tools = []mcpclient.Tool{}
+	return scrubTools(tools, secretsNow()), login, secretsNow(), ""
+}
+
+// scrubTools is a server's listing as kōjō shows it: a server may write
+// what it was sent into its tools, so a tool whose name holds one of
+// secrets is left out and each description is scrubbed of them
+// (mcplogin.Redact). The input schemas are not kept: no caller shows them.
+func scrubTools(tools []mcpclient.Tool, secrets []string) []mcpclient.Tool {
+	out := make([]mcpclient.Tool, 0, len(tools))
+	for _, t := range tools {
+		if mcplogin.Redact(t.Name, secrets) != t.Name {
+			continue
+		}
+		t.Description, t.InputSchema = mcplogin.Redact(t.Description, secrets), nil
+		out = append(out, t)
 	}
-	return tools, login, secretsNow(), ""
+	return out
 }
 
 // signsIn reports whether login is an OAuth sign-in, whose token a 401 or

@@ -257,3 +257,17 @@ func TestAWSSignatureSurvivesASameOriginRedirect(t *testing.T) {
 		assert.Equal(t, hop.header.Get("Authorization"), resign(t, hop, keys, hashOf(hop.body), "lambda", "us-east-1"), hop.uri)
 	}
 }
+
+// A query part that does not decode (a=%zz) would be dropped by the
+// signer, which writes the query again from what decodes: the request is
+// refused rather than sent without what the address configures.
+func TestAWSRefusesAQueryThatDoesNotDecode(t *testing.T) {
+	keys := aws.Credentials{AccessKeyID: "AKIDEXAMPLEKEY000001", SecretAccessKey: "example-secret-access-key"}
+	r, err := http.NewRequest(http.MethodGet, "https://tools.example.test/mcp?a=%zz&b=c", nil)
+	require.NoError(t, err)
+	err = AWSAuth(staticAWS(keys, nil), "us-east-1", "lambda", nil).Authorize(r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not decode")
+	assert.Empty(t, r.Header.Get("Authorization"), "nothing is signed")
+	assert.Equal(t, "a=%zz&b=c", r.URL.RawQuery)
+}

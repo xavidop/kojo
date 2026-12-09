@@ -319,3 +319,26 @@ func TestDoctorMCPLogLeavesOutWhatTheAddressHolds(t *testing.T) {
 	assert.NotContains(t, log.String(), inQuery)
 	assert.NotContains(t, log.String(), password)
 }
+
+// The log line of a failed probe takes out the address's own secrets and
+// the credential's whole, longest first: a credential's value inside the
+// address's query used to be taken out first, which left the rest of the
+// query to the log.
+func TestDoctorMCPLogTakesTheAddressQueryOutWhole(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := srv.URL
+	srv.Close() // refused: the error quotes the address
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	server := config.MCPServer{URL: addr + "/mcp?q=" + testKey + "-rest-of-the-query", Credential: "docs", Tools: []string{"*"}}
+	s, _ := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", server)
+	assert.Equal(t, doctor.Fail, s)
+	require.Contains(t, log.String(), "mcp server check failed")
+	assert.Contains(t, log.String(), "[redacted]", "the address is quoted, scrubbed")
+	assert.NotContains(t, log.String(), testKey)
+	assert.NotContains(t, log.String(), "rest-of-the-query", "the query goes whole")
+}

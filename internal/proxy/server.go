@@ -587,14 +587,14 @@ func shownHost(host string) string {
 
 // shownName is a sandbox name as a decision, a log line and the audit
 // entry's actor (sandbox:<name>) show it: as it is when every byte is
-// printable ASCII (a space included), else written as netguard.Printable
-// writes it. A name a request claimed without authenticating is any bytes
+// printable ASCII (a space included) other than '%', else written as
+// netguard.Printable writes it. A name a request claimed without authenticating is any bytes
 // the client chose; a sandbox's own ID, kōjō's, is always printable ASCII
 // and so shown as it is. Only what is recorded is escaped: the policy is
 // looked up with the name as it came.
 func shownName(name string) string {
 	for i := range len(name) {
-		if c := name[i]; c < ' ' || c > '~' {
+		if c := name[i]; c < ' ' || c > '~' || c == '%' {
 			return netguard.Printable(name)
 		}
 	}

@@ -141,7 +141,7 @@ The repository gives no sizing guidance and no performance numbers. These are th
 | Sessions at once per replica | 4 | `server.workers` |
 | Replicas | 2 in the chart, 1 on a single VM | `replicaCount` |
 | kojo-proxy replicas | 2 in the chart; none on a single VM with `sbx` | `proxy.replicaCount` |
-| Database connections per replica | the driver's default, the larger of 4 and the number of CPUs; at least 2, whether set here or as `pool_max_conns` in the database URL | `database.max_conns` |
+| Database connections per replica | the driver's default, the larger of 4 and the number of CPUs; at least 3, whether set here or as `pool_max_conns` in the database URL | `database.max_conns` |
 | Sandbox lifetime | 4 hours | `sandbox.ttl` |
 | Resources of one sandbox | set by the skill's kit; the built-in `fix-bug` asks for 4 CPUs, 8Gi of memory and 40Gi of disk | `kit.yaml` |
 | Bundled Postgres volume | 8Gi | `postgresql.persistence.size` |

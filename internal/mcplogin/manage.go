@@ -242,7 +242,7 @@ func (r *Resolver) Disconnect(ctx context.Context, scope, server, actor string) 
 	}
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
 	defer cancel()
-	revoked = r.revoke(bound, l)
+	revoked = r.revoke(bound, l, config.MCPServer{URL: l.Resource})
 
 	detail, _ := json.Marshal(map[string]any{"scope": scope, "server": server, "issuer": l.Issuer, "revoked": revoked})
 	if err := r.d.Store.AppendAudit(context.WithoutCancel(ctx), store.AuditEntry{Actor: actor, Action: "mcp.logout", Target: scope + "/" + server, Detail: detail}); err != nil {
@@ -260,10 +260,12 @@ func (r *Resolver) Disconnect(ctx context.Context, scope, server, actor string) 
 // lists, a column edited outside kōjō): the endpoint and the tokens are
 // believed only through the seal. The endpoint must pass checkEndpoint;
 // the client authenticates as it was registered (revocationClient). The
-// requests go through tokenClient, with no client certificate (the entry
-// that would name one may be gone), and only the status and an OAuth error
-// code of an answer reach the log.
-func (r *Resolver) revoke(ctx context.Context, l *store.MCPLogin) bool {
+// requests go through tokenClient(srv): Disconnect passes an entry with the
+// row's resource only, so no client certificate (the entry that would name
+// one may be gone), and discard the server's entry, whose certificate the
+// code's exchange presented a moment before. Only the status and an OAuth
+// error code of an answer reach the log.
+func (r *Resolver) revoke(ctx context.Context, l *store.MCPLogin, srv config.MCPServer) bool {
 	if l.RevocationEndpoint == "" || len(l.Sealed) == 0 {
 		return false
 	}
@@ -284,7 +286,7 @@ func (r *Resolver) revoke(ctx context.Context, l *store.MCPLogin) bool {
 	if !ok {
 		return false
 	}
-	c := r.tokenClient(config.MCPServer{URL: l.Resource})
+	c := r.tokenClient(srv)
 	sent, revoked := 0, true
 	for _, t := range [][2]string{{s.RefreshToken, "refresh_token"}, {s.AccessToken, "access_token"}} {
 		if t[0] == "" {
@@ -323,6 +325,7 @@ func (r *Resolver) revokeToken(ctx context.Context, c *http.Client, l *store.MCP
 		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
 	}
 	nc, a := noting(c, maxAnswer)
+	a.carrying(token, secret)
 	resp, err := nc.Do(req)
 	if err == nil {
 		_, err = io.Copy(io.Discard, resp.Body)

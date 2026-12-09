@@ -50,6 +50,8 @@ const (
 const (
 	// refreshMargin is how much of an access token must be left for a
 	// request to be sent with it; with less, the login is refreshed first.
+	// A token that lives two minutes or less needs half its lifetime
+	// (loginMargin).
 	refreshMargin = time.Minute
 	// maxShownScope bounds the scope a 403's challenge asks for that the
 	// last failure repeats.
@@ -138,8 +140,9 @@ func (r *Resolver) sameClient(row *store.MCPLogin, o *config.MCPOAuth) bool {
 // in scope through its oauth block (Connect). It is used only when its row
 // is connected and matches the entry as it is now (match); nothing is
 // discovered at a dial. Its requests carry the access token, which is
-// refreshed under the row (renew) when less than a minute of it is left,
-// and once after a 401 for it. Without secrets.key, or with a row sealed
+// refreshed under the row (renew) when less of it is left than its
+// margin (loginMargin: a minute, or half the token's lifetime when that is
+// less), and once after a 401 for it. Without secrets.key, or with a row sealed
 // under a key kojo.yaml does not list, it is NoKey; any other login that
 // cannot be used is NotConnected with the note of a server not connected.
 // A database that fails is kōjō's own failure (no Kind).
@@ -168,9 +171,13 @@ func (r *Resolver) storedLogin(ctx context.Context, scope, name string, srv conf
 	if err != nil {
 		return nil, err
 	}
-	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == ""}
+	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == "", margin: loginMargin(s.Lifetime)}
 	a.seen.add(s.AccessToken, s.RefreshToken)
-	return newLogin("oauth", a, a.seen.list), nil
+	var regSecret []string
+	if s.Client != nil && s.Client.ClientSecret != "" {
+		regSecret = []string{s.Client.ClientSecret}
+	}
+	return newLogin("oauth", a, func() []string { return append(a.seen.list(), regSecret...) }), nil
 }
 
 // openLogin opens a connected row's sealed part: NoKey when its key is
@@ -193,10 +200,23 @@ func (r *Resolver) openLogin(l *store.MCPLogin) (sealedLogin, error) {
 }
 
 // due reports whether an access token that expires at expiry has less
-// than refreshMargin left. A zero expiry (the token answer had no
+// than margin left (loginMargin). A zero expiry (the token answer had no
 // expires_in) is never due: the token is used until a 401.
-func (r *Resolver) due(expiry time.Time) bool {
-	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < refreshMargin
+func (r *Resolver) due(expiry time.Time, margin time.Duration) bool {
+	return !expiry.IsZero() && expiry.Sub(r.d.Now()) < margin
+}
+
+// loginMargin is how much of a stored login's access token that lived
+// lifetime when it was given must be left for it to be used: as for a
+// client credentials token (tokenMargin), the lesser of refreshMargin and
+// half its lifetime, so a token that lives a minute or less is not
+// refreshed before every request. Without a lifetime (no expires_in, or a
+// sealed part from before it was kept), refreshMargin.
+func loginMargin(lifetime time.Duration) time.Duration {
+	if lifetime <= 0 {
+		return refreshMargin
+	}
+	return tokenMargin(lifetime)
 }
 
 // renewGuard holds a dial's rules for renewing its token, the same for a
@@ -289,19 +309,22 @@ type storedAuth struct {
 	access string
 	expiry time.Time
 	bare   bool
+	// margin is how much of access must be left for it to be used
+	// (loginMargin).
+	margin time.Duration
 	// guard holds the dial's 401 and failed-renewal rules.
 	guard renewGuard
 }
 
 // Authorize sets the access token, renewed first when it is due. A token
 // with no refresh token is sent as it is until its expiry: in its last
-// minute there is nothing to renew it with, and at its expiry the renewal
+// margin there is nothing to renew it with, and at its expiry the renewal
 // finds the login lost.
 func (a *storedAuth) Authorize(req *http.Request) error {
 	a.mu.Lock()
-	token, expiry, bare := a.access, a.expiry, a.bare
+	token, expiry, bare, margin := a.access, a.expiry, a.bare, a.margin
 	a.mu.Unlock()
-	if a.r.due(expiry) && (!bare || !a.r.d.Now().Before(expiry)) {
+	if a.r.due(expiry, margin) && (!bare || !a.r.d.Now().Before(expiry)) {
 		var err error
 		if token, err = a.renew(req.Context(), token); err != nil {
 			return err
@@ -330,7 +353,9 @@ func bearerToken(v string) string {
 
 // Forbidden records a 403 that asks for more scope (RFC 6750's
 // insufficient_scope) as the row's last failure, naming the scope when it
-// is a list of scope tokens. The note is written only to the login the
+// is a list of scope tokens that holds none of the login's secrets
+// (loginSecrets, and the tokens the dial was given): a server can write
+// the bearer token it got there. The note is written only to the login the
 // refused request was sent with: a row that is connected, still matches
 // the entry the dial used, and holds the access token the request carried.
 // Any other row is left as it is: one deleted meanwhile (the update would
@@ -355,18 +380,40 @@ func (a *storedAuth) Forbidden(ctx context.Context, refused *http.Request, chall
 			return errGone
 		}
 		s, err := r.openLogin(l)
-		switch {
-		case err != nil, s.AccessToken != used:
+		if err != nil || s.AccessToken != used {
 			return errGone
-		case l.LastFailure == note:
+		}
+		n := note
+		if Redact(n, r.loginSecrets(a.srv, s, a.seen.list()...)) != n {
+			// The server wrote a secret of the login into the scope it
+			// asked for: the row keeps the fixed words.
+			n = moreScope
+		}
+		if l.LastFailure == n {
 			return errNoWrite
 		}
-		l.LastFailure = note
+		l.LastFailure = n
 		return nil
 	})
 	if err != nil && !errors.Is(err, errNoWrite) && !errors.Is(err, errGone) {
 		r.d.Log.Error("mcp login: the login's last failure could not be stored", "server", a.name, "scope", a.scope, "err", err)
 	}
+}
+
+// loginSecrets is every secret of a stored login that a text a server or
+// an authorization server chose must not hold: its tokens, the secret of
+// its dynamic registration, the kojo.yaml credentials its entry names
+// (the oauth client's, a header's), and extra.
+func (r *Resolver) loginSecrets(srv config.MCPServer, s sealedLogin, extra ...string) []string {
+	out := append([]string{s.AccessToken, s.RefreshToken}, extra...)
+	if s.Client != nil {
+		out = append(out, s.Client.ClientSecret)
+	}
+	names := []string{srv.Credential}
+	if srv.OAuth != nil {
+		names = append(names, srv.OAuth.Client)
+	}
+	return append(out, r.Secrets(names...)...)
 }
 
 // scopeNote is the last failure of a 403 whose challenges ask for more
@@ -406,9 +453,11 @@ func shownScope(s string) bool {
 
 // renewal is what one renewal found, for after the row is let go.
 type renewal struct {
-	// token, refresh and expiry are the dial's tokens from now on.
+	// token, refresh and expiry are the dial's tokens from now on, and
+	// lifetime how long the access token lived when it was given.
 	token, refresh string
 	expiry         time.Time
+	lifetime       time.Duration
 	// outcome is what Deps.OnRefresh is told: ok, failed or lost; "" when
 	// nobody was asked.
 	outcome string
@@ -439,9 +488,11 @@ const (
 // token) becomes needs_login and is audited mcp.login.lost by kojo; the
 // audit entry and Deps.OnRefresh come after the row is let go. A renewal
 // of used that failed less than renewAgainAfter ago fails again with its
-// error, and nothing is asked. A bound that ends while another update
-// holds the row is a refresh that waited too long (Upstream), not a
-// database that failed. New tokens whose write fails are written once more
+// error, and nothing is asked. A bound that ends while the refresh waits
+// for the row (another update holds it) or for a database connection (the
+// store's budget is held by leads, campaign updates and other refreshes)
+// is a refresh that waited too long (Upstream), not a database that
+// failed. New tokens whose write fails are written once more
 // (storeRefresh); when that fails too the dial fails with kōjō's own error
 // and the tokens are lost.
 func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
@@ -468,7 +519,8 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.d.Log.Info("mcp login: the login was disconnected or replaced before its refresh", "server", a.name, "scope", a.scope)
 		res.fail = notConnectedErr()
 	case !entered && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded):
-		// The bound ended while another update held the row.
+		// The bound ended while another update held the row, or before
+		// the store had a connection for the update.
 		res.fail = r.waitedTooLong(a.scope, a.name)
 	case err != nil:
 		// The database failed: reading the row, or writing what was
@@ -497,7 +549,7 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.d.Log.Info("mcp login: refreshed", "server", a.name, "scope", a.scope)
 	}
 	a.mu.Lock()
-	a.access, a.expiry, a.bare = res.token, res.expiry, res.refresh == ""
+	a.access, a.expiry, a.bare, a.margin = res.token, res.expiry, res.refresh == "", loginMargin(res.lifetime)
 	a.mu.Unlock()
 	a.guard.succeeded()
 	a.seen.add(res.token, res.refresh)
@@ -531,8 +583,8 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		res.fail = err
 		return errNoWrite
 	}
-	if s.AccessToken != used && !r.due(l.Expiry) {
-		res.token, res.refresh, res.expiry = s.AccessToken, s.RefreshToken, l.Expiry
+	if s.AccessToken != used && !r.due(l.Expiry, loginMargin(s.Lifetime)) {
+		res.token, res.refresh, res.expiry, res.lifetime = s.AccessToken, s.RefreshToken, l.Expiry, s.Lifetime
 		return errNoWrite
 	}
 	if s.RefreshToken == "" {
@@ -541,8 +593,8 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 			lose(l, lostExpired, res)
 			return nil
 		case s.AccessToken != used:
-			// The row's own token, in its last minute: used as it is.
-			res.token, res.expiry = s.AccessToken, l.Expiry
+			// The row's own token, in its last margin: used as it is.
+			res.token, res.expiry, res.lifetime = s.AccessToken, l.Expiry, s.Lifetime
 			return errNoWrite
 		}
 		res.fail = errNothingToRefresh
@@ -575,7 +627,7 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		// No refresh_token in the answer: the one sent stays valid.
 		got.refresh = s.RefreshToken
 	}
-	res.token, res.refresh, res.expiry, res.from = got.access, got.refresh, got.expiry, s
+	res.token, res.refresh, res.expiry, res.lifetime, res.from = got.access, got.refresh, got.expiry, got.lifetime, s
 	if err := r.writeRefresh(l, s, res); err != nil {
 		res.outcome, res.fail = outcomeFailed, r.logged(l.Scope, name, err)
 		return errNoWrite
@@ -591,7 +643,7 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 // Nothing else is written: the pending part of a sign-in under way is
 // left byte for byte.
 func (r *Resolver) writeRefresh(l *store.MCPLogin, s sealedLogin, res *renewal) error {
-	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: res.token, RefreshToken: res.refresh, AuthStyle: s.AuthStyle, Client: s.Client},
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: res.token, RefreshToken: res.refresh, AuthStyle: s.AuthStyle, Client: s.Client, Lifetime: res.lifetime},
 		loginAAD(l))
 	if err != nil {
 		return err
@@ -611,7 +663,9 @@ func (r *Resolver) writeRefresh(l *store.MCPLogin, s sealedLogin, res *renewal) 
 // (res.from). A later refresh, a sign-in or a disconnect is never written
 // over, and a deleted row is not made again: then, as when this write
 // fails too, the refresh's tokens are lost, and it returns first (or this
-// write's own error). Nobody is asked again.
+// write's own error). A row that already holds the refresh's tokens is the
+// first write, whose commit landed though its answer was an error: that is
+// a success, and nothing is written. Nobody is asked again.
 func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv config.MCPServer, res *renewal, first error) error {
 	_, err := r.d.Store.UpdateMCPLogin(ctx, scope, name, func(l *store.MCPLogin) error {
 		if l.Status != store.MCPLoginConnected {
@@ -621,22 +675,36 @@ func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv con
 			return errGone
 		}
 		s, err := r.openLogin(l)
-		if err != nil || s.AccessToken != res.from.AccessToken || s.RefreshToken != res.from.RefreshToken {
+		switch {
+		case err != nil:
+			return errGone
+		case s.AccessToken == res.token && s.RefreshToken == res.refresh:
+			return errLanded
+		case s.AccessToken != res.from.AccessToken || s.RefreshToken != res.from.RefreshToken:
 			return errGone
 		}
 		return r.writeRefresh(l, s, res)
 	})
-	if errors.Is(err, errGone) {
+	switch {
+	case errors.Is(err, errLanded):
+		return nil
+	case errors.Is(err, errGone):
 		return first
 	}
 	return err
 }
 
+// errLanded ends storeRefresh's update of a row that already holds what it
+// would write.
+var errLanded = errors.New("mcplogin: the refresh is stored already")
+
 // waitedTooLong is the failure of a refresh that waited too long for the
-// login's row, held by another refresh: nobody was asked.
+// login's row, held by another update, or for a database connection, which
+// the store's budget gives to leads, campaign updates and refreshes in
+// turn: nobody was asked.
 func (r *Resolver) waitedTooLong(scope, name string) error {
-	r.d.Log.Warn("mcp login: a refresh waited too long for the login's row to send its request", "server", name, "scope", scope)
-	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for another refresh of it", name)}
+	r.d.Log.Warn("mcp login: a refresh waited too long for the login's row or a database connection to send its request", "server", name, "scope", scope)
+	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for the login's row or a database connection", name)}
 }
 
 // lose makes the row l a login that lost its grant: needs_login, with
@@ -659,8 +727,10 @@ func (r *Resolver) lost(ctx context.Context, scope, name, reason string) {
 // refreshed is what a refresh's answer gave.
 type refreshed struct {
 	access, refresh string
-	// expiry is zero when the answer had no expires_in.
-	expiry time.Time
+	// expiry is zero when the answer had no expires_in; lifetime is its
+	// expires_in, then zero too.
+	expiry   time.Time
+	lifetime time.Duration
 }
 
 // refreshFailure is a refresh that gave no token: refused by kōjō before
@@ -705,6 +775,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
 	}
 	c, a := noting(r.tokenClient(srv), maxAnswer)
+	a.carrying(r.loginSecrets(srv, s, secret)...)
 	resp, err := c.Do(req)
 	var body []byte
 	if err == nil {
@@ -725,7 +796,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 	status, _, terr, redirect := a.result()
 	code := ""
 	if err == nil {
-		code = answerCode(body)
+		code = answerCode(body, a.secrets()...)
 	}
 	f := &refreshFailure{err: ferr}
 	switch {
@@ -736,7 +807,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 	case redirect != nil, errors.Is(terr, errCrossOrigin):
 		f.note = "the token endpoint redirected to another origin"
 	case errors.Is(terr, errTooManyRedirects):
-		f.note = "the token endpoint redirected more than 10 times"
+		f.note = "the token endpoint redirected 10 times in a row"
 	case errors.Is(terr, errAnswerTooLarge):
 		f.note = "the provider's answer is over 64 KiB"
 	case errors.Is(terr, mcpclient.ErrBlockedAddress):
@@ -834,7 +905,8 @@ func (r *Resolver) tokenAnswer(contentType string, body []byte) (refreshed, bool
 	}
 	got := refreshed{access: t.AccessToken, refresh: t.RefreshToken}
 	if n, err := t.ExpiresIn.Int64(); err == nil && n > 0 {
-		got.expiry = r.d.Now().Add(time.Duration(min(n, math.MaxInt32)) * time.Second)
+		got.lifetime = time.Duration(min(n, math.MaxInt32)) * time.Second
+		got.expiry = r.d.Now().Add(got.lifetime)
 	}
 	return got, true
 }

@@ -516,3 +516,14 @@ func TestLoginScope(t *testing.T) {
 	assert.Equal(t, store.RepoScope(repo), pinned.LoginScope("crm", repo))
 	assert.Equal(t, store.ScopeOrg, m.Snapshot("").MCP.LoginScope("crm", ""))
 }
+
+// An address that is not http(s) is refused without being repeated: it can
+// hold a user and a password.
+func TestAnMCPURLThatIsRefusedIsNotRepeated(t *testing.T) {
+	err := config.MCPSettings{Servers: map[string]config.MCPServer{
+		"tracker": {URL: "ftp://bot:hunter2-secret@files.example/mcp", Tools: []string{"*"}},
+	}}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "url is not an http(s) URL")
+	assert.NotContains(t, err.Error(), "hunter2-secret")
+}

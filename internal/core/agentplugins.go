@@ -16,6 +16,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/store"
 )
@@ -173,10 +174,17 @@ func (r *run) fetchPlugins(ctx context.Context, parent string, a *agent, ch engi
 			return nil, permanent("plugin %s of %s is fetched from %s, which a history eval's sandbox never reaches outside its own fetch: the fix is there", f.plugin.Name, ch.Name, f.host)
 		}
 	}
+	// A credential kojo.yaml refuses for the plugin (unknown, of a type
+	// kojo-proxy cannot set, or whose hosts leave out the plugin's) is
+	// refused the same way in every sandbox: the session fails once, before
+	// any fetch, rather than at the policy, which a retry meets again.
 	for _, f := range fetches {
 		if c := f.plugin.Credential; c != "" {
-			if !r.e.logins().Has(c) {
-				return nil, permanent("plugin %s of %s names the credential %s, which kojo.yaml's credentials do not hold", f.plugin.Name, ch.Name, c)
+			if _, err := r.e.logins().Credential(sandbox.UsePlugin, c, f.host); err != nil {
+				if mcplogin.KindOf(err) == mcplogin.NotFound {
+					return nil, permanent("plugin %s of %s names the credential %s, which kojo.yaml's credentials do not hold", f.plugin.Name, ch.Name, c)
+				}
+				return nil, permanent("plugin %s of %s: %s", f.plugin.Name, ch.Name, mcplogin.Message(err))
 			}
 		}
 	}

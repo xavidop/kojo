@@ -193,8 +193,9 @@ console.log(JSON.stringify(['connected', 'denied', 'expired', 'state', 'issuer',
 
 // Back from a sign-in, the page says "Connected" only when the listing it
 // has just read shows that server's login connected: the address is typed
-// by anyone, and a link can say result=connected. Other results are
-// failures and are said as they come.
+// by anyone, and a link can say result=connected. A listing that could
+// not be read tells nothing either way. Other results are failures and
+// are said as they come.
 func TestASignInIsSaidConnectedOnlyWhenTheListingSaysSo(t *testing.T) {
 	type said struct {
 		Message string `json:"message"`
@@ -227,7 +228,8 @@ console.log(JSON.stringify([
 	assert.Equal(t, notFinished, got[2], "no such server")
 	assert.Equal(t, notFinished, got[3], "connected in another scope than the page's")
 	assert.Equal(t, &said{Message: "Connected wiki"}, got[4])
-	assert.Equal(t, notFinished, got[5], "no listing to tell")
+	assert.Equal(t, &said{Message: "The logins could not be read, so whether the sign-in finished is not known: reload the page", Error: true},
+		got[5], "no listing to tell: the sign-in may have finished")
 	assert.Equal(t, &said{Message: "The sign-in was refused or cancelled at the provider", Error: true}, got[6])
 	assert.Equal(t, &said{Message: "The server's entry changed while you signed in: connect again", Error: true}, got[7])
 	assert.Nil(t, got[8], "no result: nothing to say")

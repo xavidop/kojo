@@ -478,7 +478,7 @@ func TestTwentyDialsSendOneRefresh(t *testing.T) {
 func TestA401ForcesOneRefreshAndOneRetry(t *testing.T) {
 	e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
 	c, _ := e.works(t, "the dial")
-	require.False(t, e.r.due(e.row(t).Expiry), "the stored expiry is still ahead")
+	require.False(t, e.r.due(e.row(t).Expiry, refreshMargin), "the stored expiry is still ahead")
 	counts := e.fake.Requests()
 	e.fake.ExpireAll()
 	whoami(t, c)
@@ -986,9 +986,16 @@ func TestAStoredLoginWhoseClientNoLongerListsTheServerIsRefused(t *testing.T) {
 	_, _, err = e.dial(context.Background(), t)
 	assert.Equal(t, Message(want), Message(err), "the session's dial stops there")
 	assert.Zero(t, reads.Load(), "the stored login is not read")
-	e.st.setGet(nil)
 	assert.Len(t, e.fake.Seen(), seen, "neither the server nor the token endpoint got a request")
 	assert.Equal(t, *before, *e.row(t), "nothing is written")
+
+	// The positive control of the count: with the server's host listed
+	// again, the same call reads the stored login.
+	creds["tracker-app"] = client(host)
+	_, err = e.r.Server(context.Background(), store.ScopeOrg, "tracker", e.srv())
+	require.NoError(t, err)
+	assert.Positive(t, reads.Load(), "the count sees a read of the stored login")
+	e.st.setGet(nil)
 }
 
 // A login's secrets are the tokens it was given before and after a
@@ -1143,6 +1150,21 @@ func (f failingWrite) UpdateMCPLogin(ctx context.Context, scope, server string, 
 }
 
 // failingOnce is a failingWrite whose first write fails, then runs then.
+// landedOnce commits its first update of a login and answers it with an
+// error, as a commit whose answer is lost does.
+type landedOnce struct {
+	store.Store
+	done atomic.Bool
+}
+
+func (f *landedOnce) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	l, err := f.Store.UpdateMCPLogin(ctx, scope, server, fn)
+	if err == nil && f.done.CompareAndSwap(false, true) {
+		return nil, errDatabase
+	}
+	return l, err
+}
+
 func failingOnce(st store.Store, then func()) failingWrite {
 	fails := &atomic.Int32{}
 	fails.Store(1)
@@ -1220,6 +1242,21 @@ func TestARefreshThatCannotBeStored(t *testing.T) {
 			assert.Equal(t, []string{"tracker failed", "tracker ok"}, rec.list())
 		})
 	}
+
+	// A commit whose answer was lost: the row holds this refresh's tokens,
+	// and the dial goes on with them.
+	t.Run("a write that lands and answers an error", func(t *testing.T) {
+		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		e.pastExpiry(t)
+		e.r.d.Store = &landedOnce{Store: e.st}
+		counts, from := e.fake.Requests(), len(e.fake.Seen())
+		c, _ := e.works(t, "the row already holds the refresh")
+		whoami(t, c)
+		assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
+		now := e.sealed(t, e.row(t))
+		assert.Equal(t, []string{now.AccessToken}, e.bearers(from))
+		assert.Equal(t, []string{"tracker ok"}, rec.list())
+	})
 
 	t.Run("a write that fails once, the row deleted meanwhile", func(t *testing.T) {
 		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
@@ -1303,8 +1340,8 @@ func TestARefreshThatWaitedTooLongForTheRow(t *testing.T) {
 	assert.ErrorIs(t, <-holder, errNoWrite)
 	require.Error(t, err)
 	assert.Equal(t, Upstream, KindOf(err))
-	assert.Equal(t, "the login of the MCP server tracker was not refreshed: kōjō waited too long for another refresh of it", Message(err))
-	assert.Contains(t, e.log.String(), "level=WARN msg=\"mcp login: a refresh waited too long for the login's row")
+	assert.Equal(t, "the login of the MCP server tracker was not refreshed: kōjō waited too long for the login's row or a database connection", Message(err))
+	assert.Contains(t, e.log.String(), "level=WARN msg=\"mcp login: a refresh waited too long for the login's row or a database connection")
 	assert.NotContains(t, e.log.String(), "level=ERROR")
 	assert.Equal(t, counts.Token, e.fake.Requests().Token, "nobody is asked")
 	assert.Empty(t, rec.list())

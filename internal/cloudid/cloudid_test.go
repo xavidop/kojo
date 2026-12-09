@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,6 +157,7 @@ func TestAWSRole(t *testing.T) {
 		require.Len(t, forms, 1)
 		assert.Equal(t, "AssumeRole", forms[0].Get("Action"))
 		assert.Equal(t, roleARN, forms[0].Get("RoleArn"))
+		assert.Equal(t, "kojo", forms[0].Get("RoleSessionName"), "CloudTrail names kōjō as the role's session")
 		assert.Contains(t, auths[0], "Credential=AKIDBASEIDENTITY0001/", "STS is asked with the base identity")
 		assert.Contains(t, auths[0], "/us-east-1/sts/aws4_request")
 
@@ -404,13 +404,16 @@ func TestAzureToken(t *testing.T) {
 // GOOGLE_APPLICATION_CREDENTIALS names a file that cannot be read, GoogleID
 // fails, as Google does, rather than turning to the metadata server's
 // service account (which idtoken.NewCredentials does: it drops the read
-// error). GCE_METADATA_HOST names a fake, so a lookup there would succeed
-// and be counted instead of reaching a real metadata server.
+// error). GCE_METADATA_HOST names a fake, which makes the library take
+// this machine for Google Cloud without asking anything: for a file that is
+// missing or unreadable idtoken would then build the metadata server's
+// identity and return no error, so the error is what shows it was not
+// taken. The fake is never asked, either way, since a
+// token is fetched only at a Token's call; it keeps a real metadata server
+// out of reach.
 func TestGoogleIDWithAKeyFileThatCannotBeRead(t *testing.T) {
 	isolate(t)
-	var asked atomic.Int32
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked.Add(1)
 		http.Error(w, "not here", http.StatusNotFound)
 	}))
 	defer metadata.Close()
@@ -433,5 +436,4 @@ func TestGoogleIDWithAKeyFileThatCannotBeRead(t *testing.T) {
 			assert.Contains(t, err.Error(), "GOOGLE_APPLICATION_CREDENTIALS")
 		})
 	}
-	assert.Zero(t, asked.Load(), "the metadata server is not asked")
 }

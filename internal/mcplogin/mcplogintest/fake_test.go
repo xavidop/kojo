@@ -363,6 +363,12 @@ func TestFakeFlow(t *testing.T) {
 		assert.NotEmpty(t, tok.AccessToken)
 		assert.NotEmpty(t, tok.RefreshToken, "the document lists refresh_token")
 		assert.Greater(t, f.Requests().Document, before)
+		// The document's client authenticates with none: Basic, even with
+		// no secret, is refused.
+		basic := post(t, c, e.token, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken},
+			"resource": {f.URL}}, cfg.ClientID, "")
+		assert.Equal(t, http.StatusUnauthorized, basic.status, basic.body)
+		assert.Equal(t, "invalid_client", basic.json(t)["error"])
 
 		tok = signIn(t, f, config(f, e, docs.URL+"/no-refresh.json", "", oauth2.AuthStyleInParams))
 		assert.NotEmpty(t, tok.AccessToken)
@@ -1035,10 +1041,20 @@ func TestAccessTTL(t *testing.T) {
 	tok := signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams))
 	assert.EqualValues(t, 3, tok.Extra("expires_in"), "rounded up to whole seconds")
 	assert.Equal(t, http.StatusOK, mcp(t, f, tok.AccessToken).status)
+
+	// SetAccessTTL changes the tokens issued from then on, rounded as the
+	// option is; 0 is an hour.
+	f.SetAccessTTL(time.Hour + 1500*time.Millisecond)
+	longer := signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams))
+	assert.EqualValues(t, 3602, longer.Extra("expires_in"))
+	f.SetAccessTTL(0)
+	assert.EqualValues(t, 3600, signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams)).Extra("expires_in"))
+
 	// tok.Expiry counts from when the answer arrived, after the fake's
-	// clock started.
+	// clock started. A token issued before SetAccessTTL keeps its lifetime.
 	time.Sleep(time.Until(tok.Expiry) + 100*time.Millisecond)
 	assert.Equal(t, http.StatusUnauthorized, mcp(t, f, tok.AccessToken).status)
+	assert.Equal(t, http.StatusOK, mcp(t, f, longer.AccessToken).status)
 }
 
 func TestEcho(t *testing.T) {
@@ -1196,4 +1212,22 @@ func TestStartAndClose(t *testing.T) {
 	f.Close()
 	_, err = client(f).Get(f.URL)
 	require.Error(t, err, "nothing listens after Close")
+}
+
+// TestRepeatedParameters: a parameter sent more than once is refused at
+// each endpoint that reads parameters (RFC 6749 §3.1), not only resource.
+func TestRepeatedParameters(t *testing.T) {
+	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, PublicClients: []string{"kojo"}})
+	a := post(t, client(f), f.Issuer+"/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"a", "b"}, "client_id": {"kojo"}})
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Equal(t, "invalid_request", a.json(t)["error"])
+	assert.Contains(t, a.json(t)["error_description"], "refresh_token")
+
+	a = post(t, client(f), f.Issuer+"/revoke", url.Values{"token": {"a", "b"}, "client_id": {"kojo"}})
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Equal(t, "invalid_request", a.json(t)["error"])
+
+	a = get(t, client(f), f.Issuer+"/authorize?response_type=code&client_id=kojo&scope=a&scope=b")
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Contains(t, a.body, "scope")
 }

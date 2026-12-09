@@ -373,8 +373,8 @@ func (b *Boot) Validate() error {
 	if b.Database.URL == "" {
 		bad("database.url is required")
 	}
-	if b.Database.MaxConns < 0 || b.Database.MaxConns == 1 {
-		bad("database.max_conns is %d: use 0 for the default, or at least 2", b.Database.MaxConns)
+	if b.Database.MaxConns < 0 || b.Database.MaxConns == 1 || b.Database.MaxConns == 2 {
+		bad("database.max_conns is %d: use 0 for the default, or at least 3", b.Database.MaxConns)
 	}
 
 	if g := b.Forges.GitHub; g != nil {

@@ -115,8 +115,9 @@ func TestMatchHostTakesNoHostOutsideASCII(t *testing.T) {
 	assert.True(t, MatchHost("*.kojo-ci.example", NormalizeHost("EVIL.KOJO-CI.EXAMPLE")))
 }
 
-// TestPrintable: each byte that is a control character, a space or outside
-// ASCII is written as %XX, everything else as it is ('%' included).
+// TestPrintable: each byte that is a control character, a space, outside
+// ASCII or '%' is written as %XX, everything else as it is, so a host that
+// holds the text %C4%B0 does not read like the one that holds U+0130.
 func TestPrintable(t *testing.T) {
 	for in, want := range map[string]string{
 		"auth.example":              "auth.example",
@@ -126,7 +127,8 @@ func TestPrintable(t *testing.T) {
 		"\x07evil\n.example":        "%07evil%0A.example",
 		"evil .example":             "evil%20.example",
 		"del\x7f.example":           "del%7F.example",
-		"a%b.example":               "a%b.example",
+		"a%b.example":               "a%25b.example",
+		"evil.kojo-c%C4%B0.example": "evil.kojo-c%25C4%25B0.example",
 		"\xff.example":              "%FF.example",
 		"":                          "",
 	} {

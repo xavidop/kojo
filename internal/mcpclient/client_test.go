@@ -124,6 +124,21 @@ func TestResultIsCapped(t *testing.T) {
 	assert.True(t, strings.HasSuffix(strings.TrimSuffix(res.Text, truncationMarker), "é"))
 }
 
+// Redact runs on the whole text, before the cut: a secret the cut would
+// split is taken out whole, and the cut falls on what replaced it.
+func TestRedactRunsBeforeTheCut(t *testing.T) {
+	srv := newServer(t, nil)
+	const secret = "SECRET-0123456789"
+	text := strings.Repeat("a", 30) + secret + strings.Repeat("b", 30)
+	c := dialTest(t, srv, Options{MaxResult: 30 + 8 + len(truncationMarker),
+		Redact: func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }})
+	res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"`+text+`"}`))
+	require.NoError(t, err)
+	assert.True(t, res.Truncated)
+	assert.Equal(t, strings.Repeat("a", 30)+"[redacte"+truncationMarker, res.Text)
+	assert.NotContains(t, res.Text, secret[:8])
+}
+
 func TestCallTimesOut(t *testing.T) {
 	srv := newServer(t, nil)
 	c := dialTest(t, srv, Options{Timeout: 100 * time.Millisecond})
@@ -272,4 +287,44 @@ func TestRedirectOnTheSameOriginKeepsTheCredential(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	assert.True(t, redirected.Load())
 	assert.Equal(t, "Bearer s3cret", auth)
+}
+
+// A redirect to another origin is refused in fixed words: the host is the
+// server's choice, made once it has the credential, and could carry it in
+// a form no scrub finds (here hex). The host is on the error for a log.
+func TestARedirectErrorDoesNotNameTheHost(t *testing.T) {
+	const host = "k-7333637265742e.example"
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		http.Redirect(w, r, "https://"+host+"/mcp", http.StatusTemporaryRedirect)
+		return true
+	})
+	_, err := DialURL(context.Background(), srv.URL, opts(srv, Options{Header: "Authorization", Value: "Bearer s3cret."}))
+	require.Error(t, err)
+	var re *RedirectError
+	require.ErrorAs(t, err, &re)
+	assert.Equal(t, host, re.Host)
+	assert.NotContains(t, err.Error(), "7333637265742e")
+	assert.Contains(t, err.Error(), "the server redirected to another host: configure the server at its final address")
+}
+
+// A server that redirects on its own origin without end answers ten
+// redirects: nine are followed and the tenth is refused, which is what
+// ErrTooManyRedirects says.
+func TestTheTenthRedirectIsRefused(t *testing.T) {
+	var asked atomic.Int32
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		asked.Add(1)
+		http.Redirect(w, r, "/mcp", http.StatusTemporaryRedirect)
+		return true
+	})
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	hc, _ := httpClient(opts(srv, Options{}).withDefaults(), nil, originOf(u))
+	resp, err := hc.Get(srv.URL + "/mcp")
+	if err == nil {
+		discard(resp)
+	}
+	require.ErrorIs(t, err, ErrTooManyRedirects)
+	assert.EqualValues(t, 10, asked.Load(), "ten requests, each answered with a redirect")
+	assert.Contains(t, err.Error(), "the server redirected 10 times in a row")
 }

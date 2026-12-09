@@ -310,7 +310,7 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 
 	// A server that redirects in a loop on its own origin and keeps the
 	// query (a proxy and an application that disagree about a trailing
-	// slash): the eleventh redirect is refused, and the refusal is reported
+	// slash): the tenth redirect is refused, and the refusal is reported
 	// alone, without the Location net/http would name.
 	t.Run("a redirect loop on the same origin that keeps the query", func(t *testing.T) {
 		loop := func(w http.ResponseWriter, r *http.Request) {
@@ -785,5 +785,71 @@ func TestAddedParamsComparesDecodedValues(t *testing.T) {
 		{"%zz=1", "%zz=1&key=v", []string{"%zz", "key"}},
 	} {
 		assert.ElementsMatch(t, c.want, addedParams(c.before, c.authorized), "%q -> %q", c.before, c.authorized)
+	}
+}
+
+// watchedBody records whether its answer was closed.
+type watchedBody struct {
+	io.Reader
+	closed *atomic.Bool
+}
+
+func (b watchedBody) Close() error { b.closed.Store(true); return nil }
+
+// closedFirst is a tokenAuth whose Unauthorized notes whether the 401's
+// body was closed by then.
+type closedFirst struct {
+	*tokenAuth
+	closed    *atomic.Bool
+	whenAsked atomic.Bool
+	wasClosed atomic.Bool
+}
+
+func (c *closedFirst) Unauthorized(ctx context.Context, refused *http.Request) error {
+	c.whenAsked.Store(true)
+	c.wasClosed.Store(c.closed.Load())
+	return c.tokenAuth.Unauthorized(ctx, refused)
+}
+
+// The 401 is read and closed before Unauthorized runs, so its connection
+// is not held while the credential is renewed; when the renewal fails the
+// 401, body included, is still the answer.
+func TestThe401IsClosedBeforeTheRefresh(t *testing.T) {
+	for _, fail := range []error{nil, errors.New("the refresh failed")} {
+		var closed atomic.Bool
+		auth := &closedFirst{tokenAuth: &tokenAuth{token: "old", next: "new", fail: fail}, closed: &closed}
+		sent := 0
+		tr := authTransport{
+			next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				sent++
+				_, _ = io.Copy(io.Discard, r.Body)
+				_ = r.Body.Close()
+				if sent > 1 {
+					return reply(r, http.StatusOK), nil
+				}
+				resp := reply(r, http.StatusUnauthorized)
+				resp.Body = watchedBody{Reader: strings.NewReader("no"), closed: &closed}
+				return resp, nil
+			}),
+			auth:   auth,
+			origin: "https://mcp.example:443",
+		}
+		req, err := http.NewRequest(http.MethodPost, "https://mcp.example/mcp", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		require.True(t, auth.whenAsked.Load())
+		assert.True(t, auth.wasClosed.Load(), "the 401 was closed before Unauthorized (fail: %v)", fail)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		if fail == nil {
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, 2, sent)
+			continue
+		}
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, 1, sent)
+		assert.Equal(t, "no", string(body), "the 401's body is still the answer's")
 	}
 }

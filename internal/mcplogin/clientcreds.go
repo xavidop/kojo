@@ -187,14 +187,24 @@ func (a *clientCredsAuth) Unauthorized(ctx context.Context, refused *http.Reques
 }
 
 // Forbidden logs a 403 that asks for more scope (RFC 6750's
-// insufficient_scope), naming the scope when it is a list of scope tokens.
-// No row keeps a client credentials login, so there is no last failure to
-// note it in; the entry's scopes say what the next token asks for. Nobody
-// is asked: the call fails.
+// insufficient_scope), naming the scope when it is a list of scope tokens
+// that holds none of the login's secrets (the tokens the dial was given,
+// the client's secret). No row keeps a client credentials login, so there
+// is no last failure to note it in; the entry's scopes say what the next
+// token asks for. Nobody is asked: the call fails.
 func (a *clientCredsAuth) Forbidden(_ context.Context, _ *http.Request, challenges []string) {
-	if note, ok := scopeNote(challenges); ok {
-		a.r.d.Log.Warn("mcp login: "+note+": the scopes of the server's oauth block are what a client credentials token asks for", "server", a.name)
+	note, ok := scopeNote(challenges)
+	if !ok {
+		return
 	}
+	names := []string{a.srv.Credential}
+	if a.srv.OAuth != nil {
+		names = append(names, a.srv.OAuth.Client)
+	}
+	if Redact(note, append(a.seen.list(), a.r.Secrets(names...)...)) != note {
+		note = moreScope
+	}
+	a.r.d.Log.Warn("mcp login: "+note+": the scopes of the server's oauth block are what a client credentials token asks for", "server", a.name)
 }
 
 // renew gives the token this dial sends from now on, instead of used (""
@@ -323,6 +333,7 @@ func (r *Resolver) fetchClientToken(ctx context.Context, name string, srv config
 		EndpointParams: url.Values{"resource": {d.Resource}}, AuthStyle: client.AuthStyle,
 	}
 	c, a := noting(r.tokenClient(srv), maxAnswer)
+	a.carrying(client.Secret)
 	tok, err := cfg.Token(context.WithValue(ctx, oauth2.HTTPClient, c))
 	host := hostOfAddress(d.TokenEndpoint)
 	const what = "asking the token endpoint for a client credentials token"

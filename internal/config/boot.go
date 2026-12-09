@@ -120,8 +120,10 @@ type APIToken struct {
 type Database struct {
 	URL string `yaml:"url" json:"url"`
 	// MaxConns is the size of the connection pool: 0 for pgx's default
-	// (the larger of 4 and the number of CPUs), otherwise at least 2,
-	// because a campaign update holds one connection while it uses another.
+	// (the larger of 4 and the number of CPUs), otherwise at least 3,
+	// because the config watcher holds one connection for good, and a
+	// lead, a campaign update or a login update holds one while it uses
+	// another.
 	MaxConns int `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
 }
 

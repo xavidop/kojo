@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -57,6 +58,13 @@ type Started struct {
 // one of the Result constants.
 type Finished struct {
 	Scope, Server, Result string
+	// KeepFlow is true when the callback was not the attempt's own (another
+	// admin, nobody signed in, a state that is not the cookie's): the
+	// attempt is left as it was, so the flow's cookie stays for its own
+	// callback. Any site can send a browser to the callback with a state
+	// of its own, and an older Connect's callback can come back after a
+	// newer one began.
+	KeepFlow bool
 }
 
 // The results of a callback (Finished.Result).
@@ -171,6 +179,11 @@ type sealedLogin struct {
 	// secret included; nil for every other client (a client's secret is
 	// kojo.yaml's, read when it is sent).
 	Client *registration `json:"client,omitempty"`
+	// Lifetime is how long the access token lived when it was given (its
+	// answer's expires_in), which decides how early it is refreshed
+	// (loginMargin). Zero when the answer had no expires_in, and in a part
+	// sealed before 2026-12-09.
+	Lifetime time.Duration `json:"lifetime,omitempty"`
 }
 
 // loginAAD is the additional data of the row l's sealed part: its scope,
@@ -493,16 +506,21 @@ func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, 
 		return Finished{Result: ResultExpired}
 	}
 	done := func(result string) Finished { return Finished{Scope: f.Scope, Server: f.Server, Result: result} }
+	stray := func(result string) Finished {
+		d := done(result)
+		d.KeepFlow = true
+		return d
+	}
 	who256 := sha256.Sum256([]byte(who.Subject))
 	switch {
 	case r.d.Now().UnixMilli() >= f.Expires:
 		return done(ResultExpired)
 	case who.Subject == "" || subtle.ConstantTimeCompare(who256[:], f.Person) != 1:
 		r.d.Log.Warn("mcp login: a sign-in came back to another admin, or to nobody signed in", "server", f.Server, "scope", f.Scope)
-		return done(ResultOtherAdmin)
+		return stray(ResultOtherAdmin)
 	case subtle.ConstantTimeCompare([]byte(f.State), []byte(query.Get("state"))) != 1:
 		r.d.Log.Warn("mcp login: a sign-in came back with a state that is not its own", "server", f.Server, "scope", f.Scope)
-		return done(ResultState)
+		return stray(ResultState)
 	case query.Has("error"):
 		code := query.Get("error")
 		if !codePattern.MatchString(code) {
@@ -531,7 +549,7 @@ func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, 
 	if !ok {
 		return done(ResultExchange)
 	}
-	if result := r.storeLogin(ctx, f, p, tok, who); result != "" {
+	if result := r.storeLogin(ctx, f, p, srv, tok, who); result != "" {
 		return done(result)
 	}
 	return done(ResultConnected)
@@ -651,6 +669,7 @@ func (r *Resolver) exchange(ctx context.Context, f flow, p pendingLogin, srv con
 		RedirectURL: r.redirectURL(),
 	}
 	c, a := noting(r.tokenClient(srv), maxAnswer)
+	a.carrying(code, f.Verifier, secret)
 	tok, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, c), code,
 		oauth2.VerifierOption(f.Verifier), oauth2.SetAuthURLParam("resource", f.Resource))
 	if err != nil {
@@ -719,11 +738,12 @@ func (r *Resolver) holds(l *store.MCPLogin, f flow, p pendingLogin) bool {
 // its ID token names; the tokens and p's registration sealed with
 // loginAAD. The pending part is left as it is: a newer attempt's stays.
 // Then the audit entry, mcp.login by the person. It returns "" when the
-// login is written; state, with nothing written or audited, when the row
-// was deleted or its pending part cleared or replaced by another client's
-// while the code was exchanged (UpdateMCPLogin would make a deleted row
-// anew); exchange when the row could not be written.
-func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *oauth2.Token, who Person) string {
+// login is written; state, with nothing written, when the row was deleted
+// or its pending part cleared or replaced by another client's while the
+// code was exchanged (UpdateMCPLogin would make a deleted row anew): the
+// tokens the exchange gave are then revoked (discard); exchange when the
+// row could not be written.
+func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv config.MCPServer, tok *oauth2.Token, who Person) string {
 	style := p.AuthStyle
 	if style != oauth2.AuthStyleInHeader {
 		style = oauth2.AuthStyleInParams
@@ -731,7 +751,12 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	// The columns the seal binds (loginAAD), as the update writes them.
 	bound := store.MCPLogin{Scope: f.Scope, Server: f.Server, Resource: f.Resource, Issuer: f.Issuer,
 		ClientID: f.ClientID, Registration: p.Registration, TokenEndpoint: p.TokenEndpoint, RevocationEndpoint: p.RevocationEndpoint}
-	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client},
+	var lifetime time.Duration
+	if !tok.Expiry.IsZero() {
+		// x/oauth2 counts expires_in from its own clock, a moment ago.
+		lifetime = max(time.Until(tok.Expiry).Round(time.Second), 0)
+	}
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client, Lifetime: lifetime},
 		loginAAD(&bound))
 	if err != nil {
 		r.d.Log.Error("mcp login: the login could not be sealed", "server", f.Server, "scope", f.Scope, "err", errors.Unwrap(err))
@@ -743,14 +768,20 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 		// x/oauth2 counts expires_in from its own clock.
 		expiry = now.Add(time.Until(tok.Expiry))
 	}
+	// What the authorization server wrote of the scope and the account is
+	// kept without what holds a secret of the login: it could write a
+	// token there.
+	secrets := r.loginSecrets(srv, sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, Client: p.Client})
+	holdsNone := func(s string) bool { return Redact(s, secrets) == s }
 	granted := p.Scopes
 	if s, _ := tok.Extra("scope").(string); s != "" {
-		if got := scopeTokens(strings.Fields(s)); len(got) > 0 {
+		if got := slices.DeleteFunc(scopeTokens(strings.Fields(s)), func(s string) bool { return !holdsNone(s) }); len(got) > 0 {
 			granted = got
 		}
 	}
+	granted = slices.DeleteFunc(slices.Clone(granted), func(s string) bool { return !holdsNone(s) })
 	idToken, _ := tok.Extra("id_token").(string)
-	account := accountOf(idToken)
+	account := accountOf(idToken, holdsNone)
 	_, err = r.d.Store.UpdateMCPLogin(ctx, f.Scope, f.Server, func(l *store.MCPLogin) error {
 		if !r.holds(l, f, p) {
 			return errNotHeld
@@ -768,6 +799,9 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	switch {
 	case errors.Is(err, errNotHeld):
 		r.d.Log.Warn("mcp login: the server's login was disconnected, or its sign-in replaced, while the code was exchanged", "server", f.Server, "scope", f.Scope)
+		discarded := bound
+		discarded.Sealed, discarded.KeyID = sealed, keyID
+		r.discard(ctx, &discarded, srv)
 		return ResultState
 	case err != nil:
 		r.d.Log.Error("mcp login: the login could not be stored", "server", f.Server, "scope", f.Scope, "err", err)
@@ -781,11 +815,35 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	return ""
 }
 
+// discard revokes the tokens of a sign-in that could not be stored (l, a
+// row that was never written), as Disconnect revokes a login's: best
+// effort (revoke), with the client certificate srv (the server's entry)
+// names, on a context that outlives ctx's cancellation and is bounded by
+// the flow's timeout. Kept by nobody, the grant would stay live at the
+// provider. It audits mcp.login.discard by kojo, with the scope,
+// the server, the issuer and whether the tokens were revoked, on a
+// context bounded by the flow's timeout too (one of its own, so a
+// revocation that used up its bound does not leave the entry none).
+func (r *Resolver) discard(ctx context.Context, l *store.MCPLogin, srv config.MCPServer) {
+	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
+	defer cancel()
+	revoked := r.revoke(bound, l, srv)
+	detail, _ := json.Marshal(map[string]any{"scope": l.Scope, "server": l.Server, "issuer": l.Issuer, "revoked": revoked})
+	actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
+	defer acancel()
+	if err := r.d.Store.AppendAudit(actx, store.AuditEntry{Actor: "kojo", Action: "mcp.login.discard", Target: l.Scope + "/" + l.Server, Detail: detail}); err != nil {
+		r.d.Log.Warn("mcp login: the audit entry could not be written", "server", l.Server, "scope", l.Scope, "err", err)
+	}
+	r.d.Log.Info("mcp login: the tokens of a sign-in that was not stored were discarded", "server", l.Server, "scope", l.Scope, "revoked", revoked)
+}
+
 // accountOf is the account an ID token names, read without verifying the
 // token (it is shown, never trusted): the first of its email,
-// preferred_username, name and sub claims that is not empty, as one plain
-// line of at most maxAccount characters. "" when there is none.
-func accountOf(idToken string) string {
+// preferred_username, name and sub claims that is not empty and that keep
+// takes as it came (a claim that holds a secret of the login is passed
+// over, whatever part of it the cut would show), as one plain line of at
+// most maxAccount characters. "" when there is none.
+func accountOf(idToken string, keep func(string) bool) string {
 	parts := strings.Split(idToken, ".")
 	if len(parts) < 2 {
 		return ""
@@ -799,7 +857,7 @@ func accountOf(idToken string) string {
 		return ""
 	}
 	for _, k := range []string{"email", "preferred_username", "name", "sub"} {
-		if v, ok := claims[k].(string); ok {
+		if v, ok := claims[k].(string); ok && keep(v) {
 			if line := plainLine(v, maxAccount); line != "" {
 				return line
 			}

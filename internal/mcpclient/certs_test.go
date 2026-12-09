@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,4 +213,32 @@ func TestGuardedTransportCarriesNoClientCertificate(t *testing.T) {
 			assert.Empty(t, tr.TLSClientConfig.Certificates)
 		}
 	}
+}
+
+// The client certificate is presented to the server's configured origin
+// alone: a request DialURL's client is handed for another origin is not
+// sent, whatever made it, so no handshake with that origin presents the
+// certificate.
+func TestTheClientCertificateGoesToTheConfiguredOriginAlone(t *testing.T) {
+	ca := newTestCA(t)
+	certFile, keyFile := ca.issue(t, t.TempDir(), 7)
+	var at, other atomic.Int64
+	srv := newMTLSServer(t, ca, &at)
+	elsewhere := newMTLSServer(t, ca, &other)
+
+	o := opts(srv, Options{ClientCert: NewCertFiles(certFile, keyFile).Certificate}).withDefaults()
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	hc, _ := httpClient(o, nil, originOf(u))
+	resp, err := hc.Get(elsewhere.URL)
+	if err == nil {
+		discard(resp)
+	}
+	require.Error(t, err)
+	assert.Zero(t, other.Load(), "the other origin never saw the certificate")
+
+	resp, err = hc.Get(srv.URL)
+	require.NoError(t, err)
+	discard(resp)
+	assert.EqualValues(t, 7, at.Load(), "the configured origin did")
 }

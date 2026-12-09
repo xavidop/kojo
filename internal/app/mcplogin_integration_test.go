@@ -59,12 +59,10 @@ func newTwoServers(t *testing.T, dbURL string, fake *mcplogintest.Server) twoSer
 	schema := "kojo_test_" + store.NewID("s")[2:]
 	admin, err := pgx.Connect(ctx, dbURL)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
-		_ = admin.Close(context.Background())
-	})
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
 	sep := "?"
 	if strings.Contains(dbURL, "?") {
 		sep = "&"
@@ -210,7 +208,7 @@ func TestMCPLoginAcrossTwoServers(t *testing.T) {
 	if dbURL == "" {
 		t.Skip("KOJO_TEST_DATABASE_URL is not set: the test of two kōjō servers on one Postgres did not run")
 	}
-	fake := mcplogintest.New(t, mcplogintest.Options{AccessTTL: 61 * time.Second})
+	fake := mcplogintest.New(t, mcplogintest.Options{AccessTTL: 3 * time.Second})
 	s := newTwoServers(t, dbURL, fake)
 	ctx := context.Background()
 
@@ -250,10 +248,11 @@ func TestMCPLoginAcrossTwoServers(t *testing.T) {
 	}
 	require.False(t, expiry.IsZero(), "the login keeps its token's expiry")
 
-	// After two seconds the 61-second token has less than a minute left:
-	// every dial's first request renews it first.
+	// After two seconds the 3-second token has less than half its lifetime
+	// left, which is when mcplogin refreshes a token that lives under two
+	// minutes (loginMargin): every dial's first request renews it first.
 	time.Sleep(2 * time.Second)
-	require.Less(t, time.Until(expiry), time.Minute, "the access token is due for a refresh")
+	require.Less(t, time.Until(expiry), 1500*time.Millisecond, "the access token is due for a refresh (loginMargin)")
 	// The refresh gives a token of an hour, which is not due again however
 	// long the twenty dials take: one refresh is ever due.
 	fake.SetAccessTTL(time.Hour)

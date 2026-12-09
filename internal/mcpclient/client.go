@@ -69,8 +69,9 @@ type Options struct {
 	Auth Auth
 	// ClientCert gives the certificate for the TLS handshake when the server
 	// asks for one (CertFiles.Certificate). DialURL presents it on its own
-	// connections, which reach the configured origin alone;
-	// GuardedTransport never does.
+	// connections, and its client sends no request to another origin than
+	// the configured one while it is set (authTransport);
+	// GuardedTransport never presents it.
 	ClientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	// PrivateHosts name hosts (or *.domain patterns) allowed to resolve to
 	// non-public addresses.
@@ -85,6 +86,10 @@ type Options struct {
 	Timeout time.Duration
 	// MaxResult bounds the text of a result in bytes (default 65536).
 	MaxResult int
+	// Redact, when set, takes what must not be shown out of a result's
+	// text before Call cuts it to MaxResult, so a secret the cut would
+	// split is taken out whole rather than leaving its first part.
+	Redact func(string) string
 	// TLSConfig replaces the default TLS configuration, which trusts the
 	// system's roots. Only tests set it, to trust a test server.
 	TLSConfig *tls.Config
@@ -120,6 +125,7 @@ type Client struct {
 	pipe      *Pipe
 	timeout   time.Duration
 	maxResult int
+	redact    func(string) string
 
 	mu    sync.Mutex
 	tools []Tool
@@ -139,15 +145,19 @@ func originOf(u *url.URL) string {
 }
 
 // RedirectError is a redirect to another origin, which DialURL refuses: the
-// credential must not follow it. Host is where the server sent the client.
+// credential must not follow it. Host is where the server sent the client,
+// for a log line alone: the text does not name it, since the server chose
+// it once it had the credential and could write the credential into it in
+// a form no scrub finds.
 type RedirectError struct{ Host string }
 
 func (e *RedirectError) Error() string {
-	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
+	return "the server redirected to another host: configure the server at its final address"
 }
 
-// ErrTooManyRedirects is the refusal of an eleventh redirect.
-var ErrTooManyRedirects = errors.New("the server redirected more than 10 times: configure the server at its final address")
+// ErrTooManyRedirects is the refusal of a tenth redirect in a row: nine
+// are followed.
+var ErrTooManyRedirects = errors.New("the server redirected 10 times in a row: configure the server at its final address")
 
 // refusedRedirect is every refusal DialURL's CheckRedirect returns (a
 // RedirectError, ErrTooManyRedirects). net/http then reports the Location
@@ -346,34 +356,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		auth = HeaderAuth(o.Header, o.Value)
 	}
 	o = o.withDefaults()
-	tr := newTransport(o)
-	if o.ClientCert != nil {
-		// On this transport only, so on the configured origin only; the
-		// caller's configuration is left as it is.
-		cfg := &tls.Config{}
-		if o.TLSConfig != nil {
-			cfg = o.TLSConfig.Clone()
-		}
-		cfg.GetClientCertificate = o.ClientCert
-		tr.TLSClientConfig = cfg
-	}
-	origin := originOf(u)
-	hc := &http.Client{
-		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin}},
-		// A redirect stays on the configured origin, for ten hops. A
-		// refusal is reported alone (failed), never the Location it
-		// refused. A query key the server repeats in a Location never
-		// reaches net/http: authTransport takes it out (scrubLocation).
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if originOf(req.URL) != origin {
-				return &refusedRedirect{&RedirectError{Host: req.URL.Host}}
-			}
-			if len(via) >= 10 {
-				return &refusedRedirect{ErrTooManyRedirects}
-			}
-			return nil
-		},
-	}
+	hc, tr := httpClient(o, auth, originOf(u))
 	c := sdk.NewClient(clientImplementation, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -386,7 +369,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		tr.CloseIdleConnections()
 		return nil, failed(note, "mcp connect", err)
 	}
-	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
+	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult, redact: o.Redact}, nil
 }
 
 // isObject reports whether raw is one JSON object and nothing else.
@@ -477,6 +460,9 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 		}
 	}
 	out := Result{Text: strings.Join(parts, "\n"), IsError: res.IsError}
+	if c.redact != nil {
+		out.Text = c.redact(out.Text)
+	}
 	if len(out.Text) > c.maxResult {
 		cut := c.maxResult - len(truncationMarker)
 		if cut < 0 {
@@ -511,4 +497,38 @@ func (c *Client) Close() error {
 	err := c.session.Close()
 	c.transport.CloseIdleConnections()
 	return err
+}
+
+// httpClient is DialURL's client of the server at origin, and the guarded
+// transport under it, with the client certificate when o has one. auth is
+// put on the requests to origin.
+func httpClient(o Options, auth Auth, origin string) (*http.Client, *http.Transport) {
+	tr := newTransport(o)
+	if o.ClientCert != nil {
+		// On this transport only, so on the configured origin only; the
+		// caller's configuration is left as it is.
+		cfg := &tls.Config{}
+		if o.TLSConfig != nil {
+			cfg = o.TLSConfig.Clone()
+		}
+		cfg.GetClientCertificate = o.ClientCert
+		tr.TLSClientConfig = cfg
+	}
+	return &http.Client{
+		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin, cert: o.ClientCert != nil}},
+		// A redirect stays on the configured origin, and nine in a row are
+		// followed (the tenth is refused). A
+		// refusal is reported alone (failed), never the Location it
+		// refused. A query key the server repeats in a Location never
+		// reaches net/http: authTransport takes it out (scrubLocation).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if originOf(req.URL) != origin {
+				return &refusedRedirect{&RedirectError{Host: req.URL.Host}}
+			}
+			if len(via) >= 10 {
+				return &refusedRedirect{ErrTooManyRedirects}
+			}
+			return nil
+		},
+	}, tr
 }
