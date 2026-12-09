@@ -227,10 +227,32 @@ func printOperation(g *globals, n int, op store.CurationOp) {
 	field("Server", op.Server)
 	field("Kind", op.Kind)
 	field("Topic", op.Topic)
+	field("Curator's topic", op.OriginalTopic)
 	field("Link", op.URL)
 	field("Reason", op.Reason)
 	field("Edited by", op.EditedBy)
 	field("Note", op.Note)
+	list := func(label string, items []string) {
+		cleaned := make([]string, 0, len(items))
+		for _, it := range items {
+			if it = cell(it, 40); it != "" {
+				cleaned = append(cleaned, it)
+			}
+		}
+		field(label, strings.Join(cleaned, ", "))
+	}
+	list("Evidence", op.Evidence)
+	list("New memories", op.New)
+	if len(op.Origins) > 0 {
+		g.printf("      Origins:\n")
+		for _, o := range op.Origins {
+			line := strings.TrimSpace(cell(o.Source, 100) + " " + cell(o.URL, 300))
+			if !o.At.IsZero() {
+				line += " " + o.At.Local().Format(time.DateTime)
+			}
+			g.printf("        %s\n", line)
+		}
+	}
 	body := func(label, text string) {
 		if strings.TrimSpace(text) == "" {
 			return

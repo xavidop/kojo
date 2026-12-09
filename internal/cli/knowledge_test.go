@@ -205,7 +205,10 @@ func TestKnowledgeProposalDetail(t *testing.T) {
 		"pull_request": map[string]any{"branch": "kojo/memory-\u001b[2Jx"},
 		"operations": []map[string]any{
 			{"id": "o1", "op": "merge", "ids": []string{"mem_1", "mem_2"}, "content": long, "topic": "t", "reason": "dup"},
-			{"id": "o2", "op": "rewrite", "ids": []string{"mem_3"}, "content": "new", "original": "old", "edited_by": "bo"},
+			{"id": "o2", "op": "rewrite", "ids": []string{"mem_3"}, "content": "new", "original": "old", "edited_by": "bo",
+				"topic": "deploys", "original_topic": "release-steps", "evidence": []string{"F1", "M3"}, "new": []string{"mem_new"},
+				"origins": []map[string]any{{"source": "review:12:ana", "url": "https://forge.test/acme/api/pulls/12#c1",
+					"at": "2026-12-01T09:00:00Z"}}},
 			{"id": "o3", "op": "retire", "ids": []string{"mem_4"}, "reason": "stale"},
 			{"id": "o4", "op": "add", "content": "c", "skill": "fix-bug", "kind": "skill"},
 			{"id": "o5", "op": "note", "server": "linear", "content": "n", "url": "https://x.test"},
@@ -228,6 +231,12 @@ func TestKnowledgeProposalDetail(t *testing.T) {
 		".factory/memory/build.md", ".factory/memory/old.md", "dup", "stale", "not true", "ask them", "https://x.test", "old", "bo"} {
 		assert.Contains(t, out, want)
 	}
+	// What --json has besides: the curator's topic, the evidence cited, the
+	// memories written, and where the replaced memories came from.
+	assert.Contains(t, out, "Curator's topic: release-steps")
+	assert.Contains(t, out, "Evidence: F1, M3")
+	assert.Contains(t, out, "New memories: mem_new")
+	assert.Contains(t, out, "review:12:ana https://forge.test/acme/api/pulls/12#c1")
 	// The whole text, not a cut one, and nothing from the API starts a line
 	// at the margin.
 	assert.Contains(t, out, "END")
