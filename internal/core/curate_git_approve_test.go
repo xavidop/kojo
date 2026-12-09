@@ -797,6 +797,47 @@ func (fx *knowledgeFixture) endedComments(number int) []string {
 	return out
 }
 
+// The recorded pull request is told before the branch's listing is read,
+// so a listing that hangs past the deadline does not keep the word from
+// it.
+func TestTheRecordedPullRequestIsToldBeforeTheListing(t *testing.T) {
+	fx := newKnowledgeFixture(t, "", knowledgeFiles)
+	k := fx.proposal()
+	fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+	_, err := fx.approve(k.c.ID)
+	require.Error(t, err)
+	fx.h.engine.Store = fx.h.store
+	number := fx.h.curation(k.c.ID).PullRequest.Number
+	require.NotZero(t, number)
+
+	fx.h.engine.SetKnowledgeEndedTimeout(time.Second)
+	fx.kf.hangListing()
+	_, err = fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Not now.")
+	require.NoError(t, err)
+	assert.Len(t, fx.endedComments(number), 1)
+}
+
+// A listing that fails is logged with the forge's error, not with the
+// words an API answer gives about reading .factory/.
+func TestAFailedListingOfAnEndedProposalIsLoggedAsItIs(t *testing.T) {
+	fx := newKnowledgeFixture(t, "", knowledgeFiles)
+	k := fx.proposal()
+	fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+	_, err := fx.approve(k.c.ID)
+	require.Error(t, err)
+	fx.h.engine.Store = fx.h.store
+	number := fx.h.curation(k.c.ID).PullRequest.Number
+
+	logs := &syncBuffer{}
+	fx.h.engine.Log = slog.New(slog.NewTextHandler(logs, nil))
+	fx.kf.SetError("ListPullRequests", errors.New("rate limited"))
+	_, err = fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Not now.")
+	require.NoError(t, err)
+	assert.Len(t, fx.endedComments(number), 1, "the recorded one is told all the same")
+	assert.Contains(t, logs.String(), "rate limited")
+	assert.NotContains(t, logs.String(), "could not read .factory/")
+}
+
 // A decision that writes no file ends the proposal without the pull
 // request an earlier attempt opened: kōjō says so on it, once.
 func TestADecisionWithoutFilesSaysSoOnAnEarlierAttemptsPullRequest(t *testing.T) {

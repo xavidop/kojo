@@ -661,13 +661,17 @@ func (e *Engine) knowledgeEnded(ctx context.Context, c *store.Curation, how stri
 	src := &factorySource{id: repoID, repo: repo, f: f}
 	rec := c.PullRequest
 	e.endedWithin(ctx, c.ID, func(ctx context.Context) {
-		var numbers []int
+		// The recorded one is told before the branch is listed, so a
+		// listing that hangs past the deadline does not keep the word
+		// from it.
+		var told []int
 		if rec.Number > 0 {
 			pr, err := e.knowledgePR(ctx, src, rec.Branch, rec)
 			if err != nil {
-				e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", c.ID, "err", err)
+				e.endedNotFound(c.ID, err)
 			} else if pr != nil {
-				numbers = append(numbers, pr.Number)
+				told = append(told, pr.Number)
+				e.knowledgeEndedWord(ctx, src, c.ID, pr.Number, how)
 			}
 		}
 		if ctx.Err() != nil {
@@ -675,20 +679,30 @@ func (e *Engine) knowledgeEnded(ctx context.Context, c *store.Curation, how stri
 		}
 		prs, err := e.knowledgeBranchPRs(ctx, src, rec.Branch)
 		if err != nil {
-			e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", c.ID, "err", err)
+			e.endedNotFound(c.ID, err)
 		}
 		for _, pr := range prs {
-			if !slices.Contains(numbers, pr.Number) {
-				numbers = append(numbers, pr.Number)
-			}
-		}
-		for _, number := range numbers {
 			if ctx.Err() != nil {
 				return
 			}
-			e.knowledgeEndedWord(ctx, src, c.ID, number, how)
+			if !slices.Contains(told, pr.Number) {
+				told = append(told, pr.Number)
+				e.knowledgeEndedWord(ctx, src, c.ID, pr.Number, how)
+			}
 		}
 	})
+}
+
+// endedNotFound logs what kept kōjō from finding a pull request of the
+// proposal id that ended. A forge that did not answer was logged with its
+// own error where it failed (unavailable), whose returned words are an
+// API answer's about reading .factory/: they are left out here.
+func (e *Engine) endedNotFound(id string, err error) {
+	if errors.Is(err, ErrFactoryUnavailable) {
+		e.Log.Warn("knowledge: could not find the pull request of a proposal that ended: the forge did not answer", "curation", id)
+		return
+	}
+	e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", id, "err", err)
 }
 
 // knowledgeEndedTimeout bounds everything kōjō does on the forge to say

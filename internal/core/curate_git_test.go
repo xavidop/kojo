@@ -36,8 +36,9 @@ type knowledgeForge struct {
 	hooks  map[string]func()
 	// late is the head the next answer of a method carries (lag).
 	late map[string]string
-	// hung, when set, is what ListComments waits on (hang).
-	hung chan struct{}
+	// hung, when set, is what ListComments waits on (hang); hungList what
+	// ListPullRequests waits on (hangListing).
+	hung, hungList chan struct{}
 }
 
 // on runs fn once at the next event: "OpenPR" before an OpenPR lands;
@@ -96,6 +97,15 @@ func (f *knowledgeForge) hang() {
 	f.t.Cleanup(func() { close(hung) })
 }
 
+// hangListing makes every ListPullRequests wait until its context ends.
+func (f *knowledgeForge) hangListing() {
+	hung := make(chan struct{})
+	f.hookMu.Lock()
+	f.hungList = hung
+	f.hookMu.Unlock()
+	f.t.Cleanup(func() { close(hung) })
+}
+
 func (f *knowledgeForge) ListComments(ctx context.Context, repo forge.Repo, number int) ([]forge.Comment, error) {
 	f.hookMu.Lock()
 	hung := f.hung
@@ -150,6 +160,16 @@ func (f *knowledgeForge) ListFiles(ctx context.Context, repo forge.Repo, ref, di
 // ListPullRequests gives each pull request the head its branch has in git,
 // as GetPR does.
 func (f *knowledgeForge) ListPullRequests(ctx context.Context, repo forge.Repo, opts forge.ListPullRequestsOptions) ([]forge.PullRequest, error) {
+	f.hookMu.Lock()
+	hung := f.hungList
+	f.hookMu.Unlock()
+	if hung != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-hung:
+		}
+	}
 	prs, err := f.Fake.ListPullRequests(ctx, repo, opts)
 	if err != nil {
 		return nil, err
