@@ -61,18 +61,21 @@ func connectUnder(t *testing.T, st store.Store, keys *secrets.Keyring, server st
 	return fake
 }
 
-// watched is a store that fails the test when it is asked for a lead, and
-// that can fail its listing of logins, hold every caller of ListMCPLogins
-// until both of two have listed, count the writes of UpdateMCPLogin per
-// row, and hold an UpdateMCPLogin from the nth on until its context ends.
+// watched is a store that fails the test when it is asked for the lead
+// "secrets" (the secrets routine takes none; the scheduler's and other
+// routines' leads go to the store), and that can fail its listing of
+// logins, hold every caller of ListMCPLogins until both of two have
+// listed, count the writes of UpdateMCPLogin per row, and hold the nth
+// UpdateMCPLogin until its context ends. watching puts it in every place
+// the app holds the store.
 type watched struct {
 	store.Store
 	t        *testing.T
 	failList bool
 	// pair makes the first two listings wait for each other.
 	pair bool
-	// holdFrom, when above 0, is the first call of UpdateMCPLogin (from 1)
-	// that waits for its context to end; held is closed when it starts.
+	// holdFrom, when above 0, is the call of UpdateMCPLogin (from 1) that
+	// waits for its context to end; held is closed when it starts.
 	holdFrom int
 	held     chan struct{}
 
@@ -88,8 +91,29 @@ func newWatched(t *testing.T, st store.Store) *watched {
 }
 
 func (w *watched) TryLead(ctx context.Context, name string) (func(), bool, error) {
-	w.t.Errorf("the store was asked for the lead %q", name)
+	if name == "secrets" {
+		w.t.Errorf("the store was asked for the lead %q", name)
+	}
 	return w.Store.TryLead(ctx, name)
+}
+
+// watching wraps a's store in a watched one and puts that in every place
+// the app holds the store and the secrets routine can reach: the app's,
+// the engine's, the eval runner's when there is one, and a resolver of
+// logins with keys (none when keys is nil). The config manager keeps the
+// store it was built with: its store is unexported, the routine reaches it
+// only through the manager's methods, and none of them takes a lead.
+func watching(t *testing.T, a *app.App, keys *secrets.Keyring) *watched {
+	t.Helper()
+	w := newWatched(t, a.Store)
+	a.Store, a.Engine.Store = w, w
+	if a.Eval != nil {
+		a.Eval.Store = w
+	}
+	if keys != nil {
+		a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keys, Log: a.Log})
+	}
+	return w
 }
 
 func (w *watched) ListMCPLogins(ctx context.Context, scope string) ([]store.MCPLogin, error) {
@@ -151,19 +175,21 @@ func logTo(a *app.App) *syncBuffer {
 	return log
 }
 
-// serving runs a.Serve, with its log in a buffer, until stop or the end of
-// the test. Serve returns once every routine it started has, so after stop
-// the secrets routine is over.
-func serving(t *testing.T, a *app.App) (log *syncBuffer, stop func()) {
+// serving runs a.Serve, with its log in log (a new buffer when nil), until
+// stop or the end of the test. Serve returns once every routine it started
+// has, so after stop the secrets routine is over.
+func serving(t *testing.T, a *app.App, log *syncBuffer) (*syncBuffer, func()) {
 	t.Helper()
-	log = logTo(a)
+	if log == nil {
+		log = logTo(a)
+	}
 	a.Boot.Server.Listen = freeAddr(t)
 	a.Boot.Server.MetricsListen = "off"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Serve(ctx) }()
 	var once sync.Once
-	stop = func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			select {
@@ -186,6 +212,18 @@ func healthy(addr string) bool {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// routineLines are the secrets routine's own lines of log: those whose
+// message begins "mcp logins:".
+func routineLines(log string) []string {
+	var out []string
+	for l := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(l, `msg="mcp logins:`) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 var sealedAgain = regexp.MustCompile(`sealed_again=(\d+)`)
@@ -212,21 +250,25 @@ func TestServeResealsAtStart(t *testing.T) {
 	current := keyring(t, "b", "a")
 	require.NotEqual(t, current.KeyID(), before.KeyID)
 
-	w := newWatched(t, a.Store)
-	a.Store = w
-	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: current})
-	log, _ := serving(t, a)
+	log := logTo(a)
+	w := watching(t, a, current)
+	_, stop := serving(t, a, log)
 	require.Eventually(t, func() bool {
 		l, err := w.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 		return err == nil && l.KeyID == current.KeyID()
 	}, 10*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return strings.Contains(log.String(), "sealed_again=1") }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return len(routineLines(log.String())) > 0 }, 10*time.Second, 20*time.Millisecond)
+	stop() // the routine is over: its lines are all there
 	after, err := w.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 	require.NoError(t, err)
 	assert.NotEqual(t, before.Sealed, after.Sealed)
 	assert.Equal(t, before.Issuer, after.Issuer)
 	assert.Equal(t, before.Status, after.Status)
-	assert.NotContains(t, log.String(), "lead")
+	lines := routineLines(log.String())
+	require.Len(t, lines, 1, "one line for the pass")
+	assert.Contains(t, lines[0], "level=INFO")
+	assert.Contains(t, lines[0], "sealed_again=1")
+	assert.NotContains(t, lines[0], "lead")
 }
 
 // Without a key, or without a resolver, nothing is sealed or logged.
@@ -237,12 +279,12 @@ func TestServeResealsOnlyWithAKey(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _, _ := newApp(t)
-			w := newWatched(t, a.Store)
-			a.Store = w
+			w := watching(t, a, nil)
 			a.Engine.Logins = logins(w)
-			log, stop := serving(t, a)
+			log, stop := serving(t, a, nil)
 			require.Eventually(t, func() bool { return healthy(a.Boot.Server.Listen) }, 10*time.Second, 20*time.Millisecond)
 			stop()
+			assert.Empty(t, routineLines(log.String()))
 			assert.NotContains(t, log.String(), "sealed again")
 		})
 	}
@@ -253,11 +295,9 @@ func TestServeResealsOnlyWithAKey(t *testing.T) {
 func TestServeResealsWhenTheDatabaseFails(t *testing.T) {
 	a, _, _ := newApp(t)
 	connectUnder(t, a.Store, keyring(t, "a"), "tracker")
-	w := newWatched(t, a.Store)
+	w := watching(t, a, keyring(t, "b", "a"))
 	w.failList = true
-	a.Store = w
-	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a")})
-	log, stop := serving(t, a)
+	log, stop := serving(t, a, nil)
 	require.Eventually(t, func() bool { return strings.Contains(log.String(), "sealed_again=0") }, 10*time.Second, 20*time.Millisecond)
 	assert.True(t, healthy(a.Boot.Server.Listen), "the server serves")
 	stop() // Serve returns no error
@@ -276,15 +316,15 @@ func TestResealLoginsTwoAtOnce(t *testing.T) {
 	for _, server := range []string{"tracker", "wiki"} {
 		fakes[server] = connectUnder(t, a.Store, keyring(t, "a"), server)
 	}
-	w := newWatched(t, a.Store)
-	w.pair = true
 	current := keyring(t, "b", "a")
 	b, _, _ := newApp(t)
 	logs := []*syncBuffer{logTo(a), logTo(b)}
-	for _, x := range []*app.App{a, b} {
-		x.Store = w
-		x.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: current})
-	}
+	w := watching(t, a, current)
+	w.pair = true
+	// b holds a's store, through the same watched one, wherever it holds
+	// one, as a second server on the same database does.
+	b.Store, b.Engine.Store = w, w
+	b.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: current, Log: b.Log})
 
 	var wg sync.WaitGroup
 	for _, x := range []*app.App{a, b} {
@@ -321,11 +361,9 @@ func TestResealLoginsStopsWithTheServer(t *testing.T) {
 	for _, server := range []string{"tracker", "wiki"} {
 		connectUnder(t, a.Store, keyring(t, "a"), server)
 	}
-	w := newWatched(t, a.Store)
-	w.holdFrom = 2
-	a.Store = w
 	log := logTo(a)
-	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a"), Log: a.Log})
+	w := watching(t, a, keyring(t, "b", "a"))
+	w.holdFrom = 2
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -351,17 +389,18 @@ func TestResealLoginsStopsWithTheServer(t *testing.T) {
 
 // A pass has a bound of its own: one that a stalled database holds past it
 // gives way, says how many rows it sealed, and that the next start goes on.
+// The first write is held, so the pass seals nothing whether the bound
+// ends it there or, on a slow machine, while it lists the logins: the
+// result does not depend on how fast the machine is.
 func TestResealLoginsHasABound(t *testing.T) {
-	app.SetResealTimeout(t, 300*time.Millisecond)
+	app.SetResealTimeout(t, 100*time.Millisecond)
 	a, _, _ := newApp(t)
 	for _, server := range []string{"tracker", "wiki"} {
 		connectUnder(t, a.Store, keyring(t, "a"), server)
 	}
-	w := newWatched(t, a.Store)
-	w.holdFrom = 2
-	a.Store = w
 	log := logTo(a)
-	a.Engine.Logins = mcplogin.New(mcplogin.Deps{Store: w, Keys: keyring(t, "b", "a"), Log: a.Log})
+	w := watching(t, a, keyring(t, "b", "a"))
+	w.holdFrom = 1
 
 	done := make(chan error, 1)
 	go func() { done <- a.ResealLogins(context.Background()) }()
@@ -374,5 +413,6 @@ func TestResealLoginsHasABound(t *testing.T) {
 	assert.NotContains(t, log.String(), "level=ERROR")
 	assert.Contains(t, log.String(), "level=WARN")
 	assert.Contains(t, log.String(), "the next start goes on")
-	assert.Equal(t, []int{1}, sealedCounts(log.String()))
+	assert.Equal(t, []int{0}, sealedCounts(log.String()))
+	assert.Empty(t, w.written(), "no row was written")
 }

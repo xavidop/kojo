@@ -42,9 +42,12 @@ type connectRequest struct {
 // Only a person signed in to the dashboard connects a server, never an API
 // token: the sign-in happens in a browser, and comes back to the browser
 // that started it. The checks come in this order: a person (403), the body
-// (400), the entry in that scope's own object (400 naming where it is, 404
-// when it is nowhere), then mcplogin.Resolver.Begin, whose errors are
-// loginFailed's (secrets.key first: 503).
+// (400), the entry in that scope's own object (ownMCPServer: 400 for a
+// repository that is not in repos, which has no servers of its own, 400
+// naming where the entry is, 404 when it is nowhere), then
+// mcplogin.Resolver.Begin, whose errors are loginFailed's (secrets.key
+// first: 503). Nothing is asked of the server or its authorization server
+// before Begin.
 func (s *Server) connectMCP(w http.ResponseWriter, r *http.Request) {
 	if id := identity(r); id == nil || id.Token {
 		s.fail(w, r, fmt.Errorf("%w: only a person signed in to the dashboard can connect an MCP server; an API token cannot", errForbidden))
@@ -68,6 +71,11 @@ func (s *Server) connectMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	srv, ok := s.ownMCPServer(req.Scope, req.Server)
 	if !ok {
+		if repo, isRepo := strings.CutPrefix(req.Scope, "repo:"); isRepo && !s.configuredRepo(repo) {
+			s.fail(w, r, bad(fmt.Sprintf("the settings/mcp of %s has no MCP server %s: the repository %s is not in repos, and a repository that is not configured has no MCP servers of its own",
+				req.Scope, req.Server, repo)))
+			return
+		}
 		if where := s.mcpEntryScopes(req.Server); len(where) > 0 {
 			s.fail(w, r, bad(fmt.Sprintf("the settings/mcp of %s has no MCP server %s: its entry is in the settings/mcp of %s, and is connected from there",
 				req.Scope, req.Server, strings.Join(where, ", "))))
@@ -124,16 +132,19 @@ func personOf(id *Identity) mcplogin.Person {
 	return mcplogin.Person{Subject: id.Subject, Actor: id.Actor(), Label: label}
 }
 
-// ownMCPServer is the entry of the server called name in scope's own
-// settings/mcp as it is now: not one the scope inherits, and false when
-// there is none or the object does not decode. A Connect and its callback
-// read it; they do not ask whether a repository is still in repos.
+// ownMCPServer is the entry of the server called name among scope's own
+// servers as they are now (ownMCPServers): not one the scope inherits, and
+// false when there is none, the object does not decode, or scope is a
+// repository that is not in repos. Connect reads it before it asks the
+// server anything, and the callback reads it again before the code is
+// exchanged, so a repository removed from repos in between stores no
+// login (the callback ends replaced).
 func (s *Server) ownMCPServer(scope, name string) (config.MCPServer, bool) {
-	v, ok := s.ownMCPObject(scope)
+	servers, ok := s.ownMCPServers(scope)
 	if !ok {
 		return config.MCPServer{}, false
 	}
-	srv, ok := v.Servers[name]
+	srv, ok := servers[name]
 	return srv, ok
 }
 
@@ -154,8 +165,8 @@ func (s *Server) ownMCPObject(scope string) (config.MCPSettings, bool) {
 	return v, true
 }
 
-// mcpEntryScopes are the scopes whose own settings/mcp has a server called
-// name, sorted.
+// mcpEntryScopes are the scopes that have a server called name of their
+// own (ownMCPServers, so not a repository that is not in repos), sorted.
 func (s *Server) mcpEntryScopes(name string) []string {
 	if s.d.Config == nil {
 		return nil
@@ -165,12 +176,10 @@ func (s *Server) mcpEntryScopes(name string) []string {
 		if rev.Object != config.ObjMCP {
 			continue
 		}
-		var v config.MCPSettings
-		if json.Unmarshal(rev.Content, &v) != nil {
-			continue
-		}
-		if _, ok := v.Servers[name]; ok {
-			out = append(out, rev.Scope)
+		if servers, ok := s.ownMCPServers(rev.Scope); ok {
+			if _, ok := servers[name]; ok {
+				out = append(out, rev.Scope)
+			}
 		}
 	}
 	slices.Sort(out)
@@ -187,7 +196,9 @@ func (s *Server) mcpEntryScopes(name string) []string {
 // the state go no further: they are not in the redirect, and with
 // Referrer-Policy no-referrer the settings page is not sent this address.
 // The exchange does not end with the browser's request: a code is used
-// once.
+// once. The entry is read again here (ownMCPServer): one that is gone,
+// a repository's included when the repository left repos during the
+// sign-in, ends replaced, with no exchange and nothing stored.
 func (s *Server) mcpCallback(w http.ResponseWriter, r *http.Request) {
 	var cookie string
 	if c, err := s.auth.cookie(r, cookieMCPFlow); err == nil {
@@ -294,11 +305,13 @@ func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
 }
 
 // ownMCPServers are the servers of scope's own settings/mcp as it is now,
-// for Leftovers, and false when the scope has none: no such object, one
-// that does not decode, or a repository that is no longer in repos, whose
-// settings/mcp may still be active but which has no servers of its own (a
-// disabled repository is still configured and keeps them). Every login
-// stored under such a scope is one without a server.
+// and false when the scope has none: no such object, one that does not
+// decode, or a repository that is not in repos, whose settings/mcp may
+// still be active but which has no servers of its own (a disabled
+// repository is still configured and keeps them). It is the one rule of
+// the logins API: Connect, the callback and Leftovers ask it, and the
+// listing asks configuredRepo as it does, so every login stored under such
+// a scope is one without a server, and none is made there.
 func (s *Server) ownMCPServers(scope string) (map[string]config.MCPServer, bool) {
 	if repo, ok := strings.CutPrefix(scope, "repo:"); ok && !s.configuredRepo(repo) {
 		return nil, false
@@ -310,6 +323,9 @@ func (s *Server) ownMCPServers(scope string) (map[string]config.MCPServer, bool)
 // configuredRepo reports whether repo is in the org's repos object, enabled
 // or not.
 func (s *Server) configuredRepo(repo string) bool {
+	if s.d.Config == nil {
+		return false
+	}
 	_, ok := s.d.Config.Snapshot("").Repos.Repos[repo]
 	return ok
 }

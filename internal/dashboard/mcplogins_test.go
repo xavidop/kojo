@@ -121,8 +121,15 @@ func TestConnectWithoutASecretsKey(t *testing.T) {
 
 func TestConnectErrors(t *testing.T) {
 	e, fake := loginEnv(t, true)
+	// forgejo/acme/api is configured (disabled, which keeps its servers);
+	// forgejo/acme/old is not, so its settings/mcp has no servers of its
+	// own and its entry is nowhere to connect from.
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/api": {}})
 	put(t, e, "repo:forgejo/acme/api", config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+	}})
+	put(t, e, "repo:forgejo/acme/old", config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"notes": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
 	}})
 	for _, tc := range []struct {
 		name string
@@ -139,6 +146,10 @@ func TestConnectErrors(t *testing.T) {
 		{name: "a server whose entry is a repository's, in the org", body: map[string]string{"scope": "org", "server": "wiki"},
 			code: http.StatusBadRequest, words: []string{"its entry is in the settings/mcp of repo:forgejo/acme/api"}},
 		{name: "an unknown server", body: map[string]string{"server": "nope"}, code: http.StatusNotFound},
+		{name: "a server only a repository that is not configured has, in the org", body: map[string]string{"server": "notes"},
+			code: http.StatusNotFound, words: []string{"no settings/mcp has an MCP server notes"}, never: []string{"acme/old"}},
+		{name: "a server only a repository that is not configured has, in another repository", body: map[string]string{"scope": "repo:forgejo/acme/api", "server": "notes"},
+			code: http.StatusNotFound, words: []string{"no settings/mcp has an MCP server notes"}, never: []string{"acme/old"}},
 		{name: "a scope that is not one", body: map[string]string{"scope": "team:x", "server": "tracker"}, code: http.StatusBadRequest},
 		{name: "a body with another field", body: map[string]string{"server": "tracker", "token": "x"}, code: http.StatusBadRequest},
 	} {
@@ -146,6 +157,9 @@ func TestConnectErrors(t *testing.T) {
 		assert.Equal(t, tc.code, resp.StatusCode, tc.name)
 		for _, w := range tc.words {
 			assert.Contains(t, out["error"], w, tc.name)
+		}
+		for _, w := range tc.never {
+			assert.NotContains(t, out["error"], w, tc.name)
 		}
 	}
 	assert.Equal(t, mcplogintest.Counts{}, fake.Requests(), "nothing was asked of the server")
@@ -158,6 +172,76 @@ func TestConnectErrors(t *testing.T) {
 	assert.Contains(t, out["error"], "it answered HTTP 500")
 	assert.NotContains(t, out["error"], "MARKER")
 	assert.Nil(t, cookieNamed(resp, flowCookie))
+}
+
+// A repository that is not in repos has no MCP servers of its own, even
+// while its settings/mcp is still active: Connect there is refused before
+// kōjō asks the MCP server or its authorization server anything, whatever
+// the server, and nothing is stored.
+func TestConnectInARepositoryThatIsNotConfigured(t *testing.T) {
+	const scope = "repo:forgejo/acme/api"
+	e, fake := loginEnv(t, true)
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/web": {Enabled: true}})
+	put(t, e, scope, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+	}})
+	_, ok := e.cfg.Active(scope, config.ObjMCP)
+	require.True(t, ok)
+	for _, server := range []string{"wiki", "tracker", "nope"} {
+		resp, out := connectAs(t, e, "", map[string]string{"scope": scope, "server": server})
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, server)
+		assert.Equal(t, "the settings/mcp of repo:forgejo/acme/api has no MCP server "+server+
+			": the repository forgejo/acme/api is not in repos, and a repository that is not configured has no MCP servers of its own",
+			out["error"], server)
+		assert.Nil(t, cookieNamed(resp, flowCookie), server)
+		_, err := e.store.GetMCPLogin(context.Background(), scope, server)
+		assert.ErrorIs(t, err, store.ErrNotFound, "%s: no row", server)
+	}
+	assert.Equal(t, mcplogintest.Counts{}, fake.Requests(), "neither the MCP server nor its authorization server was asked anything")
+}
+
+// A repository removed from repos while a person signs in to one of its
+// servers: the callback ends as it does for a server whose entry is gone
+// (replaced), the code is not exchanged, and no login is stored. The row
+// the Connect made, which holds no token, stays as it was.
+func TestCallbackForARepositoryRemovedDuringTheSignIn(t *testing.T) {
+	ctx := context.Background()
+	const scope = "repo:forgejo/acme/api"
+	e, fake := loginEnv(t, true)
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/api": {Enabled: true}, "forgejo/acme/web": {Enabled: true}})
+	put(t, e, scope, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+	}})
+	resp, out := connectAs(t, e, "", map[string]string{"scope": scope, "server": "wiki"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out["error"])
+	c := cookieNamed(resp, flowCookie)
+	require.NotNil(t, c)
+	cb, err := fake.Approve(ctx, out["authorize_url"])
+	require.NoError(t, err)
+
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/web": {Enabled: true}})
+	_, ok := e.cfg.Active(scope, config.ObjMCP)
+	require.True(t, ok, "its settings/mcp is still active")
+	before, issued := fake.Requests(), fake.Tokens()
+	resp = callback(t, e, cb.RawQuery, c)
+	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	assert.Equal(t, "/settings/mcp?scope="+url.QueryEscape(scope)+"&login=wiki&result=replaced", resp.Header.Get("Location"))
+	assert.Equal(t, before, fake.Requests(), "the code was not exchanged")
+	assert.Equal(t, issued, fake.Tokens(), "no token was issued")
+	l, err := e.store.GetMCPLogin(ctx, scope, "wiki")
+	require.NoError(t, err)
+	assert.Equal(t, store.MCPLoginRegistered, l.Status, "no login was stored")
+	assert.Empty(t, l.Sealed)
+	assert.Empty(t, l.ConnectedBy)
+	assert.Empty(t, e.auditOf("mcp.login"))
+
+	// That row is a leftover, which an admin can remove.
+	var got loginsAnswer
+	require.Equal(t, http.StatusOK, e.call(adminTok, "GET", "/api/v1/mcp/logins?scope="+scope, nil, &got))
+	require.Len(t, got.Leftovers, 1)
+	assert.Equal(t, "wiki", got.Leftovers[0].Server)
+	assert.Equal(t, "no server of this name", got.Leftovers[0].Reason)
+	assert.Empty(t, got.Leftovers[0].ConnectedBy)
 }
 
 func TestConnectSetsTheFlowCookie(t *testing.T) {
