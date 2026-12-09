@@ -21,15 +21,17 @@ const maxApprovedChecked = 500
 // and for each enabled repository's own findings ("knowledge <repo>"), the
 // install's lines first and then the repositories by ID.
 //
-//   - Fail: a curate source that is not a url server of its scope (the org's
-//     sources are read against the org's servers, a repository's against the
-//     servers its sessions see). The curator reads its sources live and skips
-//     such a source at the pass with a reason; this tells the admin before.
+//   - Fail: a curate source that is not a url server of its scope, or that
+//     names a tool its server's entry does not offer (the org's sources are
+//     read against the org's servers, a repository's against the servers its
+//     sessions see). The curator reads its sources live and skips such a
+//     source at the pass with a reason; this tells the admin before.
 //   - Warn: a curate source that lists no tools (the curator gets every
 //     tool of its server's entry); curation on with no notify; curation on
 //     anywhere with no embedder; a notify whose chat surface is not
 //     configured; git pull_request on a repository whose forge is not
-//     configured; an approved proposal older than its scope's expire.
+//     configured; an approved proposal older than its scope's expire; the
+//     proposals that could not be read.
 //   - OK: how many scopes are curated, or that curation is off and flags
 //     are recorded, and that flags are off.
 //
