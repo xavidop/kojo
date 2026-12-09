@@ -35,7 +35,8 @@ const (
 	knowledgeTitle  = "Update .factory/memory (kōjō curation)"
 	knowledgeCommit = "chore(knowledge): update .factory/memory"
 	// knowledgeClosed is the reason of a proposal whose pull request
-	// closed without merging.
+	// closed without merging. The dashboard compares a rejected
+	// proposal's reason with the same words (TestTheDashboardKnowsTheClosedReason).
 	knowledgeClosed = "its pull request was closed without merging"
 	// memoryPathBytes bounds the path of a file a proposal changes.
 	memoryPathBytes = 200

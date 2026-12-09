@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -737,4 +740,16 @@ func TestTurnedDownIsWhatWasTurnedDown(t *testing.T) {
 	assert.NotContains(t, text, "Ana's")
 	assert.NotContains(t, text, "Answered.")
 	assert.NotContains(t, text, "Stale.")
+}
+
+// The proposal's page tells a pull request closed without merging from a
+// proposal kōjō ended by its reason, which it compares with these words
+// (CLOSED_UNMERGED in the dashboard's components/knowledge.js): with other
+// words there, every closed pull request would read "Ended by kōjō".
+func TestTheDashboardKnowsTheClosedReason(t *testing.T) {
+	js, err := os.ReadFile(filepath.Join("..", "dashboard", "web", "js", "components", "knowledge.js"))
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?m)^const CLOSED_UNMERGED = '([^'\\]*)';$`).FindSubmatch(js)
+	require.NotNil(t, m, "CLOSED_UNMERGED is one plain string")
+	assert.Equal(t, knowledgeClosed, string(m[1]))
 }

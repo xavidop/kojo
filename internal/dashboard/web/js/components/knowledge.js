@@ -247,7 +247,11 @@ export function curationStatus(status) {
   return Object.hasOwn(CURATION_STATUS, s) ? CURATION_STATUS[s] : [s.replace(/_/g, ' ') || 'unknown', 'line'];
 }
 
-/** The reason kōjō gives a proposal whose pull request closed unmerged. */
+/**
+ * The reason kōjō gives a proposal whose pull request closed unmerged:
+ * core's knowledgeClosed, which TestTheDashboardKnowsTheClosedReason in
+ * internal/core compares with this.
+ */
 const CLOSED_UNMERGED = 'its pull request was closed without merging';
 
 /**
