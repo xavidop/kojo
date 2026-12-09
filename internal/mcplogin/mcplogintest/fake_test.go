@@ -1197,3 +1197,21 @@ func TestStartAndClose(t *testing.T) {
 	_, err = client(f).Get(f.URL)
 	require.Error(t, err, "nothing listens after Close")
 }
+
+// TestRepeatedParameters: a parameter sent more than once is refused at
+// each endpoint that reads parameters (RFC 6749 §3.1), not only resource.
+func TestRepeatedParameters(t *testing.T) {
+	f := mcplogintest.New(t, mcplogintest.Options{TLS: true, PublicClients: []string{"kojo"}})
+	a := post(t, client(f), f.Issuer+"/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"a", "b"}, "client_id": {"kojo"}})
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Equal(t, "invalid_request", a.json(t)["error"])
+	assert.Contains(t, a.json(t)["error_description"], "refresh_token")
+
+	a = post(t, client(f), f.Issuer+"/revoke", url.Values{"token": {"a", "b"}, "client_id": {"kojo"}})
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Equal(t, "invalid_request", a.json(t)["error"])
+
+	a = get(t, client(f), f.Issuer+"/authorize?response_type=code&client_id=kojo&scope=a&scope=b")
+	assert.Equal(t, http.StatusBadRequest, a.status)
+	assert.Contains(t, a.body, "scope")
+}
