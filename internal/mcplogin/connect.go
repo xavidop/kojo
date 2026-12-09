@@ -801,7 +801,7 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 		r.d.Log.Warn("mcp login: the server's login was disconnected, or its sign-in replaced, while the code was exchanged", "server", f.Server, "scope", f.Scope)
 		discarded := bound
 		discarded.Sealed, discarded.KeyID = sealed, keyID
-		r.discard(ctx, &discarded)
+		r.discard(ctx, &discarded, srv)
 		return ResultState
 	case err != nil:
 		r.d.Log.Error("mcp login: the login could not be stored", "server", f.Server, "scope", f.Scope, "err", err)
@@ -817,16 +817,17 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 
 // discard revokes the tokens of a sign-in that could not be stored (l, a
 // row that was never written), as Disconnect revokes a login's: best
-// effort (revoke), on a context that outlives ctx's cancellation and is
-// bounded by the flow's timeout. Kept by nobody, the grant would stay live
-// at the provider. It audits mcp.login.discard by kojo, with the scope,
+// effort (revoke), with the client certificate srv (the server's entry)
+// names, on a context that outlives ctx's cancellation and is bounded by
+// the flow's timeout. Kept by nobody, the grant would stay live at the
+// provider. It audits mcp.login.discard by kojo, with the scope,
 // the server, the issuer and whether the tokens were revoked, on a
 // context bounded by the flow's timeout too (one of its own, so a
 // revocation that used up its bound does not leave the entry none).
-func (r *Resolver) discard(ctx context.Context, l *store.MCPLogin) {
+func (r *Resolver) discard(ctx context.Context, l *store.MCPLogin, srv config.MCPServer) {
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
 	defer cancel()
-	revoked := r.revoke(bound, l)
+	revoked := r.revoke(bound, l, srv)
 	detail, _ := json.Marshal(map[string]any{"scope": l.Scope, "server": l.Server, "issuer": l.Issuer, "revoked": revoked})
 	actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
 	defer acancel()

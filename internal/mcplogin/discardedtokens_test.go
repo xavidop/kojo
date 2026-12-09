@@ -143,3 +143,39 @@ func TestADiscardsAuditEntryIsBounded(t *testing.T) {
 	}
 	assert.Contains(t, e.log.String(), "mcp login: the audit entry could not be written")
 }
+
+// The tokens of a sign-in that could not be stored are revoked with the
+// client certificate the server's entry names, as every other request of
+// the flow to the server's own origin is: here the authorization server
+// is on that origin and asks for a certificate.
+func TestDiscardedTokensAreRevokedWithTheEntrysCertificate(t *testing.T) {
+	ctx := context.Background()
+	certFile, keyFile := clientCertFiles(t)
+	creds := map[string]config.NamedCredential{}
+	e := newConnect(t, mcplogintest.Options{MCPWantsClientCert: true}, config.MCPOAuth{}, Deps{Credentials: creds})
+	creds["internal"] = config.NamedCredential{Type: config.CredentialClientCert, CertFile: certFile, KeyFile: keyFile,
+		Hosts: []string{hostOf(t, e.fake.URL)}}
+	srv := e.srv()
+	srv.ClientCert = "internal"
+	e.setEntry(srv)
+
+	s := e.begin(t)
+	q := e.approve(t, s)
+	from := len(e.fake.Seen())
+	e.st.setUpdate(onCall(2, func() {
+		_, err := e.st.DeleteMCPLogin(ctx, store.ScopeOrg, "tracker")
+		require.NoError(t, err)
+	}))
+	assert.Equal(t, ResultState, e.finish(s, q, ana).Result)
+
+	got := e.revocations(from)
+	require.Len(t, got, 2, "the refresh token, then the access token")
+	for _, r := range got {
+		assert.True(t, r.ClientCert, "the revocation presented the entry's certificate")
+	}
+	for _, r := range e.fake.Seen()[from:] {
+		if r.Endpoint == "token" {
+			assert.True(t, r.ClientCert, "as the code's exchange did")
+		}
+	}
+}
