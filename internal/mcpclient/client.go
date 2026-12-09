@@ -140,11 +140,14 @@ func originOf(u *url.URL) string {
 }
 
 // RedirectError is a redirect to another origin, which DialURL refuses: the
-// credential must not follow it. Host is where the server sent the client.
+// credential must not follow it. Host is where the server sent the client,
+// for a log line alone: the text does not name it, since the server chose
+// it once it had the credential and could write the credential into it in
+// a form no scrub finds.
 type RedirectError struct{ Host string }
 
 func (e *RedirectError) Error() string {
-	return fmt.Sprintf("the server redirected to %s: configure the server at its final address", e.Host)
+	return "the server redirected to another host: configure the server at its final address"
 }
 
 // ErrTooManyRedirects is the refusal of an eleventh redirect.

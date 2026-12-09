@@ -273,3 +273,21 @@ func TestRedirectOnTheSameOriginKeepsTheCredential(t *testing.T) {
 	assert.True(t, redirected.Load())
 	assert.Equal(t, "Bearer s3cret", auth)
 }
+
+// A redirect to another origin is refused in fixed words: the host is the
+// server's choice, made once it has the credential, and could carry it in
+// a form no scrub finds (here hex). The host is on the error for a log.
+func TestARedirectErrorDoesNotNameTheHost(t *testing.T) {
+	const host = "k-7333637265742e.example"
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		http.Redirect(w, r, "https://"+host+"/mcp", http.StatusTemporaryRedirect)
+		return true
+	})
+	_, err := DialURL(context.Background(), srv.URL, opts(srv, Options{Header: "Authorization", Value: "Bearer s3cret."}))
+	require.Error(t, err)
+	var re *RedirectError
+	require.ErrorAs(t, err, &re)
+	assert.Equal(t, host, re.Host)
+	assert.NotContains(t, err.Error(), "7333637265742e")
+	assert.Contains(t, err.Error(), "the server redirected to another host: configure the server at its final address")
+}

@@ -464,7 +464,12 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 	}
 	// The detail is fixed words, so nothing is taken out of it.
 	fail := func(what string, err error) ([]mcpclient.Tool, *mcplogin.Login, []string, string) {
-		slog.Warn("doctor: mcp server check failed", "server", name, "step", what, "error", clip(scrub(err.Error())))
+		attrs := []any{"server", name, "step", what, "error", clip(scrub(err.Error()))}
+		// The redirect's host is not in the error's text; it is here.
+		if redirect := (*mcpclient.RedirectError)(nil); errors.As(err, &redirect) {
+			attrs = append(attrs, "redirected_to", clip(scrub(redirect.Host)))
+		}
+		slog.Warn("doctor: mcp server check failed", attrs...)
 		var le *mcplogin.Error
 		var status *mcpclient.StatusError
 		switch {
