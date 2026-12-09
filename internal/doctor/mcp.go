@@ -452,15 +452,13 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 			inURL = append(inURL, u.User.String(), pw)
 		}
 	}
-	// This is for the log: the values are taken out as they are written,
-	// which a server that got them can get around (another case, another
+	// This is for the log: the values are taken out as they are written
+	// and query-escaped, longest first (so a credential inside the
+	// address's query does not leave the rest of the query), which a
+	// server that got them can get around (another case, another
 	// encoding), so nothing the server chose goes into the detail.
 	scrub := func(s string) string {
-		s = mcplogin.Redact(s, secretsNow())
-		for _, part := range inURL {
-			s = redact(s, part)
-		}
-		return s
+		return mcplogin.Redact(s, append(secretsNow(), inURL...))
 	}
 	// The detail is fixed words, so nothing is taken out of it.
 	fail := func(what string, err error) ([]mcpclient.Tool, *mcplogin.Login, []string, string) {
