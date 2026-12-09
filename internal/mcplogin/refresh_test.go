@@ -500,6 +500,25 @@ func TestASecond401IsTheServersAnswer(t *testing.T) {
 	assert.Empty(t, e.lostEntries(t))
 }
 
+// A 401 is the server's answer only for a token a 401 renewed less than
+// renewAgainAfter ago: once that has passed, a 401 for the renewed token
+// renews it once more.
+func TestA401AfterTheWindowRenewsAgain(t *testing.T) {
+	e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+	c, _ := e.works(t, "the dial")
+	counts := e.fake.Requests()
+	e.fake.ExpireAll()
+	whoami(t, c)
+	assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh)
+
+	e.fake.ExpireAll()
+	e.clock.Add(renewAgainAfter + time.Second)
+	whoami(t, c)
+	assert.Equal(t, 2, e.fake.Requests().Refresh-counts.Refresh, "one more refresh")
+	assert.Equal(t, []string{"tracker ok", "tracker ok"}, rec.list())
+	assert.Equal(t, store.MCPLoginConnected, e.row(t).Status)
+}
+
 // A refresh token the provider refuses (invalid_grant) makes the login
 // needs_login, keeps no token, is audited and counted as lost, and the
 // login is not used again.
@@ -641,12 +660,33 @@ func TestARefreshRefusedForAnotherReason(t *testing.T) {
 			assert.Empty(t, e.lostEntries(t))
 			assert.NotContains(t, e.log.String(), "0123", "the provider's words go nowhere")
 
+			e.begin(t) // a sign-in under way
+			pending := e.row(t)
 			c, _ := e.works(t, "the next dial refreshes")
 			whoami(t, c)
-			assert.Equal(t, tc.failure, e.row(t).LastFailure,
-				"a refresh writes the sealed part, its key, the expiry and the status only")
+			row = e.row(t)
+			assert.Empty(t, row.LastFailure, "a refresh that succeeds clears the failure of a refresh")
+			assert.Equal(t, pending.Pending, row.Pending, "the pending part is left byte for byte")
+			assert.Equal(t, pending.PendingKeyID, row.PendingKeyID)
 		})
 	}
+}
+
+// A refresh that succeeds keeps a 403's note: a refresh grants no scope.
+func TestARefreshKeepsAScopeNote(t *testing.T) {
+	e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+	c, _ := e.works(t, "the dial")
+	e.fake.Fail("mcp", http.StatusForbidden, http.Header{"WWW-Authenticate": {`Bearer error="insufficient_scope", scope="write:issues"`}}, "", 1)
+	_, err := c.Call(context.Background(), "whoami", nil)
+	require.Error(t, err)
+	const note = "the server asked for more scope: write:issues"
+	require.Equal(t, note, e.row(t).LastFailure)
+
+	e.pastExpiry(t)
+	c, _ = e.works(t, "a dial that refreshes")
+	whoami(t, c)
+	assert.Equal(t, []string{"tracker ok"}, rec.list())
+	assert.Equal(t, note, e.row(t).LastFailure)
 }
 
 // A 403 that asks for more scope fails the call and is the login's last
@@ -736,6 +776,41 @@ func TestALoginWithoutARefreshToken(t *testing.T) {
 	assert.Equal(t, store.ScopeOrg+"/tracker", lost[0].Target)
 	assert.Contains(t, string(lost[0].Detail), "the sign-in expired and the provider gave no refresh token")
 	assert.Equal(t, []string{"tracker lost"}, rec.list())
+}
+
+// A token without a refresh token is used as it is in its last minute: a
+// dial uses it, and a 401 then is the server's answer, with the login
+// kept. It is lost only once its expiry is reached.
+func TestALoginWithoutARefreshTokenInItsLastMinute(t *testing.T) {
+	ctx := context.Background()
+	e, rec := newRefresh(t, mcplogintest.Options{NoRefreshToken: true}, config.MCPOAuth{}, Deps{})
+	row := e.row(t)
+	e.clock.Add(row.Expiry.Sub(e.clock.Now()) - 30*time.Second)
+	counts := e.fake.Requests()
+	c, _ := e.works(t, "a dial with 30 seconds left")
+	whoami(t, c)
+	sameLogin(t, row, e.row(t), "a token used in its last minute")
+	assert.Empty(t, e.lostEntries(t))
+
+	e.fake.ExpireAll()
+	_, err := c.Call(ctx, "whoami", nil)
+	var se *mcpclient.StatusError
+	require.ErrorAs(t, err, &se, "a 401 in the last minute is the server's answer")
+	assert.Equal(t, http.StatusUnauthorized, se.Code)
+	sameLogin(t, row, e.row(t), "after a 401 in the last minute")
+	assert.Empty(t, e.lostEntries(t))
+	assert.Equal(t, counts.Token, e.fake.Requests().Token, "nobody is asked")
+	assert.Empty(t, rec.list())
+
+	e.clock.Add(30 * time.Second) // the expiry itself
+	_, _, err = e.dial(ctx, t)
+	require.Error(t, err)
+	assert.Equal(t, NotConnected, KindOf(err))
+	assert.Equal(t, store.MCPLoginNeedsLogin, e.row(t).Status)
+	assert.Equal(t, lostExpired, e.row(t).LastFailure)
+	assert.Len(t, e.lostEntries(t), 1)
+	assert.Equal(t, []string{"tracker lost"}, rec.list())
+	assert.Equal(t, counts.Token, e.fake.Requests().Token, "nobody is asked")
 }
 
 // A token stored without an expiry (an answer with no expires_in) is used
@@ -978,29 +1053,80 @@ func TestARefreshOfALoginDisconnectedMeanwhile(t *testing.T) {
 	}
 }
 
-// failingWrite is a store whose every update of a login fails at its
-// write, after its function ran: a database that went away while a
-// refresh held the row.
-type failingWrite struct{ store.Store }
+// failingWrite is a store whose updates of a login fail at their write,
+// after their function ran: a database that went away while a refresh
+// held the row. With fails set, only that many writes fail; then runs
+// after each failed write, once the row is let go.
+type failingWrite struct {
+	store.Store
+	fails *atomic.Int32
+	then  func()
+}
 
 var errDatabase = errors.New("the database went away")
 
 func (f failingWrite) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	if f.fails != nil && f.fails.Load() <= 0 {
+		return f.Store.UpdateMCPLogin(ctx, scope, server, fn)
+	}
 	_, err := f.Store.UpdateMCPLogin(ctx, scope, server, func(l *store.MCPLogin) error {
 		if err := fn(l); err != nil {
 			return err
 		}
 		return errDatabase
 	})
+	if errors.Is(err, errDatabase) {
+		if f.fails != nil {
+			f.fails.Add(-1)
+		}
+		if f.then != nil {
+			f.then()
+		}
+	}
 	return nil, err
 }
 
-// A refresh whose answer cannot be stored fails the dial with kōjō's own
-// error (no Kind), counted as failed, and the row is as it was. With a
+// failingOnce is a failingWrite whose first write fails, then runs then.
+func failingOnce(st store.Store, then func()) failingWrite {
+	fails := &atomic.Int32{}
+	fails.Store(1)
+	return failingWrite{Store: st, fails: fails, then: then}
+}
+
+// A refresh whose answer cannot be stored is written once more, inside the
+// same bound, while the row still holds the tokens the refresh sent; nobody
+// is asked again. When that write fails too, the dial fails with kōjō's
+// own error (no Kind), counted as failed, and the row is as it was. With a
 // provider that rotates refresh tokens the one the row holds was spent:
-// the next refresh is refused, and the server needs connecting again.
-// With one that keeps them, the next dial simply refreshes again.
+// the next refresh is refused, and the server needs connecting again. With
+// one that keeps them, the next dial simply refreshes again.
 func TestARefreshThatCannotBeStored(t *testing.T) {
+	ctx := context.Background()
+	t.Run("a write that fails once", func(t *testing.T) {
+		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		e.pastExpiry(t)
+		old := e.sealed(t, e.row(t))
+		e.r.d.Store = failingOnce(e.st, nil)
+		counts, from := e.fake.Requests(), len(e.fake.Seen())
+		c, _ := e.works(t, "the second write stores the refresh")
+		whoami(t, c)
+		assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
+		row := e.row(t)
+		now := e.sealed(t, row)
+		assert.NotEqual(t, old.RefreshToken, now.RefreshToken, "the rotated refresh token is stored")
+		assert.Equal(t, []string{now.AccessToken}, e.bearers(from))
+		assert.Equal(t, store.MCPLoginConnected, row.Status)
+		assert.Equal(t, []string{"tracker ok"}, rec.list())
+		assert.NotContains(t, e.log.String(), "level=ERROR")
+		e.noSecretIn(t, "the log", e.log.Bytes())
+
+		e.r.d.Store = e.st
+		e.pastExpiry(t)
+		c, _ = e.works(t, "the stored refresh token refreshes")
+		whoami(t, c)
+		assert.Equal(t, []string{"tracker ok", "tracker ok"}, rec.list())
+	})
+
 	for _, tc := range []struct {
 		name string
 		o    mcplogintest.Options
@@ -1009,24 +1135,24 @@ func TestARefreshThatCannotBeStored(t *testing.T) {
 		{"rotated refresh tokens", mcplogintest.Options{}, true},
 		{"kept refresh tokens", mcplogintest.Options{KeepsRefreshToken: true}, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("a write that fails twice, "+tc.name, func(t *testing.T) {
 			e, rec := newRefresh(t, tc.o, config.MCPOAuth{}, Deps{})
 			e.pastExpiry(t)
 			before := e.row(t)
-			e.r.d.Store = failingWrite{e.st}
+			e.r.d.Store = failingWrite{Store: e.st}
 			counts := e.fake.Requests()
-			_, _, err := e.dial(context.Background(), t)
+			_, _, err := e.dial(ctx, t)
 			require.Error(t, err)
 			assert.Equal(t, Kind(0), KindOf(err), "kōjō's own failure")
 			assert.Equal(t, "kōjō could not refresh the login of the MCP server tracker: its database failed", Message(err))
-			assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh)
+			assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
 			assert.Equal(t, *before, *e.row(t), "nothing is written")
 			assert.Equal(t, []string{"tracker failed"}, rec.list())
 			assert.Contains(t, e.log.String(), "the provider may have replaced its refresh token")
 			e.noSecretIn(t, "the log", e.log.Bytes())
 
 			e.r.d.Store = e.st
-			_, _, err = e.dial(context.Background(), t)
+			_, _, err = e.dial(ctx, t)
 			if tc.lost {
 				assert.Equal(t, NotConnected, KindOf(err))
 				assert.Equal(t, store.MCPLoginNeedsLogin, e.row(t).Status)
@@ -1038,6 +1164,43 @@ func TestARefreshThatCannotBeStored(t *testing.T) {
 			assert.Equal(t, []string{"tracker failed", "tracker ok"}, rec.list())
 		})
 	}
+
+	t.Run("a write that fails once, the row deleted meanwhile", func(t *testing.T) {
+		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		e.pastExpiry(t)
+		var deleted error
+		e.r.d.Store = failingOnce(e.st, func() { _, deleted = e.st.DeleteMCPLogin(ctx, store.ScopeOrg, "tracker") })
+		counts := e.fake.Requests()
+		_, _, err := e.dial(ctx, t)
+		require.NoError(t, deleted)
+		require.Error(t, err)
+		assert.Equal(t, Kind(0), KindOf(err), "kōjō's own failure")
+		assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
+		_, err = e.st.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+		assert.ErrorIs(t, err, store.ErrNotFound, "the row is not made again")
+		assert.Equal(t, []string{"tracker failed"}, rec.list())
+	})
+
+	t.Run("a write that fails once, a newer login meanwhile", func(t *testing.T) {
+		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		e.pastExpiry(t)
+		var newer error
+		var after *store.MCPLogin
+		e.r.d.Store = failingOnce(e.st, func() {
+			if newer = e.newerLogin(); newer == nil {
+				after, newer = e.st.Store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+			}
+		})
+		counts := e.fake.Requests()
+		_, _, err := e.dial(ctx, t)
+		require.NoError(t, newer)
+		require.Error(t, err)
+		assert.Equal(t, Kind(0), KindOf(err), "kōjō's own failure")
+		assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
+		sameLogin(t, after, e.row(t), "the newer login is not overwritten")
+		assert.Equal(t, "newer-access-0123456789", e.sealed(t, e.row(t)).AccessToken)
+		assert.Equal(t, []string{"tracker failed"}, rec.list())
+	})
 }
 
 // The refresh's request starts only when the bound leaves it its whole
@@ -1057,4 +1220,120 @@ func TestARefreshThatWaitedTooLongAsksNobody(t *testing.T) {
 	assert.Equal(t, Upstream, KindOf(res.fail))
 	assert.Empty(t, res.outcome, "nobody was asked")
 	assert.Equal(t, counts.Token, e.fake.Requests().Token)
+}
+
+// A refresh whose bound ends while it waits for the row, held by another
+// update, is the Upstream failure of a refresh that waited too long, logged
+// as a warning: not a database that failed, and nobody is asked. The
+// bound is the resolver's real-time deadline, so the test makes it short.
+func TestARefreshThatWaitedTooLongForTheRow(t *testing.T) {
+	e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+	e.pastExpiry(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	holder := make(chan error, 1)
+	go func() {
+		_, err := e.st.Store.UpdateMCPLogin(context.Background(), store.ScopeOrg, "tracker", func(*store.MCPLogin) error {
+			close(held)
+			<-release
+			return errNoWrite
+		})
+		holder <- err
+	}()
+	<-held
+	e.r.timeout = 20 * time.Millisecond // a bound of 60 ms
+	counts := e.fake.Requests()
+	_, _, err := e.dial(context.Background(), t)
+	close(release)
+	assert.ErrorIs(t, <-holder, errNoWrite)
+	require.Error(t, err)
+	assert.Equal(t, Upstream, KindOf(err))
+	assert.Equal(t, "the login of the MCP server tracker was not refreshed: kōjō waited too long for another refresh of it", Message(err))
+	assert.Contains(t, e.log.String(), "level=WARN msg=\"mcp login: a refresh waited too long for the login's row")
+	assert.NotContains(t, e.log.String(), "level=ERROR")
+	assert.Equal(t, counts.Token, e.fake.Requests().Token, "nobody is asked")
+	assert.Empty(t, rec.list())
+	assert.Equal(t, store.MCPLoginConnected, e.row(t).Status)
+}
+
+// failingRead is a store whose update of a login fails with err before
+// its function runs.
+type failingRead struct {
+	store.Store
+	err error
+}
+
+func (f failingRead) UpdateMCPLogin(context.Context, string, string, func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	return nil, f.err
+}
+
+// A store that fails a refresh's update for another reason, its own
+// deadline included, is the database that failed, logged as an error.
+func TestARefreshWhoseStoreFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"an error", errDatabase},
+		{"the store's own deadline", fmt.Errorf("the statement ran too long: %w", context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+			e.pastExpiry(t)
+			e.r.d.Store = failingRead{e.st, tc.err}
+			counts := e.fake.Requests()
+			_, _, err := e.dial(context.Background(), t)
+			require.Error(t, err)
+			assert.Equal(t, Kind(0), KindOf(err), "kōjō's own failure")
+			assert.Equal(t, "kōjō could not refresh the login of the MCP server tracker: its database failed", Message(err))
+			assert.Contains(t, e.log.String(), "level=ERROR")
+			assert.Equal(t, counts.Token, e.fake.Requests().Token, "nobody is asked")
+			assert.Empty(t, rec.list())
+		})
+	}
+}
+
+// A 403 asking for more scope is noted only on the login it was about: a
+// row deleted meanwhile is not made again, and a newer login's last
+// failure is left as it is.
+func TestAScopeNoteIsForTheLoginItWasAbout(t *testing.T) {
+	ctx := context.Background()
+	challenge := http.Header{"WWW-Authenticate": {`Bearer error="insufficient_scope", scope="write:issues"`}}
+
+	t.Run("a deleted row", func(t *testing.T) {
+		e, _ := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		c, _ := e.works(t, "the dial")
+		_, err := e.st.DeleteMCPLogin(ctx, store.ScopeOrg, "tracker")
+		require.NoError(t, err)
+		e.fake.Fail("mcp", http.StatusForbidden, challenge, "", 1)
+		_, err = c.Call(ctx, "whoami", nil)
+		require.Error(t, err)
+		_, err = e.st.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+		assert.ErrorIs(t, err, store.ErrNotFound, "no row is made")
+	})
+
+	t.Run("a newer login", func(t *testing.T) {
+		e, _ := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		c, _ := e.works(t, "the dial")
+		require.NoError(t, e.newerLogin())
+		before := e.row(t)
+		e.fake.Fail("mcp", http.StatusForbidden, challenge, "", 1)
+		_, err := c.Call(ctx, "whoami", nil)
+		require.Error(t, err)
+		sameLogin(t, before, e.row(t), "the newer login is left as it is")
+	})
+}
+
+// newerLogin writes another login's tokens into the row, as a sign-in or a
+// refresh by another kōjō server would, with a last failure of its own.
+func (e *connectEnv) newerLogin() error {
+	_, err := e.st.Store.UpdateMCPLogin(context.Background(), store.ScopeOrg, "tracker", func(l *store.MCPLogin) error {
+		sealed, keyID, err := e.r.sealJSON(sealedLogin{AccessToken: "newer-access-0123456789", RefreshToken: "newer-refresh-0123456789",
+			AuthStyle: oauth2.AuthStyleInParams}, loginAAD(l))
+		if err != nil {
+			return err
+		}
+		l.Sealed, l.KeyID, l.LastFailure = sealed, keyID, "refresh failed: the newer login's own"
+		return nil
+	})
+	return err
 }

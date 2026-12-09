@@ -129,7 +129,9 @@ func TestAnAuthorizationEndpointWithKojosParametersIsRefused(t *testing.T) {
 		_, err := e.r.Begin(ctx, store.ScopeOrg, "tracker", e.srv(), ana)
 		require.Error(t, err, c.query)
 		assert.Equal(t, Refused, KindOf(err), c.query)
-		assert.Contains(t, Message(err), c.name, c.query)
+		// The fixed words hold "request" themselves: the parameter is named
+		// where the message names it.
+		assert.Contains(t, Message(err), "has "+c.name+" in its query", c.query)
 		assert.NotContains(t, Message(err), "elsewhere", c.query)
 		assert.NotContains(t, Message(err), "plain", c.query)
 		assert.Zero(t, e.fake.Requests().Registration, c.query)

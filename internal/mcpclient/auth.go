@@ -43,8 +43,13 @@ type Refresher interface {
 // ScopeWatcher is told of each 403 from the server's origin, with the
 // answer's WWW-Authenticate values (none when it had none). The transport
 // tells an Auth that is also a ScopeWatcher.
+//
+// refused is, as for Unauthorized, the transport's own copy of the request
+// as it was sent, with the credential Authorize put on it: what was
+// refused is that credential, which may no longer be the current one. It
+// must not be changed or sent.
 type ScopeWatcher interface {
-	Forbidden(ctx context.Context, challenges []string)
+	Forbidden(ctx context.Context, refused *http.Request, challenges []string)
 }
 
 // HeaderAuth sets header to value on every request.
@@ -293,7 +298,7 @@ func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	if w, ok := a.auth.(ScopeWatcher); ok && resp.StatusCode == http.StatusForbidden {
-		w.Forbidden(r.Context(), resp.Header.Values("WWW-Authenticate"))
+		w.Forbidden(r.Context(), sent, resp.Header.Values("WWW-Authenticate"))
 	}
 	// http.Client builds its url.Error from resp.Request.URL, and a reader
 	// of the answer takes resp.Request for what was sent: the copy's

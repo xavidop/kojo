@@ -31,8 +31,9 @@ type tokenAuth struct {
 	next       string
 	fail       error
 	challenges [][]string
-	// refused is each request Unauthorized was given.
-	refused []*http.Request
+	// refused is each request Unauthorized was given, and forbidden each
+	// request Forbidden was.
+	refused, forbidden []*http.Request
 
 	authorized atomic.Int32
 	refreshes  atomic.Int32
@@ -58,9 +59,10 @@ func (a *tokenAuth) Unauthorized(_ context.Context, refused *http.Request) error
 	return nil
 }
 
-func (a *tokenAuth) Forbidden(_ context.Context, challenges []string) {
+func (a *tokenAuth) Forbidden(_ context.Context, refused *http.Request, challenges []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.forbidden = append(a.forbidden, refused)
 	a.challenges = append(a.challenges, challenges)
 }
 
@@ -620,6 +622,8 @@ func TestForbiddenReportsTheChallenge(t *testing.T) {
 	auth.mu.Lock()
 	defer auth.mu.Unlock()
 	assert.Equal(t, [][]string{{challenge}}, auth.challenges)
+	require.Len(t, auth.forbidden, 1)
+	assert.Equal(t, "Bearer t", auth.forbidden[0].Header.Get("Authorization"), "the request as it was sent, with its credential")
 }
 
 func TestAuthAndHeaderExcludeEachOther(t *testing.T) {

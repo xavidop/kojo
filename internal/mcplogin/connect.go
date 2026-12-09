@@ -173,10 +173,17 @@ type sealedLogin struct {
 	Client *registration `json:"client,omitempty"`
 }
 
-// loginAAD is the additional data of a login's sealed part: a row copied
-// onto another scope, server or address does not open.
-func loginAAD(scope, server, resource string) []byte {
-	return secrets.AAD(scope, server, resource)
+// loginAAD is the additional data of the row l's sealed part: its scope,
+// server and address, and every column of the row that a use of the
+// sealed part believes: the issuer and the client the entry is matched
+// against (match), the kind of registration that decides which secret a
+// refresh sends (refreshClient), and the token and revocation endpoints
+// the tokens and that secret are sent to. The columns stay in clear for
+// the pages to read; a row copied onto another scope, server or address,
+// or one whose bound columns were edited outside kōjō, does not open, so
+// nothing is sent from it.
+func loginAAD(l *store.MCPLogin) []byte {
+	return secrets.AAD(l.Scope, l.Server, l.Resource, l.Issuer, l.ClientID, l.Registration, l.TokenEndpoint, l.RevocationEndpoint)
 }
 
 // pendingAAD is the additional data of a login's pending part.
@@ -371,7 +378,7 @@ func (r *Resolver) keptRegistration(ctx context.Context, scope, name string, srv
 		return p.Client
 	}
 	var s sealedLogin
-	if len(l.Sealed) > 0 && r.openJSON(l.Sealed, loginAAD(scope, name, l.Resource), l.KeyID, &s) == nil && s.Client != nil {
+	if len(l.Sealed) > 0 && r.openJSON(l.Sealed, loginAAD(l), l.KeyID, &s) == nil && s.Client != nil {
 		return s.Client
 	}
 	return nil
@@ -714,8 +721,11 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 	if style != oauth2.AuthStyleInHeader {
 		style = oauth2.AuthStyleInParams
 	}
+	// The columns the seal binds (loginAAD), as the update writes them.
+	bound := store.MCPLogin{Scope: f.Scope, Server: f.Server, Resource: f.Resource, Issuer: f.Issuer,
+		ClientID: f.ClientID, Registration: p.Registration, TokenEndpoint: p.TokenEndpoint, RevocationEndpoint: p.RevocationEndpoint}
 	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, AuthStyle: style, Client: p.Client},
-		loginAAD(f.Scope, f.Server, f.Resource))
+		loginAAD(&bound))
 	if err != nil {
 		r.d.Log.Error("mcp login: the login could not be sealed", "server", f.Server, "scope", f.Scope, "err", errors.Unwrap(err))
 		return ResultExchange
@@ -739,9 +749,9 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 			return errNotHeld
 		}
 		l.Status = store.MCPLoginConnected
-		l.Resource, l.Issuer = f.Resource, f.Issuer
-		l.TokenEndpoint, l.RevocationEndpoint = p.TokenEndpoint, p.RevocationEndpoint
-		l.ClientID, l.Registration = f.ClientID, p.Registration
+		l.Resource, l.Issuer = bound.Resource, bound.Issuer
+		l.TokenEndpoint, l.RevocationEndpoint = bound.TokenEndpoint, bound.RevocationEndpoint
+		l.ClientID, l.Registration = bound.ClientID, bound.Registration
 		l.Scopes, l.Expiry, l.Refreshable = granted, expiry, tok.RefreshToken != ""
 		l.ConnectedBy, l.ConnectedAt, l.Account = plainLine(who.Label, maxAccount), now, account
 		l.LastFailure = ""

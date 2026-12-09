@@ -141,7 +141,7 @@ func (e *connectEnv) row(t *testing.T) *store.MCPLogin {
 func (e *connectEnv) sealed(t *testing.T, l *store.MCPLogin) sealedLogin {
 	t.Helper()
 	var s sealedLogin
-	require.NoError(t, e.r.openJSON(l.Sealed, loginAAD(l.Scope, l.Server, l.Resource), l.KeyID, &s))
+	require.NoError(t, e.r.openJSON(l.Sealed, loginAAD(l), l.KeyID, &s))
 	return s
 }
 

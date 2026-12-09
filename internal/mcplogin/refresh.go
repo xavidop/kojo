@@ -39,10 +39,10 @@ const (
 	lostExpired = "the sign-in expired and the provider gave no refresh token"
 	// refreshFailed starts the failure of a refresh the provider refused
 	// for another reason; the login stays connected. A refresh that
-	// succeeds later leaves it: a refresh writes the sealed part, its key,
-	// the expiry and the status only.
+	// succeeds later clears it (writeRefresh).
 	refreshFailed = "refresh failed: "
-	// moreScope is a 403 that asked for more scope.
+	// moreScope is a 403 that asked for more scope. A refresh leaves it:
+	// a refresh grants no scope.
 	moreScope = "the server asked for more scope"
 )
 
@@ -57,7 +57,9 @@ const (
 	// renewAgainAfter is how long a dial does not try again a renewal that
 	// failed for the same token: the requests of one call (the SDK's
 	// server/discover, then initialize) share its error, and it is asked
-	// and counted once. A later call, or the next dial, asks again.
+	// and counted once. A later call, or the next dial, asks again. It is
+	// also how long a 401 for the token a 401 renewed is the server's
+	// answer; after it, such a 401 renews the token again.
 	renewAgainAfter = 10 * time.Second
 )
 
@@ -166,7 +168,7 @@ func (r *Resolver) storedLogin(ctx context.Context, scope, name string, srv conf
 	if err != nil {
 		return nil, err
 	}
-	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry}
+	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == ""}
 	a.seen.add(s.AccessToken, s.RefreshToken)
 	return newLogin("oauth", a, a.seen.list), nil
 }
@@ -182,7 +184,7 @@ func (r *Resolver) openLogin(l *store.MCPLogin) (sealedLogin, error) {
 	case !r.d.Keys.Knows(l.KeyID):
 		return s, &Error{Kind: NoKey, Msg: "its login is sealed with a key kojo.yaml does not list: add it to secrets.previous_keys or connect again"}
 	}
-	err := r.openJSON(l.Sealed, loginAAD(l.Scope, l.Server, l.Resource), l.KeyID, &s)
+	err := r.openJSON(l.Sealed, loginAAD(l), l.KeyID, &s)
 	if err != nil || !tokenValue(s.AccessToken) || s.RefreshToken != "" && !tokenValue(s.RefreshToken) {
 		r.d.Log.Warn("mcp login: the login's sealed part does not open, or holds no token kōjō keeps", "server", l.Server, "scope", l.Scope)
 		return sealedLogin{}, notConnectedErr()
@@ -208,12 +210,15 @@ type storedAuth struct {
 	seen *seen
 
 	mu sync.Mutex
-	// access and expiry are the token this dial sends and when it expires.
+	// access and expiry are the token this dial sends and when it expires;
+	// bare is true when the login has no refresh token to renew it with.
 	access string
 	expiry time.Time
-	// retried is the token a 401 renewed: a 401 for it too is the server's
-	// answer.
-	retried string
+	bare   bool
+	// retried is the token a 401 renewed, at retriedAt: a 401 for it too
+	// within renewAgainAfter is the server's answer.
+	retried   string
+	retriedAt time.Time
 	// failErr is the error of the last renewal of the token failedFor,
 	// which failed at failedAt: renew gives it again for renewAgainAfter.
 	failedFor string
@@ -221,12 +226,15 @@ type storedAuth struct {
 	failErr   error
 }
 
-// Authorize sets the access token, renewed first when it is due.
+// Authorize sets the access token, renewed first when it is due. A token
+// with no refresh token is sent as it is until its expiry: in its last
+// minute there is nothing to renew it with, and at its expiry the renewal
+// finds the login lost.
 func (a *storedAuth) Authorize(req *http.Request) error {
 	a.mu.Lock()
-	token, expiry := a.access, a.expiry
+	token, expiry, bare := a.access, a.expiry, a.bare
 	a.mu.Unlock()
-	if a.r.due(expiry) {
+	if a.r.due(expiry) && (!bare || !a.r.d.Now().Before(expiry)) {
 		var err error
 		if token, err = a.renew(req.Context(), token); err != nil {
 			return err
@@ -237,12 +245,13 @@ func (a *storedAuth) Authorize(req *http.Request) error {
 }
 
 // Unauthorized renews the token after a 401 for it, once: a 401 for the
-// token that renewal gave is the server's answer. A request refused with a
-// token the row no longer holds takes the row's.
+// token that renewal gave, within renewAgainAfter of it on the resolver's
+// clock, is the server's answer. A request refused with a token the row no
+// longer holds takes the row's.
 func (a *storedAuth) Unauthorized(ctx context.Context, refused *http.Request) error {
 	used := bearerToken(refused.Header.Get("Authorization"))
 	a.mu.Lock()
-	again := used == a.retried
+	again := used == a.retried && a.r.d.Now().Sub(a.retriedAt) < renewAgainAfter
 	a.mu.Unlock()
 	if again {
 		return errRefusedAgain
@@ -252,7 +261,7 @@ func (a *storedAuth) Unauthorized(ctx context.Context, refused *http.Request) er
 		return err
 	}
 	a.mu.Lock()
-	a.retried = token
+	a.retried, a.retriedAt = token, a.r.d.Now()
 	a.mu.Unlock()
 	return nil
 }
@@ -268,19 +277,33 @@ func bearerToken(v string) string {
 
 // Forbidden records a 403 that asks for more scope (RFC 6750's
 // insufficient_scope) as the row's last failure, naming the scope when it
-// is a list of scope tokens. Nobody is asked: the call fails.
-func (a *storedAuth) Forbidden(ctx context.Context, challenges []string) {
+// is a list of scope tokens. The note is written only to the login the
+// refused request was sent with: a row that is connected, still matches
+// the entry the dial used, and holds the access token the request carried.
+// Any other row is left as it is: one deleted meanwhile (the update would
+// make it anew), a newer sign-in's or refresh's, a disconnected one. The
+// update waits for the row at most flowTimeout, behind a refresh that
+// holds it. Nobody is asked: the call fails.
+func (a *storedAuth) Forbidden(ctx context.Context, refused *http.Request, challenges []string) {
 	note, ok := scopeNote(challenges)
 	if !ok {
 		return
 	}
 	r := a.r
 	a.r.d.Log.Warn("mcp login: the server asked for more scope", "server", a.name, "scope", a.scope)
+	used := bearerToken(refused.Header.Get("Authorization"))
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
 	defer cancel()
 	_, err := r.d.Store.UpdateMCPLogin(ctx, a.scope, a.name, func(l *store.MCPLogin) error {
+		if l.Status != store.MCPLoginConnected {
+			return errGone
+		}
+		if _, ok := r.match(l, a.srv); !ok {
+			return errGone
+		}
+		s, err := r.openLogin(l)
 		switch {
-		case l.Status != store.MCPLoginConnected:
+		case err != nil, s.AccessToken != used:
 			return errGone
 		case l.LastFailure == note:
 			return errNoWrite
@@ -340,6 +363,9 @@ type renewal struct {
 	lost string
 	// fail is the dial's error.
 	fail error
+	// from is the sealed part a refresh that the provider answered was
+	// sent from: its tokens, and what the new sealed part keeps of it.
+	from sealedLogin
 }
 
 // The outcomes of a refresh, as Deps.OnRefresh and the metric name them.
@@ -356,11 +382,15 @@ const (
 // before the row is let go. The update and the request run on ctx without
 // its cancellation and with the resolver's own bound (refreshBound), so a
 // caller that goes away does not leave a rotated refresh token unwritten.
-// A login whose grant is gone (invalid_grant, or due with no refresh
+// A login whose grant is gone (invalid_grant, or expired with no refresh
 // token) becomes needs_login and is audited mcp.login.lost by kojo; the
 // audit entry and Deps.OnRefresh come after the row is let go. A renewal
 // of used that failed less than renewAgainAfter ago fails again with its
-// error, and nothing is asked.
+// error, and nothing is asked. A bound that ends while another update
+// holds the row is a refresh that waited too long (Upstream), not a
+// database that failed. New tokens whose write fails are written once more
+// (storeRefresh); when that fails too the dial fails with kōjō's own error
+// and the tokens are lost.
 func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 	r := a.r
 	a.mu.Lock()
@@ -373,14 +403,24 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.refreshBound())
 	defer cancel()
 	var res renewal
+	entered := false
 	_, err := r.d.Store.UpdateMCPLogin(ctx, a.scope, a.name, func(l *store.MCPLogin) error {
+		entered = true
 		return r.refreshRow(ctx, a.name, a.srv, l, used, &res)
 	})
+	if err != nil && res.outcome == outcomeOK {
+		// The provider answered with new tokens, and they were not written.
+		r.d.Log.Warn("mcp login: a refreshed login could not be stored: kōjō writes it once more", "server", a.name, "scope", a.scope, "err", err)
+		err = r.storeRefresh(ctx, a.scope, a.name, a.srv, &res, err)
+	}
 	switch {
 	case errors.Is(err, errNoWrite):
 	case errors.Is(err, errGone):
 		r.d.Log.Info("mcp login: the login was disconnected or replaced before its refresh", "server", a.name, "scope", a.scope)
 		res.fail = notConnectedErr()
+	case !entered && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// The bound ended while another update held the row.
+		res.fail = r.waitedTooLong(a.scope, a.name)
 	case err != nil:
 		// The database failed: reading the row, or writing what was
 		// refreshed. A refresh token the provider replaced is then lost.
@@ -410,7 +450,7 @@ func (a *storedAuth) renew(ctx context.Context, used string) (string, error) {
 		r.d.Log.Info("mcp login: refreshed", "server", a.name, "scope", a.scope)
 	}
 	a.mu.Lock()
-	a.access, a.expiry = res.token, res.expiry
+	a.access, a.expiry, a.bare = res.token, res.expiry, res.refresh == ""
 	a.failErr = nil
 	a.mu.Unlock()
 	a.seen.add(res.token, res.refresh)
@@ -424,14 +464,14 @@ func (r *Resolver) refreshBound() time.Duration { return 3 * r.flowTimeout() }
 // refreshRow is renew's update of the row l, which it holds. It writes
 // nothing (errGone) when the row is not the connected login the dial read
 // and matched; takes the row's token when it is newer than used and not
-// due (errNoWrite); makes a login due with no refresh token needs_login;
-// and otherwise refreshes at the stored token endpoint, starting the
-// request only when the bound leaves it its whole timeout and as much
-// again for the write. A refresh writes the sealed part (under the current
-// key), its key ID, the expiry and the status, and nothing else: the
-// pending part of a sign-in under way is left byte for byte. A failure that
-// may pass (no answer, a timeout, 5xx, 408, 429) writes nothing; another
-// refusal is the row's last failure; invalid_grant makes needs_login.
+// due (errNoWrite); makes a login with no refresh token needs_login once
+// its expiry is reached (before that, its token is used as it is); and
+// otherwise refreshes at the stored token endpoint, starting the request
+// only when the bound leaves it its whole timeout and as much again for
+// the write. A refresh that succeeds is written by writeRefresh. A failure
+// that may pass (no answer, a timeout, 5xx, 408, 429) writes nothing;
+// another refusal is the row's last failure; invalid_grant makes
+// needs_login.
 func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPServer, l *store.MCPLogin, used string, res *renewal) error {
 	if l.Status != store.MCPLoginConnected {
 		return errGone
@@ -449,16 +489,20 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		return errNoWrite
 	}
 	if s.RefreshToken == "" {
-		if !r.due(l.Expiry) {
-			res.fail = errNothingToRefresh
+		switch {
+		case !l.Expiry.IsZero() && !r.d.Now().Before(l.Expiry):
+			lose(l, lostExpired, res)
+			return nil
+		case s.AccessToken != used:
+			// The row's own token, in its last minute: used as it is.
+			res.token, res.expiry = s.AccessToken, l.Expiry
 			return errNoWrite
 		}
-		lose(l, lostExpired, res)
-		return nil
+		res.fail = errNothingToRefresh
+		return errNoWrite
 	}
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 2*r.flowTimeout() {
-		r.d.Log.Warn("mcp login: a refresh waited too long for the login's row to send its request", "server", name, "scope", l.Scope)
-		res.fail = &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for another refresh of it", name)}
+		res.fail = r.waitedTooLong(l.Scope, name)
 		return errNoWrite
 	}
 
@@ -484,17 +528,68 @@ func (r *Resolver) refreshRow(ctx context.Context, name string, srv config.MCPSe
 		// No refresh_token in the answer: the one sent stays valid.
 		got.refresh = s.RefreshToken
 	}
-	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: got.access, RefreshToken: got.refresh, AuthStyle: s.AuthStyle, Client: s.Client},
-		loginAAD(l.Scope, l.Server, l.Resource))
-	if err != nil {
+	res.token, res.refresh, res.expiry, res.from = got.access, got.refresh, got.expiry, s
+	if err := r.writeRefresh(l, s, res); err != nil {
 		res.outcome, res.fail = outcomeFailed, r.logged(l.Scope, name, err)
 		return errNoWrite
 	}
-	l.Sealed, l.KeyID = sealed, keyID
-	l.Expiry, l.Status = got.expiry, store.MCPLoginConnected
 	res.outcome = outcomeOK
-	res.token, res.refresh, res.expiry = got.access, got.refresh, got.expiry
 	return nil
+}
+
+// writeRefresh writes what a refresh gave (res) into the row l, whose
+// sealed part was s: the sealed part under the current key, its key ID,
+// the expiry and the status. It clears a last failure of a refresh
+// (refreshFailed); a scope note stays, as a refresh grants no scope.
+// Nothing else is written: the pending part of a sign-in under way is
+// left byte for byte.
+func (r *Resolver) writeRefresh(l *store.MCPLogin, s sealedLogin, res *renewal) error {
+	sealed, keyID, err := r.sealJSON(sealedLogin{AccessToken: res.token, RefreshToken: res.refresh, AuthStyle: s.AuthStyle, Client: s.Client},
+		loginAAD(l))
+	if err != nil {
+		return err
+	}
+	l.Sealed, l.KeyID = sealed, keyID
+	l.Expiry, l.Status = res.expiry, store.MCPLoginConnected
+	if strings.HasPrefix(l.LastFailure, refreshFailed) {
+		l.LastFailure = ""
+	}
+	return nil
+}
+
+// storeRefresh writes once more what a refresh gave (res), after the write
+// of the update that asked for it failed with first: holding the row
+// again, inside the same bound (ctx), and only while the row is still the
+// connected login the refresh was sent from, holding the tokens it sent
+// (res.from). A later refresh, a sign-in or a disconnect is never written
+// over, and a deleted row is not made again: then, as when this write
+// fails too, the refresh's tokens are lost, and it returns first (or this
+// write's own error). Nobody is asked again.
+func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv config.MCPServer, res *renewal, first error) error {
+	_, err := r.d.Store.UpdateMCPLogin(ctx, scope, name, func(l *store.MCPLogin) error {
+		if l.Status != store.MCPLoginConnected {
+			return errGone
+		}
+		if _, ok := r.match(l, srv); !ok {
+			return errGone
+		}
+		s, err := r.openLogin(l)
+		if err != nil || s.AccessToken != res.from.AccessToken || s.RefreshToken != res.from.RefreshToken {
+			return errGone
+		}
+		return r.writeRefresh(l, s, res)
+	})
+	if errors.Is(err, errGone) {
+		return first
+	}
+	return err
+}
+
+// waitedTooLong is the failure of a refresh that waited too long for the
+// login's row, held by another refresh: nobody was asked.
+func (r *Resolver) waitedTooLong(scope, name string) error {
+	r.d.Log.Warn("mcp login: a refresh waited too long for the login's row to send its request", "server", name, "scope", scope)
+	return &Error{Kind: Upstream, Msg: fmt.Sprintf("the login of the MCP server %s was not refreshed: kōjō waited too long for another refresh of it", name)}
 }
 
 // lose makes the row l a login that lost its grant: needs_login, with
