@@ -394,8 +394,12 @@ func TestASourceNoteFileReplacesTheRepositorysRow(t *testing.T) {
 	repo := map[string]string{"linear": repoNote, "sentry": "Sentry's project api holds the crashes."}
 	files := map[string]string{"linear": "The file says: project Adder, team ENG.\n"}
 
-	assert.Equal(t, core.SourceNotesBlock(servers, org, repo, nil),
-		core.SourceNotesBlock(servers, org, repo, map[string]string{}), "no file is no file")
+	// Each block has a fence token of its own, so they are compared without
+	// it: what is inside the fence, and what is around it.
+	noneIn, noneOut := splitFence(t, core.SourceNotesBlock(servers, org, repo, nil), "source-notes")
+	emptyIn, emptyOut := splitFence(t, core.SourceNotesBlock(servers, org, repo, map[string]string{}), "source-notes")
+	assert.Equal(t, noneIn, emptyIn, "no file is no file")
+	assert.Equal(t, noneOut, emptyOut, "no file is no file")
 	inside, outside := splitFence(t, core.SourceNotesBlock(servers, org, repo, files), "source-notes")
 	assert.Equal(t, "## linear (organisation)\n"+orgNote+"\n\n## linear (this repository)\nThe file says: project Adder, team ENG.\n\n"+
 		"## sentry (this repository)\nSentry's project api holds the crashes.", inside)
