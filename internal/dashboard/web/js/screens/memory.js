@@ -481,11 +481,11 @@ function dismissDialog(f, refresh) {
     body: h('div', { class: 'formgrid' },
       h('p', { class: 'op__text' }, f.what),
       field('Why', textArea({ rows: 3, autofocus: true, maxlength: MAX_REASON, placeholder: 'The README is right: the flag read an old branch.', onChange: (v) => { reason = v; } }),
-        { hint: `Required, at most ${MAX_REASON} characters. The curator reads it next to the flag.` })),
+        { hint: `Required, at most ${MAX_REASON} characters. It is kept with the flag and shown in its row, for people; the curator is given open flags only.` })),
     submitLabel: 'Dismiss flag',
     onSubmit: async () => {
       const why = reason.trim();
-      if (!why) throw new Error('Say why: the curator reads the reason.');
+      if (!why) throw new Error('Say why: the reason is kept with the flag.');
       await api.post(`/knowledge/flags/${encodeURIComponent(f.id)}/dismiss`, { reason: why });
       toast('Flag dismissed');
       refresh();
@@ -542,7 +542,7 @@ function proposalsTab() {
     ], rows, { caption: 'Curator proposals' });
   });
   return {
-    sub: 'The curator’s proposals for team memory, newest first. A person approves each operation, or rejects the proposal with a reason the next pass reads.',
+    sub: 'The curator’s proposals for team memory, newest first. A person approves each operation, or rejects the proposal with a reason that is kept with it. Later passes see which operations were turned down, not why.',
     actions: curateButton(),
     node: list,
   };

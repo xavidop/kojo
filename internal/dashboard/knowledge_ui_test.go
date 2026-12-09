@@ -395,8 +395,8 @@ console.log(JSON.stringify({
 		Text: "bob approved it <T10>, and it was applied in part then. The operations that were not applied are struck through below, each with the reason."}, got["earlier"],
 		"an earlier attempt's pull request did not merge")
 	assert.Equal(t, banner{Title: "Rejected",
-		Text: "bo@acme.test turned it down <T6>: <q:The two memories differ on purpose.> The next pass reads the reason."}, got["rejected"])
-	assert.Equal(t, "bo@acme.test turned it down <T8>: <q:They differ on purpose>. The next pass reads the reason.", got["bare"].Text)
+		Text: "bo@acme.test turned it down <T6>: <q:The two memories differ on purpose.> Later passes see which operations were turned down, not the reason."}, got["rejected"])
+	assert.Equal(t, "bo@acme.test turned it down <T8>: <q:They differ on purpose>. Later passes see which operations were turned down, not the reason.", got["bare"].Text)
 	assert.Equal(t, banner{Title: "Expired", Text: "Expired <T7>. Nobody decided it within 336h0m0s: nothing was applied."}, got["expired"])
 	assert.Equal(t, banner{}, got["ready"], "a ready proposal with no note has no banner")
 }

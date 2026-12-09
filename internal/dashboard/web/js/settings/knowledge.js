@@ -65,7 +65,7 @@ export function durationOf(text, { min, max }) {
 const MAX_ABOUT = 500;
 const DURATIONS = [
   { key: 'every', label: 'Every', def: 168, min: 24, max: 720, hint: 'A pass starts this long after the last one when a memory was added since. 24 to 720.' },
-  { key: 'cooldown', label: 'Cooldown', def: 24, min: 1, max: 168, hint: 'The least time between two passes, whatever starts them. 1 to 168.' },
+  { key: 'cooldown', label: 'Cooldown', def: 24, min: 1, max: 168, hint: 'The least time from the last pass that did not fail to the next one the curator starts on its own. A pass asked for by hand does not wait for it. 1 to 168.' },
   { key: 'expire', label: 'Expire', def: 336, min: 24, max: 2160, hint: 'A proposal nobody decides expires after this long, and the next pass can start. 24 to 2160.' },
 ];
 
@@ -264,7 +264,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
         sourcesBox)),
     inRepo && panel('Git', null, choice('Where approved knowledge goes', [
       { value: 'off', label: 'Team memory in kōjō', hint: 'An approved proposal changes the repository’s memories at once. The default.' },
-      { value: 'pull_request', label: 'A pull request on .factory/memory', hint: 'The curator proposes whole files; approving opens a pull request, and the change applies when it merges.' },
+      { value: 'pull_request', label: 'A pull request on .factory/memory', hint: 'The curator proposes whole files; approving a change to a file opens a pull request, and the change applies when it merges.' },
     ], state.git || 'off', { disabled: readOnly, onChange: (v) => { state.git = v; changed(); } })));
 
   return {

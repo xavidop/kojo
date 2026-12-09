@@ -257,7 +257,8 @@ func (s *Server) approveCuration(w http.ResponseWriter, r *http.Request) {
 }
 
 // rejectCuration rejects a ready proposal, with the person's reason, which
-// later passes read.
+// is kept with it for people: later passes are shown its operations as
+// turned down, not the reason.
 func (s *Server) rejectCuration(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
 	if err := requirePerson(id, curationDecision); err != nil {

@@ -202,7 +202,7 @@ func seedKnowledge(ctx context.Context, engine *core.Engine, st *memory.Store, c
 		return fmt.Errorf("approve the demo's first proposal: %w", err)
 	}
 
-	// The second, rejected with the reason the next pass reads.
+	// The second, rejected with a reason, kept with it for people.
 	rejected := &store.Curation{Scope: store.ScopeOrg, Status: store.CurationReady, Trigger: "schedule", Why: "unreviewed",
 		Summary:    "Merge the two memories about API errors into one.",
 		WorkingSet: []string{ids["apiErr"], ids["webErr"]},

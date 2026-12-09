@@ -493,14 +493,14 @@ function rejectDialog(p, reload) {
   openDialog({
     title: 'Reject the proposal?',
     body: h('div', { class: 'formgrid' },
-      h('p', null, 'Nothing it proposes is applied. The next pass over this scope reads your reason.'),
+      h('p', null, 'Nothing it proposes is applied. Your reason is kept with the proposal; later passes over this scope see which operations were turned down, not why.'),
       field('Why', textArea({ rows: 3, autofocus: true, maxlength: MAX_REASON, placeholder: 'The two release memories say different things on purpose.', onChange: (v) => { reason = v; } }),
         { hint: `Required, at most ${MAX_REASON} characters.` })),
     submitLabel: 'Reject proposal',
     danger: true,
     onSubmit: async () => {
       const why = reason.trim();
-      if (!why) throw new Error('Say why: the next pass reads the reason.');
+      if (!why) throw new Error('Say why: the reason is kept with the proposal.');
       await api.post(`/knowledge/proposals/${encodeURIComponent(p.id)}/reject`, { reason: why });
       toast('Proposal rejected');
       reload();

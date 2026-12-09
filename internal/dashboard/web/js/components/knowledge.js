@@ -344,7 +344,7 @@ export function outcomeWords(p) {
         kind: '', title: 'Rejected',
         // A reason that ends its own sentence gets no second full stop.
         parts: [`${Who} turned it down`, ...at(p.closed_at),
-          ...(p.reason ? [': ', { quote: p.reason }, `${/[.!?…]$/.test(p.reason.trim()) ? '' : '.'} The next pass reads the reason.`] : ['.'])],
+          ...(p.reason ? [': ', { quote: p.reason }, `${/[.!?…]$/.test(p.reason.trim()) ? '' : '.'} Later passes see which operations were turned down, not the reason.`] : ['.'])],
       };
     case 'nothing_to_propose':
       return { kind: '', title: 'Nothing to propose', parts: p.note ? [p.note] : [] };
