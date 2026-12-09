@@ -115,24 +115,39 @@ func (r *Resolver) clientFor(ctx context.Context, name string, srv config.MCPSer
 	return oauthClient{}, nil, refused("%s", noClient)
 }
 
-// secretClient is the oauth_client credential called cred as the client of
-// the url server called name. Its secret goes to the token endpoint only
-// when token_hosts lists the endpoint's host, for a server whose host its
-// hosts list. A refusal names the host and the credential, never a value.
-func (r *Resolver) secretClient(name string, srv config.MCPServer, cred string, d *discovery) (oauthClient, error) {
+// checkClient is the oauth_client credential called cred as the client of
+// the url server called name, checked as far as it can be with no
+// discovery: one of kojo.yaml's credentials, of type oauth_client, whose
+// hosts list the server's host. A refusal names the host and the
+// credential, never a value. secretClient checks the rest before the
+// secret is sent; clientCredentials checks this much before any request.
+func (r *Resolver) checkClient(name string, srv config.MCPServer, cred string) (config.NamedCredential, error) {
 	nc, ok := r.lookup(cred)
 	switch {
 	case !ok:
-		return oauthClient{}, unknown(cred)
+		return config.NamedCredential{}, unknown(cred)
 	case nc.Kind() != config.CredentialOAuthClient:
-		return oauthClient{}, refused("credential %s is of type %s: an oauth block's client names a credential of type oauth_client", cred, nc.Kind())
+		return config.NamedCredential{}, refused("credential %s is of type %s: an oauth block's client names a credential of type oauth_client", cred, nc.Kind())
 	}
 	host, err := serverHost(name, srv.URL)
 	if err != nil {
-		return oauthClient{}, err
+		return config.NamedCredential{}, err
 	}
 	if !nc.AllowsHost(host) {
-		return oauthClient{}, refused("%s", nc.HostsError(cred, shownEgress(srv.URL)).Error())
+		return config.NamedCredential{}, refused("%s", nc.HostsError(cred, shownEgress(srv.URL)).Error())
+	}
+	return nc, nil
+}
+
+// secretClient is the oauth_client credential called cred as the client of
+// the url server called name (checkClient). Its secret goes to the token
+// endpoint only when token_hosts lists the endpoint's host, for a server
+// whose host its hosts list. A refusal names the host and the credential,
+// never a value.
+func (r *Resolver) secretClient(name string, srv config.MCPServer, cred string, d *discovery) (oauthClient, error) {
+	nc, err := r.checkClient(name, srv, cred)
+	if err != nil {
+		return oauthClient{}, err
 	}
 	tu, err := url.Parse(d.TokenEndpoint)
 	if err != nil || tu.Hostname() == "" {

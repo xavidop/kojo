@@ -59,11 +59,15 @@ type clientToken struct {
 	// tok is the newest token.
 	tok ccToken
 	// failErr is the error of the last attempt (a discovery and a token
-	// request), which ended at failedAt on the resolver's clock; nil once
-	// an attempt gave a token. A dial that began to wait for the turn
-	// before failedAt gets that error, and nothing is asked again for it.
-	failErr  error
-	failedAt time.Time
+	// request), made for the server called failedName and ended at
+	// failedAt on the resolver's clock; nil once an attempt gave a token.
+	// A dial of that server that began to wait for the turn before
+	// failedAt gets that error, and nothing is asked again for it. Its
+	// words can name the server, so a dial of another name that shares
+	// the entry makes its own attempt.
+	failErr    error
+	failedName string
+	failedAt   time.Time
 }
 
 // ccToken is a client credentials token: its value, when it expires (zero
@@ -115,7 +119,19 @@ func (c *tokenCache) entry(k tokenKey) *clientToken {
 // request that failed. A dial whose token cannot be had fails with the
 // reason in fixed words.
 func (r *Resolver) clientCredentials(ctx context.Context, name string, srv config.MCPServer) (*Login, error) {
-	if err := r.checkClient(name, srv); err != nil {
+	if srv.OAuth.Client == "" {
+		// Validation refuses such an entry (one stored before the rule, or
+		// built in code). clientFor says why from the entry alone; a
+		// client_id makes no client of this grant, so it is left out.
+		o := *srv.OAuth
+		o.ClientID = ""
+		bare := srv
+		bare.OAuth = &o
+		if _, _, err := r.clientFor(ctx, name, bare, &discovery{}, nil); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := r.checkClient(name, srv, srv.OAuth.Client); err != nil {
 		return nil, err
 	}
 	a := &clientCredsAuth{r: r, name: name, srv: srv, e: r.tokens.entry(clientKey(srv)), seen: &seen{}}
@@ -123,33 +139,6 @@ func (r *Resolver) clientCredentials(ctx context.Context, name string, srv confi
 		return nil, err
 	}
 	return newLogin("client_credentials", a, a.seen.list), nil
-}
-
-// checkClient is the part of the check of the entry's client that needs no
-// discovery, made before any request: the oauth block names a client, one
-// of kojo.yaml's credentials, of type oauth_client, whose hosts list the
-// server's host. The words are clientFor's. Where its secret may go
-// (token_hosts) is checked before every token request (fetchClientToken).
-func (r *Resolver) checkClient(name string, srv config.MCPServer) error {
-	cred := srv.OAuth.Client
-	if cred == "" {
-		return refused("the MCP server %s signs in with client_credentials, which needs a client: name an oauth_client credential as the oauth block's client", name)
-	}
-	nc, ok := r.lookup(cred)
-	switch {
-	case !ok:
-		return unknown(cred)
-	case nc.Kind() != config.CredentialOAuthClient:
-		return refused("credential %s is of type %s: an oauth block's client names a credential of type oauth_client", cred, nc.Kind())
-	}
-	host, err := serverHost(name, srv.URL)
-	if err != nil {
-		return err
-	}
-	if !nc.AllowsHost(host) {
-		return refused("%s", nc.HostsError(cred, shownEgress(srv.URL)).Error())
-	}
-	return nil
 }
 
 // clientCredsAuth is a client credentials login's mcpclient.Auth, one per
@@ -230,16 +219,17 @@ func (a *clientCredsAuth) renew(ctx context.Context, used string) (string, error
 	return tok.value, nil
 }
 
-// clientToken is the token of the entry e for a dial that sent used: e's
-// own when it holds another one that is usable, which another dial asked
-// for; else the error of an attempt that ended after this dial began to
-// wait for e (one failure answers every dial that waited for it, and
-// nothing is asked again for them); otherwise a new one, from the token
-// endpoint e's discovery found (discovered first when there is none). The
-// wait for e ends with ctx, or after refreshBound. The discovery and the
-// token request run on ctx without its cancellation and with
-// refreshBound, so a caller that goes away does not fail those waiting
-// behind it. A failure keeps nothing but its error and when it ended.
+// clientToken is the token of the entry e for the server called name, for
+// a dial that sent used: e's own when it holds another one that is usable,
+// which another dial asked for; else the error of an attempt for the same
+// server name that ended after this dial began to wait for e (one failure
+// answers every dial of that server that waited for it, and nothing is
+// asked again for them); otherwise a new one, from the token endpoint e's
+// discovery found (discovered first when there is none). The wait for e
+// ends with ctx, or after refreshBound. The discovery and the token
+// request run on ctx without its cancellation and with refreshBound, so a
+// caller that goes away does not fail those waiting behind it. A failure
+// keeps nothing but its error, the server it was for and when it ended.
 func (r *Resolver) clientToken(ctx context.Context, name string, srv config.MCPServer, e *clientToken, used string) (ccToken, error) {
 	began := r.d.Now()
 	if err := r.takeTurn(ctx, name, e); err != nil {
@@ -249,12 +239,12 @@ func (r *Resolver) clientToken(ctx context.Context, name string, srv config.MCPS
 	if e.tok.value != used && r.usable(e.tok) {
 		return e.tok, nil
 	}
-	if e.failErr != nil && began.Before(e.failedAt) {
+	if e.failErr != nil && e.failedName == name && began.Before(e.failedAt) {
 		return ccToken{}, e.failErr
 	}
 	tok, err := r.attempt(ctx, name, srv, e)
 	if err != nil {
-		e.failErr, e.failedAt = err, r.d.Now()
+		e.failErr, e.failedName, e.failedAt = err, name, r.d.Now()
 		return ccToken{}, err
 	}
 	e.tok, e.failErr = tok, nil

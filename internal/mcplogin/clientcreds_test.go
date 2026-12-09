@@ -728,3 +728,63 @@ func TestTheClientSecretDoesNotFollowARedirect(t *testing.T) {
 	e.noSecretIn(t, "the error", Message(err))
 	e.noSecretIn(t, "the log", e.log.String())
 }
+
+// A failed attempt answers only the dials of the server it was made for:
+// two entries under two names that share a token each make their own
+// attempt, and each fails in words that name it.
+func TestAClientCredentialsFailureAnswersOnlyItsOwnServer(t *testing.T) {
+	e := newClientCreds(t, mcplogintest.Options{}, config.MCPOAuth{})
+	// A token endpoint that takes neither way of sending a secret: the
+	// refusal names the server.
+	e.fake.SetMetadata(func(_, srv map[string]any) {
+		srv["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"}
+	})
+	held := e.r.tokens.entry(clientKey(e.srv))
+	held.turn <- struct{}{}
+	var waiting sync.WaitGroup
+	waiting.Add(2)
+	e.r.tokens.waiting = waiting.Done
+	var (
+		mu    sync.Mutex
+		errs  = map[string]error{}
+		dials sync.WaitGroup
+	)
+	for _, name := range []string{"billing", "billing-ro"} {
+		dials.Go(func() {
+			_, err := e.r.Server(context.Background(), store.ScopeOrg, name, e.srv)
+			mu.Lock()
+			errs[name] = err
+			mu.Unlock()
+		})
+	}
+	waiting.Wait()
+	e.r.tokens.waiting = nil
+	// The attempt one of them makes ends after both began to wait.
+	e.clock.Add(time.Second)
+	<-held.turn
+	dials.Wait()
+
+	for name, other := range map[string]string{"billing": "billing-ro", "billing-ro": "billing"} {
+		err := errs[name]
+		require.Error(t, err, name)
+		assert.Equal(t, Refused, KindOf(err), name)
+		assert.Contains(t, Message(err), "the token endpoint of the MCP server "+name+" takes neither", name)
+		assert.NotContains(t, Message(err), "MCP server "+other+" ", "%s's failure names %s", name, other)
+	}
+	assert.Len(t, e.requests("server_metadata", 0), 2, "each made its own attempt")
+	assert.Zero(t, e.fake.Requests().Token, "the secret was sent nowhere")
+}
+
+// An entry whose oauth block names no client, which validation refuses, is
+// refused from the entry alone, before any request: a client_id makes no
+// client of this grant.
+func TestAClientCredentialsEntryWithoutAClientIsRefusedBeforeAnyRequest(t *testing.T) {
+	for _, clientID := range []string{"", "public-app"} {
+		e := newClientCreds(t, mcplogintest.Options{}, config.MCPOAuth{})
+		e.srv.OAuth.Client, e.srv.OAuth.ClientID = "", clientID
+		_, err := e.r.Server(context.Background(), store.ScopeOrg, "billing", e.srv)
+		require.EqualError(t, err, "the MCP server billing signs in with client_credentials, which needs a client: name an oauth_client credential as the oauth block's client", "client_id %q", clientID)
+		assert.Equal(t, Refused, KindOf(err))
+		assert.Equal(t, mcplogintest.Counts{}, e.fake.Requests(), "nothing was asked (client_id %q)", clientID)
+	}
+}
