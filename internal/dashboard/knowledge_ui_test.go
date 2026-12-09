@@ -558,3 +558,26 @@ console.log(JSON.stringify({
 		"asked for by ana@acme.test", "asked for by hand", "new_reason", "the periodic check", "the periodic check",
 	}, got["why"])
 }
+
+// The Pull request row names a pull request as the proposal's only when
+// it is: a git-mode approval that chose no file was applied at once, and a
+// record an earlier attempt left is that attempt's, not merged.
+func TestKnowledgeUIPullRequestRow(t *testing.T) {
+	var got map[string]any
+	runJS(t, "components/knowledge.js's pullRequestRow", `const { pullRequestRow } = await import('./components/knowledge.js');
+const pr = { number: 7, url: 'https://github.test/acme/api/pull/7' };
+console.log(JSON.stringify({
+  waiting: pullRequestRow({ status: 'approved', git: true, pull_request: pr, operations: [{ op: 'file', decision: 'approved' }] }),
+  merged: pullRequestRow({ status: 'applied', git: true, pull_request: pr, operations: [{ op: 'file', decision: 'applied' }] }),
+  earlier: pullRequestRow({ status: 'partly_applied', git: true, pull_request: pr,
+    operations: [{ op: 'file', decision: 'declined' }, { op: 'dismiss', decision: 'applied' }] }),
+  ready: pullRequestRow({ status: 'ready', git: true, operations: [] }),
+  decided: pullRequestRow({ status: 'rejected', git: true, operations: [] }),
+}));`, &got)
+	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7", "note": ""}, got["waiting"])
+	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7", "note": ""}, got["merged"])
+	assert.Equal(t, map[string]any{"number": 7.0, "url": "https://github.test/acme/api/pull/7",
+		"note": "an earlier attempt's, not merged: this approval was applied at once"}, got["earlier"])
+	assert.Equal(t, map[string]any{"text": "none yet"}, got["ready"])
+	assert.Equal(t, map[string]any{"text": "none"}, got["decided"])
+}

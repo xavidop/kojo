@@ -15,7 +15,7 @@ import { toast } from '../components/toast.js';
 import { relative, shortDateTime } from '../format.js';
 import {
   approvalProblems, curationStatus, editable, evidenceLabel, groupOperations, hasTopic, lineDiff, memoryFile, opLabel,
-  origin, outcomeWords, proposalPath, replacedBy, scopeName, selection, sourceStep, whyWords,
+  origin, outcomeWords, proposalPath, pullRequestRow, replacedBy, scopeName, selection, sourceStep, whyWords,
 } from '../components/knowledge.js';
 
 const MAX_REASON = 600;
@@ -94,7 +94,8 @@ function outcome(p) {
 }
 
 function facts(p) {
-  const pr = p.pull_request;
+  // A record an earlier attempt left is said to be that attempt's.
+  const prRow = pullRequestRow(p);
   return h('div', { class: 'facts' },
     fact('Status', tag(...curationStatus(p.status)), { text: true }),
     fact('Scope', scopeName(p.scope), { text: true }),
@@ -103,7 +104,9 @@ function facts(p) {
     fact('Flags read', String((p.flags || []).length)),
     // A decided proposal without one never gets one: in git mode an
     // approval that chose no file is applied at once.
-    p.git && fact('Pull request', pr?.number ? externalLink(pr.url, `#${pr.number}`) : p.status === 'ready' || p.status === 'proposing' ? 'none yet' : 'none', { text: true }),
+    p.git && fact('Pull request', prRow.number
+      ? h('span', null, externalLink(prRow.url, `#${prRow.number}`), prRow.note ? `, ${prRow.note}` : '')
+      : prRow.text, { text: true }),
     fact('Created', shortDateTime(p.created_at), { text: true }));
 }
 

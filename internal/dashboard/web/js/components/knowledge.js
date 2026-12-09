@@ -277,6 +277,21 @@ export function mergedPullRequest(p) {
     && operationsOf(p).some((op) => FILE_OPS.has(op.op) && op.decision === 'applied');
 }
 
+/**
+ * What the Pull request row of a git-mode proposal says: { number, url,
+ * note } for a pull request, else { text }. A record is the proposal's own
+ * unless the proposal was applied at once (an approval that chose no
+ * file): then it is what an earlier attempt left, which did not merge.
+ */
+export function pullRequestRow(p) {
+  const pr = p?.pull_request;
+  if (pr?.number) {
+    const earlier = (p.status === 'applied' || p.status === 'partly_applied') && !mergedPullRequest(p);
+    return { number: pr.number, url: pr.url || '', note: earlier ? "an earlier attempt's, not merged: this approval was applied at once" : '' };
+  }
+  return { text: p?.status === 'ready' || p?.status === 'proposing' ? 'none yet' : 'none' };
+}
+
 // What a git-mode approval applied at once, while the rest waited for its
 // pull request: the operations it marks applied or handed over.
 function tookEffect(p) {
