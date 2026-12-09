@@ -267,16 +267,32 @@ func (c *cachedSource) token(ctx context.Context) (string, time.Time, error) {
 // and, when its Auth is a Refresher, sends a request once more after a 401.
 // It sits between boundedTransport and the guarded transport, so the call's
 // note (noted) has the status of the answer it returns. A request to
-// another origin passes as it is: DialURL's CheckRedirect never follows
-// one, and the credential stays off it all the same.
+// another origin is not sent when the transport under it presents a client
+// certificate (cert), since the handshake would present it there; without
+// one such a request passes as it is, without the credential. DialURL's
+// CheckRedirect never follows a redirect to another origin either.
 type authTransport struct {
 	next   http.RoundTripper
 	auth   Auth
 	origin string
+	cert   bool
 }
 
+// errOtherOrigin refuses a request to another origin than the server's on
+// a transport that presents a client certificate.
+var errOtherOrigin = errors.New("a request to another origin than the server's is not sent: its connection would present the client certificate")
+
 func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if a.auth == nil || originOf(r.URL) != a.origin {
+	if originOf(r.URL) != a.origin {
+		if a.cert {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			return nil, errOtherOrigin
+		}
+		return a.next.RoundTrip(r)
+	}
+	if a.auth == nil {
 		return a.next.RoundTrip(r)
 	}
 	sent, resp, err := a.send(r, r.Body)

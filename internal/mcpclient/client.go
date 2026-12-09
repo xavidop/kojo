@@ -69,8 +69,9 @@ type Options struct {
 	Auth Auth
 	// ClientCert gives the certificate for the TLS handshake when the server
 	// asks for one (CertFiles.Certificate). DialURL presents it on its own
-	// connections, which reach the configured origin alone;
-	// GuardedTransport never does.
+	// connections, and its client sends no request to another origin than
+	// the configured one while it is set (authTransport);
+	// GuardedTransport never presents it.
 	ClientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	// PrivateHosts name hosts (or *.domain patterns) allowed to resolve to
 	// non-public addresses.
@@ -346,34 +347,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		auth = HeaderAuth(o.Header, o.Value)
 	}
 	o = o.withDefaults()
-	tr := newTransport(o)
-	if o.ClientCert != nil {
-		// On this transport only, so on the configured origin only; the
-		// caller's configuration is left as it is.
-		cfg := &tls.Config{}
-		if o.TLSConfig != nil {
-			cfg = o.TLSConfig.Clone()
-		}
-		cfg.GetClientCertificate = o.ClientCert
-		tr.TLSClientConfig = cfg
-	}
-	origin := originOf(u)
-	hc := &http.Client{
-		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin}},
-		// A redirect stays on the configured origin, for ten hops. A
-		// refusal is reported alone (failed), never the Location it
-		// refused. A query key the server repeats in a Location never
-		// reaches net/http: authTransport takes it out (scrubLocation).
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if originOf(req.URL) != origin {
-				return &refusedRedirect{&RedirectError{Host: req.URL.Host}}
-			}
-			if len(via) >= 10 {
-				return &refusedRedirect{ErrTooManyRedirects}
-			}
-			return nil
-		},
-	}
+	hc, tr := httpClient(o, auth, originOf(u))
 	c := sdk.NewClient(clientImplementation, nil)
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -511,4 +485,37 @@ func (c *Client) Close() error {
 	err := c.session.Close()
 	c.transport.CloseIdleConnections()
 	return err
+}
+
+// httpClient is DialURL's client of the server at origin, and the guarded
+// transport under it, with the client certificate when o has one. auth is
+// put on the requests to origin.
+func httpClient(o Options, auth Auth, origin string) (*http.Client, *http.Transport) {
+	tr := newTransport(o)
+	if o.ClientCert != nil {
+		// On this transport only, so on the configured origin only; the
+		// caller's configuration is left as it is.
+		cfg := &tls.Config{}
+		if o.TLSConfig != nil {
+			cfg = o.TLSConfig.Clone()
+		}
+		cfg.GetClientCertificate = o.ClientCert
+		tr.TLSClientConfig = cfg
+	}
+	return &http.Client{
+		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin, cert: o.ClientCert != nil}},
+		// A redirect stays on the configured origin, for ten hops. A
+		// refusal is reported alone (failed), never the Location it
+		// refused. A query key the server repeats in a Location never
+		// reaches net/http: authTransport takes it out (scrubLocation).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if originOf(req.URL) != origin {
+				return &refusedRedirect{&RedirectError{Host: req.URL.Host}}
+			}
+			if len(via) >= 10 {
+				return &refusedRedirect{ErrTooManyRedirects}
+			}
+			return nil
+		},
+	}, tr
 }
