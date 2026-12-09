@@ -65,6 +65,23 @@ kojo campaigns cancel <campaign>
 
 A campaign with a pilot pauses after its first repositories; look at their pull requests, then `continue`.
 
+## Knowledge
+
+Sessions flag team [memory](/docs/memory/) that is wrong or missing, and a curator proposes changes to it; a person approves them in the dashboard. The CLI reads both and starts a pass:
+
+```sh
+kojo knowledge flags --status open --skill fix-bug
+kojo knowledge proposals --open
+kojo knowledge proposals <proposal>
+kojo knowledge curate --scope repo:github/acme/api
+```
+
+- `flags` lists flags, newest first: time, status, what the flag is about, its kind, the repository and skill of the session that raised it, its subject and the first 80 characters of what it says. `--scope` (`org` or `repo:<forge/owner/name>`), `--repo`, `--skill`, `--status` (`open`, `used`, `dismissed`, `expired`), `--about` and `--limit` (default 100, at most 500) narrow it.
+- `proposals` lists the curator's proposals. With an ID it shows that proposal: its operations with the decision on each, and, for a repository that keeps its memory in git, its pull request and who is approving it now. `--scope` and `--open` (only proposals that are not final) narrow the list.
+- `curate` starts a pass over one scope (`--scope`, default `org`) and prints the proposal's ID, its session and the session's address. It needs the `operator` role. The proposal waits for a person.
+
+Text a session or a memory wrote is shown on one line with control characters removed. `--json` prints the server's answer as it came. There is no command to approve or reject a proposal: that is for a person signed in to the dashboard, and an API token is refused.
+
 ## Limits
 
 `kojo limits` prints every [limit](/docs/models/#limits-per-team-and-repository) and what counts against it now: the install's spend in the last 24 hours and this month, then one table each for teams, repositories, skills, people and triggers. A cell reads `$1.50 of $4.00` (spent, then the limit) or `1 of 2` (running, then the cap). People are listed to the `operator` role and up; a viewer sees `people: hidden`. `--json` prints the server's answer as it came.
