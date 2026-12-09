@@ -151,6 +151,11 @@ func (s *Store) PendingMigrations(ctx context.Context) (int, error) {
 // HasVector reports whether team memory can store embeddings (pgvector).
 func (s *Store) HasVector() bool { return s.vector }
 
+// PoolSize is how many connections the pool holds at most: Options'
+// MaxConns, else the URL's pool_max_conns, else pgx's default. Doctor
+// warns below 4.
+func (s *Store) PoolSize() int { return int(s.pool.Config().MaxConns) }
+
 func (s *Store) hasVector(ctx context.Context) bool {
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns

@@ -55,6 +55,17 @@ type Migrations interface {
 	HasVector() bool
 }
 
+// Pool is implemented by a store with a pool of connections (Postgres).
+type Pool interface {
+	// PoolSize is how many connections the pool holds at most.
+	PoolSize() int
+}
+
+// minPool is the smallest pool doctor does not warn about: the config
+// watcher, the scheduler and an MCP login's refresh can each hold a
+// connection while sessions need theirs.
+const minPool = 4
+
 // SkillResolver resolves the skills of a scope ("" for the org); the
 // skills package's Resolver is one.
 type SkillResolver interface {
@@ -136,8 +147,9 @@ func Run(ctx context.Context, d Deps) *Report {
 	if d.Store == nil {
 		add("database", Skip, "no database connection")
 	} else {
-		if err := d.Store.Ping(ctx); err != nil {
-			add("database", Fail, "%v", err)
+		pingErr := d.Store.Ping(ctx)
+		if pingErr != nil {
+			add("database", Fail, "%v", pingErr)
 		} else if m, ok := d.Store.(Migrations); ok {
 			pending, err := m.PendingMigrations(ctx)
 			switch {
@@ -155,6 +167,12 @@ func Run(ctx context.Context, d Deps) *Report {
 			}
 		} else {
 			add("database", Warn, "not Postgres: this store does not persist (tests and local evals only)")
+		}
+		if p, ok := d.Store.(Pool); ok && pingErr == nil {
+			if n := p.PoolSize(); n < minPool {
+				add("database pool", Warn, "the database pool holds %d connections: with fewer than %d, the config watcher, the scheduler and a login's refresh can leave none for sessions; set database.max_conns to %d or more",
+					n, minPool, minPool)
+			}
 		}
 	}
 
@@ -365,6 +383,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	// Coding-agent engines and external MCP servers.
 	checkAgents(ctx, d, add)
 	checkMCP(ctx, d, add)
+	checkMCPLogins(ctx, d, add)
 	checkMCPSkills(ctx, d, add)
 	checkCredentialHosts(d, add)
 

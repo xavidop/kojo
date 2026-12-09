@@ -263,7 +263,7 @@ func TestCheckMCPServerWithBasic(t *testing.T) {
 
 	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: devBoot(creds)}, "wiki", server)
 	assert.Equal(t, doctor.OK, s, d)
-	assert.Equal(t, "connected, 1 tools offered", d)
+	assert.Equal(t, "connected, 1 tools offered, login: basic", d)
 	assert.Equal(t, "Basic "+pair, auth.Load(), "the Basic header is sent")
 
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

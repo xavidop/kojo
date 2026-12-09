@@ -436,3 +436,19 @@ func TestUpgradeToKnowledge(t *testing.T) {
 	assert.Equal(t, "23505", pgErr.Code)
 	assert.Equal(t, "knowledge_proposals_open", pgErr.ConstraintName)
 }
+
+// PoolSize is the pool's size as Open set it, from Options' MaxConns or
+// else from the URL's pool_max_conns: what doctor compares with 4.
+func TestPoolSize(t *testing.T) {
+	a, _ := openTwo(t, 3)
+	assert.Equal(t, 3, a.PoolSize())
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	sep := "?"
+	if containsQuery(url) {
+		sep = "&"
+	}
+	s, err := postgres.Open(context.Background(), postgres.Options{URL: url + sep + "pool_max_conns=5"})
+	require.NoError(t, err)
+	defer s.Close()
+	assert.Equal(t, 5, s.PoolSize())
+}

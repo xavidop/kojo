@@ -3,10 +3,13 @@ package mcplogin
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -196,32 +199,155 @@ func asciiServer(name, rawURL string) error {
 		name, netguard.Printable(sandbox.EgressHost(u)), netguard.XNForm)
 }
 
+// Check refuses what Server refuses of the names the entry of the url
+// server called name gives, in Server's words, before it reads a file, the
+// store or the network, in the order doctor reports it: first a
+// credential, client_cert or oauth client (in that order) that kojo.yaml's
+// credentials do not hold (NotFound); then a url whose host Server sends
+// nothing to, a credential of a type its field cannot take, or one whose
+// hosts do not list the server's host (Refused). The credential is checked
+// only for an entry that signs in with it (config.MCPServer.LoginKind). A
+// command server gives nil.
+func (r *Resolver) Check(name string, srv config.MCPServer) error {
+	if srv.URL == "" {
+		return nil
+	}
+	var cred, client string
+	if srv.LoginKind() == "credential" {
+		cred = srv.Credential
+	}
+	if srv.OAuth != nil {
+		client = srv.OAuth.Client
+	}
+	for _, n := range []string{cred, srv.ClientCert, client} {
+		if n != "" && !r.Has(n) {
+			return unknown(n)
+		}
+	}
+	if err := asciiServer(name, srv.URL); err != nil {
+		return err
+	}
+	if cred != "" {
+		host, err := serverHost(name, srv.URL)
+		if err != nil {
+			return err
+		}
+		if _, err := r.Credential(sandbox.UseURLServer, cred, host); err != nil {
+			return err
+		}
+	}
+	if srv.ClientCert != "" {
+		if _, err := r.certCredential(name, srv); err != nil {
+			return err
+		}
+	}
+	if client != "" {
+		if _, err := r.checkClient(name, srv, client); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // clientCert is the certificate of the credential the entry names as its
 // client_cert, for the server's own host. One CertFiles is kept per
 // credential, so its files are read again only when they change.
 func (r *Resolver) clientCert(name string, srv config.MCPServer) (func(*tls.CertificateRequestInfo) (*tls.Certificate, error), error) {
-	nc, ok := r.lookup(srv.ClientCert)
-	switch {
-	case !ok:
-		return nil, unknown(srv.ClientCert)
-	case nc.Kind() != config.CredentialClientCert:
-		return nil, refused("credential %s is of type %s: a server's client_cert names a credential of type client_cert", srv.ClientCert, nc.Kind())
-	}
-	host, err := serverHost(name, srv.URL)
+	nc, err := r.certCredential(name, srv)
 	if err != nil {
 		return nil, err
 	}
-	if !nc.AllowsHost(host) {
-		return nil, refused("%s", nc.HostsError(srv.ClientCert, shownEgress(srv.URL)).Error())
+	return r.certFiles(srv.ClientCert, nc).Certificate, nil
+}
+
+// certCredential is the credential the entry of the url server called name
+// names as its client_cert: one of kojo.yaml's credentials, of type
+// client_cert, whose hosts list the server's host.
+func (r *Resolver) certCredential(name string, srv config.MCPServer) (config.NamedCredential, error) {
+	nc, ok := r.lookup(srv.ClientCert)
+	switch {
+	case !ok:
+		return config.NamedCredential{}, unknown(srv.ClientCert)
+	case nc.Kind() != config.CredentialClientCert:
+		return config.NamedCredential{}, notCertificate(srv.ClientCert, nc)
 	}
+	host, err := serverHost(name, srv.URL)
+	if err != nil {
+		return config.NamedCredential{}, err
+	}
+	if !nc.AllowsHost(host) {
+		return config.NamedCredential{}, refused("%s", nc.HostsError(srv.ClientCert, shownEgress(srv.URL)).Error())
+	}
+	return nc, nil
+}
+
+// notCertificate refuses the credential called cred, of another type, as
+// a client_cert.
+func notCertificate(cred string, nc config.NamedCredential) error {
+	return refused("credential %s is of type %s: a server's client_cert names a credential of type client_cert", cred, nc.Kind())
+}
+
+// certFiles is the one CertFiles of the client_cert credential called cred.
+func (r *Resolver) certFiles(cred string, nc config.NamedCredential) *mcpclient.CertFiles {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	f := r.certs[srv.ClientCert]
+	f := r.certs[cred]
 	if f == nil {
 		f = mcpclient.NewCertFiles(nc.CertFile, nc.KeyFile)
-		r.certs[srv.ClientCert] = f
+		r.certs[cred] = f
 	}
-	return f.Certificate, nil
+	return f
+}
+
+// Certificate is the certificate of the client_cert credential called
+// name, parsed once crypto/tls has checked that its key matches it: the
+// certificate a dial presents (the credential's one CertFiles, read again
+// when either file changes), whose dates doctor reports. A name kojo.yaml
+// does not hold is NotFound, a credential of another type Refused. A
+// certificate file that cannot be read or holds no certificate that
+// parses is "certificate <cert_file> does not parse"; any other failure of
+// the pair (a key that cannot be read, does not parse or is not the
+// certificate's) is "certificate <cert_file> does not match its key". Both
+// are Errors of no Kind whose cause, the files' names and crypto's fixed
+// words and never what the files hold, is logged.
+func (r *Resolver) Certificate(name string) (*x509.Certificate, error) {
+	nc, ok := r.lookup(name)
+	switch {
+	case !ok:
+		return nil, unknown(name)
+	case nc.Kind() != config.CredentialClientCert:
+		return nil, notCertificate(name, nc)
+	}
+	leaf, err := r.certFiles(name, nc).Leaf()
+	if err == nil {
+		return leaf, nil
+	}
+	what := "does not match its key"
+	if !certificateParses(nc.CertFile) {
+		what = "does not parse"
+	}
+	e := &Error{Msg: fmt.Sprintf("certificate %s %s", nc.CertFile, what), cause: err}
+	r.d.Log.Warn("mcp login: "+e.Msg, "credential", name, "err", err)
+	return nil, e
+}
+
+// certificateParses reports whether file can be read and its first PEM
+// certificate parses.
+func certificateParses(file string) bool {
+	rest, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return false
+		}
+		if block.Type == "CERTIFICATE" {
+			_, err := x509.ParseCertificate(block.Bytes)
+			return err == nil
+		}
+	}
 }
 
 // credentialLogin is the login of the credential the entry names, for the

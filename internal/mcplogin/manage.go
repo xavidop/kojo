@@ -88,6 +88,41 @@ type Leftover struct {
 // sign-in gives can be stored or used. A nil resolver has none.
 func (r *Resolver) HasKey() bool { return r != nil && r.d.Keys != nil }
 
+// HasStore reports whether the resolver has a store: without one no OAuth
+// sign-in is kept or read, and State cannot tell a server that is not
+// connected from one whose login it could not read. A nil resolver has
+// none.
+func (r *Resolver) HasStore() bool { return r != nil && r.d.Store != nil }
+
+// CallbackReady reports whether server.public_url is an address an
+// authorization server may send a sign-in back to: https with a host, or
+// in dev mode http with one. Begin refuses to start a sign-in otherwise. A
+// nil resolver has none.
+func (r *Resolver) CallbackReady() bool { return r != nil && r.callbackAddress() }
+
+// UnderPreviousKeys counts the stored logins with a part sealed under one
+// of secrets.previous_keys and not under secrets.key: those Reseal seals
+// again at a start, which a server still on the previous key during a
+// rollout may have written since. It reads the rows' key IDs and opens no
+// seal. Without secrets.key or a store it is 0. A database that fails is
+// kōjō's own failure (no Kind).
+func (r *Resolver) UnderPreviousKeys(ctx context.Context) (int, error) {
+	if r.d.Keys == nil || r.d.Store == nil {
+		return 0, nil
+	}
+	rows, err := r.d.Store.ListMCPLogins(ctx, "")
+	if err != nil {
+		return 0, r.logged("", "", &Error{Msg: "kōjō could not read the logins of the MCP servers from its database", cause: err})
+	}
+	n := 0
+	for i := range rows {
+		if r.stale(rows[i].Sealed, rows[i].KeyID) || r.stale(rows[i].Pending, rows[i].PendingKeyID) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // State is the state of the login of the url server called name in scope
 // (the scope whose settings/mcp holds its entry, srv): the stored row
 // compared with the entry as it is now (match). It reads the row and

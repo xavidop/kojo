@@ -194,7 +194,7 @@ func checkEngine(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolv
 		note(Fail, fmt.Sprintf("the credential %s is not one of kojo.yaml's credentials", clip(cfg.Credential)))
 	case err != nil:
 		// The credential's type is not an engine's.
-		note(Fail, err.Error())
+		note(Fail, clip(err.Error()))
 	default:
 		secret = nc.Value
 		key := ad.Key(cfg.BaseURL)
@@ -202,8 +202,9 @@ func checkEngine(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolv
 			// Nothing is sent: the key would travel in clear.
 			note(Fail, err.Error())
 		} else if _, err := logins.Credential(sandbox.UseEngine, cfg.Credential, key.Host); err != nil {
-			// Nothing is sent to a host the credential is not for.
-			note(Fail, err.Error())
+			// Nothing is sent to a host the credential is not for. The
+			// refusal names the host, which base_url gives at any length.
+			note(Fail, clip(err.Error()))
 		} else {
 			s, text := probeModels(ctx, boot, name, cfg.BaseURL, key, secret)
 			note(s, text)

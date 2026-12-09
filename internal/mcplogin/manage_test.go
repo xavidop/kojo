@@ -799,3 +799,83 @@ func TestResealStopsWithItsContext(t *testing.T) {
 		})
 	}
 }
+
+// UnderPreviousKeys counts the stored logins with a part sealed under a
+// previous key, by the rows' key IDs alone: the parts here open under no
+// key, and a part under the current key, under a key the keyring does not
+// know, or a key ID with no part is not counted.
+func TestUnderPreviousKeys(t *testing.T) {
+	ctx := context.Background()
+	old, keys := keysOf(t, "a"), keysOf(t, "b", "a")
+	st := memory.New()
+	opaque := []byte("bytes no key opens")
+	write := func(scope, server string, fn func(*store.MCPLogin)) {
+		_, err := st.UpdateMCPLogin(ctx, scope, server, func(l *store.MCPLogin) error {
+			l.Status = store.MCPLoginConnected
+			fn(l)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	write(store.ScopeOrg, "sealed-old", func(l *store.MCPLogin) { l.Sealed, l.KeyID = opaque, old.KeyID() })
+	write(repoScope, "pending-old", func(l *store.MCPLogin) {
+		l.Status, l.Pending, l.PendingKeyID = store.MCPLoginRegistered, opaque, old.KeyID()
+	})
+	write(store.ScopeOrg, "both-old", func(l *store.MCPLogin) {
+		l.Sealed, l.KeyID, l.Pending, l.PendingKeyID = opaque, old.KeyID(), opaque, old.KeyID()
+	})
+	write(store.ScopeOrg, "current", func(l *store.MCPLogin) { l.Sealed, l.KeyID = opaque, keys.KeyID() })
+	write(store.ScopeOrg, "unknown", func(l *store.MCPLogin) { l.Sealed, l.KeyID = opaque, keysOf(t, "z").KeyID() })
+	write(store.ScopeOrg, "lost", func(l *store.MCPLogin) { l.Status, l.KeyID = store.MCPLoginNeedsLogin, old.KeyID() })
+
+	n, err := New(Deps{Store: st, Keys: keys}).UnderPreviousKeys(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+
+	n, err = New(Deps{Store: st}).UnderPreviousKeys(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n, "without secrets.key nothing can be sealed again")
+	n, err = New(Deps{Keys: keys}).UnderPreviousKeys(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n, "without a store there is nothing stored")
+
+	r, log := testResolver(Deps{Store: failingReads{Store: st}, Keys: keys})
+	_, err = r.UnderPreviousKeys(ctx)
+	require.EqualError(t, err, "kōjō could not read the logins of the MCP servers from its database")
+	assert.Equal(t, Kind(0), KindOf(err))
+	assert.Contains(t, log.String(), errDatabase.Error(), "the cause is logged")
+}
+
+// HasStore and CallbackReady say what doctor checks before an OAuth
+// sign-in's state: a store to read it from, and a server.public_url an
+// authorization server may send the sign-in back to, as Begin asks.
+func TestHasStoreAndCallbackReady(t *testing.T) {
+	var none *Resolver
+	assert.False(t, none.HasStore())
+	assert.False(t, none.CallbackReady())
+	assert.False(t, New(Deps{}).HasStore())
+	assert.True(t, New(Deps{Store: memory.New()}).HasStore())
+	for _, c := range []struct {
+		url   string
+		dev   bool
+		ready bool
+	}{
+		{"https://kojo.example", false, true},
+		{"https://kojo.example/", false, true},
+		{"", false, false},
+		{"", true, false},
+		{"http://kojo.example", false, false},
+		{"http://kojo.example", true, true},
+		{"https://", false, false},
+		{"ftp://kojo.example", true, false},
+	} {
+		r := New(Deps{PublicURL: c.url, Dev: c.dev, Store: memory.New(), Keys: keysOf(t, "a")})
+		assert.Equal(t, c.ready, r.CallbackReady(), "%q dev %v", c.url, c.dev)
+		if !c.ready {
+			// Begin refuses before any request.
+			_, err := r.Begin(context.Background(), store.ScopeOrg, "tracker",
+				config.MCPServer{URL: "https://mcp.tracker.example/mcp", OAuth: &config.MCPOAuth{}}, ana)
+			assert.ErrorContains(t, err, "server.public_url is not set or not https", "Begin refuses it too: %q dev %v", c.url, c.dev)
+		}
+	}
+}
