@@ -283,7 +283,7 @@ func (r *run) learn(ctx context.Context) error {
 		}
 		m := &store.Memory{Repo: req.Repo, Kind: store.MemoryLesson, Skill: pr.Skill, Topic: lessonTopic(l.Topic), Content: text,
 			Source: store.ReviewSource(req.Number, req.Actor.ID), URL: req.Review.URL}
-		if vecs, err := r.e.Models.Embed(ctx, []string{text}); err == nil && len(vecs) == 1 {
+		if vecs, err := r.e.embed(ctx, []string{text}); err == nil && len(vecs) == 1 {
 			m.Embedding = vecs[0]
 		}
 		if r.lessonKnown(ctx, m, known) {

@@ -1330,13 +1330,14 @@ func (s *Store) SetMemoryEmbedding(ctx context.Context, id string, v []float32) 
 }
 
 // MemoriesToEmbed implements store.Store.
-func (s *Store) MemoriesToEmbed(ctx context.Context, limit int) ([]store.Memory, error) {
+func (s *Store) MemoriesToEmbed(ctx context.Context, dims, limit int) ([]store.Memory, error) {
 	if !s.vector {
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+memoryColumns+` FROM memories
-		WHERE embedding IS NULL AND retired_at IS NULL AND kind <> 'source'
-		ORDER BY created_at DESC, id DESC LIMIT $1`, limit)
+		WHERE retired_at IS NULL AND kind <> 'source'
+			AND (embedding IS NULL OR ($1 > 0 AND vector_dims(embedding) <> $1))
+		ORDER BY (embedding IS NULL) DESC, created_at DESC, id DESC LIMIT $2`, dims, limit)
 	if err != nil {
 		return nil, err
 	}

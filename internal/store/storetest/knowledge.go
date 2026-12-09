@@ -310,22 +310,29 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 
 // testMemoriesToEmbed: the live memories without an embedding, team and
 // personal, newest first, notes on sources left out; one given its
-// embedding leaves the list. A store without vector search lists none.
+// embedding leaves the list. With the embedder's dimension, the memories
+// embedded at another one follow, newest first, within the same limit. A
+// store without vector search lists none.
 func testMemoriesToEmbed(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	api := "forgejo/acme/api"
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+	stale := &store.Memory{Repo: api, Content: "Embedded by the embedder before.", Embedding: []float32{1, 0}, CreatedAt: at.Add(-2 * time.Minute)}
+	staler := &store.Memory{Repo: api, Content: "Embedded before that.", Embedding: []float32{0, 1}, CreatedAt: at.Add(-3 * time.Minute)}
 	older := &store.Memory{Repo: api, Kind: store.MemoryFact, Content: "Older.", CreatedAt: at}
 	newer := &store.Memory{Repo: api, Kind: store.MemoryFact, Content: "Newer.", CreatedAt: at.Add(time.Minute)}
 	mine := &store.Memory{Person: "email:ana@acme.test", Content: "Mine.", CreatedAt: at.Add(2 * time.Minute)}
 	embedded := &store.Memory{Repo: api, Content: "Embedded.", Embedding: []float32{1, 0, 0}, CreatedAt: at.Add(3 * time.Minute)}
 	note := &store.Memory{Repo: api, Kind: store.MemorySource, Server: "linear", Content: "A note.", CreatedAt: at.Add(4 * time.Minute)}
+	staleNote := &store.Memory{Repo: api, Kind: store.MemorySource, Server: "sentry", Content: "An old note.", Embedding: []float32{1, 0}, CreatedAt: at.Add(4 * time.Minute)}
 	gone := &store.Memory{Repo: api, Content: "Gone.", CreatedAt: at.Add(5 * time.Minute)}
-	addMemories(t, s, older, newer, mine, embedded, note, gone)
+	staleGone := &store.Memory{Repo: api, Content: "Gone before.", Embedding: []float32{1, 0}, CreatedAt: at.Add(6 * time.Minute)}
+	addMemories(t, s, stale, staler, older, newer, mine, embedded, note, staleNote, gone, staleGone)
 	require.NoError(t, s.RetireMemory(ctx, gone.ID, ""))
-	toEmbed := func(limit int) []string {
+	require.NoError(t, s.RetireMemory(ctx, staleGone.ID, ""))
+	toEmbed := func(dims, limit int) []string {
 		t.Helper()
-		list, err := s.MemoriesToEmbed(ctx, limit)
+		list, err := s.MemoriesToEmbed(ctx, dims, limit)
 		require.NoError(t, err)
 		for _, m := range list {
 			assert.NotEmpty(t, m.Content, "a memory comes with the text to embed")
@@ -333,13 +340,20 @@ func testMemoriesToEmbed(t *testing.T, s store.Store) {
 		return memoryIDs(list)
 	}
 	if v, ok := s.(interface{ HasVector() bool }); ok && !v.HasVector() {
-		assert.Empty(t, toEmbed(10), "no vector search: nothing to embed")
+		assert.Empty(t, toEmbed(0, 10), "no vector search: nothing to embed")
+		assert.Empty(t, toEmbed(3, 10), "no vector search: nothing to embed again")
 		return
 	}
-	assert.Equal(t, []string{mine.ID, newer.ID, older.ID}, toEmbed(10))
-	assert.Equal(t, []string{mine.ID, newer.ID}, toEmbed(2))
+	assert.Equal(t, []string{mine.ID, newer.ID, older.ID}, toEmbed(0, 10), "no dimension known: the memories without an embedding")
+	assert.Equal(t, []string{mine.ID, newer.ID}, toEmbed(0, 2))
+	assert.Equal(t, []string{mine.ID, newer.ID, older.ID, stale.ID, staler.ID}, toEmbed(3, 10),
+		"those without an embedding, then those of another dimension")
+	assert.Equal(t, []string{mine.ID, newer.ID, older.ID, stale.ID}, toEmbed(3, 4), "bounded by the limit")
+	assert.Equal(t, []string{mine.ID, newer.ID, older.ID, embedded.ID}, toEmbed(2, 10), "another embedder: the 3-dimension one is stale")
 	require.NoError(t, s.SetMemoryEmbedding(ctx, newer.ID, []float32{0, 1, 0}))
-	assert.Equal(t, []string{mine.ID, older.ID}, toEmbed(10))
+	require.NoError(t, s.SetMemoryEmbedding(ctx, stale.ID, []float32{0, 0, 1}))
+	assert.Equal(t, []string{mine.ID, older.ID}, toEmbed(0, 10))
+	assert.Equal(t, []string{mine.ID, older.ID, staler.ID}, toEmbed(3, 10))
 }
 
 func flagIDs(list []store.Flag) []string {

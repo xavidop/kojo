@@ -910,16 +910,25 @@ func (s *Store) SetMemoryEmbedding(_ context.Context, id string, v []float32) er
 }
 
 // MemoriesToEmbed implements store.Store.
-func (s *Store) MemoriesToEmbed(_ context.Context, limit int) ([]store.Memory, error) {
+func (s *Store) MemoriesToEmbed(_ context.Context, dims, limit int) ([]store.Memory, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []store.Memory
 	for _, m := range s.memories {
-		if !m.Retired() && m.Kind != store.MemorySource && len(m.Embedding) == 0 {
+		if m.Retired() || m.Kind == store.MemorySource {
+			continue
+		}
+		if n := len(m.Embedding); n == 0 || (dims > 0 && n != dims) {
 			out = append(out, copyMemory(m))
 		}
 	}
 	slices.SortStableFunc(out, func(a, b store.Memory) int {
+		if na, nb := len(a.Embedding) == 0, len(b.Embedding) == 0; na != nb {
+			if na {
+				return -1
+			}
+			return 1
+		}
 		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
 			return c
 		}

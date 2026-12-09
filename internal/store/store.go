@@ -1422,10 +1422,12 @@ type Store interface {
 	// vector search keeps none). It returns ErrNotFound for an unknown ID.
 	SetMemoryEmbedding(ctx context.Context, id string, v []float32) error
 	// MemoriesToEmbed lists up to limit live memories, team and personal,
-	// that have no embedding, newest first, with their text. Notes on
-	// sources, which no search returns, are left out; a store without
-	// vector search lists none.
-	MemoriesToEmbed(ctx context.Context, limit int) ([]Memory, error)
+	// that have no embedding, newest first, with their text; when dims is
+	// above 0, those whose embedding has another number of dimensions
+	// (an embedder used before) follow, newest first. Notes on sources,
+	// which no search returns, are left out; a store without vector
+	// search lists none.
+	MemoriesToEmbed(ctx context.Context, dims, limit int) ([]Memory, error)
 
 	// AddFlag stores a flag, assigning its ID (flag_...), its time and
 	// status open where they are unset. A flag whose ID is taken returns

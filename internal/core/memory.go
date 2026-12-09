@@ -124,7 +124,7 @@ func (r *run) searchMemory(ctx context.Context, query string, k int) ([]store.Me
 		return nil, errors.New("query is required")
 	}
 	q := store.MemoryQuery{Repo: r.ses.Repo, Person: r.person(), Text: query, K: r.historyMemoryK(k)}
-	if vecs, err := r.e.Models.Embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
+	if vecs, err := r.e.embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
 		q.Embedding = vecs[0]
 	}
 	hits, err := r.e.Store.SearchMemory(ctx, q)
@@ -190,7 +190,7 @@ func (r *run) saveMemory(ctx context.Context, scope, topic, content, skill strin
 		m.Repo, m.Skill = r.ses.Repo, skill
 		note = "Saved to team memory. Every later session on this repository can see it."
 	}
-	if vecs, err := r.e.Models.Embed(ctx, []string{content}); err == nil && len(vecs) == 1 {
+	if vecs, err := r.e.embed(ctx, []string{content}); err == nil && len(vecs) == 1 {
 		m.Embedding = vecs[0]
 	}
 	if err := r.e.Store.AddMemory(ctx, m); err != nil {

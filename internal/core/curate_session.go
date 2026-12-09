@@ -457,7 +457,7 @@ func (e *Engine) curateSearch(ctx context.Context, scope string, input json.RawM
 		return nil, errors.New("query is required")
 	}
 	q := store.MemoryQuery{Repo: scopeRepo(scope), Exact: true, Text: query, K: curateSearchHits}
-	if vecs, err := e.Models.Embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
+	if vecs, err := e.embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
 		q.Embedding = vecs[0]
 	}
 	hits, err := e.Store.SearchMemory(ctx, q)

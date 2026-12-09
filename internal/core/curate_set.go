@@ -369,7 +369,7 @@ func (e *Engine) embedContents(ctx context.Context, ms []store.Memory) [][]float
 	for i, m := range ms {
 		texts[i] = m.Content
 	}
-	vecs, err := e.Models.Embed(ctx, texts)
+	vecs, err := e.embed(ctx, texts)
 	switch {
 	case errors.Is(err, models.ErrNoEmbedder):
 		return nil

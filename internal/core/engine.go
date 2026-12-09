@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -122,6 +123,9 @@ type Engine struct {
 	// embedTimeout bounds the embedding of what an approval wrote; zero is
 	// curateEmbedTimeout (curate_apply.go). Only tests set it.
 	embedTimeout time.Duration
+	// embedDims is how many dimensions the embedder's latest answer had, 0
+	// before one (embed in curate_apply.go).
+	embedDims atomic.Int64
 	// endedWordTimeout bounds what kōjō says on the pull request of a proposal
 	// that ended; zero is knowledgeEndedTimeout (curate_git.go). Only tests
 	// set it.

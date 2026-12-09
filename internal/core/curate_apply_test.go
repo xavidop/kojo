@@ -939,6 +939,69 @@ func TestEmbeddingsAreCaughtUp(t *testing.T) {
 	assert.Len(t, w.texts, 2, "nothing left to embed: no call")
 }
 
+// dimsEmbedder answers every text with a vector of dims dimensions and
+// records the texts of each call.
+type dimsEmbedder struct {
+	models.Gateway
+	dims int
+
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (d *dimsEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, slices.Clone(texts))
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		out[i] = make([]float32, d.dims)
+		out[i][0] = 1
+	}
+	return out, nil
+}
+
+// embedding wraps h's gateway in an embedder of dims dimensions, with the
+// curator off, so that only the knowledge loop's catch-up embeds.
+func (h *harness) embedding(dims int) *dimsEmbedder {
+	h.t.Helper()
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjKnowledge, config.KnowledgeSettings{}, "test", "")
+	require.NoError(h.t, err)
+	d := &dimsEmbedder{Gateway: h.engine.Models, dims: dims}
+	h.engine.Models = d
+	return d
+}
+
+// After the embedder changed, the memories the one before embedded (another
+// number of dimensions, which a vector search does not compare) are
+// embedded again by the knowledge loop's catch-up, once an answer of the
+// embedder gave its number of dimensions; those of that number are left
+// alone. The gateway cannot say the number before a call.
+func TestEmbeddingsOfAnotherEmbedderAreRedone(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	d := h.embedding(3)
+	h.remember(
+		&store.Memory{ID: "mem_old", Repo: repoID, Kind: store.MemoryFact, Content: "Embedded by the embedder before.", Embedding: []float32{1, 0}},
+		&store.Memory{ID: "mem_now", Repo: repoID, Kind: store.MemoryFact, Content: "Embedded by this one.", Embedding: []float32{0, 0, 1}})
+	h.tick(time.Now())
+	assert.Empty(t, d.calls, "no answer seen yet, and every memory has an embedding: no call")
+
+	h.remember(&store.Memory{ID: "mem_new", Repo: repoID, Kind: store.MemoryFact, Content: "Saved when the embedder was down."})
+	h.tick(time.Now())
+	require.Len(t, d.calls, 1)
+	assert.Equal(t, []string{"Saved when the embedder was down."}, d.calls[0])
+	assert.Len(t, h.memory("mem_new").Embedding, 3)
+
+	h.tick(time.Now())
+	require.Len(t, d.calls, 2, "that answer had 3 dimensions: the memory of 2 is next")
+	assert.Equal(t, []string{"Embedded by the embedder before."}, d.calls[1])
+	assert.Len(t, h.memory("mem_old").Embedding, 3)
+	assert.Equal(t, []float32{0, 0, 1}, h.memory("mem_now").Embedding, "one of the embedder's own dimension is not embedded again")
+
+	h.tick(time.Now())
+	assert.Len(t, d.calls, 2, "nothing left to embed: no call")
+}
+
 // A person dismisses an open flag, with their reason; a flag that is not
 // open is refused.
 func TestDismissFlag(t *testing.T) {

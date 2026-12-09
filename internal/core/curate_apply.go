@@ -671,18 +671,43 @@ const embedCatchUp = 50
 // embedMissing embeds, in one call within embedDeadline, up to embedCatchUp
 // live memories that have no embedding: those whose embedding failed when
 // they were saved (memory_save, the dashboard, a review lesson) or after an
-// approval (embedCurated), or that a crash left without one. A failure is
-// logged and the next tick tries again. Without an embedder it does
-// nothing.
+// approval (embedCurated), or that a crash left without one. Once an answer
+// of the embedder gave its number of dimensions (embed), those embedded at
+// another number, by an embedder used before, follow them: a vector search
+// compares only embeddings of the query's number. A failure is logged and
+// the next tick tries again. Without an embedder it does nothing.
 func (e *Engine) embedMissing(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, e.embedDeadline())
 	defer cancel()
-	ms, err := e.Store.MemoriesToEmbed(ctx, embedCatchUp)
+	ms, err := e.Store.MemoriesToEmbed(ctx, int(e.embedDims.Load()), embedCatchUp)
 	if err != nil {
 		e.Log.Warn("list the memories without an embedding", "err", err)
 		return
 	}
 	e.embedMemories(ctx, ms, "embed the memories without an embedding")
+}
+
+// embed asks the gateway to embed texts and notes in embedDims the number
+// of dimensions of its answer when every vector has that number. The
+// gateway cannot say the number before a call, so the catch-up
+// (embedMissing) learns it from the answers the engine gets: its own, an
+// approval's, the curator's, memory_search's, memory_save's and a review
+// lesson's.
+func (e *Engine) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	vecs, err := e.Models.Embed(ctx, texts)
+	if err != nil || len(vecs) == 0 || len(vecs) != len(texts) {
+		return vecs, err
+	}
+	n := len(vecs[0])
+	for _, v := range vecs {
+		if len(v) != n {
+			return vecs, nil
+		}
+	}
+	if n > 0 {
+		e.embedDims.Store(int64(n))
+	}
+	return vecs, nil
 }
 
 // embedMemories embeds the contents of ms in one call and stores each
@@ -695,7 +720,7 @@ func (e *Engine) embedMemories(ctx context.Context, ms []store.Memory, what stri
 	for i, m := range ms {
 		texts[i] = m.Content
 	}
-	vecs, err := e.Models.Embed(ctx, texts)
+	vecs, err := e.embed(ctx, texts)
 	switch {
 	case errors.Is(err, models.ErrNoEmbedder):
 		return
