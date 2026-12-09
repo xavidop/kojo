@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
 )
 
@@ -30,7 +32,13 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // handler, the way /mcp on the server does, with one API token.
 func mcpSession(t *testing.T, e *env, token string) *sdk.ClientSession {
 	t.Helper()
-	srv := httptest.NewServer(mcp.Handler(e.srv.Config.Handler, "test"))
+	return mcpSessionOn(t, e.srv.Config.Handler, token)
+}
+
+// mcpSessionOn is mcpSession with api as the API the tools call.
+func mcpSessionOn(t *testing.T, api http.Handler, token string) *sdk.ClientSession {
+	t.Helper()
+	srv := httptest.NewServer(mcp.Handler(api, "test"))
 	t.Cleanup(srv.Close)
 	c := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "0"}, nil)
 	cs, err := c.Connect(context.Background(), &sdk.StreamableClientTransport{Endpoint: srv.URL, HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
@@ -71,21 +79,29 @@ func TestMCPCoversTheAPI(t *testing.T) {
 		assert.NotEmpty(t, tl.Annotations.Title, tl.Name)
 	}
 	// One tool per operation of the API (the routes of dashboard.Server),
-	// besides the sign-in endpoints, the bulk audit export, a session's
-	// report page as a file (a download, like the export; the tools make
-	// and revoke links to it) and approving a skill proposal, which only a
-	// person signed in to the dashboard can do.
+	// besides the sign-in endpoints (the dashboard's, and the callback and
+	// client document of an MCP server's OAuth sign-in), the bulk audit
+	// export, a session's report page as a file (a download, like the
+	// export; the tools make and revoke links to it), approving a skill
+	// proposal and approving and rejecting a curator's proposal to team
+	// memory (POST /knowledge/proposals/{id}/approve and /reject), which
+	// only a person signed in to the dashboard can do, and connecting an
+	// MCP server (POST /api/v1/mcp/logins/connect), the one operation of
+	// MCP logins (§17.12) without a tool: it needs the browser that
+	// started it.
 	want := []string{
 		"kojo_run", "kojo_session", "kojo_sessions", "kojo_session_steps", "kojo_cancel", "kojo_session_messages", "kojo_session_message",
 		"kojo_plan_approve", "kojo_plan_decline", "kojo_session_report_link", "kojo_session_report_revoke",
 		"kojo_whoami", "kojo_stats", "kojo_limits", "kojo_agents", "kojo_mcp_servers", "kojo_doctor", "kojo_repos", "kojo_repo_factory", "kojo_users",
+		"kojo_mcp_logins", "kojo_mcp_login_remove", "kojo_credentials",
 		"kojo_skills", "kojo_skill", "kojo_skill_validate", "kojo_skill_delete", "kojo_skill_tools", "kojo_schema",
 		"kojo_drafts", "kojo_draft", "kojo_draft_create", "kojo_draft_update", "kojo_draft_delete", "kojo_draft_test", "kojo_draft_eval", "kojo_draft_activate",
 		"kojo_proposals", "kojo_proposal", "kojo_proposal_start", "kojo_proposal_reject",
 		"kojo_config", "kojo_config_get", "kojo_config_put", "kojo_config_export", "kojo_config_apply", "kojo_revisions", "kojo_revision", "kojo_rollback",
 		"kojo_schedules", "kojo_schedule_propose",
 		"kojo_audit", "kojo_evals", "kojo_eval", "kojo_eval_start", "kojo_eval_history", "kojo_eval_confirm",
-		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase",
+		"kojo_memory", "kojo_memory_add", "kojo_memory_delete", "kojo_memory_erase", "kojo_memory_restore",
+		"kojo_knowledge_flags", "kojo_knowledge_flag_dismiss", "kojo_knowledge_proposals", "kojo_knowledge_proposal", "kojo_knowledge_curate",
 		"kojo_campaigns", "kojo_campaign", "kojo_campaign_create", "kojo_campaign_confirm", "kojo_campaign_continue",
 		"kojo_campaign_cancel", "kojo_campaign_retry",
 	}
@@ -105,12 +121,20 @@ func TestMCPCoversTheAPI(t *testing.T) {
 	require.Contains(t, names, "kojo_repo_factory")
 	require.NotNil(t, names["kojo_repo_factory"].Annotations.DestructiveHint)
 	assert.True(t, *names["kojo_repo_factory"].Annotations.DestructiveHint)
+	for _, n := range []string{"kojo_mcp_logins", "kojo_credentials"} {
+		require.Contains(t, names, n)
+		assert.True(t, names[n].Annotations.ReadOnlyHint, n)
+	}
+	require.Contains(t, names, "kojo_mcp_login_remove")
+	require.NotNil(t, names["kojo_mcp_login_remove"].Annotations.DestructiveHint)
+	assert.True(t, *names["kojo_mcp_login_remove"].Annotations.DestructiveHint)
 
 	// Reading.
 	me, _, failed := tool(t, cs, "kojo_whoami", nil)
 	require.False(t, failed)
 	assert.Equal(t, "test", me["version"])
-	for _, n := range []string{"kojo_stats", "kojo_limits", "kojo_agents", "kojo_mcp_servers", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals"} {
+	for _, n := range []string{"kojo_stats", "kojo_limits", "kojo_agents", "kojo_mcp_servers", "kojo_mcp_logins", "kojo_credentials", "kojo_doctor", "kojo_repos", "kojo_users", "kojo_schedules", "kojo_config", "kojo_drafts", "kojo_evals", "kojo_audit", "kojo_config_export", "kojo_skill_tools", "kojo_proposals",
+		"kojo_knowledge_flags", "kojo_knowledge_proposals"} {
 		_, text, failed := tool(t, cs, n, nil)
 		assert.False(t, failed, "%s: %s", n, text)
 	}
@@ -260,6 +284,152 @@ func TestMCPToolsObeyRoles(t *testing.T) {
 	_, text, failed = tool(t, operator, "kojo_config_put", map[string]any{"object": "settings/activation", "content": map[string]any{"require_eval": false}})
 	assert.True(t, failed, text)
 	assert.Contains(t, text, "admin")
+}
+
+// apiCalls records the method and the path with its query of each request
+// that reaches the API through the MCP handler, besides GET /api/v1/me,
+// with which the handler checks the token first.
+type apiCalls struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *apiCalls) wrap(api http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/me" {
+			a.mu.Lock()
+			a.calls = append(a.calls, r.Method+" "+r.URL.RequestURI())
+			a.mu.Unlock()
+		}
+		api.ServeHTTP(w, r)
+	})
+}
+
+// take returns the requests recorded since the last take.
+func (a *apiCalls) take() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.calls
+	a.calls = nil
+	return out
+}
+
+// mcpSessionWatched is mcpSession with the API's requests recorded.
+func mcpSessionWatched(t *testing.T, e *env, token string) (*sdk.ClientSession, *apiCalls) {
+	t.Helper()
+	seen := &apiCalls{}
+	return mcpSessionOn(t, seen.wrap(e.srv.Config.Handler), token), seen
+}
+
+// TestMCPLoginToolsCallTheirRoutes: the tools of MCP servers' logins are
+// one request each, to the route, method and query of the HTTP API; a
+// login to remove needs its server, and without one nothing is asked of
+// the API.
+func TestMCPLoginToolsCallTheirRoutes(t *testing.T) {
+	ctx := context.Background()
+	e, fake := loginEnv(t, true)
+	repos(t, e, map[string]config.RepoEntry{"forgejo/acme/api": {}})
+	connectTracker(t, e, fake)
+	cs, seen := mcpSessionWatched(t, e, adminTok)
+
+	out, text, failed := tool(t, cs, "kojo_mcp_logins", nil)
+	require.False(t, failed, text)
+	assert.Equal(t, []string{"GET /api/v1/mcp/logins"}, seen.take())
+	assert.Equal(t, true, out["secrets_key"], text)
+	assert.Contains(t, text, `"server":"tracker"`)
+	assert.Contains(t, text, `"status":"connected"`)
+	for _, tok := range fake.Tokens() {
+		assert.NotContains(t, text, tok)
+	}
+	_, text, failed = tool(t, cs, "kojo_mcp_logins", map[string]any{"scope": "repo:forgejo/acme/api"})
+	require.False(t, failed, text)
+	assert.Equal(t, []string{"GET /api/v1/mcp/logins?scope=repo%3Aforgejo%2Facme%2Fapi"}, seen.take())
+
+	_, text, failed = tool(t, cs, "kojo_credentials", nil)
+	require.False(t, failed, text)
+	assert.Equal(t, []string{"GET /api/v1/credentials"}, seen.take())
+	assert.JSONEq(t, `[]`, text)
+
+	for _, args := range []map[string]any{nil, {"scope": "org"}, {"server": ""}, {"scope": "org", "server": ""}} {
+		_, text, failed = tool(t, cs, "kojo_mcp_login_remove", args)
+		assert.True(t, failed, "%v: %s", args, text)
+		assert.Contains(t, text, "server", "%v", args)
+		assert.Empty(t, seen.take(), "%v: refused before any request", args)
+	}
+	_, err := e.store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	require.NoError(t, err, "nothing was removed")
+
+	removed, text, failed := tool(t, cs, "kojo_mcp_login_remove", map[string]any{"server": "tracker"})
+	require.False(t, failed, text)
+	assert.Equal(t, []string{"DELETE /api/v1/mcp/logins?scope=org&server=tracker"}, seen.take(), "the scope is org by default")
+	assert.Equal(t, map[string]any{"removed": true, "revoked": true}, removed)
+	_, err = e.store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	audit := e.auditOf("mcp.logout")
+	require.Len(t, audit, 1)
+	assert.Equal(t, "token:admin", audit[0].Actor)
+	assert.Equal(t, "org/tracker", audit[0].Target)
+
+	_, text, failed = tool(t, cs, "kojo_mcp_login_remove", map[string]any{"scope": "repo:forgejo/acme/api", "server": "wiki"})
+	assert.True(t, failed, text)
+	assert.Contains(t, text, "no login of wiki in repo:forgejo/acme/api (HTTP 404)")
+	assert.Equal(t, []string{"DELETE /api/v1/mcp/logins?scope=repo%3Aforgejo%2Facme%2Fapi&server=wiki"}, seen.take())
+}
+
+// TestCredentialsToolShowsNoValue: kojo_credentials gives an admin the
+// name, type and hosts of each credential of kojo.yaml, of every type, and
+// nothing else of them; below admin the API's role refusal comes back.
+func TestCredentialsToolShowsNoValue(t *testing.T) {
+	never := []string{
+		"docs-value-0123456789", "X-Docs-Key", "Token %s", // header
+		"kojo-wiki-user", "wiki-password-0123456789", // basic
+		"api_key_param", "search-key-0123456789", // query
+		"/etc/kojo/tls/tls.crt", "/etc/kojo/tls/tls.key", // client_cert
+		"eu-west-3", "bedrock-agentcore", "arn:aws:iam::123456789012:role/kojo-mcp", // aws
+		"https://run.example/audience", "https://www.googleapis.com/auth/cloud-platform", // google
+		"api://mcp-azure-app/.default",                                   // azure
+		"crm-client-id-abc", "crm-secret-0123456789", "auth.crm.example", // oauth_client
+	}
+	e := newEnv(t, func(b *config.Boot) {
+		b.Credentials = map[string]config.NamedCredential{
+			"docs-key": {Value: never[0], Header: never[1], Format: never[2], Hosts: []string{"mcp.docs.example"}},
+			"wiki":     {Type: config.CredentialBasic, Username: never[3], Value: never[4], Hosts: []string{"wiki.example"}},
+			"search":   {Type: config.CredentialQuery, Param: never[5], Value: never[6], Hosts: []string{"search.example"}},
+			"internal": {Type: config.CredentialClientCert, CertFile: never[7], KeyFile: never[8], Hosts: []string{"mcp.internal.example"}},
+			"agentcore": {Type: config.CredentialAWS, Region: never[9], Service: never[10], RoleARN: never[11],
+				Hosts: []string{"agentcore.example"}},
+			"cloud-run": {Type: config.CredentialGoogle, Audience: never[12], Hosts: []string{"run.example"}},
+			"vertex":    {Type: config.CredentialGoogle, Scopes: []string{never[13]}, Hosts: []string{"vertex.example"}},
+			"azure-app": {Type: config.CredentialAzure, Scope: never[14], Hosts: []string{"mcp.azure.example"}},
+			"crm-app": {Type: config.CredentialOAuthClient, ClientID: never[15], Value: never[16], TokenHosts: []string{never[17]},
+				Hosts: []string{"mcp.crm.example"}},
+		}
+	})
+	cs := mcpSession(t, e, adminTok)
+	_, text, failed := tool(t, cs, "kojo_credentials", nil)
+	require.False(t, failed, text)
+	for _, v := range never {
+		assert.NotContains(t, text, v)
+	}
+	var list []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &list), text)
+	types := map[string]any{}
+	for _, c := range list {
+		keys := make([]string, 0, len(c))
+		for k := range c {
+			keys = append(keys, k)
+		}
+		assert.ElementsMatch(t, []string{"name", "type", "hosts"}, keys, "%v", c)
+		types[c["name"].(string)] = c["type"]
+	}
+	assert.Equal(t, map[string]any{"docs-key": "header", "wiki": "basic", "search": "query", "internal": "client_cert",
+		"agentcore": "aws", "cloud-run": "google", "vertex": "google", "azure-app": "azure", "crm-app": "oauth_client"}, types)
+	assert.Contains(t, list, map[string]any{"name": "crm-app", "type": "oauth_client", "hosts": []any{"mcp.crm.example"}})
+
+	operator := mcpSession(t, e, operatorTok)
+	_, text, failed = tool(t, operator, "kojo_credentials", nil)
+	assert.True(t, failed, text)
+	assert.Contains(t, text, roleRefusal(admin)+" (HTTP 403)")
 }
 
 // TestMCPRefusesAnUnknownTokenFirst checks that /mcp asks the API about the

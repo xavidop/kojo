@@ -1,8 +1,9 @@
 # Rendered and linted, never installed (ct only installs ci/*-values.yaml): an
 # install where nothing is generated, for clusters managed through
 # `helm template` or Argo CD, which render without `lookup`. The database, the
-# secrets, the session key, the proxy CA and the proxy's admin token all come
-# from Secrets that exist already.
+# secrets, the session key, the proxy CA, the proxy's admin token and the
+# secrets key all come from Secrets that exist already (KOJO_SECRETS_KEY is a
+# key of kojo-env, which kojo.yaml's secrets.key reads).
 postgresql:
   enabled: false
 
@@ -18,6 +19,9 @@ auth:
     generate: false
   bootstrapToken:
     enabled: false
+
+secretsKey:
+  generate: false
 
 proxy:
   ca:

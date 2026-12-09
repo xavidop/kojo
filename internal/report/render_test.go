@@ -373,3 +373,48 @@ func TestAnMCPToolStepIsLeftOut(t *testing.T) {
 	assert.NotContains(t, page, `id="step-7"`)
 	assert.Len(t, rep.Steps, 8, "every other step is listed")
 }
+
+// A knowledge flag's step shows its name and a note, and nothing it carries:
+// its kind, subject, text and answer are the flag, which a report never
+// shows. That holds for the orchestrator's flag, a subagent's on kōjō's
+// agent, and a coding-agent CLI's, which comes through the bridge.
+func TestAKnowledgeFlagIsNotShown(t *testing.T) {
+	t.Parallel()
+	ses := &store.Session{ID: "ses_7", Repo: "github/acme/api", Status: store.SessionSucceeded, Surface: "github",
+		Request: store.Request{Surface: "github", Repo: "github/acme/api", Number: 7, Title: "Add the mean", Actor: store.Actor{ID: "ana"}},
+		Result:  &store.SessionResult{Outcome: "draft_pr_opened", Passed: true}}
+	flag := func(id string, seq int, parent string) store.Step {
+		return store.Step{ID: id, Seq: seq, ParentID: parent, Kind: store.StepTool, Name: "flag_knowledge", Status: "failed", Error: "FLAG ERROR",
+			Input: raw(map[string]any{"kind": "wrong", "about": "memory", "subject": "FLAG SUBJECT", "what": "FLAG WHAT",
+				"correction": "FLAG CORRECTION", "how_known": "FLAG HOW", "purpose": "FLAG PURPOSE", "name": "FLAG NAME", "body": "FLAG BODY"}),
+			Output: raw(map[string]any{"flagged": false, "note": "FLAG NOTE", "content": "FLAG CONTENT"})}
+	}
+	steps := []store.Step{
+		flag("f0", 1, ""),
+		{ID: "s", Seq: 2, Kind: store.StepSubagent, Name: "change", Status: "ok", Output: raw(map[string]any{"passed": true, "attempts": 1})},
+		flag("f1", 3, "s"),
+		{ID: "a", Seq: 4, ParentID: "s", Kind: store.StepAgent, Name: "claude-code run", Status: "ok",
+			Input: raw(map[string]any{"engine": "claude-code"}), Output: raw(map[string]any{"outcome": "ok"})},
+		flag("f2", 5, "a"),
+	}
+	rep := Build(ses, steps)
+	page := render(t, rep)
+	n := 0
+	for _, s := range rep.Steps {
+		if s.Name != "flag_knowledge" {
+			continue
+		}
+		n++
+		assert.Equal(t, noteFlag, s.Note)
+		assert.Empty(t, s.Purpose)
+		assert.Empty(t, s.Command)
+		assert.Empty(t, s.Fields)
+		assert.Empty(t, s.Outputs)
+		assert.Empty(t, s.Error)
+		assert.Empty(t, s.ExitCode)
+	}
+	assert.Equal(t, 3, n, "each flag's step is listed")
+	assert.Zero(t, rep.MCPStepsLeftOut)
+	assert.Equal(t, 0, strings.Count(page, "FLAG "), "nothing a flag's step carries is on the page")
+	assert.Equal(t, 3, strings.Count(page, html.EscapeString(noteFlag)))
+}

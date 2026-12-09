@@ -1,7 +1,7 @@
 ---
 layout: ../../../layouts/DocsLayout.astro
 title: Runtime config objects
-description: "Every runtime config object, its scope, the role that may change it, its keys, defaults and validation, with an example of each: models, limits, merge policy, egress, activation, skills source, repositories, RBAC, schedules, memory, self-improvement, plans, reports and skills."
+description: "Every runtime config object, its scope, the role that may change it, its keys, defaults and validation, with an example of each: models, limits, merge policy, egress, activation, skills source, repositories, RBAC, schedules, memory, self-improvement, plans, reports, knowledge and skills."
 ---
 
 # Runtime config objects
@@ -28,6 +28,7 @@ The runtime config is a set of objects. Each object lives in a scope:
 | `settings/agents` | Which engine runs each skill (kōjō's own loop or a coding-agent CLI) and how each CLI is set up | `admin` | Yes, a repository's `default` wins, and its `skills` and `engines` entries replace the org's one by one |
 | `settings/mcp` | The external MCP servers skills may use | `admin` | Yes, a repository's servers are added, or replace the org's by name |
 | `settings/reports` | Which sessions may have a shareable report, and how long a link works | `admin` | Yes, a repository's keys override the org's |
+| `settings/knowledge` | Whether sessions may flag team knowledge, when the curator reviews team memory and what it may read, and whether a repository's curated knowledge goes to git | `admin` | Yes, a repository's `curate` keys override the org's one by one; `curate.sources` and `git` are a scope's own, and `flags` is read from the org's object only |
 | `skill/<name>` | The files of one dashboard-managed skill | Through drafts only | Yes, a repository's skill shadows the org's |
 
 Every object is decoded strictly: an unknown key is an error. An object is always written as a whole.
@@ -146,7 +147,7 @@ Seeded empty: no team, repository, skill, person or trigger has a limit. Only an
 
 A session counts against its repository, the repository's team, the person who asked for it and the install; a model call of a skill's subagent, judge or plan also counts against that skill. A person's entry replaces `people.default` as a whole, so an entry with no key (`{}`) exempts that person. A session without a repository counts against no team or repository: only the install, its person, its skills and its trigger's cap. A spent limit keeps a session that has not started in the queue, and stops a running one at its next model call; a session over a cap stays queued until a slot frees. Limits are read when they are checked: a change applies to sessions already running.
 
-Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert`, `campaign` or `branch_red`) with a `max_running` of at least 1. A key of `skills` is a skill name (lower case letters, digits and `-`), not `default`, and has no `max_running` (a session's skill is often not known when a worker takes it from the queue, so a claim cannot count it). A key of `people` is `default`, an email, or `<surface>:<id>`, in lower case and written as kōjō records it: `alice@example.com`, not `email:alice@example.com` or `Alice@Example.com`; the error names the form to write. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before. It also warns about a skill no scope resolves, a person key whose surface the install does not have, a login that `settings/memory.identities` links to an email (its sessions count under the email), and a person allowed more than `people.default`.
+Validation: amounts and caps cannot be negative, `max_running` is at most 10000, every key of `repos` has the form `forge/owner/name`, and every key of `triggers` is a request kind (`mention`, `issue_opened`, `pr_opened`, `pr_updated`, `check_failed`, `schedule`, `manual`, `chat`, `skill_test`, `eval`, `feedback`, `improve`, `alert`, `campaign`, `branch_red` or `curate`) with a `max_running` of at least 1. A key of `skills` is a skill name (lower case letters, digits and `-`), not `default`, and has no `max_running` (a session's skill is often not known when a worker takes it from the queue, so a claim cannot count it). A key of `people` is `default`, an email, or `<surface>:<id>`, in lower case and written as kōjō records it: `alice@example.com`, not `email:alice@example.com` or `Alice@Example.com`; the error names the form to write. A team name is not checked against `rbac` when the object is saved; `kojo doctor` warns about limits of a team that `rbac` does not define or that owns no repository, of a repository that is not enabled, a cap that is not below the workers of a replica, and a limit that a tighter one is always reached before. It also warns about a skill no scope resolves, a person key whose surface the install does not have, a login that `settings/memory.identities` links to an email (its sessions count under the email), and a person allowed more than `people.default`.
 
 This example gives the team `platform` 50 USD a day, 800 USD a month and three sessions at once across its repositories. Within it, `github/acme/api` may spend at most 300 USD a month and run two sessions at once. `fix-bug` may spend 20 USD a day and 300 USD a month, wherever it runs. Everyone may spend 10 USD a day and run two sessions at once, except `alice@example.com`, whose empty entry exempts her, and the API token `ci-nightly`, which may spend 40 USD a day and run four. Evals run at most two at a time, so they never take every worker.
 
@@ -634,8 +635,16 @@ A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the `credential`'s header is sent only to the configured address. Configure the server at its final address. |
-| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. When the entry lists `hosts`, the server's host (with its port when that is not 443 or 80) must be one of them, or the server is not dialed. |
+| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the login is sent only to the configured address. Configure the server at its final address. With `oauth`, the address without its query and fragment is what a sign-in is for: at most 512 bytes, and no user name or password. |
+| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml` of type `header`, `basic`, `query`, `aws`, `google` or `azure`, which kōjō puts on each request to the server ([Logins](/docs/mcp-servers/logins/)). Exclusive with `oauth`. Only the name's shape is checked when the object is saved. The server's host (with its port when that is not 443 or 80) must be on the entry's `hosts`, which every type but `header` requires, or the server is not dialed. |
+| `client_cert` | None | With `url`: the name of a `kojo.yaml` credential of type `client_cert`, a certificate and key kōjō presents in the TLS handshake to the server's own origin. It may stand beside `credential` or `oauth`. The same rule on `hosts` applies. |
+| `oauth` | None | With `url`: the server signs in with OAuth. The key's presence chooses that, so a block that sets nothing is written `oauth: {}`; `oauth:` with no value is no block. Exclusive with `credential`. The keys below are its own. |
+| `oauth.grant` | `authorization_code` | `authorization_code`: an admin connects the server once in the dashboard and sessions act as that account. `client_credentials`: kōjō asks for a token with `oauth.client`'s secret, no person involved. |
+| `oauth.client` | None | The name of a `kojo.yaml` credential of type `oauth_client`: a client registered by hand with a secret. Required for `client_credentials`. Exclusive with `client_id`. |
+| `oauth.client_id` | None | A public client registered by hand, with no secret. At most 512 bytes. |
+| `oauth.scopes` | discovered | Exactly the scopes to ask for. Without them kōjō asks for the server's own, and adds `offline_access` to a sign-in when the authorization server lists it. Each is 1 to 128 printable ASCII characters but the space, `"` and `\`. |
+| `oauth.issuer` | discovered | The authorization server, when the server names none or keeps its endpoints on another host: an http(s) address of at most 512 bytes, with no user name, password, query or fragment. |
+| `oauth.registration` | `auto` | Without `client` and `client_id`: how kōjō registers itself. `document` (kōjō's client ID metadata document), `dynamic` (dynamic client registration) or `auto` (the document where the authorization server reads one, else dynamic). |
 | `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
 | `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder; the object form without a `credential` is refused. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
 | `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist while the server runs. |
@@ -650,7 +659,7 @@ A local server whose `env` names a credential does not start in a session on a f
 
 A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
 
-See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
+See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and `notion` (the engineering handbook) to `docs-sync`. `tracker` signs in with OAuth: an admin connects it in Settings › MCP, and `triage` acts as that account. `billing` gets its tokens with the client credentials of the `kojo.yaml` credential `billing-app` and presents the client certificate `billing-tls`. A local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
 
 ```yaml
 version: 1
@@ -666,6 +675,25 @@ objects:
           skills: [triage, fix-bug]
           timeout: 60s
           max_result_bytes: 65536
+        notion:
+          url: https://notion-mcp.example.com/mcp
+          credential: notion
+          tools: [search, fetch]
+          skills: [docs-sync]
+        tracker:
+          url: https://mcp.tracker.example.com/mcp
+          oauth: {}
+          tools: [search_issues, get_issue]
+          skills: [triage]
+        billing:
+          url: https://mcp.billing.example.com/mcp
+          oauth:
+            grant: client_credentials
+            client: billing-app
+            scopes: [invoices.read]
+          client_cert: billing-tls
+          tools: [list_invoices]
+          skills: [daily-digest]
         github-tools:
           command: [npx, -y, "@acme/github-mcp@1.4.2"]
           env:
@@ -713,6 +741,53 @@ objects:
     object: settings/reports
     content:
       mode: "off"
+```
+
+## settings/knowledge
+
+Seeded empty, which means the defaults: the sessions of trusted requests can flag team knowledge they find missing, wrong or out of date, and the curator is off. The curator reviews one scope's team memory, the organization's or one repository's, and proposes changes for a person to approve; nothing it proposes is applied until someone does. The object is read live, not pinned to a session's revisions. [Knowledge kept current](/docs/knowledge/) describes flags, the curator, notes on sources and knowledge in git.
+
+A repository takes the organization's `curate` keys one by one: turning the curator on for the organization turns it on for every enabled repository, each with its own passes and proposals, and a repository's object turns it off or changes a key for that repository alone. `curate.sources` and `git` are not inherited: sources are a grant per scope, and `git` is one repository's choice. `flags` is read from the organization's object only.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `flags` | `true` | Offers the `flag_knowledge` tool, with which a session of a trusted request reports team knowledge it found missing, wrong or out of date. `false` withholds it everywhere. The organization's object only. |
+| `curate.enabled` | `false` | Runs the curator for the scope. A repository's `false` turns it off under an organization that has it on. |
+| `curate.every` | `168h` | A pass starts once this long has passed since the last pass that did not fail and a memory was added since. An open flag not about a skill that no pass has read, or 10 memories no pass has reviewed, start one sooner. From `24h` to `720h`. |
+| `curate.cooldown` | `24h` | The least time between two passes of the scope, counted from the last pass, a failed one included. A pass someone asks for by hand does not wait for it. From `1h` to `168h`. |
+| `curate.expire` | `336h` | How long a proposal waits for a person. One nobody answers expires, and nothing of it is applied. From `24h` to `2160h`. |
+| `curate.notify` | None | The chat channel told when a proposal is ready: a channel ID for the only chat surface, or `surface:channel` |
+| `curate.sources` | None | Up to 8 MCP servers the curator may read to check what a flag or a memory says. Each entry has a `server`, the name of a `url` server of [`settings/mcp`](#settingsmcp) that the scope's sessions see; an `about` of up to 500 characters that says what to look for there; and `tools`, which narrows the server's tools (all it offers when left out, write tools included). Naming a server here is a grant to the curator alone: the server's `skills` list is not consulted. The curator calls the tools unattended, on text outsiders can influence, so list the server's read tools to keep it to reading; `kojo doctor` warns about a source with no `tools`. |
+| `git` | `off` | `pull_request`: the repository's curated knowledge is its `.factory/memory` files, and approving a proposal opens a pull request that changes them. A repository's object only. |
+
+Validation: `every`, `cooldown` and `expire` are within the bounds above, `notify` is a channel, `git` is `off` or `pull_request`, there are at most 8 sources, and each source names a server by a server's name (lowercase letters, digits and `-`, at most 20), a server once, with an `about` of at most 500 characters and no empty tool name. When the object is saved through the API, by a change, a rollback or `kojo config apply`, it is also refused when a repository's object sets `flags` or the organization's sets `git`, and when a source is not a `url` server the scope's sessions see (the organization's servers, and for a repository its own as well) or names a tool that `settings/mcp` does not offer from that server. A `command` server is refused because the curator has no sandbox to run it in. A `kojo config apply` document is checked against the `settings/mcp` objects it holds itself, so a document can add a server and a source that names it.
+
+In this example the organization keeps flags on, curates its team memory and every enabled repository's (a pass a week after the last one when a memory was added since, sooner for a flag or for unreviewed memories), tells a Slack channel when a proposal is ready, and lets the curator search and read the engineering handbook on the [`settings/mcp`](#settingsmcp) example's `notion` server. `github/acme/api` gets that pass every three days when there is something new, its proposals go to its own channel, and its curated knowledge is its `.factory/memory` files, changed through pull requests.
+
+```yaml
+version: 1
+objects:
+  - scope: org
+    object: settings/knowledge
+    content:
+      flags: true
+      curate:
+        enabled: true
+        every: 168h
+        cooldown: 24h
+        expire: 336h
+        notify: slack:C0123ABC
+        sources:
+          - server: notion
+            about: The engineering handbook, the pages under Engineering. Runbooks and service conventions live there.
+            tools: [search, fetch]
+  - scope: repo:github/acme/api
+    object: settings/knowledge
+    content:
+      curate:
+        every: 72h
+        notify: slack:C0456DEF
+      git: pull_request
 ```
 
 ## Skill objects

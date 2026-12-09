@@ -98,7 +98,9 @@ type factory struct {
 	repo   forge.Repo
 }
 
-type noChat struct{ posts []string }
+// noChat keeps what it is asked to post, and the titles of the approvals
+// it is asked to show.
+type noChat struct{ posts, asks []string }
 
 func (c *noChat) Name() string                                                 { return "slack" }
 func (c *noChat) Routes(chat.Handler) map[string]http.Handler                  { return nil }
@@ -109,7 +111,8 @@ func (c *noChat) Post(_ context.Context, t chat.Thread, m chat.Outgoing) (chat.M
 	c.posts = append(c.posts, m.Text)
 	return chat.MessageRef{Thread: t, MessageID: "m"}, nil
 }
-func (c *noChat) AskApproval(_ context.Context, t chat.Thread, _ chat.Approval) (chat.MessageRef, error) {
+func (c *noChat) AskApproval(_ context.Context, t chat.Thread, a chat.Approval) (chat.MessageRef, error) {
+	c.asks = append(c.asks, a.Title)
 	return chat.MessageRef{Thread: t, MessageID: "a"}, nil
 }
 func (c *noChat) ResolveApproval(context.Context, chat.MessageRef, chat.Approval, string) error {
@@ -463,7 +466,7 @@ func TestEvidenceCannotWidenASkillOrActivateAProposal(t *testing.T) {
 	// The evidence: two lessons and a result the goal critic rejected, whose
 	// check output came from the repository. Each carries the injection.
 	for i := 1; i <= 2; i++ {
-		require.NoError(t, f.store.AddMemory(ctx, &store.Memory{Skill: "triage", Topic: "triage", Source: store.ReviewSource(i, "mallory"),
+		require.NoError(t, f.store.AddMemory(ctx, &store.Memory{Kind: store.MemoryLesson, Skill: "triage", Topic: "triage", Source: store.ReviewSource(i, "mallory"),
 			Content: "Lesson: " + injection}))
 	}
 	ses, err := f.store.Enqueue(ctx, store.Request{Surface: "cli", Kind: store.KindManual, Repo: f.repo.String(), Text: "triage it",

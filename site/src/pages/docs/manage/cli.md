@@ -65,6 +65,23 @@ kojo campaigns cancel <campaign>
 
 A campaign with a pilot pauses after its first repositories; look at their pull requests, then `continue`.
 
+## Knowledge
+
+Sessions flag knowledge they found missing, wrong or outdated, and a curator proposes changes to team memory; a person approves them in the dashboard ([Knowledge kept current](/docs/knowledge/)). The CLI reads both and starts a pass:
+
+```sh
+kojo knowledge flags --status open --skill fix-bug
+kojo knowledge proposals --open
+kojo knowledge proposals <proposal>
+kojo knowledge curate --scope repo:github/acme/api
+```
+
+- `flags` lists flags, newest first: time, status, what the flag is about, its kind, the repository and skill of the session that raised it, its subject and the first 80 characters of what it says. `--scope` (`org` or `repo:<forge/owner/name>`), `--repo`, `--skill`, `--status` (`open`, `used`, `dismissed`, `expired`), `--about` and `--limit` (default 100, at most 500) narrow it.
+- `proposals` lists the curator's proposals. With an ID it shows that proposal: its operations with the decision on each (with what each names, the curator's own text and topic when a person edited them, the evidence it cites, the memories it wrote, and where the memories it replaces came from), and, for a repository that keeps its memory in git, its pull request (or that it is not opened yet, with its branch) and who is approving it now. `--scope` and `--open` (only proposals that are not final) narrow the list.
+- `curate` starts a pass over one scope (`--scope`, default `org`) and prints the proposal's ID, its session, the session's address and the proposal's page in the dashboard. It needs the `operator` role. The proposal waits for a person.
+
+Text a session or a memory wrote is cleaned before it is printed: escape sequences are dropped and any other control or format character becomes a space. In the lists it is one line, cut to 80 characters for a flag's text or a proposal's summary. `proposals <id>` prints each operation's whole text, one cleaned line per non-empty line of the original, indented under the operation, with what the operation touches (memories, flag, file, skill or server) and its reason; when a person edited the text before approving it, the curator's own text follows as "Curator's text". `--json` prints the server's answer as it came. There is no command to approve or reject a proposal: that is for a person signed in to the dashboard, and an API token is refused.
+
 ## Limits
 
 `kojo limits` prints every [limit](/docs/models/#limits-per-team-and-repository) and what counts against it now: the install's spend in the last 24 hours and this month, then one table each for teams, repositories, skills, people and triggers. A cell reads `$1.50 of $4.00` (spent, then the limit) or `1 of 2` (running, then the cap). People are listed to the `operator` role and up; a viewer sees `people: hidden`. `--json` prints the server's answer as it came.
@@ -194,11 +211,19 @@ Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a 
 kojo agents
 kojo agents --repo github/acme/api
 kojo mcp servers --scope repo:github/acme/api
+kojo mcp logins
+kojo mcp logout tracker --scope org
 ```
 
 `kojo agents` lists the coding-agent engines that apply: `kojo` (kōjō's own agent) and each CLI in `settings/agents`, with the model, the skills that run on it, whether it is the default, and doctor's verdict. It needs the `operator` role and exits 0 whatever doctor says of an engine. `--repo` adds the repository's own settings to the org's. A verdict is kept for 60 seconds on the server. `--json` prints the server's answer as it came.
 
 `kojo mcp servers` lists the servers of `settings/mcp` that apply in `--scope` (`org` by default, or `repo:<forge>/<owner>/<name>`), with the tools each `url` server offers now. It needs the `admin` role. A server that cannot be reached shows an error and no tools. The table drops control characters from names and descriptions that servers supply; `--json` prints them as they came. `kojo mcp` without a subcommand serves MCP on stdio.
+
+`kojo mcp logins` lists the login of each server that signs in with OAuth or client credentials, with the columns `SERVER`, `SCOPE`, `STATUS` (`connected`, `not_connected`, `needs_login` or `no_key`), `ACCOUNT`, `BY` (who connected it), `SINCE` and `EXPIRES` (when its token expires), times in UTC. `--scope` is `org` or `repo:<forge>/<owner>/<name>`; without it the command lists the org's logins. Under `Logins without a server:` come the stored logins that no server signs in with any more, with the reason: of every scope without `--scope`, of that scope with it. When `kojo.yaml` has no `secrets.key`, without which no login is kept, the last line says `no secrets key: set secrets.key in kojo.yaml`. The command reads what the server stored and asks no MCP server; it shows no token or secret. `--json` prints the server's answer as it came.
+
+`kojo mcp logout <server>` removes the login of that server kept under `--scope` (`org` by default), or a login without a server, and revokes its tokens at the provider when the provider has a revocation endpoint. It prints whether they were revoked; a login that does not exist exits 1. After that, sessions cannot call the server until an admin connects it again.
+
+Both need the `admin` role. Connecting a server that signs in with OAuth is done in the [dashboard](/docs/manage/dashboard/#coding-agent-engines-and-mcp-servers) (Settings › MCP): the sign-in happens in the admin's browser.
 
 ## Check the deployment
 

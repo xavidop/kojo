@@ -461,6 +461,8 @@ func (m *Manager) Seed(ctx context.Context, b *Boot, forgeHosts []string) error 
 		{ObjImprovement, ImprovementSettings{}},
 		// Empty means the default: reports for public repositories only.
 		{ObjReports, ReportSettings{}},
+		// Empty means the defaults: flags offered, the curator off.
+		{ObjKnowledge, KnowledgeSettings{}},
 		// A plan only when a request asks for one.
 		{ObjPlan, PlanSettings{Mode: PlanOff}},
 		// No team or repository limit until an admin sets one.

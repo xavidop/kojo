@@ -76,6 +76,13 @@ func (f *fakeEval) Start(ctx context.Context, skill, draftID, author string) (st
 
 func newEnv(t *testing.T, mutate func(*config.Boot)) *env {
 	t.Helper()
+	return newEnvWith(t, mutate, nil)
+}
+
+// newEnvWith is newEnv with deps changing the dashboard's Deps before it is
+// built, when it is set.
+func newEnvWith(t *testing.T, mutate func(*config.Boot), deps func(*dashboard.Deps)) *env {
+	t.Helper()
 	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := t.TempDir()
@@ -109,9 +116,13 @@ func newEnv(t *testing.T, mutate func(*config.Boot)) *env {
 	engine := &core.Engine{Store: st, Config: cfg, Skills: resolver, Models: gw, Driver: fake.New(), Forges: forges, DefaultImage: "img", Log: log}
 	ev := &fakeEval{st: st, rate: 1}
 	engine.Evals = ev
-	dash, err := dashboard.New(ctx, dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
+	d := dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
 		Forges: forges, Eval: ev, History: ev, Log: log, Version: "test", Schemas: map[string]json.RawMessage{"kit": json.RawMessage(`{"type":"object"}`)},
-		Doctor: func(context.Context) any { return map[string]any{"ok": true} }})
+		Doctor: func(context.Context) any { return map[string]any{"ok": true} }}
+	if deps != nil {
+		deps(&d)
+	}
+	dash, err := dashboard.New(ctx, d)
 	require.NoError(t, err)
 	srv := httptest.NewServer(dash.Handler())
 	t.Cleanup(srv.Close)
@@ -225,7 +236,10 @@ func TestDevModeAnswersLocalNamesOnly(t *testing.T) {
 		code, body := do("GET", "/api/v1/me", host, "")
 		assert.Equal(t, http.StatusOK, code, "%s: %s", host, body)
 	}
-	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", ""} {
+	// A name is compared by its ASCII letters' case only: strings.EqualFold
+	// takes the long s (U+017F) for s and the Kelvin sign for k.
+	for _, host := range []string{"evil.example", "evil.example:8080", "localhost.evil.example", "127.0.0.1.nip.io:8080", "kojo.test.evil.example", "10.0.0.5:8080", "",
+		"localhoſt:8080", "Kojo.test"} {
 		code, body := do("GET", "/api/v1/me", host, "")
 		assert.Equal(t, http.StatusMisdirectedRequest, code, host)
 		assert.Contains(t, body, "public_url", host)

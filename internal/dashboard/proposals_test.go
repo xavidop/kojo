@@ -52,7 +52,7 @@ func improveRecordings(t *testing.T) string {
 func (e *env) lessons(n int) {
 	e.t.Helper()
 	for i := 1; i <= n; i++ {
-		require.NoError(e.t, e.store.AddMemory(context.Background(), &store.Memory{Skill: "triage", Topic: "labels",
+		require.NoError(e.t, e.store.AddMemory(context.Background(), &store.Memory{Kind: store.MemoryLesson, Skill: "triage", Topic: "labels",
 			Source: store.ReviewSource(i, "ana"), URL: fmt.Sprintf("https://forgejo.test/acme/api/pulls/%d", i),
 			Content: "The triage note should say which label the issue gets."}))
 	}

@@ -164,7 +164,7 @@ func TestPluginsFetchedAtTheirCommit(t *testing.T) {
 	assert.Equal(t, sandbox.Policy{EgressAllow: []string{"github.com"}}, srv.policies[reviewDir],
 		"a public plugin's fetch reaches its host alone")
 	assert.Equal(t, sandbox.Policy{EgressAllow: []string{"git.example.com"}, Credentials: []sandbox.CredentialRef{
-		{Name: "plugins-token", Hosts: []string{"git.example.com"}, Scope: "contents:read", GitFetch: true}}}, srv.policies[lintDir],
+		{Name: "plugins-token", Hosts: []string{"git.example.com"}, Scope: "contents:read", GitFetch: true, Use: sandbox.UsePlugin}}}, srv.policies[lintDir],
 		"a private plugin's fetch has its host and its credential, on git's fetch only")
 	hcs, err := x.h.engine.Credentials().Resolve(context.Background(), id, srv.policies[lintDir].Credentials[0])
 	require.NoError(t, err)

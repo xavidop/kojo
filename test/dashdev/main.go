@@ -1,6 +1,8 @@
 // Command dashdev serves the dashboard against an in-memory store filled
 // with demo data, with no Postgres, no real forge (an in-memory GitHub holds
-// two repositories), no sandbox and no model keys.
+// two repositories), no sandbox and no model keys. The MCP servers that sign
+// in with OAuth do so at a fake authorization server on 127.0.0.1
+// (logins.go), so Connect works.
 // It exists to work on the web UI: `go run ./test/dashdev` and open
 // http://localhost:8088. Everyone is a local admin (dev mode).
 package main
@@ -23,6 +25,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/dashboard"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/skills"
@@ -53,13 +56,14 @@ const recordings = `
     - json: { propose: false, summary: "", skill_md: "", goals_yaml: "", changes: [], reason: "The demo stack has no model: nothing is proposed." }
 `
 
-// noAgents leaves settings/agents and settings/mcp unwritten. kōjō does not
-// seed them, so this is how their pages look on a new install.
+// noAgents leaves settings/agents and settings/mcp unwritten, with no MCP
+// login, secrets key or credential. kōjō does not seed them, so this is how
+// their pages look on a new install.
 var noAgents bool
 
 func main() {
 	listen := flag.String("listen", "localhost:8088", "address to serve the dashboard on")
-	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents and settings/mcp unwritten, as on a new install")
+	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents, settings/mcp and the MCP logins unwritten, as on a new install")
 	flag.Parse()
 	if err := run(*listen); err != nil {
 		fmt.Fprintln(os.Stderr, "dashdev:", err)
@@ -86,6 +90,13 @@ func run(listen string) error {
 		Seed:    config.Seed{Activation: config.Activation{RequireEval: true, MinEvalPassRate: 0.7}},
 	}
 	boot.ApplyDefaults()
+	var demo *loginDemo
+	if !noAgents {
+		if demo, err = startLogins(boot); err != nil {
+			return err
+		}
+		defer demo.Close()
+	}
 	gw, err := models.New(ctx, models.Options{Config: boot.Models, Logger: log, Getenv: func(string) string { return "" }})
 	if err != nil {
 		return err
@@ -117,12 +128,28 @@ func run(listen string) error {
 	if err := seedFactory(ctx, engine, st, cfg, github); err != nil {
 		return err
 	}
+	// After the factory's: it needs the in-memory GitHub and the engine,
+	// which approves two of its proposals.
+	if err := seedKnowledge(ctx, engine, st, cfg, github); err != nil {
+		return err
+	}
+	// One resolver of named credentials and MCP logins, as a server has:
+	// the dashboard's routes and the stand-in for the tool list use it.
+	logins, err := mcplogin.FromBoot(boot, st, log)
+	if err != nil {
+		return err
+	}
+	if demo != nil {
+		if err := demo.seed(ctx, cfg, st, logins); err != nil {
+			return err
+		}
+	}
 	go func() { _ = cfg.Run(ctx) }()
 	// The engine's workers are not started: the seeded sessions stay as they
 	// are, and sessions created from the UI stay queued.
 
 	dash, err := dashboard.New(ctx, dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
-		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(),
+		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(), Logins: logins,
 		Doctor: func(context.Context) any {
 			return map[string]any{"ok": false, "checks": []map[string]string{
 				{"name": "database", "status": "ok", "detail": "in-memory demo store"},
@@ -134,7 +161,7 @@ func run(listen string) error {
 		return err
 	}
 	log.Info("dashboard demo", "url", "http://"+listen)
-	handler, err := fakeAgentAPI(dash.Handler(), cfg)
+	handler, err := fakeAgentAPI(dash.Handler(), cfg, boot, logins, demo)
 	if err != nil {
 		return err
 	}
@@ -533,6 +560,26 @@ func seedProposals(ctx context.Context, st store.Store, cfg *config.Manager, rep
 		{Ref: "E4", Kind: store.EvidencePullRequest, Repo: repo, Number: 416, URL: "https://github.com/acme/api/pull/416",
 			At: now.Add(-72 * time.Hour), Text: "pull request #416 of github/acme/api was merged only after a person pushed commits to it"},
 	}
+	// A flag a run of fix-bug raised about the skill itself, and what people
+	// said to its sessions: the evidence self-improvement reads besides the
+	// critic's verdicts, lessons and pull requests.
+	skillFlag := &store.Flag{Scope: store.ScopeOrg, Repo: repo, Skill: "fix-bug", SessionID: ses, RequestKind: store.KindMention, Engine: "kojo",
+		Kind: "wrong", About: store.FlagAboutSkill, Subject: "fix-bug", CreatedAt: now.Add(-30 * time.Hour),
+		What:       "The instructions say to run the package's tests only; the fix to internal/shared broke two other packages.",
+		Correction: "Run go test ./... when a shared helper changes."}
+	if err := st.AddFlag(ctx, skillFlag); err != nil {
+		return err
+	}
+	evidence = append(evidence,
+		store.Evidence{Ref: "E5", Kind: store.EvidenceFlag, FlagID: skillFlag.ID, SessionID: ses, Repo: repo, At: skillFlag.CreatedAt, Text: skillFlag.What},
+		store.Evidence{Ref: "E6", Kind: store.EvidenceMessage, SessionID: ses, Repo: repo, At: now.Add(-29 * time.Hour),
+			Text: "Run the whole module's tests: that helper is used everywhere."},
+		store.Evidence{Ref: "E7", Kind: store.EvidencePlanRevision, SessionID: ses, Repo: repo, At: now.Add(-60 * time.Hour),
+			Text: "Add internal/billing's tests to the plan before you change the helper."},
+		store.Evidence{Ref: "E8", Kind: store.EvidenceFollowUp, SessionID: ses, Repo: repo, Number: 431, At: now.Add(-80 * time.Hour),
+			Text: "@kojo the billing tests fail now, run them too"},
+		store.Evidence{Ref: "E9", Kind: store.EvidenceTrace, SessionID: ses, Repo: repo, At: now.Add(-10 * time.Hour),
+			Text: "3 of the last 5 runs tested one package, then failed the goal check \"module tests pass\"."})
 	cases := func(race bool) []store.EvalCase {
 		return []store.EvalCase{{Name: "off-by-one", Passed: true, Attempts: 1, CostUSD: 0.4, Similarity: 0.82},
 			{Name: "nil-map", Passed: true, Attempts: 2, CostUSD: 0.7, Similarity: 0.61},
@@ -563,8 +610,8 @@ func seedProposals(ctx context.Context, st store.Store, cfg *config.Manager, rep
 	p := &store.Proposal{Scope: store.ScopeOrg, Skill: "fix-bug", Status: store.ProposalReady, Trigger: "schedule", BaseFiles: base, Files: files,
 		Summary: "Run the whole module's tests when a fix touches a shared helper, and allow one more attempt for it.",
 		Rationale: []store.ProposalChange{
-			{Change: "Tell the agent to run the whole module's test suite when it changes a shared helper.", Evidence: []string{"E1", "E2", "E3"}},
-			{Change: "Raise max_attempts from 3 to 4: the module's suite takes longer to get right.", Evidence: []string{"E2", "E4"}},
+			{Change: "Tell the agent to run the whole module's test suite when it changes a shared helper.", Evidence: []string{"E1", "E2", "E3", "E5", "E6", "E9"}},
+			{Change: "Raise max_attempts from 3 to 4: the module's suite takes longer to get right.", Evidence: []string{"E2", "E4", "E7", "E8"}},
 		},
 		Evidence: evidence, Loosens: []string{"max_attempts raised from 3 to 4"}, Measured: true,
 		EvalRunID: mine.ID, BaselineRunID: baseline.ID, PassRate: mine.PassRate, BaselinePassRate: baseline.PassRate,

@@ -59,7 +59,7 @@ Tokens are listed under `server.auth.tokens` in `kojo.yaml`, each with one role.
 | `viewer` | Read everything: sessions and their steps, skills, drafts, config and its history, schedules, evals, memory, the audit log |
 | `skill:edit` | Also create, edit, test and eval skill drafts |
 | `operator` | Also start, message and cancel sessions, activate drafts, change models, repositories and schedules, roll those back, and manage memory |
-| `admin` | Also change merge policy, egress limits, the limits per team and repository, the activation policy, the skills source and access, and export and apply the whole config |
+| `admin` | Also change merge policy, egress limits, the limits per team and repository, the activation policy, the skills source and access, export and apply the whole config, list and remove MCP servers' logins, and list the names of `kojo.yaml`'s credentials |
 
 A tool the role does not cover answers with the API's `403` and changes nothing. Each tool carries the MCP hints for read-only and destructive operations, so a client can ask before it runs one that changes something.
 
@@ -132,6 +132,18 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_proposal_start` | `skill` (required), `scope` | Asks kōjō to propose a change to one skill now. Refused when self-improvement is off for it, the evidence is below the threshold, or it has an open proposal. | `operator` |
 | `kojo_proposal_reject` | `id` (required), `reason` | Turns a proposal down and deletes its draft. The reason is kept so the same change is not proposed again. | `operator` |
 
+### Team knowledge
+
+The flags skill runs raise about the knowledge they were given, and the curator's proposals to change [team memory](/docs/memory/). No tool approves or rejects a curator's proposal: that needs a person signed in to the dashboard, and an MCP client acts with an API token.
+
+| Tool | Input | Does | Role |
+|---|---|---|---|
+| `kojo_knowledge_flags` | `scope`, `repo`, `skill`, `status` (`open`, `used`, `dismissed`, `expired`), `about` (`skill`, `memory`, `repository`, `source`, `other`), `limit` | Lists flags, newest first: what is missing, wrong or outdated, what it names, and the session that raised it. | `viewer` |
+| `kojo_knowledge_flag_dismiss` | `id`, `reason` (both required) | Closes an open flag without changing team memory. The reason is kept with the flag. | `operator` |
+| `kojo_knowledge_proposals` | `scope`, `status`, `open`, `limit` | Lists the curator's proposals, newest first, with their status and operations. | `viewer` |
+| `kojo_knowledge_proposal` | `id` (required) | Gets one proposal with every team memory and flag its operations and evidence name, retired ones included. | `viewer` |
+| `kojo_knowledge_curate` | `scope` (default `org`) | Asks the curator for a proposal on one scope now. Refused when the curator is off for the scope, its repository is not enabled, or the scope has an open proposal. | `operator` |
+
 ### Runtime config
 
 | Tool | Input | Does | Role |
@@ -158,10 +170,11 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_eval_start` | `skill`, `engine` | Runs a skill against its eval fixtures in the background. | `skill:edit` |
 | `kojo_eval_history` | `skill`, `repo`, `test_cmd`, `limit` (required), `since`, `engine` | Starts an [eval from the repository's history](/docs/evals/#evals-from-your-own-history): mines merged pull requests and checks each case in a sandbox. No model runs; the run stops `validated` with its cost bound. | `operator` |
 | `kojo_eval_confirm` | `id`, `max_cost_usd` | Runs the valid cases of a validated history eval on live models. `max_cost_usd` is the bound the run reported; nothing starts if the bound is now higher. | `operator` |
-| `kojo_memory` | `query`, `repo`, `scope` (`team`, `mine`, `all`), `person`, `skill`, `source`, `limit` | Searches or lists [memory](/docs/memory/): the team's by default, your own with `scope: mine`. `source: "review:"` lists the lessons learned from reviews. | `viewer`; `admin` for another person's |
-| `kojo_memory_add` | `topic`, `content` (required), `repo`, `scope` (`team`, `personal`) | Saves a memory, for the team or for yourself. | `operator` for the team; any role for your own |
+| `kojo_memory` | `query`, `repo`, `scope` (`team`, `mine`, `all`), `person`, `skill`, `source`, `kind` (`fact`, `procedure`, `lesson`, `source`), `server`, `retired`, `limit` | Searches or lists [memory](/docs/memory/): the team's by default, your own with `scope: mine`. `source: "review:"` lists the lessons learned from reviews. A memory saved without a kind is listed only when `kind` is left out. Notes on MCP servers are listed only with `kind: source` or with `server`, which implies it (another `kind` with `server` is refused); retired memories only with `retired: true`. A search finds neither, so `query` is refused with them. | `viewer`; `admin` for another person's |
+| `kojo_memory_add` | `topic`, `content` (required), `repo`, `scope` (`team`, `personal`), `kind` (`fact`, `procedure`, `source`), `server` | Saves a memory, for the team or for yourself. Without `kind` the memory has none. With `kind: source` it is the team's note on `server`, a server of the scope's `settings/mcp`, at most 2,000 bytes; it replaces the scope's live note on that server, which is retired. Refused for a repository that keeps that note in a `.factory/memory` file. | `operator` for the team; any role for your own |
 | `kojo_memory_delete` | `id` | Deletes a memory. | `operator` for a team memory; the owner or an `admin` for a personal one |
 | `kojo_memory_erase` | `person` (required) | Deletes every personal memory of one person. | The person themselves, or `admin` |
+| `kojo_memory_restore` | `id` (required) | Makes a retired team memory live again. A note on a server is refused while the scope has another live note on it. | `operator` |
 | `kojo_audit` | `actor`, `action`, `session`, `since`, `until`, `before`, `limit` | Reads the audit log. | `viewer` |
 
 ### The deployment
@@ -176,6 +189,9 @@ The changes kōjō proposes to its own skills ([Self-improvement](/docs/self-imp
 | `kojo_users` | none | Lists the people who signed in, with their roles. | `admin` |
 | `kojo_agents` | `repo` (optional) | Lists the coding-agent engines that apply to the org, or to the repository: `kojo` and each configured CLI, with its skills, whether it is the default, and doctor's verdict. A verdict is kept for 60 seconds. | `operator` |
 | `kojo_mcp_servers` | `scope` (optional: `org` or `repo:forge/owner/name`) | Lists the external MCP servers that apply in the scope, with the tools each `url` server offers now. A server that cannot be reached has no tools and an error. Credentials are not shown. | `admin` |
+| `kojo_mcp_logins` | `scope` (optional: `org` or `repo:forge/owner/name`) | Lists the login of each MCP server of the scope that signs in with OAuth or client credentials, with its status (`connected`, `not_connected`, `needs_login` or `no_key`); the stored logins no server signs in with any more, with the reason (of every scope when `scope` is left out); and whether `kojo.yaml` sets `secrets.key`. It reads what kōjō stored, asks no server, and shows no token or secret. | `admin` |
+| `kojo_mcp_login_remove` | `server` (required), `scope` (`org` by default) | Removes the login of an MCP server, or a login without a server, and revokes its tokens at the provider when the provider has a revocation endpoint. The answer says whether they were revoked. | `admin` |
+| `kojo_credentials` | none | Lists the names, types and hosts of `kojo.yaml`'s credentials, never a value. | `admin` |
 | `kojo_doctor` | none | Runs the deployment checks on the server and returns the report. | `operator` |
 
 ## What it looks like in use
@@ -207,6 +223,7 @@ Changing a setting is two calls: read the object, send it back with the change. 
 ## What MCP does not do
 
 - Sign-in. The token comes from `kojo.yaml`; MCP has no OIDC flow.
-- Approvals of the merge policy. A merge or a pull request that waits for a person is decided in chat, and a skill proposal kōjō made is approved in the dashboard. A session's [plan](/docs/plan-first/) is the exception: `kojo_plan_approve` and `kojo_plan_decline` decide it.
+- Connecting an MCP server that signs in with OAuth. An admin does it in the [dashboard](/docs/manage/dashboard/#coding-agent-engines-and-mcp-servers) (Settings › MCP), because the sign-in happens in that admin's browser and comes back to it. `kojo_mcp_logins` shows the login, and `kojo_mcp_login_remove` removes it.
+- Approvals of the merge policy. A merge or a pull request that waits for a person is decided in chat, a skill proposal kōjō made is approved in the dashboard, and so is a curator's proposal to change team memory, approved or rejected by a person signed in. A session's [plan](/docs/plan-first/) is the exception: `kojo_plan_approve` and `kojo_plan_decline` decide it.
 - Setup. `kojo setup`, `kojo migrate` and `kojo config validate` work on a machine, not through a running server, so they stay in the [CLI](/docs/cli/).
 - A session's report page as a file. `GET /api/v1/sessions/{id}/report` is a download, like the audit export; use `kojo sessions report --html`, or open a link `kojo_session_report_link` made.

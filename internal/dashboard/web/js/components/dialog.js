@@ -2,6 +2,7 @@
 // restores focus to the opener.
 
 import { h, uid } from '../dom.js';
+import { appLink, landed, navigate } from '../router.js';
 
 /**
  * Opens a modal form. onSubmit may return a promise; while it runs the
@@ -36,6 +37,23 @@ export function openDialog({ title, body, submitLabel = 'Save', cancelLabel = 'C
     }
   });
   dlg.addEventListener('close', () => dlg.remove());
+  // A link to another page of the dashboard, which the router follows in
+  // place (the router's own rule, appLink), takes the dialog away with the
+  // page it was opened on, once the page has changed: a page with unsaved
+  // changes whose person stays keeps its dialog. The new page drew while
+  // the dialog made it inert, so it could not take focus, and closing
+  // gives focus back to an opener that is gone: landed() then puts it on
+  // the new page's heading, as a navigation without a dialog does.
+  dlg.addEventListener('click', (e) => {
+    const to = appLink(e, window.location.href);
+    if (!to) return;
+    e.preventDefault();
+    navigate(to).then((went) => {
+      if (!went) return;
+      dlg.close();
+      landed();
+    });
+  });
   document.body.append(dlg);
   dlg.showModal();
   return dlg;

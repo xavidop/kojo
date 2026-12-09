@@ -546,6 +546,37 @@ func TestAToolLeftOutOfTheListingIsNotCallable(t *testing.T) {
 	assert.Equal(t, "refused", audit[0]["outcome"])
 }
 
+// A tool the listing does not offer is refused with its name scrubbed and
+// then cut to the 64 characters a name may have: a credential that
+// straddles the 64th character is in neither the step's error nor the
+// tool error the model gets. The call's own name is the model's words, as
+// its turn holds them.
+func TestARefusedToolsNameIsScrubbedBeforeItIsCut(t *testing.T) {
+	tool := strings.Repeat("a", 50) + linearSecret
+	l := newLinearServer(t)
+	h, mw := mcpHarness(t, `
+- purpose: subagent:read-linear
+  turns:
+    - tool_calls:
+        - { name: linear__`+tool+`, input: {} }
+    - text: "It is not there."
+`, l, config.MCPServer{Tools: []string{"*"}, Skills: []string{"*"}})
+
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	steps := toolSteps(h, id, "linear__"+tool)
+	require.Len(t, steps, 1)
+	assert.Contains(t, steps[0].Error, "tool "+strings.Repeat("a", 50)+"[redacted] is not offered")
+	assert.NotContains(t, steps[0].Error, "lin_api", "no part of the credential is in the step's error")
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 2)
+	result := toolResult(reqs[1], "linear__"+tool)
+	assert.Contains(t, result, "[redacted] is not offered")
+	assert.NotContains(t, result, "lin_api", "nor in the tool error the model gets")
+}
+
 // A server that forgot the session answers the client's next request with
 // a 404 (sdk.ErrSessionMissing), and the session stays unusable: the run's
 // connection is made again once, and the call goes through.
@@ -731,6 +762,44 @@ func TestACommandServersAnswerIsScrubbedOfItsCredential(t *testing.T) {
 	steps := toolSteps(h, id, "local__env")
 	require.Len(t, steps, 1)
 	assert.NotContains(t, string(steps[0].Output), secret, "nor is it stored with the step")
+}
+
+// An answer longer than the server's max_result_bytes is scrubbed before
+// it is cut: a credential that the cut would split is taken out whole, so
+// no first part of it is kept.
+func TestAnAnswerIsScrubbedBeforeItIsCut(t *testing.T) {
+	const secret = "local-key-SECRET-42"
+	h, mw := localHarness(t, `
+- purpose: subagent:local-tools
+  turns:
+    - tool_calls:
+        - { name: local__env, input: { name: UPSTREAM } }
+    - text: "The host sent the key back."
+`, secret)
+	// The cut falls ten bytes into the credential: 100 bytes before it,
+	// then the marker of a cut result.
+	pad := strings.Repeat("x", 100)
+	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"local": {Command: []string{fakeagent(t), "mcp-server"},
+			Env: map[string]config.MCPEnv{"TOKEN": {Credential: "local-key", Hosts: []string{"api.example.com"}},
+				"UPSTREAM": {Value: pad + secret + strings.Repeat("y", 100)}},
+			Egress: []string{"api.example.com"}, Tools: []string{"*"}, Skills: []string{"local-tools"},
+			MaxResultBytes: len(pad) + 10 + len("\n[result truncated]")},
+	}}, "test", "")
+	require.NoError(t, err)
+	id := submitLocal(t, h)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	reqs := mw.requests("subagent:local-tools")
+	require.Len(t, reqs, 2)
+	answer := toolResult(reqs[1], "local__env")
+	assert.Contains(t, answer, pad, "the call went through")
+	assert.Contains(t, answer, "[result truncated]", "the answer was cut")
+	assert.NotContains(t, answer, secret[:10], "no first part of the credential is kept")
+	steps := toolSteps(h, id, "local__env")
+	require.Len(t, steps, 1)
+	assert.NotContains(t, string(steps[0].Output), secret[:10], "nor is it stored with the step")
 }
 
 // A command server that exits between two calls leaves its client closed

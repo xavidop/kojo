@@ -107,6 +107,16 @@ services:
   # allowlist with it.
   kojo-proxy:
     <<: *kojo
+    environment:
+      <<: *kojo-env
+      # Not the stack's secrets key, which .env.dev holds: the proxy seals
+      # nothing and is on the sandbox network, so it must not have the key.
+      # kojo.dev.yaml names the variable, and kōjō refuses a file whose
+      # variable is unset or empty, so the proxy gets this placeholder, which
+      # wins over env_file. It is too short to be a key: the server's loader
+      # refuses it (secrets.key needs 32 bytes); the proxy's reads only
+      # sandbox.proxy.
+      KOJO_SECRETS_KEY: not-a-key
     command: ["proxy", "-f", "/etc/kojo/kojo.yaml"]
     volumes:
       - ./kojo.dev.yaml:/etc/kojo/kojo.yaml:ro

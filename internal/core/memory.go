@@ -95,7 +95,8 @@ func requester(ms config.MemorySettings, req store.Request) string {
 func limitKey(personKey string) string { return strings.TrimPrefix(personKey, "email:") }
 
 // memorySearch is the memory_search tool: team memory and, when the session
-// has a person, that person's own. Each hit says which it is.
+// has a person, that person's own. Each hit says which it is, and carries
+// the memory's ID, which flag_knowledge names a memory by.
 func (r *run) memorySearch(ctx context.Context, query string) (any, error) {
 	hits, err := r.searchMemory(ctx, query, 5)
 	if err != nil {
@@ -103,9 +104,12 @@ func (r *run) memorySearch(ctx context.Context, query string) (any, error) {
 	}
 	out := make([]map[string]any, 0, len(hits))
 	for _, h := range hits {
-		m := map[string]any{"topic": h.Topic, "content": h.Content, "source": h.Source, "scope": scopeTeam}
+		m := map[string]any{"id": h.ID, "topic": h.Topic, "content": h.Content, "source": h.Source, "scope": scopeTeam}
 		if h.Person != "" {
 			m["scope"] = scopePersonal
+		}
+		if h.Kind != "" {
+			m["kind"] = h.Kind
 		}
 		if h.Skill != "" {
 			m["skill"] = h.Skill
@@ -120,7 +124,7 @@ func (r *run) searchMemory(ctx context.Context, query string, k int) ([]store.Me
 		return nil, errors.New("query is required")
 	}
 	q := store.MemoryQuery{Repo: r.ses.Repo, Person: r.person(), Text: query, K: r.historyMemoryK(k)}
-	if vecs, err := r.e.Models.Embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
+	if vecs, err := r.e.embed(ctx, []string{query}); err == nil && len(vecs) == 1 {
 		q.Embedding = vecs[0]
 	}
 	hits, err := r.e.Store.SearchMemory(ctx, q)
@@ -186,7 +190,7 @@ func (r *run) saveMemory(ctx context.Context, scope, topic, content, skill strin
 		m.Repo, m.Skill = r.ses.Repo, skill
 		note = "Saved to team memory. Every later session on this repository can see it."
 	}
-	if vecs, err := r.e.Models.Embed(ctx, []string{content}); err == nil && len(vecs) == 1 {
+	if vecs, err := r.e.embed(ctx, []string{content}); err == nil && len(vecs) == 1 {
 		m.Embedding = vecs[0]
 	}
 	if err := r.e.Store.AddMemory(ctx, m); err != nil {

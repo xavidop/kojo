@@ -164,9 +164,10 @@ func TestBridgeServesKojoTools(t *testing.T) {
 
 	list, err := cs.ListTools(ctx, nil)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{skills.ToolSetOutput, skills.ToolMemorySearch}, toolNames(list),
+	assert.ElementsMatch(t, []string{skills.ToolSetOutput, skills.ToolMemorySearch, skills.ToolFlagKnowledge}, toolNames(list),
 		"the CLI's own tools replace the workspace tools")
-	assert.Equal(t, []string{skills.ToolSetOutput, skills.ToolMemorySearch}, b.tools, "in the skill's order")
+	assert.Equal(t, []string{skills.ToolSetOutput, skills.ToolMemorySearch, skills.ToolFlagKnowledge}, b.tools,
+		"in the skill's order, then the flag tool the core gives")
 	for _, tool := range list.Tools {
 		info, _ := skills.ToolByName(tool.Name)
 		assert.Equal(t, info.Description, tool.Description, "%s is described as for kōjō's model", tool.Name)
@@ -215,7 +216,7 @@ func TestBridgeOffersFollowUpTools(t *testing.T) {
 	b, _ := openTestBridge(t, a)
 	list, err := cliSession(t, b).ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{skills.ToolSetOutput, skills.ToolReviewComments, skills.ToolCheckRuns}, toolNames(list))
+	assert.ElementsMatch(t, []string{skills.ToolSetOutput, skills.ToolReviewComments, skills.ToolCheckRuns, skills.ToolFlagKnowledge}, toolNames(list))
 }
 
 func TestBridgeRefusesWorkspaceTools(t *testing.T) {
@@ -342,14 +343,14 @@ func TestBridgeServesMCPTools(t *testing.T) {
 
 	list, err := cs.ListTools(ctx, nil)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{skills.ToolSetOutput, "linear__get_issue", "linear__whoami"}, toolNames(list),
+	assert.ElementsMatch(t, []string{skills.ToolSetOutput, skills.ToolFlagKnowledge, "linear__get_issue", "linear__whoami"}, toolNames(list),
 		"only the tools settings/mcp lists")
 	// The CLI's model reads the same fenced descriptions and structure-only
 	// schemas as kōjō's own.
 	defs, _ := a.mcp.defs(ctx)
 	for _, tool := range list.Tools {
 		i := slices.IndexFunc(defs, func(d models.ToolDef) bool { return d.Name == tool.Name })
-		if tool.Name == skills.ToolSetOutput {
+		if tool.Name == skills.ToolSetOutput || tool.Name == skills.ToolFlagKnowledge {
 			continue
 		}
 		require.GreaterOrEqual(t, i, 0, tool.Name)

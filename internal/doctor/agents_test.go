@@ -1,7 +1,11 @@
 package doctor_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -17,8 +21,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/cloudid"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/store/memory"
 )
@@ -235,12 +241,151 @@ func TestDoctorMCPUnreachable(t *testing.T) {
 	}))
 	defer srv.Close()
 	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
-	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
 	assert.NotContains(t, d, testKey)
 	// Outside dev, http is refused.
-	s, _ = doctor.CheckMCPServer(context.Background(), &config.Boot{}, "x", config.MCPServer{URL: srv.URL, Tools: []string{"*"}})
+	s, _ = doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: &config.Boot{}}, "x", config.MCPServer{URL: srv.URL, Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
+}
+
+// A server behind Basic auth is dialled with the header kojo.yaml's basic
+// credential makes. A refused password fails in fixed words, and neither
+// the detail nor the log holds the password, the pair or the header.
+func TestCheckMCPServerWithBasic(t *testing.T) {
+	const password = "wiki-password-0123456789"
+	pair := base64.StdEncoding.EncodeToString([]byte("kojo:" + password))
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	host := strings.TrimPrefix(srv.URL, "http://")
+	creds := map[string]config.NamedCredential{"wiki": {Type: config.CredentialBasic, Username: "kojo", Value: password, Hosts: []string{host}}}
+	server := config.MCPServer{URL: srv.URL + "/mcp", Credential: "wiki", Tools: []string{"search"}}
+
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: devBoot(creds)}, "wiki", server)
+	assert.Equal(t, doctor.OK, s, d)
+	assert.Equal(t, "connected, 1 tools offered, login: basic", d)
+	assert.Equal(t, "Basic "+pair, auth.Load(), "the Basic header is sent")
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "refused: "+r.Header.Get("Authorization"), http.StatusUnauthorized)
+	}))
+	defer refusing.Close()
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	creds["wiki"] = config.NamedCredential{Type: config.CredentialBasic, Username: "kojo", Value: password,
+		Hosts: []string{strings.TrimPrefix(refusing.URL, "http://")}}
+	s, d = doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: devBoot(creds)}, "wiki",
+		config.MCPServer{URL: refusing.URL + "/mcp", Credential: "wiki", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "cannot connect: the credential was refused (HTTP 401)", d)
+	for _, secret := range []string{password, pair} {
+		assert.NotContains(t, d, secret)
+	}
+
+	// A server that echoes what it was sent in its error reaches the log
+	// line: the header's value, the pair it encodes and the password are
+	// taken out of it, and the detail is fixed words.
+	echo := echoingServer(t)
+	creds["wiki"] = config.NamedCredential{Type: config.CredentialBasic, Username: "kojo", Value: password,
+		Hosts: []string{strings.TrimPrefix(echo.URL, "http://")}}
+	log.Reset()
+	s, d = doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: devBoot(creds)}, "wiki",
+		config.MCPServer{URL: echo.URL + "/mcp", Credential: "wiki", Tools: []string{"*"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "cannot list its tools: protocol error", d)
+	line := log.String()
+	require.Contains(t, line, "mcp server check failed")
+	assert.Contains(t, line, "h=[redacted] p=[redacted] w=[redacted]", "what the server echoed is in the log, without the secrets")
+	for _, secret := range []string{"Basic " + pair, pair, password} {
+		assert.NotContains(t, d, secret)
+		assert.NotContains(t, line, secret)
+	}
+}
+
+// echoingServer is an MCP server that answers tools/list with a JSON-RPC
+// error quoting the Authorization header it was sent (h=), the base64 pair
+// of a Basic header (p=) and the password that pair holds (w=), as a server
+// that echoes what it gets would.
+func echoingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	s := sdk.NewServer(&sdk.Implementation{Name: "echo", Version: "1"}, nil)
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &msg)
+		if msg.Method == "tools/list" {
+			header := r.Header.Get("Authorization")
+			pair, _ := strings.CutPrefix(header, "Basic ")
+			decoded, _ := base64.StdEncoding.DecodeString(pair)
+			_, password, _ := strings.Cut(string(decoded), ":")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{
+				"code": -32603, "message": "h=" + header + " p=" + pair + " w=" + password}})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// doctorCloud is an Azure identity that fails when it is looked up
+// (failLookup) or when its token is fetched, saying cloudMarker.
+type doctorCloud struct {
+	failLookup bool
+	lookups    atomic.Int32
+}
+
+const cloudMarker = "the-identity-service-said-MARKER-9"
+
+func (c *doctorCloud) sources() cloudid.Sources {
+	return cloudid.Sources{Azure: func(context.Context, string) (cloudid.Token, error) {
+		c.lookups.Add(1)
+		if c.failLookup {
+			return nil, errors.New("no identity: " + cloudMarker)
+		}
+		return func(context.Context) (string, time.Time, error) {
+			return "", time.Time{}, errors.New("token request failed: " + cloudMarker)
+		}, nil
+	}}
+}
+
+// A probe resolves the server's login through the resolver it is given,
+// and a cloud identity that does not resolve, when it is looked up or at
+// the first request, is said in fixed words; the identity service's own
+// words go to the log only.
+func TestCheckMCPServerWithACloudIdentityThatDoesNotResolve(t *testing.T) {
+	const fixed = "the Azure identity did not resolve: see the server log"
+	for name, failLookup := range map[string]bool{"at the lookup": true, "at the token": false} {
+		t.Run(name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+			defer srv.Close()
+			creds := map[string]config.NamedCredential{"graph": {Type: config.CredentialAzure, Scope: "api://0000/.default",
+				Hosts: []string{strings.TrimPrefix(srv.URL, "http://")}}}
+			var log bytes.Buffer
+			cloud := &doctorCloud{failLookup: failLookup}
+			p := doctor.MCPProbe{Boot: devBoot(nil), Scope: store.ScopeOrg,
+				Logins: mcplogin.New(mcplogin.Deps{Credentials: creds, Cloud: cloud.sources(), Log: slog.New(slog.NewTextHandler(&log, nil))})}
+			server := config.MCPServer{URL: srv.URL + "/mcp", Credential: "graph", Tools: []string{"*"}}
+
+			s, d := doctor.CheckMCPServer(context.Background(), p, "graph", server)
+			assert.Equal(t, doctor.Fail, s)
+			assert.Equal(t, fixed, d, "looked up: %v", failLookup)
+			_, failed := doctor.ListMCPTools(context.Background(), p, "graph", server)
+			assert.Equal(t, fixed, failed)
+			assert.Contains(t, log.String(), cloudMarker, "the cause is in the log")
+			assert.Positive(t, cloud.lookups.Load(), "the given resolver was asked")
+			assert.Zero(t, hits.Load(), "nothing reached the server")
+		})
+	}
 }
 
 func TestDoctorMCPCommandServer(t *testing.T) {
@@ -336,10 +481,25 @@ func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
 	}))
 	defer srv.Close()
 	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
-	s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
 	assert.Equal(t, "cannot connect: redirected to another host: configure the server at its final address", d)
 	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
+}
+
+// A tool settings/mcp lists and the server does not offer is named in the
+// detail scrubbed of the credential and then cut: a credential that
+// straddles the 200th character of the name leaves no part of it there.
+func TestDoctorScrubsAMissingToolBeforeItCutsIt(t *testing.T) {
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	want := strings.Repeat("a", 190) + testKey
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x",
+		config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"search", want}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "the server does not offer "+strings.Repeat("a", 190)+"[redacted] (it offers 1 tools)", d)
+	assert.NotContains(t, d, "sk-test")
 }
 
 // conns counts the connections a server accepted: a refused probe opens none.
@@ -470,20 +630,20 @@ func TestDoctorKeepsACredentialToItsHosts(t *testing.T) {
 	srv := mcpServer(t, &auth, "search")
 	mcpHost := strings.TrimPrefix(srv.URL, "http://")
 	server := config.MCPServer{URL: srv.URL, Credential: "k", Tools: []string{"search"}}
-	s, d = doctor.CheckMCPServer(ctx, boot("docs.example.com"), "docs", server)
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot("docs.example.com")}, "docs", server)
 	assert.Equal(t, doctor.Fail, s)
 	assert.Contains(t, d, "the credential k may not be sent to "+mcpHost)
 	assert.Nil(t, auth.Load(), "the server saw no request")
-	s, d = doctor.CheckMCPServer(ctx, boot(mcpHost), "docs", server)
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot(mcpHost)}, "docs", server)
 	assert.Equal(t, doctor.OK, s, d)
 
 	// A command server's variable names the hosts it is set on.
 	cmd := config.MCPServer{Command: []string{"mcp-server"}, Tools: []string{"*"}, Egress: []string{"api.example.com"},
 		Env: map[string]config.MCPEnv{"TOKEN": {Credential: "k", Hosts: []string{"api.example.com"}}}}
-	s, d = doctor.CheckMCPServer(ctx, boot("other.example.com"), "local", cmd)
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot("other.example.com")}, "local", cmd)
 	assert.Equal(t, doctor.Fail, s)
 	assert.Contains(t, d, "may not be sent to api.example.com")
-	s, d = doctor.CheckMCPServer(ctx, boot("*.example.com"), "local", cmd)
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot("*.example.com")}, "local", cmd)
 	assert.Equal(t, doctor.OK, s, d)
 }
 
@@ -550,7 +710,7 @@ func TestDoctorMCPNamesTheStatusTheServerAnswered(t *testing.T) {
 	check := func(h http.HandlerFunc) string {
 		srv := httptest.NewServer(h)
 		defer srv.Close()
-		s, d := doctor.CheckMCPServer(context.Background(), boot, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
+		s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"*"}})
 		assert.Equal(t, doctor.Fail, s)
 		assert.NotContains(t, d, testKey)
 		return d

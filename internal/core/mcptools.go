@@ -6,19 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -66,7 +67,7 @@ func isMCPTool(name string) bool { return strings.Contains(name, mcpSep) }
 
 // mcpSet is the MCP servers of one subagent run: those of settings/mcp its
 // skill may use. A url server is reached from kōjō's process with its
-// credential's header; a command server runs in the run's sandbox, which
+// login (internal/mcplogin); a command server runs in the run's sandbox, which
 // only ever sees placeholders. Each is connected when the run first needs
 // it and kept for the run; close ends them. It is safe for concurrent use.
 type mcpSet struct {
@@ -112,10 +113,13 @@ type mcpSet struct {
 	unsure bool
 }
 
-// mcpConn is one server's connection; mu serializes dialing it.
+// mcpConn is one server's connection; mu serializes dialing it. login is
+// the url server's login once its dial resolved it: what redact takes out
+// of a text about the server, read without mu, which a dial holds.
 type mcpConn struct {
 	mu     sync.Mutex
 	client *mcpclient.Client
+	login  atomic.Pointer[mcplogin.Login]
 }
 
 // mcpFor returns the MCP servers a's skill may use, not yet connected. It is
@@ -170,7 +174,8 @@ func (m *mcpSet) offers() bool { return m != nil && len(m.servers) > 0 }
 
 // mcpCredentials are the credentials the command servers sk may use name
 // in their env, each on the hosts its entries give. A dry run starts no
-// server, a name kojo.yaml's credentials do not hold starts none (dial
+// server, a name kojo.yaml's credentials do not hold, a type an env
+// cannot take or a host the credential is not for starts none (dial
 // refuses it), and neither does a workspace holding a fork's code (fork,
 // asked only when a credential is in play), so none of these has any.
 func (r *run) mcpCredentials(sk *skills.Skill, fork func() bool) []sandbox.CredentialRef {
@@ -178,12 +183,16 @@ func (r *run) mcpCredentials(sk *skills.Skill, fork func() bool) []sandbox.Crede
 		return nil
 	}
 	var out []sandbox.CredentialRef
+	logins := r.e.logins()
 	for _, srv := range r.mcpServers(sk) {
 		if len(srv.Command) == 0 {
 			continue
 		}
 		for _, c := range serverCredentials(srv) {
-			if _, ok := r.e.NamedCredentials[c.Name]; ok {
+			// The name, the type and the hosts, as dial asks them: a reference
+			// the dial refuses is no route of the sandbox, whose driver would
+			// refuse the whole sandbox for it, the other servers with it.
+			if _, err := logins.Credential(c.Use, c.Name, c.Hosts...); err == nil {
 				out = mergeCredential(out, c)
 			}
 		}
@@ -234,7 +243,7 @@ func serverCredentials(srv config.NamedMCPServer) []sandbox.CredentialRef {
 	var out []sandbox.CredentialRef
 	for _, n := range names {
 		if v := srv.Env[n]; v.Credential != "" {
-			out = mergeCredential(out, sandbox.CredentialRef{Name: v.Credential, Hosts: v.Hosts})
+			out = mergeCredential(out, sandbox.CredentialRef{Name: v.Credential, Hosts: v.Hosts, Use: sandbox.UseCommandEnv})
 		}
 	}
 	return out
@@ -317,28 +326,41 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 					m.unlisted = map[string]bool{}
 				}
 				m.unlisted[srv.Name] = true
-				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, err.Error())))
+				notes = append(notes, fmt.Sprintf("%s: not available: %s", srv.Name, m.redact(srv, mcplogin.Message(err))))
 				if errors.Is(err, errForkCode) {
 					m.r.audit(ctx, "mcp.skip", srv.Name, map[string]any{"server": srv.Name, "skill": m.a.sk.Name, "reason": "fork"})
 				}
 				continue
 			}
 		}
+		// A server may write what it was sent (a credential, a token of
+		// its login) into its listing: every text of it is scrubbed of
+		// those secrets before it is kept or shown, after the dial, when
+		// the login is known, and whole, as it would be shown, before it
+		// is cut: a part of a secret is not a secret scrub finds.
+		secrets := m.secrets(srv)
+		scrub := func(s string) string { return mcplogin.Redact(s, secrets) }
 		for _, t := range tools {
 			if !srv.Allows(t.Name) {
 				continue
 			}
+			// The name the model would get: a secret may straddle the
+			// join of the server's name and the tool's.
 			name := srv.Name + mcpSep + t.Name
+			shown := scrub(name)
 			switch {
+			case shown != name:
+				notes = append(notes, fmt.Sprintf("%s: left out, its name holds a secret of the server's credential or login", clipStep(shown)))
+				continue
 			case len(name) > maxToolName:
-				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(name), maxToolName))
+				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(shown), maxToolName))
 				continue
 			case !toolNameRE.MatchString(t.Name):
-				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(name)))
+				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(shown)))
 				continue
 			}
-			schema, args := toolSchema(t.InputSchema)
-			defs = append(defs, models.ToolDef{Name: name, Description: describeTool(srv.Name, t.Description, args), Schema: schema})
+			schema, args := toolSchema(t.InputSchema, scrub)
+			defs = append(defs, models.ToolDef{Name: name, Description: describeTool(srv.Name, scrub(t.Description), args), Schema: schema})
 		}
 	}
 	return defs, notes
@@ -412,23 +434,28 @@ var (
 // Nothing else the server wrote (descriptions, titles, defaults, examples)
 // stays in it. The descriptions of the arguments come back as lines,
 // "<path>: <text>", for the fenced description. The schema is nil (any
-// object) when the server gave none that reads as an object's.
-func toolSchema(raw json.RawMessage) (map[string]any, []string) {
+// object) when the server gave none that reads as an object's. scrub takes
+// the server's secrets out of a text: an argument's line is scrubbed
+// whole, path included, before it is cut, and an argument whose name, or
+// an enum value that, scrub changes is left out.
+func toolSchema(raw json.RawMessage, scrub func(string) string) (map[string]any, []string) {
 	var s map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s["type"] != "object" {
 		return nil, nil
 	}
 	var args []string
-	return schemaNode(s, "", 0, &args), args
+	return schemaNode(s, "", 0, scrub, &args), args
 }
 
 // schemaNode is toolSchema for one schema at path ("" for the arguments
 // object itself), appending the descriptions it finds to args.
-func schemaNode(n map[string]any, path string, depth int, args *[]string) map[string]any {
+func schemaNode(n map[string]any, path string, depth int, scrub func(string) string, args *[]string) map[string]any {
 	out := map[string]any{}
 	if d, ok := n["description"].(string); ok && path != "" {
 		if d = strings.Join(strings.Fields(d), " "); d != "" {
-			*args = append(*args, clipBytes(path+": "+d, maxArgNote))
+			// Scrubbed as one line before the cut: a secret may straddle
+			// the dots that join the names of its path.
+			*args = append(*args, clipBytes(scrub(path+": "+d), maxArgNote))
 		}
 	}
 	if depth >= maxSchemaDepth {
@@ -459,10 +486,10 @@ func schemaNode(n map[string]any, path string, depth int, args *[]string) map[st
 		kept := map[string]any{}
 		for _, name := range names {
 			child, ok := props[name].(map[string]any)
-			if !ok || !propertyNameRE.MatchString(name) {
+			if !ok || !propertyNameRE.MatchString(name) || scrub(name) != name {
 				continue
 			}
-			kept[name] = schemaNode(child, schemaPath(path, name), depth+1, args)
+			kept[name] = schemaNode(child, schemaPath(path, name), depth+1, scrub, args)
 		}
 		out["properties"] = kept
 		if req, ok := n["required"].([]any); ok {
@@ -478,16 +505,22 @@ func schemaNode(n map[string]any, path string, depth int, args *[]string) map[st
 		}
 	}
 	if items, ok := n["items"].(map[string]any); ok {
-		out["items"] = schemaNode(items, path+"[]", depth+1, args)
+		out["items"] = schemaNode(items, path+"[]", depth+1, scrub, args)
 	}
 	switch ap := n["additionalProperties"].(type) {
 	case bool:
 		out["additionalProperties"] = ap
 	case map[string]any:
-		out["additionalProperties"] = schemaNode(ap, schemaPath(path, "*"), depth+1, args)
+		out["additionalProperties"] = schemaNode(ap, schemaPath(path, "*"), depth+1, scrub, args)
 	}
 	if e, ok := n["enum"].([]any); ok && wordsOnly(e) {
-		out["enum"] = e
+		e = slices.DeleteFunc(slices.Clone(e), func(v any) bool {
+			s, ok := v.(string)
+			return ok && scrub(s) != s
+		})
+		if len(e) > 0 {
+			out["enum"] = e
+		}
 	}
 	for _, k := range schemaBounds {
 		if v, ok := n[k].(float64); ok {
@@ -546,7 +579,7 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		// What the listing left out (a name too long or with other
 		// characters, a server that did not answer) was never offered:
 		// a model naming it anyway is refused as for a tool not listed.
-		outcome, err = mcpRefused, fmt.Errorf("tool %s is not offered: the MCP server %s did not list it, or kōjō left it out of the listing", clipBytes(tool, maxToolName), server)
+		outcome, err = mcpRefused, fmt.Errorf("tool %s is not offered: the MCP server %s did not list it, or kōjō left it out of the listing", clipBytes(m.redact(srv, tool), maxToolName), server)
 	case m.dry:
 		res, outcome, err = m.cannedCall(server, tool)
 	default:
@@ -557,7 +590,7 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		m.r.e.Metrics.mcpCall(server, outcome)
 	}
 	if err != nil {
-		msg := m.redact(srv, err.Error())
+		msg := m.redact(srv, mcplogin.Message(err))
 		done(nil, errors.New(clipStep(msg)))
 		return nil, errors.New(msg)
 	}
@@ -659,7 +692,7 @@ func (m *mcpSet) client(ctx context.Context, name string) (*mcpclient.Client, er
 		return nil, errMCPClosed
 	}
 	if c.client == nil {
-		cl, err := m.dial(ctx, m.byName[name])
+		cl, err := m.dial(ctx, c, m.byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +716,7 @@ func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client
 	if c.client == dead {
 		_ = dead.Close()
 		c.client = nil
-		cl, err := m.dial(ctx, m.byName[name])
+		cl, err := m.dial(ctx, c, m.byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -692,19 +725,25 @@ func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client
 	return c.client, nil
 }
 
-// dial connects to a server.
-func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclient.Client, error) {
+// dial connects to a server, keeping a url server's login on c.
+func (m *mcpSet) dial(ctx context.Context, c *mcpConn, srv config.NamedMCPServer) (*mcpclient.Client, error) {
 	e := m.r.e
-	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult()}
+	logins := e.logins()
+	// A result is scrubbed before the client cuts it, so the cut does not
+	// split a secret and leave its first part (call scrubs it again).
+	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult(),
+		Redact: func(s string) string { return m.redact(srv, s) }}
 	if srv.URL != "" {
 		o.PrivateHosts, o.Dev = e.MCPPrivateHosts, e.Dev
-		if srv.Credential != "" {
-			hc, err := m.urlCredential(ctx, srv)
-			if err != nil {
-				return nil, err
-			}
-			o.Header, o.Value = hc.Header, hc.Value
+		// The login is resolved in one place (internal/mcplogin), for the
+		// server's host: only kojo.yaml's credentials go to a server, never a
+		// forge's clone credential, and each only to a host it lists.
+		login, err := logins.Server(ctx, m.r.snap.MCP.LoginScope(srv.Name, m.r.ses.Repo), srv.Name, srv.MCPServer)
+		if err != nil {
+			return nil, err
 		}
+		c.login.Store(login)
+		o = login.Apply(o)
 		dial := e.MCPDial
 		if dial == nil {
 			dial = mcpclient.DialURL
@@ -723,10 +762,15 @@ func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclien
 			env[k] = v.Value
 			continue
 		}
-		if _, ok := e.NamedCredentials[v.Credential]; !ok {
+		// kojo-proxy sets it as a header on the hosts the entry names: a
+		// type it cannot set (a query key, a cloud identity) is refused.
+		_, err := logins.Credential(sandbox.UseCommandEnv, v.Credential, v.Hosts...)
+		switch {
+		case mcplogin.KindOf(err) == mcplogin.NotFound:
 			return nil, fmt.Errorf("env %s names the credential %s, which kojo.yaml's credentials do not hold", k, v.Credential)
-		}
-		if len(v.Hosts) == 0 {
+		case err != nil:
+			return nil, err
+		case len(v.Hosts) == 0:
 			return nil, fmt.Errorf("env %s names the credential %s with no hosts to set it on", k, v.Credential)
 		}
 		env[k] = sandbox.Placeholder(v.Credential)
@@ -739,29 +783,6 @@ func (m *mcpSet) dial(ctx context.Context, srv config.NamedMCPServer) (*mcpclien
 		return nil, err
 	}
 	return mcpclient.DialSandbox(ctx, m.a.sb, path.Join(home, ".kojo", "mcp", srv.Name), srv.Command, env, o)
-}
-
-// urlCredential is the header a url server's credential gives, resolved
-// for the server's host. Only a credential of kojo.yaml's credentials
-// goes to a server: a forge's clone credential never does.
-func (m *mcpSet) urlCredential(ctx context.Context, srv config.NamedMCPServer) (sandbox.HostCredential, error) {
-	if _, ok := m.r.e.NamedCredentials[srv.Credential]; !ok {
-		return sandbox.HostCredential{}, fmt.Errorf("the credential %s is not one of kojo.yaml's credentials", srv.Credential)
-	}
-	u, err := url.Parse(srv.URL)
-	if err != nil || u.Hostname() == "" {
-		return sandbox.HostCredential{}, fmt.Errorf("the url of the MCP server %s has no host", srv.Name)
-	}
-	// The host as an egress entry, with its port when that is not 443 or
-	// 80: what the credential's own hosts in kojo.yaml are matched against.
-	hcs, err := m.r.e.Credentials().Resolve(ctx, m.r.ses.ID, sandbox.CredentialRef{Name: srv.Credential, Hosts: []string{sandbox.EgressHost(u)}})
-	if err != nil {
-		return sandbox.HostCredential{}, err
-	}
-	if len(hcs) == 0 {
-		return sandbox.HostCredential{}, fmt.Errorf("the credential %s gives no header for %s", srv.Credential, u.Hostname())
-	}
-	return hcs[0], nil
 }
 
 // widen adds a command server's egress, and its env credentials on the
@@ -952,27 +973,43 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 	return nil
 }
 
-// redact takes a server's credentials out of a text from or about it. A
-// url server's never reaches the sandbox, but the server could echo it. A
+// redact takes a server's secrets out of a text from or about it, each as
+// it is and escaped for a query: those of the credentials its entry names
+// (a url server's, its oauth block's client, its env's) and those of the
+// login its dial resolved, a cloud identity's tokens included. A url
+// server's never reach the sandbox, but the server could echo them. A
 // command server holds placeholders only, but kojo-proxy puts the real
 // value on its requests, and a host can send that back in its answer.
 func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
+	return mcplogin.Redact(s, m.secrets(srv))
+}
+
+// secrets are what no text about srv may show: the secrets of the
+// credentials its entry names, and those of the login its dial resolved.
+func (m *mcpSet) secrets(srv config.NamedMCPServer) []string {
 	names := []string{srv.Credential}
+	if srv.OAuth != nil {
+		names = append(names, srv.OAuth.Client)
+	}
 	for _, key := range slices.Sorted(maps.Keys(srv.Env)) {
 		names = append(names, srv.Env[key].Credential)
 	}
-	for _, name := range names {
-		nc, ok := m.r.e.NamedCredentials[name]
-		if name == "" || !ok {
-			continue
-		}
-		for _, secret := range []string{nc.HeaderValue(), nc.Value} {
-			if secret != "" {
-				s = strings.ReplaceAll(s, secret, "[redacted]")
-			}
-		}
+	secrets := m.r.e.logins().Secrets(names...)
+	if c := m.loginOf(srv.Name); c != nil {
+		secrets = append(secrets, c.Secrets()...)
 	}
-	return s
+	return secrets
+}
+
+// loginOf is the login the server's dial resolved, if any.
+func (m *mcpSet) loginOf(name string) *mcplogin.Login {
+	m.mu.Lock()
+	c := m.conns[name]
+	m.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.login.Load()
 }
 
 // stepInput is what a step records of a call's arguments.

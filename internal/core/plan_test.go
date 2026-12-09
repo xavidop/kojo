@@ -139,7 +139,7 @@ func TestPlanThenGoThenPullRequest(t *testing.T) {
 	assert.Empty(t, ses.Sandboxes, "the sandbox the plan was read in is released while the session waits")
 	planReqs := gw.requests("plan:fix-add")
 	require.Len(t, planReqs, 2, "one read, then the plan")
-	assert.ElementsMatch(t, []string{"read_file", "list_files", "search", "memory_search", "get_issue", "submit_plan"}, toolNames(planReqs[0]),
+	assert.ElementsMatch(t, []string{"read_file", "list_files", "search", "memory_search", "get_issue", "flag_knowledge", "submit_plan"}, toolNames(planReqs[0]),
 		"the planner only reads")
 	assert.Contains(t, userText(planReqs[0]), "<request-", "the request reaches the planner inside the fence")
 

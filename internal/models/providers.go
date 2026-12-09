@@ -10,12 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"cloud.google.com/go/auth/credentials"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/firebase/genkit/go/core/api"
 	"github.com/firebase/genkit/go/genkit"
 	"github.com/firebase/genkit/go/plugins/compat_oai"
@@ -23,6 +20,7 @@ import (
 	"github.com/openai/openai-go/option"
 	bedrock "github.com/xavidop/genkit-aws-bedrock-go"
 
+	"github.com/xavidop/kojo/internal/cloudid"
 	"github.com/xavidop/kojo/internal/config"
 )
 
@@ -80,7 +78,7 @@ func newVertexAI(cfg config.VertexAI, getenv func(string) string) (api.Plugin, *
 	// Application Default Credentials are looked up here rather than in the
 	// plugin, which panics without them: a provider without credentials is
 	// reported at call time and by doctor, like a provider without a key.
-	cred, err := credentials.DetectDefault(&credentials.DetectOptions{Scopes: []string{cloudPlatformScope}})
+	cred, err := cloudid.GoogleDefault(context.Background(), cloudPlatformScope)
 	if err != nil {
 		return nil, nil, fmt.Sprintf("found no Google Cloud credentials: %v", err)
 	}
@@ -136,7 +134,7 @@ func newAzure(cfg config.Azure, getenv func(string) string, cred azcore.TokenCre
 		return p, prov, ""
 	}
 	if cred == nil {
-		def, err := azidentity.NewDefaultAzureCredential(nil)
+		def, err := cloudid.AzureDefault()
 		if err != nil {
 			return nil, nil, fmt.Sprintf("has no API key and cannot use Microsoft Entra ID: %v", err)
 		}
@@ -204,13 +202,9 @@ func newBedrock(ctx context.Context, cfg config.Bedrock, getenv func(string) str
 	if region == "" {
 		return nil, nil, "has no region configured (models.providers.bedrock.region, AWS_REGION or AWS_DEFAULT_REGION)"
 	}
-	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(region)}
-	if cfg.Profile != "" {
-		opts = append(opts, awsconfig.WithSharedConfigProfile(cfg.Profile))
-	}
 	// Reads the environment and the shared config files; credentials are
 	// fetched at the first call.
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	awsCfg, err := cloudid.AWSConfig(ctx, region, cfg.Profile)
 	if err != nil {
 		return nil, nil, fmt.Sprintf("cannot load the AWS configuration: %v", err)
 	}

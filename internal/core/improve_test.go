@@ -322,7 +322,7 @@ func TestEvidenceBecomesAMeasuredProposalForAPerson(t *testing.T) {
 	prs, err := h.store.ListPullRequests(ctx, store.PullRequestFilter{Repo: repoID})
 	require.NoError(t, err)
 	require.Len(t, prs, 3)
-	lesson := &store.Memory{Repo: repoID, Skill: "fix-add", Topic: "testing", Source: store.ReviewSource(prs[0].Number, "ana"),
+	lesson := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.ReviewSource(prs[0].Number, "ana"),
 		URL: "https://forge.test/acme/adder/pulls/1#c9", Content: "Always run the test script before opening a pull request."}
 	require.NoError(t, h.store.AddMemory(ctx, lesson))
 	closed := prs[0]

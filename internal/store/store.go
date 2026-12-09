@@ -154,6 +154,10 @@ const (
 	// writes a proposal (ProposalID), has it measured by evals, and leaves
 	// it for a person to approve.
 	KindImprove = "improve"
+	// KindCurate asks the curator to review one scope's team memory. Its
+	// session runs no skill: it writes a proposal (CurationID) and leaves
+	// it for a person to approve.
+	KindCurate = "curate"
 	// KindAlert is a production alert (Sentry) for an error of a
 	// repository's application (Request.Alert).
 	KindAlert = "alert"
@@ -215,6 +219,8 @@ type Request struct {
 	Review *ReviewContext `json:"review,omitempty"`
 	// ProposalID is the proposal an improve request works on.
 	ProposalID string `json:"proposal_id,omitempty"`
+	// CurationID is the curator's proposal a curate request works on.
+	CurationID string `json:"curation_id,omitempty"`
 	// History marks a session of an eval from a repository's own history
 	// (kojo eval --history). Such a request is always a dry run.
 	History *HistoryRequest `json:"history,omitempty"`
@@ -533,6 +539,9 @@ type SessionFilter struct {
 	// DedupeKey lists the session whose request has this dedupe key
 	// (unique, so at most one).
 	DedupeKey string
+	// FollowUps lists only the sessions whose request continues a pull
+	// request (Request.FollowUp).
+	FollowUps bool
 	// WithoutDiff leaves each result's Diff and Provenance out, the
 	// large part of a session, for listings that do not show them:
 	// Postgres does not send them.
@@ -540,8 +549,8 @@ type SessionFilter struct {
 }
 
 // Match reports whether a session passes the filter's Open, Number, Thread,
-// Ticket, Alert, Campaign and DedupeKey conditions: the part of the filter
-// both stores read from the request.
+// Ticket, Alert, Campaign, DedupeKey and FollowUps conditions: the part of
+// the filter both stores read from the request.
 func (f SessionFilter) Match(s *Session) bool {
 	switch {
 	case f.Open && s.Status.Terminal():
@@ -557,6 +566,8 @@ func (f SessionFilter) Match(s *Session) bool {
 	case f.Campaign != "" && s.Request.Campaign != f.Campaign:
 		return false
 	case f.DedupeKey != "" && s.Request.DedupeKey != f.DedupeKey:
+		return false
+	case f.FollowUps && s.Request.FollowUp == nil:
 		return false
 	}
 	return true
@@ -628,6 +639,8 @@ type AuditFilter struct {
 	SessionID string
 	// Action matches exactly, or as a prefix when it ends with ".".
 	Action string
+	// Target matches exactly.
+	Target string
 	Since  time.Time
 	Until  time.Time
 	Before string // entry ID, for paging
@@ -739,6 +752,15 @@ const (
 	EvidenceCritic      = "critic"       // the goal critic rejected a result
 	EvidenceLesson      = "lesson"       // a lesson learned from a review
 	EvidencePullRequest = "pull_request" // closed unmerged, or edited by a person
+
+	EvidenceFlag         = "flag"          // a skill run flagged knowledge
+	EvidenceMessage      = "message"       // a person's message to a session at work
+	EvidencePlanRevision = "plan_revision" // a revision a person asked of a plan
+	EvidenceFollowUp     = "follow_up"     // a mention that asked for more on a pull request
+	EvidenceTrace        = "trace"         // where the skill's runs struggled
+	EvidenceMemory       = "memory"        // a memory of the curator's working set
+	EvidenceNote         = "note"          // a note on an MCP server
+	EvidenceSource       = "source"        // what an MCP server answered the curator
 )
 
 // Evidence is one thing a proposal is based on, with where to look it up.
@@ -749,9 +771,13 @@ type Evidence struct {
 	// SessionID is the session whose result the critic rejected, or the one
 	// that opened the pull request.
 	SessionID string `json:"session_id,omitempty"`
-	// MemoryID is the lesson.
+	// MemoryID is the lesson, or the memory.
 	MemoryID string `json:"memory_id,omitempty"`
-	Repo     string `json:"repo,omitempty"`
+	// FlagID is the flag.
+	FlagID string `json:"flag_id,omitempty"`
+	// Server is the MCP server a note or a source result is about.
+	Server string `json:"server,omitempty"`
+	Repo   string `json:"repo,omitempty"`
 	// Number is the pull request.
 	Number int    `json:"number,omitempty"`
 	URL    string `json:"url,omitempty"`
@@ -880,13 +906,64 @@ type Memory struct {
 	// from a review (ReviewSource).
 	Source string `json:"source,omitempty"`
 	// URL links to what the memory was learned from (the review comment).
-	URL       string    `json:"url,omitempty"`
-	Content   string    `json:"content"`
-	Embedding []float32 `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
+	URL     string `json:"url,omitempty"`
+	Content string `json:"content"`
+	// Kind is what the memory is: MemoryFact, MemoryProcedure, MemoryLesson,
+	// MemorySource, or empty for a memory saved before kinds existed.
+	Kind string `json:"kind,omitempty"`
+	// Server is the MCP server a MemorySource note is about.
+	Server string `json:"server,omitempty"`
+	// SupersededBy names what replaced a retired memory: the ID of the
+	// memory that took its place, or SupersededGit and the path of the
+	// .factory/memory file it was folded into.
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// RetiredAt is set when the memory was retired. A retired memory is
+	// kept, and is left out of search and of listings that do not ask for
+	// it.
+	RetiredAt time.Time `json:"retired_at,omitzero"`
+	// ReviewedAt is when the curator last looked at the memory.
+	ReviewedAt time.Time `json:"reviewed_at,omitzero"`
+	// Origins are the sources and links of the memories this one replaced.
+	Origins   []MemoryOrigin `json:"origins,omitempty"`
+	Embedding []float32      `json:"-"`
+	CreatedAt time.Time      `json:"created_at"`
 	// Score is set by SearchMemory: higher is closer.
 	Score float64 `json:"score,omitempty"`
 }
+
+// Memory kinds.
+const (
+	MemoryFact      = "fact"
+	MemoryProcedure = "procedure"
+	MemoryLesson    = "lesson"
+	// MemorySource is a note on an MCP server: what lives there and how to
+	// query it. A scope has at most one live note per server. Search never
+	// returns one, and a listing holds one only when it asks for the kind.
+	MemorySource = "source"
+)
+
+// MemoryOrigin is what a memory replaced: its source and link, and when that
+// was learned.
+type MemoryOrigin struct {
+	Source string    `json:"source"`
+	URL    string    `json:"url,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// Retired reports whether the memory was retired.
+func (m *Memory) Retired() bool { return !m.RetiredAt.IsZero() }
+
+// SourceCurator prefixes the source of a memory the curator wrote:
+// curator:<proposal ID>.
+const SourceCurator = "curator:"
+
+// CuratorSource is the source of a memory written by the curator's proposal
+// curationID.
+func CuratorSource(curationID string) string { return SourceCurator + curationID }
+
+// SupersededGit prefixes the SupersededBy of a memory folded into a
+// .factory/memory file: git:<path>.
+const SupersededGit = "git:"
 
 // SourceReview prefixes the source of a lesson learned from a review.
 const SourceReview = "review:"
@@ -938,10 +1015,14 @@ func SkillOfPurpose(purpose string) string {
 }
 
 // MemoryQuery searches memory. With an Embedding the search is by cosine
-// similarity; otherwise by full-text match on Text.
+// similarity; otherwise by full-text match on Text. Retired memories and
+// source notes are never returned.
 type MemoryQuery struct {
 	// Repo limits the search to a repository's memories plus org-wide ones.
 	Repo string
+	// Exact leaves the org-wide ones out: only Repo's memories, or with an
+	// empty Repo only the org-wide ones.
+	Exact bool
 	// Person adds one person's memories to the team's. Nobody else's
 	// personal memories are ever returned, and with an empty Person none
 	// are.
@@ -953,20 +1034,55 @@ type MemoryQuery struct {
 	K          int // default 5
 }
 
-// MemoryFilter narrows ListMemory. The zero filter lists team memory.
+// MemoryFilter narrows ListMemory. The zero filter lists live team memory
+// other than source notes.
 type MemoryFilter struct {
 	// Repo lists the memories of one repository. Empty means every
 	// repository and the org-wide ones.
 	Repo string
+	// Exact makes an empty Repo mean the org-wide memories only (rows with
+	// no repository).
+	Exact bool
 	// Person and PersonOnly work as in MemoryQuery.
 	Person     string
 	PersonOnly bool
 	// Skill lists the memories about one skill.
 	Skill string
 	// Source matches exactly, or as a prefix when it ends with ":":
-	// "review:" lists every lesson learned from a review.
+	// "review:" lists the lessons saved from reviews, not those the curator
+	// wrote from them (Lessons lists both, by kind).
 	Source string
-	Limit  int // default 100
+	// Kind lists the memories of one kind. A source note is listed only
+	// when Kind is MemorySource: every other filter leaves them out.
+	Kind string
+	// Server lists the memories about one MCP server.
+	Server string
+	// Retired is "" for live memories only, RetiredOnly for retired ones
+	// only, RetiredAll for both.
+	Retired string
+	// Unreviewed lists the memories the curator has never looked at.
+	Unreviewed bool
+	// Since lists the memories created at or after it.
+	Since time.Time
+	// Order is "" for newest first, or OrderReview: never reviewed first,
+	// then the oldest ReviewedAt first, newest first among equals.
+	Order string
+	Limit int // default 100
+}
+
+// MemoryFilter.Retired values.
+const (
+	RetiredOnly = "only"
+	RetiredAll  = "all"
+)
+
+// OrderReview is the MemoryFilter.Order the curator reads in.
+const OrderReview = "review"
+
+// SourceNotes is the filter for the live source notes of one scope: a
+// repository's, or with an empty repo the org's.
+func SourceNotes(repo string) MemoryFilter {
+	return MemoryFilter{Repo: repo, Exact: true, Kind: MemorySource}
 }
 
 // MatchSource reports whether a memory's source matches a filter: an empty
@@ -992,11 +1108,12 @@ func (m *Memory) Visible(person string, personOnly bool) bool {
 	return person != "" && m.Person == person
 }
 
-// Lessons is the filter for the lessons learned from reviews for one skill
-// in one repository. An empty skill lists the repository's lessons for
-// every skill.
+// Lessons is the filter for the live lessons of one skill in one
+// repository: those learned from reviews, and those the curator wrote from
+// them, whose source is the curator's. An empty skill lists the
+// repository's lessons for every skill.
 func Lessons(repo, skill string) MemoryFilter {
-	return MemoryFilter{Repo: repo, Skill: skill, Source: SourceReview}
+	return MemoryFilter{Repo: repo, Skill: skill, Kind: MemoryLesson}
 }
 
 // Pull request states.
@@ -1271,7 +1388,10 @@ type Store interface {
 	ReplaceSkillIndex(ctx context.Context, repo string, entries []SkillIndexEntry) error
 	ListSkillIndex(ctx context.Context, repo string) ([]SkillIndexEntry, error)
 
+	// AddMemory stores a memory. A second live team note of kind
+	// MemorySource for the same repository and server returns ErrConflict.
 	AddMemory(ctx context.Context, m *Memory) error
+	// GetMemory returns a memory, retired or not.
 	GetMemory(ctx context.Context, id string) (*Memory, error)
 	// SearchMemory returns team memories and, when the query names a
 	// person, that person's own. It never returns another person's.
@@ -1279,6 +1399,77 @@ type Store interface {
 	// ListMemory lists memories newest first, under the same rule.
 	ListMemory(ctx context.Context, f MemoryFilter) ([]Memory, error)
 	DeleteMemory(ctx context.Context, id string) error
+	// RetireMemory retires a memory, naming what replaced it (or nothing).
+	// It returns ErrNotFound for an unknown ID and ErrConflict for a memory
+	// already retired.
+	RetireMemory(ctx context.Context, id, supersededBy string) error
+	// RestoreMemory makes a retired memory live again, clearing RetiredAt
+	// and SupersededBy. It changes the memory only while its retirement is
+	// the one the caller read: SupersededBy is supersededBy and, unless
+	// retiredAt is zero, RetiredAt is retiredAt. So of two restores at once
+	// one makes it live and the other changes nothing, and a restore that
+	// read a retirement does not undo a later one. A caller that gives back
+	// a retirement it made itself under a new SupersededBy may leave
+	// retiredAt zero. It returns ErrNotFound for an unknown ID, and
+	// ErrConflict for a live memory, for a memory retired otherwise than
+	// the caller read, and for a source note whose scope and server have a
+	// live one.
+	RestoreMemory(ctx context.Context, id string, retiredAt time.Time, supersededBy string) error
+	// MarkMemoryReviewed sets ReviewedAt on the memories ids names. IDs
+	// that do not exist are skipped.
+	MarkMemoryReviewed(ctx context.Context, ids []string, at time.Time) error
+	// SetMemoryEmbedding stores a memory's embedding (a store without
+	// vector search keeps none). It returns ErrNotFound for an unknown ID.
+	SetMemoryEmbedding(ctx context.Context, id string, v []float32) error
+	// MemoriesToEmbed lists up to limit live memories, team and personal,
+	// that have no embedding, newest first, with their text; when dims is
+	// above 0, those whose embedding has another number of dimensions
+	// (an embedder used before) follow, newest first. Notes on sources,
+	// which no search returns, are left out; a store without vector
+	// search lists none.
+	MemoriesToEmbed(ctx context.Context, dims, limit int) ([]Memory, error)
+
+	// AddFlag stores a flag, assigning its ID (flag_...), its time and
+	// status open where they are unset. A flag whose ID is taken returns
+	// ErrConflict.
+	AddFlag(ctx context.Context, f *Flag) error
+	// GetFlag returns a flag, whatever its status, or ErrNotFound.
+	GetFlag(ctx context.Context, id string) (*Flag, error)
+	// ListFlags lists flags newest first.
+	ListFlags(ctx context.Context, f FlagFilter) ([]Flag, error)
+	// DecideFlags moves the named flags that are still open to status,
+	// with the time: a dismissed one records by as DismissedBy, and
+	// usedBy and reason are recorded when set. It returns the flags it
+	// changed: a flag another call already decided is left as it is and not
+	// returned.
+	DecideFlags(ctx context.Context, ids []string, status, by, usedBy, reason string) ([]Flag, error)
+	// MarkFlagsRead records curationID as the reader of the named flags
+	// that have none yet. IDs that do not exist are skipped.
+	MarkFlagsRead(ctx context.Context, ids []string, curationID string) error
+	// ExpireFlags moves the open flags created before before to expired
+	// and returns how many it moved.
+	ExpireFlags(ctx context.Context, before time.Time) (int, error)
+
+	// PutCuration creates a curator's proposal (empty ID) or updates one.
+	// Creating one while the scope has an open proposal returns
+	// ErrConflict: there is one at a time. An update whose Version is not
+	// the stored one returns ErrConflict too, as does one that would open a
+	// second proposal of the scope.
+	PutCuration(ctx context.Context, c *Curation) error
+	// GetCuration returns a curator's proposal, whatever its status, or
+	// ErrNotFound.
+	GetCuration(ctx context.Context, id string) (*Curation, error)
+	// ListCurations lists curator's proposals newest first.
+	ListCurations(ctx context.Context, f CurationFilter) ([]Curation, error)
+	// ApplyCuration writes a decision on a curator's proposal in one
+	// transaction: the proposal (ClosedAt set unless the status is open,
+	// Version increased), the memories added and retired, the rows marked
+	// reviewed, the flags used and dismissed. It returns the proposal as
+	// written. It returns ErrNotFound for an unknown proposal and, with
+	// nothing changed, ErrConflict when the proposal's version moved, a
+	// memory to retire is missing or retired already, an added memory's ID
+	// is taken, or an added source note meets a live one.
+	ApplyCuration(ctx context.Context, a CurationApply) (*Curation, error)
 
 	// RecordPullRequest stores a pull request a session opened. Recording
 	// one that is already there changes nothing.
@@ -1316,6 +1507,27 @@ type Store interface {
 	// ErrLocked and runs nothing.
 	TryUpdateCampaign(ctx context.Context, id string, fn func(*Campaign) error) (*Campaign, error)
 
+	// GetMCPLogin returns the login of a scope's MCP server, or
+	// ErrNotFound.
+	GetMCPLogin(ctx context.Context, scope, server string) (*MCPLogin, error)
+	// ListMCPLogins lists a scope's logins, or every scope's for "",
+	// ordered by scope and then server, byte by byte.
+	ListMCPLogins(ctx context.Context, scope string) ([]MCPLogin, error)
+	// UpdateMCPLogin runs fn on the stored login, holding its row for the
+	// whole of fn, and writes what fn left with UpdatedAt from the
+	// database's clock. When there is no row it creates one, and fn gets a
+	// login with only Scope and Server set; fn cannot move the row to
+	// another scope or server. It waits for an update or delete that holds
+	// the row, in this process or another. An error from fn writes nothing,
+	// and creates nothing, and is returned. fn may make HTTP requests (a
+	// refresh), but must not call the store. On Postgres, a row deleted by
+	// another process each of three times the update waited for it is
+	// ErrConflict.
+	UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*MCPLogin) error) (*MCPLogin, error)
+	// DeleteMCPLogin deletes a login and returns it as it was, or returns
+	// ErrNotFound. It waits for an update that holds the row.
+	DeleteMCPLogin(ctx context.Context, scope, server string) (*MCPLogin, error)
+
 	UpsertUser(ctx context.Context, u User) error
 	ListUsers(ctx context.Context) ([]User, error)
 
@@ -1336,6 +1548,10 @@ type Store interface {
 	// ListSessionMessages returns all of a session's messages, oldest
 	// first.
 	ListSessionMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)
+	// ListSessionMessagesOf returns the messages of several sessions in
+	// one read, ordered by session ID and then Seq. It takes at most
+	// MaxMessageSessions IDs; more is ErrTooManySessions.
+	ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]SessionMessage, error)
 	// UndeliveredMessages returns a session's pending messages, oldest
 	// first: the ones no model of the session has read yet.
 	UndeliveredMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)

@@ -31,9 +31,16 @@ type Boot struct {
 	// Alerts are the sources of production alerts kōjō takes work from:
 	// Sentry and Datadog Error Tracking.
 	Alerts Alerts `yaml:"alerts,omitempty" json:"alerts,omitempty"`
-	// Credentials are API keys by name, for kits and agent engines to
-	// name. kojo-proxy sets them on the way out; a sandbox sees a
-	// placeholder. A name may not be a configured forge's.
+	// Secrets is the key kōjō seals stored secrets with: the tokens an
+	// OAuth sign-in to an MCP server gives. Only that sign-in needs it.
+	Secrets Secrets `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	// Credentials are named secrets, or ways to get one, for kits, agent
+	// engines, plugins and MCP servers to name. A credential's type says
+	// which of them may: a header credential goes to any of them and a
+	// basic one to all but an engine, and kojo-proxy sets those on a
+	// sandbox's requests, where the sandbox sees a placeholder; the other
+	// types are for url MCP servers, which kōjō dials from its own process.
+	// A name may not be a configured forge's.
 	Credentials map[string]NamedCredential `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 	// MCP is what the deployment allows MCP servers to reach.
 	MCP     MCPBoot `yaml:"mcp,omitempty" json:"mcp,omitempty"`
@@ -113,8 +120,14 @@ type APIToken struct {
 type Database struct {
 	URL string `yaml:"url" json:"url"`
 	// MaxConns is the size of the connection pool: 0 for pgx's default
-	// (the larger of 4 and the number of CPUs), otherwise at least 2,
-	// because a campaign update holds one connection while it uses another.
+	// (the larger of 4 and the number of CPUs), otherwise at least 3,
+	// because the config watcher holds one connection for good, and a
+	// lead, a campaign update or a login update holds one while it uses
+	// another. Login updates (a sign-in's or a token refresh's, which may
+	// wait on an authorization server) take at most half of the places left
+	// after two, so with fewer than 6 connections one runs at a time per
+	// replica. The default is 4 on a host with 4 CPUs or fewer, which is
+	// that case.
 	MaxConns int `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
 }
 

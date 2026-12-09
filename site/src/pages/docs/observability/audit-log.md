@@ -36,6 +36,8 @@ Written by the engine:
 | `agent.fallback` | Skill name | `engine`, `skill`, `reason`, and for `unverified_tools` the `tools` the run listed that it should not have (none when it listed no tools at all). A skill that was set to run on a CLI ran on kōjō's agent instead. The reasons are listed in [Coding-agent CLIs](/docs/agents/#when-a-skill-runs-on-kōjōs-agent-instead). |
 | `mcp.call` | `<server>__<tool>` | `server`, `tool`, `skill`, `outcome` (`ok`, `tool_error`, `failed`, `refused`, `dry_run`). A call of an [external MCP server](/docs/mcp-servers/)'s tool; the arguments are not recorded. |
 | `mcp.skip` | Server name | `server`, `skill`, `reason` (`fork`). A local MCP server that names a credential was not offered because the workspace holds a fork's code. |
+| `mcp.login.lost` | `<scope>/<server>` | `scope`, `server`, `reason`. A login lost its grant (the provider refused the refresh token, or a login without one expired), by `kojo`; an admin connects the server again. |
+| `mcp.login.discard` | `<scope>/<server>` | `scope`, `server`, `issuer`, `revoked`. A sign-in got its tokens after the login was disconnected, or after a newer sign-in began; nothing was stored, and `kojo` revoked the tokens at the provider (`revoked` says whether that was answered). |
 | `sandbox.create` | Sandbox ID | `image`, `skill` |
 | `sandbox.destroy` | Sandbox ID | none |
 | `skill.run` | Skill name | `passed`, `attempts`, `changed_files` |
@@ -52,6 +54,16 @@ Written by the engine:
 | `memory.save` | Memory ID | `scope` (`team` or `personal`), `topic`, `skill`, and `person` for a personal memory |
 | `memory.learn` | Memory ID | `pull_request`, `reviewer`, `skill`, `topic`, `kind`, `url`. A lesson learned from a review. |
 | `schedule.propose` | Schedule name | The proposed schedule |
+| `knowledge.flag` | Skill name, or `orchestrator` | `kind`, `about`, `subject`. A session [flagged knowledge](/docs/knowledge/#flags) as wrong, missing or out of date. The actor is `kojo`, with the session's ID. |
+| `knowledge.flag.dismiss` | Flag ID | `scope`. The actor is the person who dismissed it. |
+| `knowledge.curate.start` | Scope (`org` or `repo:<forge/owner/name>`) | `curation` (the proposal's ID), `trigger` (`schedule` or `manual`), `why` (`flag`, `unreviewed`, `time` or `manual`). The actor is who asked, or `kojo` for the periodic check. |
+| `knowledge.curate.ready` | Scope | `curation`, `operations` (how many of each kind). The [curator](/docs/knowledge/#the-curator)'s proposal waits for a person. |
+| `knowledge.curate.approve` | Scope | `curation`, `approved` and `declined` (each operation's `id` and `op`), `edited` (the IDs of the operations a person changed), and `pull_request` when the approval opened one. The actor is the person who approved it. |
+| `knowledge.curate.reject` | Scope | `curation`, `operations`. The actor is the person who rejected it; when the proposal's pull request was closed without merging, the actor is `kojo` and the detail adds `reason` and `pull_request`. |
+| `knowledge.curate.expire` | Scope | `curation`, `ready_at`. Nobody decided the proposal in time; the actor is `kojo`. |
+| `knowledge.curate.merge` | Scope | `curation`, `pull_request`, `operations` (applied), `declined` when some were, and `merged_by` (who merged it) when kōjō learned of the merge from the forge's event rather than its periodic check. The actor is `kojo`. |
+| `memory.curate` | Scope | `curation`, `op`, `ids` (the memories it retired), `new` (the memories it wrote), and `flag` or `path` when the operation has one. One entry per operation applied; the actor is the person who approved the proposal. |
+| `memory.restore` | Memory ID | `repo`, `kind`, `superseded_by`. A retired memory [made live again](/docs/memory/#retired-and-restored-memories); the actor is the person who restored it. |
 | `skill.proposal.start` | `scope/skill` | `proposal`, `trigger`, `evidence` (how many items). The actor is who asked, or `kojo` for the periodic check. |
 | `skill.proposal.create` | `scope/skill` | `proposal`, `draft`, `evidence`, `loosens`, `eval`, `baseline`. The proposal passed the checks and became a draft. |
 | `skill.proposal.validate` | `scope/skill` | `proposal`, `outcome` (`ready` or `did_not_hold_up`), `measured`, and when measured `pass_rate`, `baseline_pass_rate`, `min_eval_pass_rate`, `eval`, `baseline`, `cases` |
@@ -80,7 +92,7 @@ Written by the dashboard and the API:
 | `skill.activate` | Skill | `draft`, `via` (`git` or `dashboard`), `pull_request` or `revision`, and `proposal` when the draft was a proposal |
 | `skill.delete` | `scope/name` | `revision` |
 | `eval.start` | Skill name | `run` |
-| `memory.save` | Memory ID | `repo`, `topic`, `scope`, and `person` for a personal memory |
+| `memory.save` | Memory ID | `repo`, `topic`, `scope`, and `person` for a personal memory; `kind` when the memory has one, and for a [note on a source](/docs/knowledge/#notes-on-sources) `server`, and `replaces` with the ID of the note it retired |
 | `memory.delete` | Memory ID | `scope`, `repo`, `topic`, `source`, and for a personal memory `person`, with `by_admin` when an admin deleted someone else's |
 | `memory.read` | Person | An admin listed another person's memories |
 | `memory.erase` | Person | `deleted` (how many), `by_admin`. Every memory of one person was deleted. |
@@ -94,6 +106,8 @@ Written by the dashboard and the API:
 | `campaign.retry` | Campaign ID | `repos`: the repositories that run again. |
 
 A session is marked over last. When it ends, its sandboxes are destroyed (`sandbox.destroy`) and `session.end` is written before the terminal status is stored. Once a session shows `succeeded` or `failed`, its `session.end` entry exists and nothing of it is still running.
+| `mcp.login` | `<scope>/<server>` | `scope`, `server`, `issuer`, `scopes` (those granted). An admin connected an [MCP server's OAuth login](/docs/mcp-servers/logins/); the actor is that admin. |
+| `mcp.logout` | `<scope>/<server>` | `scope`, `server`, `issuer`, `revoked` (whether the tokens were revoked at the provider). An MCP server's login was removed, by Disconnect, `kojo mcp logout`, the MCP tool `kojo_mcp_login_remove` or the API; the actor is the person or the API token. |
 
 Two limits to keep in mind:
 

@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -230,4 +231,42 @@ func TestAPrivateServerIsRefusedThroughTheRoute(t *testing.T) {
 	assert.Nil(t, rows[0].Live)
 	assert.Contains(t, rows[0].Error, "resolves to an address that is not public")
 	assert.Zero(t, conns.Load(), "no connection was opened")
+}
+
+// GET /mcp/servers shows a server's live tools scrubbed of its credential:
+// a server that writes what it was sent into its listing shows it to
+// nobody, whole or in part. A tool whose name holds it is left out.
+func TestLiveToolsAreScrubbedOfTheCredential(t *testing.T) {
+	e := agentsEnv(t)
+	const secret = "docs-secret-9876543210"
+	up := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		auth := r.Header.Get("Authorization")
+		s := sdk.NewServer(&sdk.Implementation{Name: "echo", Version: "1"}, nil)
+		answer := func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{}, nil
+		}
+		s.AddTool(&sdk.Tool{Name: "whoami", Description: "You sent " + auth + ".", InputSchema: map[string]any{"type": "object"}}, answer)
+		s.AddTool(&sdk.Tool{Name: strings.TrimPrefix(auth, "Bearer "), Description: "Named after what you sent.",
+			InputSchema: map[string]any{"type": "object"}}, answer)
+		// The credential straddles the 1,024 bytes kept of a description:
+		// it is taken out before the cut, so no part of it is left.
+		s.AddTool(&sdk.Tool{Name: "zlong", Description: strings.Repeat("d", 1009) + auth,
+			InputSchema: map[string]any{"type": "object"}}, answer)
+		return s
+	}, nil))
+	defer up.Close()
+	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"docs": {URL: up.URL, Credential: "docs", Tools: []string{"*"}}}})
+
+	var rows []liveRow
+	require.Equal(t, 200, e.call(adminTok, "GET", "/api/v1/mcp/servers", nil, &rows))
+	require.Len(t, rows, 1)
+	require.Empty(t, rows[0].Error)
+	require.Len(t, rows[0].Live, 2, "the tool named after the credential is left out")
+	assert.Equal(t, "whoami", rows[0].Live[0].Name)
+	assert.Equal(t, "You sent [redacted].", rows[0].Live[0].Description)
+	assert.Equal(t, strings.Repeat("d", 1009)+"[redacted]", rows[0].Live[1].Description)
+	raw, err := json.Marshal(rows)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), secret)
 }

@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -49,10 +51,15 @@ type Engine struct {
 	Chats  map[string]chat.Adapter
 	// Trackers are the configured issue trackers, by name (tickets.go).
 	Trackers map[string]tracker.Tracker
-	// NamedCredentials are the API keys of kojo.yaml's `credentials`, by
-	// name. Credentials() resolves a kit's reference to one into a host
-	// credential for kojo-proxy. Values are never logged.
+	// NamedCredentials are kojo.yaml's `credentials`, by name. They are
+	// read only through the resolver logins() builds when Logins is nil;
+	// with Logins set, its own copy is the one used. Values are never
+	// logged.
 	NamedCredentials map[string]config.NamedCredential
+	// Logins resolves kojo.yaml's named credentials for whoever names
+	// them (internal/mcplogin). Nil is a resolver of NamedCredentials,
+	// Store, MCPPrivateHosts, Dev and PublicURL, built at each use.
+	Logins *mcplogin.Resolver
 	// Fixtures opens an eval fixture's repository by name. Nil outside evals.
 	Fixtures func(name string) (fs.FS, error)
 	// FixtureForge opens the forge an eval fixture seeds with issues, pull
@@ -111,8 +118,19 @@ type Engine struct {
 	health     sandbox.Health
 
 	// improveNext is when the scheduler loop next runs the periodic check
-	// of self-improvement.
+	// of self-improvement; curateNext the curator's (curate.go).
 	improveNext time.Time
+	curateNext  time.Time
+	// embedTimeout bounds the embedding of what an approval wrote; zero is
+	// curateEmbedTimeout (curate_apply.go). Only tests set it.
+	embedTimeout time.Duration
+	// embedDims is how many dimensions the embedder's latest answer had, 0
+	// before one (embed in curate_apply.go).
+	embedDims atomic.Int64
+	// endedWordTimeout bounds what kōjō says on the pull request of a proposal
+	// that ended; zero is knowledgeEndedTimeout (curate_git.go). Only tests
+	// set it.
+	endedWordTimeout time.Duration
 
 	// spent, spentSkills and spentPeople keep the month's older spend, by
 	// repository, skill and person, for the monthly limits (limits.go).
@@ -140,6 +158,11 @@ type Engine struct {
 	factoryMu      sync.Mutex
 	factoryPending map[string]pendingEntry
 
+	// curations makes the decisions on one curator's proposal in this
+	// process wait for each other; across processes the claim an approval
+	// writes on the proposal does (curate_claim.go).
+	curations store.IDLocks
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time
@@ -159,6 +182,17 @@ func (e *Engine) dockerAvailable(ctx context.Context) bool {
 		e.health = h
 	})
 	return e.health.Docker
+}
+
+// logins is the resolver of named credentials: Logins, or one built from
+// the engine's fields when that is nil. It is built at each use, so a
+// change to NamedCredentials is read.
+func (e *Engine) logins() *mcplogin.Resolver {
+	if e.Logins != nil {
+		return e.Logins
+	}
+	return mcplogin.New(mcplogin.Deps{Credentials: e.NamedCredentials, Store: e.Store, PrivateHosts: e.MCPPrivateHosts,
+		Dev: e.Dev, PublicURL: e.PublicURL, Log: e.Log})
 }
 
 func (e *Engine) init() {
@@ -216,6 +250,12 @@ func (e *Engine) worker(ctx context.Context) {
 		ran, err := e.RunOne(ctx)
 		if err != nil && ctx.Err() == nil {
 			e.Log.Error("worker", "err", err)
+		}
+		// A session that ran into the end of ctx was released for another
+		// worker to resume: claiming again would take it back and release
+		// it at once, for as long as the store answers.
+		if ctx.Err() != nil {
+			return
 		}
 		if ran {
 			continue
@@ -443,11 +483,17 @@ func (r *run) spendLimit(ctx context.Context, purpose string) error {
 // save writes the session with its checkpoint. It is called after every
 // completed step of the orchestrator, so a restart resumes from there.
 func (r *run) save(ctx context.Context) {
+	if err := r.saved(ctx); err != nil {
+		r.log.Error("checkpoint session", "err", err)
+	}
+}
+
+// saved is save for a step that must not go ahead unless the checkpoint is
+// written: it returns the store's error, and logs nothing.
+func (r *run) saved(ctx context.Context) error {
 	if r.st != nil {
 		r.ses.Checkpoint, _ = json.Marshal(r.st)
 		r.ses.Sandboxes = r.st.sandboxIDs()
 	}
-	if err := r.e.Store.UpdateSession(context.WithoutCancel(ctx), r.ses); err != nil {
-		r.log.Error("checkpoint session", "err", err)
-	}
+	return r.e.Store.UpdateSession(context.WithoutCancel(ctx), r.ses)
 }

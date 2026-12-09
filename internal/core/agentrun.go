@@ -320,7 +320,7 @@ func (r *run) engineCredentialResolves(ctx context.Context, cfg config.EngineCon
 // Authorization: Bearer still reaches Claude Code as x-api-key.
 func engineCredential(cfg config.EngineConfig, ad agents.Adapter) sandbox.CredentialRef {
 	k := ad.Key(cfg.BaseURL)
-	return sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}
+	return sandbox.CredentialRef{Name: cfg.Credential, Hosts: []string{k.Host}, Header: k.Header, Format: k.Format, Use: sandbox.UseEngine}
 }
 
 // engineCredentials is the engine's credential on its API host, for a
@@ -643,9 +643,9 @@ func cliToolsNote(tools []string) string {
 }
 
 // cliPrompt is the task a CLI's run is given: what a.prompt says, an
-// interrupted run's warning, the memory found for the task, the messages
-// people sent the session, and on a retry the previous report and the
-// critic's feedback.
+// interrupted run's warning, the memory found for the task, the team's
+// notes on the sources behind its MCP tools, the messages people sent the
+// session, and on a retry the previous report and the critic's feedback.
 func (a *agent) cliPrompt(ctx context.Context, task string, values map[string]string, feedback, previous string, interrupted bool) string {
 	var b strings.Builder
 	b.WriteString(a.prompt(task, values))
@@ -654,6 +654,9 @@ func (a *agent) cliPrompt(ctx context.Context, task string, values map[string]st
 	}
 	if mem := strings.TrimSpace(a.r.memoryContext(ctx, a.sk, task)); mem != "" {
 		b.WriteString("\n\n" + mem)
+	}
+	if notes := strings.TrimSpace(a.sourceNotes(ctx)); notes != "" {
+		b.WriteString("\n\n" + notes)
 	}
 	// Messages are read when a run starts; those that come during it reach
 	// the next model call kōjō makes (docs/design.md §17.10, 3.10).
@@ -787,8 +790,8 @@ func (r *run) runAgent(ctx context.Context, parent string, a *agent, ch engineCh
 	r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = c.id, a.sb.ID(), sk.Name
 	r.save(ctx)
 	// Steps of kōjō's tools the CLI calls through the bridge nest under the
-	// run's step.
-	a.step = st.ID
+	// run's step, and a flag it raises names its engine.
+	a.step, a.engine = st.ID, ch.Name
 
 	final, res, err := func() (string, *sandbox.ExecResult, error) {
 		// A panic ends the run like any other exit: what is left of the CLI
@@ -1086,9 +1089,20 @@ func (c *cliRun) finish() error {
 	if c.bridge != nil {
 		c.bridge.Close()
 	}
-	a.step = c.prev
+	a.step, a.engine = c.prev, ""
+	// The keys of the flags the CLI raised through the bridge join the
+	// checkpoint here, on the run's goroutine: Close waited for the calls
+	// in flight, so none of the run's can still be writing them. They are
+	// saved whatever the kill and the session's context did. A hard stop
+	// of kōjō during the run loses them: the flags are in the store, but
+	// the resumed session neither counts them toward its bound nor knows
+	// them as made, and can raise one of them again.
+	flagged := len(a.flagKeys) > 0
+	r.st.FlagKeys, a.flagKeys = append(r.st.FlagKeys, a.flagKeys...), nil
 	if killErr == nil && c.ctx.Err() == nil {
 		r.st.AgentRun, r.st.AgentRunSandbox, r.st.AgentRunSkill = "", "", ""
+		r.save(c.ctx)
+	} else if flagged {
 		r.save(c.ctx)
 	}
 	return errors.Join(errs...)

@@ -173,9 +173,11 @@ func (f *gitForge) GetPR(ctx context.Context, repo forge.Repo, number int) (*for
 func (f *gitForge) GetFile(ctx context.Context, repo forge.Repo, ref, path string) ([]byte, error) {
 	if dir, ok := f.dirs[repo.Path]; ok && ref != "" {
 		if out, err := f.run(dir, nil, nil, "cat-file", "blob", ref+":"+path); err == nil {
+			f.Tally("GetFile")
 			return []byte(out + "\n"), nil
 		}
 		if strings.HasPrefix(ref, "kojo/") || len(ref) == 40 {
+			f.Tally("GetFile")
 			return nil, fmt.Errorf("%s at %s: %w", path, ref, forge.ErrNotFound)
 		}
 	}
@@ -184,6 +186,7 @@ func (f *gitForge) GetFile(ctx context.Context, repo forge.Repo, ref, path strin
 
 func (f *gitForge) CreateBranch(ctx context.Context, repo forge.Repo, name, fromSHA string) error {
 	if _, err := f.run(f.dirs[repo.Path], nil, nil, "update-ref", "refs/heads/"+name, fromSHA, strings.Repeat("0", 40)); err != nil {
+		f.Tally("CreateBranch")
 		return err
 	}
 	info, err := f.Fake.GetRepo(ctx, repo)
@@ -203,6 +206,7 @@ func (f *gitForge) CommitFiles(ctx context.Context, repo forge.Repo, branch, mes
 	}
 	head := f.head(repo, branch)
 	if want, ok := forge.ExpectedHead(ctx); ok && want != head {
+		f.Tally("CommitFiles")
 		return "", fmt.Errorf("gitforge: %s is at %s, not %s: %w", branch, head, want, forge.ErrHeadMoved)
 	}
 	// The fake's branch rule decides first, on the pull request the caller

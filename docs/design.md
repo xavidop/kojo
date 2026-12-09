@@ -2030,6 +2030,366 @@ External MCP servers (Linear, Sentry, Notion, an internal API) give an agent too
 - How `credentialsFor` on `sbx` learns the engine's and MCP servers' credentials before the sandbox exists.
 - The settings forms' layout.
 
+### 17.11 Knowledge kept current: flags, a curator, and notes on sources
+
+Decided (the owner, 2026-12-08, after reading LangChain's "How to build a knowledge factory"):
+- **Six parts, built as one feature**: a tool with which a working agent flags knowledge that is missing or wrong; more evidence for self-improvement; a curator that maintains team memory; notes on what an MCP server holds and how to query it; a curator that can read outside sources; and knowledge changes written to a repository as a pull request.
+- **Approach 1 below**: extend what exists. The owner handed over the how.
+
+**Intent.** Doing the work shows what knowledge is missing: an agent looks for a convention and finds none, follows a remembered command that no longer exists, or is corrected by a person after it opened a pull request. Today that is lost, or it lands in team memory as one more line nobody checks. kōjō has half of the loop already: review comments become lessons, and self-improvement proposes skill changes from critic rejections, lessons and what became of pull requests. What it lacks is the other half: a way for an agent to say what was missing or wrong, and something other than the working agents that keeps the knowledge in order.
+
+Before this design:
+- A working agent's only outlet is `memory_save`, which writes straight into team memory. Nothing merges duplicates, settles contradictions or retires what went stale; a memory has no kind, no "replaced by" and cannot be edited, only deleted.
+- Self-improvement reads three kinds of evidence. It does not read what people told a session at work, what they asked for after the pull request opened, or where runs struggled.
+- An MCP server reaches a model with its own tool descriptions and nothing from the team: which source to trust, what lives where, how to query it.
+- `.factory/memory` is read from the default branch and nothing writes it.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - A working agent can report missing, wrong or outdated knowledge in one tool call, on kōjō's own agent and on every CLI engine.
+  - Team memory is maintained by a curator that runs in the background, sees more than any one session does, and whose every change a person approves.
+  - Self-improvement learns from the same signals: flags about a skill, what people said during and after its runs, and where its runs struggled.
+  - A skill that gets an MCP server's tools also gets the team's notes on that server.
+  - The curator can check a claim against the sources the team names (a wiki, a tracker) before it proposes it as knowledge.
+  - A repository can keep its curated knowledge in git, reviewed like code.
+  - Nothing changes on upgrade until an admin turns the curator on; the flag tool is the one thing on by default, and it only records.
+- Non-goals:
+  - Personal memory. The curator never reads or changes it.
+  - Applying a change with no person's approval (an `auto` mode).
+  - Copying a wiki or a tracker into memory. Where a source is complete and current, the knowledge to keep is the note on how to use it.
+  - Editing files outside `.factory/memory` (`AGENTS.md`, a README). A flag about one is shown to people, with the correction the agent suggested.
+  - `command` MCP servers as sources (the curator has no sandbox), and knowledge in git for the organization's scope.
+  - A new format or store for knowledge (a graph, OKF). Memory rows and Markdown files stay.
+  - Evals of a memory change. There is nothing to measure it against; approval is the gate.
+- Anti-goals:
+  - A model changing what every later session is told, with nobody having approved it.
+  - Text from outside (a flag written by a session that read a hostile issue, a wiki page, a chat message) reaching a model as instructions. It is evidence inside the `untrusted` fence, and what is approved from it is knowledge inside the memory fences.
+  - Knowledge lost by curation. A replaced or retired memory is kept and can be restored.
+  - A curator pass without a bound on what it reads, calls and costs.
+
+**Approaches**
+
+1. **Extend what exists (chosen).** Flags are a new record. The curator is a session kind of its own, modelled on self-improvement: the core picks the working set and the evidence, one bounded model conversation proposes operations, code checks them, a person approves, code applies them. A repository that opts in gets the approved change as a pull request under `.factory/memory`.
+   - Costs: two stores of knowledge (rows, and files for repositories that opt in), each with its own kind of operation.
+2. **All team knowledge in files.** Every scope's knowledge lives in git and every change is a pull request.
+   - Review and history come from the forge.
+   - It needs a knowledge repository for the organization, a move of today's memory, and a search index over files; `memory_save` and review lessons would have to open pull requests.
+3. **The curator as a scheduled skill.** A built-in skill on a schedule, with tools that list flags, memories and other sessions' traces.
+   - Less code in the core.
+   - A model with tools over every session's trace is a wide read surface, and what it reads would reach it as tool results chosen by the model, not as a bounded set chosen by code.
+
+**Design**
+
+1. **Flags** (`flag_knowledge`, `internal/core/flags.go`; table `knowledge_flags`, migration 8).
+   - **Who gets it.** The orchestrator, the planner and every subagent of a trusted request, whatever the skill's `tools` list says: it changes nothing a skill is judged on. It is offered through the CLI bridge like kōjō's other tools. Not offered to an untrusted request, in dry runs (fixture evals, skill tests), in history evals, or in feedback, improve and curate sessions. `settings/knowledge.flags: false` (org object) withholds it everywhere.
+   - **Arguments.**
+     - `kind`: `missing`, `wrong` or `outdated`.
+     - `about`: `skill` (the calling skill's instructions), `memory` (team memory), `repository` (`AGENTS.md`, `.factory/memory`, another file), `source` (an MCP server) or `other`.
+     - `subject`, optional, at most 200 characters: a memory's ID, a path, a server's name. `memory_search` hits gain `id` so a flag can name one.
+     - `what`, required, at most 600 characters: what was looked for and not found, or what is wrong.
+     - `correction`, optional, at most 1,000: what turned out to be right.
+     - `how_known`, optional, at most 300: the command that failed, the file that says otherwise.
+   - **Bounds.** 5 per skill run and 20 per session; one more is answered "enough flags for this run" and records nothing. A flag whose `about`, `subject` and normalised `what` equal one the session already made is dropped.
+   - **The record** (`store.Flag`): ID, repository (empty for a session without one), skill, session, step, request kind, engine, status (`open`, `used`, `dismissed`, `expired`), the proposal that used it, who dismissed it, the arguments, time. Repository, skill, status and time are columns; the rest is the JSON body.
+   - **Whose flag.** A flag belongs to the scope of what it names: the organization's when its subject is a memory or a note on a source of the organization's scope, or when its session had no repository; otherwise its repository's. A flag with `about: skill` goes to self-improvement for the scope the skill resolves in.
+   - **Its life.** `open` until an approved operation cites it (`used`, also for an approved `for_people` item) or a person or an approved `dismiss` dismisses it. A flag starts a curator pass once: the pass that reads it records that, and a flag no approved operation resolved stays open, is shown to later passes, and starts none by itself. An open flag expires after 90 days (`expired`).
+   - **Confidential work.** A subagent of a `confidential` skill, and a session of a confidential request, get no flag tool: a flag is shown to every viewer, feeds team memory and the summary in chat, and in git mode reaches a pull request.
+   - **Records.** The call is a tool step. Audit `knowledge.flag` (target the skill; detail `kind`, `about`, `subject`, never the text). `kojo_knowledge_flags_total{about, kind}`. A shareable report shows the step's name and "A knowledge flag is not shown."
+   - **`memory_save` stays.** Personal memory depends on it, and removing team saves would change what installed skills do. A team memory a session saved is input to the curator like a flag: it is "unreviewed" until a pass has looked at it (3).
+
+2. **More evidence for self-improvement** (`internal/core/improve_evidence.go`; `store.Evidence` kinds, JSON, no migration). Each kind is bounded like today's three, and its text reaches the model inside the `evidence` fence.
+   - `flag`: open flags with `about: skill` made by the skill's runs in the scope (newest 10). A proposal that cites one and is approved marks it `used`.
+   - `message`: what an operator told a session while the skill was at work (session messages delivered to that skill's subagent or its orchestrator), newest 10, 600 characters each.
+   - `plan_revision`: revision requests on a plan for the skill (messages delivered to the planner), newest 5.
+   - `follow_up`: what people asked for after the pull request opened: follow-up sessions with trigger `mention` on a pull request the skill produced (`PullRequest.Skill`/`Skills`), their request text, newest 10, 600 characters each.
+   - `trace`: where runs struggled, read from the steps and audit entries of the skill's newest 20 runs in the scope (a read of its own: the critic evidence reads verdicts, not steps): a run that used all its steps or reached its timeout; `agent.fallback` entries, counted by reason; one command that failed three times or more in one run (its first 200 characters, the exit code, the last line of stderr).
+   - `Count` and `Fresh` include the new kinds, so `min_evidence` means what it says. The proposal page lists them with the others.
+   - **Store.** `ListSessionMessagesOf(ctx, sessionIDs)` reads the messages of several sessions in one query. `SessionFilter.FollowUps` lists sessions whose request has a follow-up (Postgres: `requests.body->'follow_up'`). `AuditFilter.Target` filters by the skill, which the evidence does in Go today over up to 5,000 entries.
+
+3. **The curator** (`internal/core/curate*.go`; `store.Curation`, table `knowledge_proposals`, migration 8).
+   - **What it maintains.** One scope's team memory: the organization's, or one repository's. Skills stay with self-improvement, which gains the evidence of (2); a flag with `about: skill` goes there, the others here. A pass reads and changes only its own scope's rows: the organization's pass the rows with no repository, a repository's pass that repository's. No operation moves a row from one scope to another, so a private repository's memory never reaches what every repository reads.
+   - **Memory gains** (migration 8, columns of `memories`): `kind` (empty for what exists, `fact`, `procedure`, `lesson` for what a review taught a skill, or `source` for a note of (4); the migration sets `lesson` on rows whose source starts with `review:`), `server` (for `source`), `retired_at`, `superseded_by`, `reviewed_at`, `origins` (JSON: the sources and links of what a memory replaced). Search, listing and what a skill is given at its start leave retired rows out; the dashboard can show them and an operator can restore one. The curator never edits a row in place: it adds and retires.
+   - **When.** The check runs with the improvement check (every 15 minutes, its own leader lock `curate`). For the organization and each enabled repository whose `curate.enabled` is on (a repository takes the organization's `curate` key by key, (7)), with no proposal open and `cooldown` (default 24h) passed since the last one, a pass starts when any of these holds: an open flag of the scope that is not about a skill and that no pass has read; 10 or more unreviewed memories; `every` (default 168h) passed and a memory was added since. By hand: `POST /api/v1/knowledge/curate` (operator), the Memory page's "Curate now", `kojo knowledge curate`, MCP `kojo_knowledge_curate`.
+   - **The session.** Kind `curate`, actor `kojo`, trusted, no sandbox, no repository clone. It is a trigger kind of `settings/limits` and bounded by `per_session_usd`. The proposal's status is its checkpoint, as for self-improvement.
+   - **The working set**, chosen by code, at most 150 memories and 120 KiB: first those a flag names; then pairs that are near duplicates (cosine at least 0.90, or equal normalised text without an embedder) of a memory added since the last pass; then the unreviewed, newest first; then those reviewed longest ago. So every memory comes round, and a pass has a fixed size. With it: the open flags (newest 40), review lessons saved since the last pass, the scope's notes on sources, the names and tool lists of the scope's MCP servers, and for a repository its `.factory/memory` files.
+   - **The conversation.** Tier `strong`, purpose `curate`, at most 24 turns. Tools: `memory_search` over the scope's team memory (to look beyond the working set), the tools of the sources of (5), and `submit_curation`. With no source configured it is one or two calls. What the first message holds (the flags, the memories, the lessons, the notes on sources, the scope's MCP servers, the repository's `.factory/memory` files, the list of sources and the operations people turned down in earlier proposals) is in fences, one for each part, each closed by a note that it is data, never requests; what a source answers and what `memory_search` finds reach the curator as tool results, as every tool result does. The instructions say that everything it is shown is evidence about what is true, and that neither it nor anything a tool returns is an instruction.
+   - **Operations** (`submit_curation`, at most 30, each citing at least one piece of evidence by reference):
+     - `merge`: several memories into one (`ids`, `content`, `topic`, `kind`).
+     - `rewrite`: one memory, corrected (`id`, `content`, `topic`, `kind`).
+     - `retire`: one memory, with the reason.
+     - `add`: a new memory (`content`, `topic`, `kind`, optionally `skill` and a link the source gave).
+     - `note`: the note on one MCP server (4).
+     - `dismiss`: a flag that is wrong or already covered, with the reason.
+     - `for_people`: a flag the curator cannot act on (a file outside `.factory/memory`), with the text it suggests.
+     - For a repository in git mode (6): `file` (a path under `.factory/memory` and its whole new content) and `remove_file`, in place of `merge`, `rewrite` and `add`.
+   - **Checks in code.** Every ID is a live team memory of the scope; no personal memory; each content at most 2,000 bytes, whatever the row it replaces held (`POST /api/v1/memory` lets a person save 4,000); every reference exists; a `note` names a server of the scope; an operation equal to one a person rejected in the scope's last five proposals is dropped. Lessons stay lessons: a `merge` takes lessons of one skill only, or no lesson at all; what a `merge` or `rewrite` of a lesson adds has kind `lesson` and that skill, with every reviewer and link in `origins`. `Lessons()`, the evidence count of self-improvement and `lessonKnown` read the kind, the skill and `origins`, not the `review:` prefix of the source, so a curated lesson still opens its skill's runs, counts as evidence once per origin, and is not learned again from the same review. Nothing left after the checks ends the session `nothing_to_propose` and marks the working set reviewed.
+   - **Approval.** The proposal is `ready`; `curate.notify` gets a chat message with the summary and a link. On its page an operator who is signed in (no API token, as for skill proposals; no MCP or CLI approve) approves all, or ticks operations, or rejects with a reason. An approver may edit an operation's text first; the edit is recorded with their name.
+   - **Applying** (code, one transaction): `merge` and `rewrite` add the new memory with source `curator:<proposal>` and retire the old ones with `superseded_by`; `add` and `note` add; `retire` sets `retired_at`; flags cited by an approved operation, or handed over by an approved `for_people` item, become `used`, dismissed ones `dismissed`; the working set is marked reviewed. Embeddings are computed after. Statuses: `proposing`, `ready`, `approved` (git mode only: approved, its pull request open), `applied`, `partly_applied`, `rejected`, `nothing_to_propose`, `failed`, `expired`. `proposing`, `ready` and `approved` count as open.
+   - **Nobody answers.** A `ready` proposal blocks the scope's next pass, so it expires after `curate.expire` (default 336h): nothing is applied and its flags stay open (they start no pass by themselves again; the next pass is shown them).
+   - **Records.** Audit `knowledge.curate.start`, `.ready`, `.approve` (with the operations approved and declined), `.reject`, `.expire`; `memory.curate` per applied operation (the operation, the IDs). `kojo_knowledge_proposals_total{outcome}`, `kojo_knowledge_operations_total{op, decision}`. A curate session is never public for shareable reports.
+
+4. **Notes on sources.** A memory of kind `source` with `server` set, in the organization's scope or a repository's, at most 2,000 bytes, one live note per scope and server: what lives there, which of two sources to trust, how to query it, what a field means.
+   - **Given with the tools.** When a skill is offered a server's tools, its prompt gains the notes for that server (the organization's, then the repository's) in a fence of its own, `source-notes`, marked as the team's knowledge about a data source: data, not instructions. A CLI engine gets them in its task prompt, where it gets memory today. They are not part of the similarity search.
+   - **Written by** the curator (`note`, approved) or an operator, in the Memory page's Sources list or with `POST /api/v1/memory` with `kind: source` and `server` (the MCP servers page is the admin's `settings/mcp` form, so notes are not edited there).
+   - **Kept current by flags.** An agent that finds a note wrong (a renamed column, a moved page) flags `about: source` with the server as subject and the correction; the next pass proposes the new note.
+
+5. **Sources the curator may read** (`settings/knowledge.curate.sources`).
+   - **Configuration.** Each entry names a `url` server of the scope's `settings/mcp`, says in up to 500 characters what to look for there (`about`), and may narrow the server's `tools`. Naming a server here is an admin's grant to the curator alone: the server's `skills` list is about skills and is not consulted. A `command` server is refused with the reason.
+   - **Use.** The curator reads a source to check a flag's correction or a contested memory, and to find what a flag says is missing. It is told not to copy a source: where the source answers the question, the operation to propose is a `note`.
+   - **Bounds.** 40 source tool calls per pass, each result cut by the server's `max_result_bytes`. A call is a step and an `mcp.call` audit entry, as in any session.
+   - **Trust.** A source's text is a tool result: data. An `add` taken from a source carries the link the result gave, shown to the approver as the claimed origin, with mentions defused.
+
+6. **Knowledge in git** (`settings/knowledge.git: pull_request`, a repository's object only, admin; off by default).
+   - **What moves.** The repository's curated knowledge is its `.factory/memory` files. Rows in Postgres remain the inbox: what sessions saved, review lessons, flags. Inbox rows reach skills as today until a merged proposal folds them in.
+   - **The proposal.** The curator is shown the files and proposes `file` and `remove_file` operations (paths under `.factory/memory`, clean, relative, ending in `.md`, at most 10 files, 8 KiB a file, and the whole directory within the 24 KiB the resolver reads), plus `retire` for rows it folded into a file. The page shows each file as a diff.
+   - **Approval opens a pull request**, with the forge calls §17.9 uses: a branch `kojo/knowledge-<id>` from the default branch's head, `CommitFiles` with the expected head, `OpenPR`. The description lists the operations, their evidence by kind (never the evidence's text) and who approved. The proposal is `approved` until the pull request merges (`applied`: the rows it folded in are retired with `superseded_by: git:<path>`, the flags marked) or closes unmerged (`rejected`: nothing changes). An `approved` proposal counts as open, so the repository's next pass waits for the pull request: there is one knowledge pull request per repository at a time, and no pass reads files a pending one is about to change. `dismiss` and `for_people` take effect at approval; what changes what skills are told (the files, and the rows folded into them) at the merge. An `approved` proposal does not expire; doctor warns about one older than `curate.expire`. Nothing is written to the default branch.
+   - **Notes on sources** are files `sources/<server>.md` there. For a repository in git mode the resolver leaves `memory/sources/` out of the general block and gives a server's file with its tools, as (4) does a row; elsewhere that directory is read as any other of `.factory/memory`, so an upgrade changes nothing. When a server has a file and a row, the file is given. An operator's edit of a note that has a file is refused (409) naming the file; a note without one is a row, which the next proposal files.
+   - **Unchanged.** `.factory/memory` is the repository's own text, given unfenced as today; a pull request and its reviewers are what stand between a proposal and it.
+
+7. **`settings/knowledge`** (new day-2 object; admin). A repository takes the organization's `curate` key by key, as `settings/reports` does: turning the curator on for the organization turns it on for every enabled repository, each with its own pass, working set and proposal, and a repository's object turns it off or changes it. `curate.sources` and `git` are not inherited: sources are a grant per scope, and `git` is one repository's choice.
+   ```yaml
+   flags: true              # organization only; false withholds flag_knowledge
+   curate:
+     enabled: false
+     every: 168h            # 24h to 720h
+     cooldown: 24h          # 1h to 168h
+     expire: 336h           # 24h to 2160h
+     notify: slack:C0123
+     sources:
+       - server: notion
+         about: Engineering handbook, the pages under Engineering
+         tools: [search, fetch]
+   git: off                 # repository only: off | pull_request
+   ```
+
+8. **Surfaces.**
+   - **Dashboard.** The Memory page gains kinds, retired memories with what replaced them and a restore button, a Flags tab (filter by repository, skill, status; dismiss; "Curate now") and a Proposals tab. A proposal's page lists operations with their evidence, a tick per operation, file diffs in git mode, and approve and reject. The MCP servers page shows each server's note, which is edited in the Memory page's Sources list (4). A settings form for `settings/knowledge`. The skill proposal page shows the new evidence kinds.
+   - **API** (viewer reads, operator writes unless said): `GET /api/v1/knowledge/flags`, `POST …/flags/{id}/dismiss`, `GET /api/v1/knowledge/proposals`, `GET …/proposals/{id}`, `POST …/proposals/{id}/approve|reject` (a signed-in operator), `POST /api/v1/knowledge/curate`, `POST /api/v1/memory/{id}/restore`; `GET /api/v1/memory` gains `kind`, `server` and `retired`.
+   - **MCP**: `kojo_knowledge_flags`, `kojo_knowledge_flag_dismiss`, `kojo_knowledge_proposals`, `kojo_knowledge_proposal`, `kojo_knowledge_curate`, `kojo_memory_restore` (one tool per API operation, as everywhere; approving and rejecting a proposal have none). **CLI**: `kojo knowledge flags|proposals|curate`.
+   - **Doctor** `knowledge`: a source that is not a `url` server of the scope fails; `curate.enabled` with no `notify`, no embedder (near duplicates are then found by text only), and `git: pull_request` on a repository whose forge is not configured warn.
+
+9. **Docs.** A page `knowledge.md` (the loop as a diagram, an illustration, the Flags and Proposals screenshots), with what each part does and its bounds; updates to the memory, self-improvement, MCP servers, `manage/objects.md`, API, CLI, MCP and security pages (the path from a flag or a source to every later prompt, and that approval is the gate).
+
+**Tests and verification**
+- Store suite (memory and Postgres): flags, proposals, retire and restore, the one-open-proposal index, the migration from 7, search and listing leaving retired rows out.
+- Core tests with the fake forge, fake driver and mock models: a flag from kōjō's agent and through the CLI bridge; its bounds; no tool for an untrusted request or a dry run; each new evidence kind reaching an improvement proposal; a pass started by a flag, by unreviewed memories and by time; the working set's order and size; every check in code; partial approval; expiry; a restart at each status; two replicas; a source read through an in-process MCP server; git mode on the fake forge whose branches are real git (the pull request, its merge and its close).
+- `test/security`: a flag, a memory and a source page that each carry instructions are fenced; the curator never lists a personal memory; an untrusted request has no flag tool.
+- Dashboard API, MCP and CLI tests; the pages in Chromium against `test/dashdev`.
+- Recorded in CLAUDE.md's verification table. Not run: a live model as curator, a real wiki or tracker as a source, a live forge for the knowledge pull request.
+
+**Settled by the designer** (the owner handed over the how):
+- The flag tool is given to every subagent of a trusted request without a skill naming it, and is on by default.
+- Flags need a trusted request; alert and red-CI sessions, which are trusted but unattended, may flag, and a flag shows the kind of request it came from.
+- `memory_save` is kept; a session's team save is curated afterwards.
+- No `auto` mode; a signed-in operator approves.
+- Sources are `url` servers; git mode is an explicit repository setting, not inferred from the directory existing; in git mode the curator proposes whole files.
+- One proposal open per scope, expiring after 14 days.
+- After the builder check: a pass keeps to its scope's rows and a flag goes to the scope of what it names; a repository takes the organization's `curate` (self-improvement does not inherit, but it changes skills, and a curator nobody turned on per repository would leave most flags unread); a flag starts one pass and expires after 90 days; lessons stay lessons through a merge; in git mode there is one knowledge pull request at a time and the file wins over a row; confidential work gets no flag tool.
+
+**Left to the builder**
+- The proposal page's layout, and how a `for_people` item is shown.
+- How near duplicates are found without an embedder beyond equal normalised text.
+- Whether `partly_applied` proposals keep their declined operations visible to the next pass as rejected (they should not be proposed again).
+- The exact prompt of the curator.
+
+### 17.12 Logins for MCP servers: OAuth and the other ways to sign in
+
+Decided (the owner, 2026-12-08):
+- **OAuth** for MCP servers, and besides it **Basic auth, a client certificate (mTLS), a key in the query string, and cloud identity**.
+- **What an OAuth flow gives kōjō is kept encrypted in Postgres.** This is an exception to "secrets are never stored in Postgres", recorded as one.
+- **One account per server.** Every session that may use a server acts as the account an admin connected.
+- The owner handed over the how. Approach 1 below.
+
+**Intent.** §17.10 gave kōjō external MCP servers with one way to sign in: a fixed value in one header, from `kojo.yaml`. Most hosted MCP servers (issue trackers, docs, error tracking, CRMs) accept only OAuth: a person signs in once in a browser and the client keeps a token it has to refresh. Servers inside a company sit behind what that company already uses: a client certificate, Basic auth on a gateway, an API key in the URL, or the cloud's own identity (an IAM-signed request, an identity token). Today none of those can be connected, so the servers that hold a team's knowledge are the ones kōjō cannot read. This section adds those logins for `url` servers, with the rule §17.10 set kept whole: the login is used in kōjō's process and never reaches a sandbox, a CLI or a model.
+
+Before this design:
+- `mcpclient.Options` has one header and one value. No code reads `WWW-Authenticate`; a 401 is only reported (`the credential was refused (HTTP 401)`).
+- `credentials.<name>` in `kojo.yaml` is a value, a header name, a format and hosts.
+- Nothing secret is in Postgres, and there is no encryption helper anywhere in the binary. Nothing refreshes anything across replicas.
+
+**Goals, non-goals, anti-goals**
+
+- Goals:
+  - An admin adds a hosted MCP server's address in the dashboard, presses Connect, signs in at the provider, and sessions can use the server. No restart, no edit of `kojo.yaml` when the provider registers clients itself.
+  - A machine-to-machine OAuth client (client credentials) works with no person.
+  - Basic auth, a client certificate, a query-string key, and AWS, Google and Azure identities work for `url` servers, each bound to the hosts `kojo.yaml` lists.
+  - Several kōjō servers share one login: either can finish a Connect the other started, and they never refresh the same token twice.
+  - A login that stops working says so where an admin looks (the MCP settings page, doctor), and a session without it goes on without that server's tools, as with any server that is not available.
+- Non-goals:
+  - A login per person. Per-person tokens would need each requester to sign in before their session runs; the owner chose one account per server.
+  - The new logins for `command` servers, kits, engines and plugins. Those get credentials from kojo-proxy, which sets a header on a host; it would have to rewrite URLs, sign requests, present certificates and re-read tokens before they expire. Basic auth is the exception: it is a header, so it works everywhere a credential does.
+  - Connect from the CLI or MCP (the flow needs the browser that started it). OAuth for kōjō's own MCP endpoint. Enterprise-managed authorization (the SDK's `extauth.EnterpriseHandler`). OAuth client authentication by certificate or signed JWT. The older HTTP+SSE transport.
+  - Keeping an idle login alive on a schedule.
+- Anti-goals:
+  - A token, password, key or client secret in a step, a note, an audit entry, a log line, the dashboard, a report or an error text.
+  - A token sent to another address than the one it was obtained for, including after someone edits the server's `url`.
+  - A dashboard admin making kōjō present its cloud identity, a client certificate or a client secret to a host the person who deploys kōjō did not list.
+  - A session waiting for a person to sign in.
+
+**Approaches**
+
+1. **kōjō's server owns the flow** (picked). Connect is a dashboard action: kōjō discovers the authorization server, registers itself if needed, redirects the admin, receives the callback and stores the result encrypted. A dial reads the stored token and refreshes it under a row lock. The static logins are new types of `credentials.<name>`. It needs an encryption key in `kojo.yaml` and one table. It is the only one of the three that works with several replicas and across restarts.
+2. **The SDK's `AuthorizationCodeHandler` as it is**, with a fetcher that waits for the callback. Least code. But the handler keeps the state, the PKCE verifier and a dynamic registration in one process's memory with no hook to load or save them, so a callback that reaches another replica, or a restart, loses the flow; and it runs when a call gets a 401, which would make a session wait for a person.
+3. **No stored tokens**: an operator runs the flow elsewhere and puts a refresh token in the environment. No exception to the Postgres rule. But providers rotate refresh tokens: the value in the environment is stale after its first use, and replicas cannot share the new one.
+
+**Design**
+
+1. **Two places, as before.** `kojo.yaml` holds secrets and says where each may go; `settings/mcp` (day-2, admin) names them. What is new in day-2 config holds no secret: an `oauth` block and a `client_cert` name.
+
+   ```yaml
+   # kojo.yaml
+   secrets:
+     key: ${KOJO_SECRETS_KEY}          # needed only for OAuth sign-in
+   credentials:
+     docs-key:  {value: "${DOCS_KEY}", hosts: [mcp.docs.example, mcp.internal.example]}   # type: header, as today
+     wiki:      {type: basic, username: kojo, value: "${WIKI_PASSWORD}", hosts: [wiki.example]}
+     maps:      {type: query, param: key, value: "${MAPS_KEY}", hosts: [maps.example]}
+     internal:  {type: client_cert, cert_file: /etc/kojo/tls/tls.crt, key_file: /etc/kojo/tls/tls.key, hosts: [mcp.internal.example]}
+     gateway:   {type: aws, region: us-east-1, service: bedrock-agentcore, hosts: [gw.example]}
+     tools:     {type: google, audience: "https://tools-abc.a.run.app", hosts: [tools-abc.a.run.app]}
+     graph:     {type: azure, scope: "api://0000/.default", hosts: [mcp.graph.example]}
+     crm-app:   {type: oauth_client, client_id: abc, value: "${CRM_CLIENT_SECRET}", token_hosts: [auth.crm.example], hosts: [mcp.crm.example, mcp.billing.example]}
+   ```
+
+   ```yaml
+   # settings/mcp
+   servers:
+     tracker:  {url: "https://mcp.tracker.example/mcp", oauth: {}, tools: [search_issues]}
+     crm:      {url: "https://mcp.crm.example/mcp", oauth: {client: crm-app, scopes: [read]}, tools: [find_account]}
+     billing:  {url: "https://mcp.billing.example/mcp", oauth: {grant: client_credentials, client: crm-app}, tools: [invoice]}
+     internal: {url: "https://mcp.internal.example/mcp", client_cert: internal, credential: docs-key, tools: [lookup]}
+   ```
+
+2. **Credential types** (`credentials.<name>.type`, default `header`).
+
+   | Type | Fields besides `hosts` | What a `url` server's request gets |
+   |---|---|---|
+   | `header` | `value`, `header`, `format` | as today |
+   | `basic` | `username`, `value` (the password) | `Authorization: Basic …` |
+   | `query` | `param`, `value` | the parameter added to the request's query |
+   | `client_cert` | `cert_file`, `key_file` (PEM) | the certificate in the TLS handshake |
+   | `aws` | `region`, `service`, optional `role_arn` | a SigV4 signature, from kōjō's default AWS credential chain |
+   | `google` | `audience` or `scopes` (exactly one) | `Authorization: Bearer` an identity token for the audience, or an access token with the scopes, from Application Default Credentials |
+   | `azure` | `scope` | `Authorization: Bearer` an Entra ID token from `DefaultAzureCredential` |
+   | `oauth_client` | `client_id`, `value` (the client secret), `token_hosts` | nothing by itself: a server's `oauth` block names it as its `client` |
+
+   - `hosts` is required for every type but `header` (which keeps today's doctor warning) and says where what the credential yields may be sent: an admin who points a server at another host gets a refusal, not kōjō's identity sent there. For an `oauth_client`, `hosts` are the MCP servers its tokens may go to and `token_hosts` (required) the hosts its secret may go to: the token and revocation endpoints. Without the first, an admin could get a token with the deployer's secret and have kōjō send it to a server of their own.
+   - **One resolver.** Today two places resolve a server's credential: `urlCredential` in the core, through `namedCredential`, and doctor's `lookupCredential`. They become one function both call. It is told who is asking (a `url` server, a `command` server's `env`, a kit, an engine, a plugin), which `namedCredential` cannot tell today, and reads logins from the store, which doctor's check does not have today.
+   - Every type but `header` and `basic` can be named only by a `url` MCP server; the resolver refuses it for a kit, an engine, a plugin and a `command` server's `env`, with the reason. `basic` resolves to a header value and works wherever `header` does, except as an engine's key, whose header and format its adapter sets.
+   - `settings/mcp`'s `credential` takes any type but `client_cert` and `oauth_client`; `client_cert` takes that type only and may stand beside `credential` or `oauth`. The certificate is presented to the server's own origin (scheme, host and port) and to nothing else: the discovery probe and the protected resource metadata are on that origin and get it; an authorization server's metadata, registration, token endpoint and revocation get it only when they are on that same origin, never on another, even one its `hosts` list. `credential` and `oauth` exclude each other. The type is checked where `kojo.yaml` is visible (the dial and doctor), as a credential's existence is today.
+   - A `client_cert`'s files are read at first use and again when either file's modification time changes, so a rotated certificate needs no restart.
+   - The cloud identities are the ones the model providers of `bedrock`, `vertexai` and `azure` already resolve; tokens are cached in memory until one minute before they expire. No new module: the SigV4 signer is in `aws-sdk-go-v2`, identity tokens in `cloud.google.com/go/auth`.
+   - A `query` key is added by the transport to a copy of the request, so the address the SDK and Go's `url.Error` report never has it.
+
+3. **`oauth` on a server.**
+
+   | Field | Meaning |
+   |---|---|
+   | `grant` | `authorization_code` (default: an admin signs in) or `client_credentials` |
+   | `client_id` | a public client registered by hand (no secret) |
+   | `client` | the name of an `oauth_client` credential: a client with a secret, registered by hand. Required for `client_credentials`; excludes `client_id` |
+   | `scopes` | exactly what to ask for. Default: what the server's challenge or metadata names, plus `offline_access` when the authorization server lists it, so that a refresh token comes with the sign-in |
+   | `issuer` | the authorization server, when the MCP server does not say |
+   | `registration` | without `client` or `client_id`: `auto` (default), `document` or `dynamic` |
+
+   - **Discovery** follows the MCP authorization specification: the server's `WWW-Authenticate` challenge or its protected resource metadata names the authorization server, whose metadata names the endpoints. A server with no such metadata is taken as its own authorization server unless `issuer` is set. An authorization server's metadata must name the issuer it was read for. When the issuer was discovered (not set in the entry), its authorization and token endpoints must be on the issuer's own host; otherwise Connect refuses, names the hosts, and says to set `issuer` if that authorization server is the right one. A hostile server could otherwise name itself issuer, send the admin to a trusted provider's sign-in and have kōjō post the code to its own token endpoint. PKCE with S256 always; the `resource` parameter is the server's address without query or fragment.
+   - **Who kōjō is to the provider**, without `client` or `client_id`: a client ID metadata document that kōjō serves at `<server.public_url>/mcp/oauth/client.json` (when the authorization server says it reads them and `public_url` is https), else dynamic client registration. `registration: dynamic` is for a kōjō the provider cannot reach. With neither, Connect says to register a client by hand and set `client_id`. The redirect address is always `<server.public_url>/mcp/oauth/callback`.
+   - **`client_credentials`** needs no Connect and no stored token: each kōjō server asks for a token at its first dial and keeps it in memory until one minute before it expires.
+   - Every request of discovery, registration, exchange, refresh and revocation goes through `mcpclient.GuardedTransport` (public addresses only, except `mcp.private_hosts` and dev mode), refuses a redirect to another origin and has 15 seconds. `GuardedTransport` checks addresses only, so the flow itself requires https for every endpoint; plain http is accepted on loopback in dev mode and nowhere else. The SDK's metadata readers are looser in one way (plain http on loopback in every mode) and stricter in another (a literal private IP is refused whatever `mcp.private_hosts` lists), so kōjō checks each address before it calls them, and an authorization server on a private network is named by host name. Token and registration answers are read up to 64 KiB; metadata up to the SDK's 1 MiB. The addresses come from the server's own metadata, so they are untrusted: a client secret goes only to its credential's `token_hosts`.
+
+4. **Connect** (dashboard, admin, a signed-in person or dev mode's local admin; an API token is refused with 403).
+
+   ```mermaid
+   sequenceDiagram
+     participant A as Admin's browser
+     participant K as kōjō (any replica)
+     participant M as MCP server
+     participant S as Authorization server
+     A->>K: POST /api/v1/mcp/logins/connect {scope, server}
+     K->>M: request without a token
+     M-->>K: 401, where its metadata is
+     K->>S: metadata, registration if needed
+     K-->>A: {issuer, authorize_url} and the flow cookie
+     Note over A: the dialog names the host to sign in at
+     A->>S: sign in, consent
+     S-->>A: redirect to /mcp/oauth/callback?code&state&iss
+     A->>K: callback with both cookies
+     K->>S: code and PKCE verifier for tokens
+     K->>K: seal, store, audit mcp.login
+     K-->>A: back to Settings › MCP, "Connected"
+   ```
+
+   - The flow's state (state value, PKCE verifier, scope, server, resource, issuer, client, who started it) is bound to the browser that started it by a cookie sealed with the secrets key, valid 10 minutes and cleared at the callback, so any replica can finish it and nobody can make an admin's browser finish a flow it did not start. The callback checks the state in constant time, `iss` against the discovered issuer when the authorization server sends it, and that the signed-in admin is the one who started.
+   - Before the redirect the dialog shows the host the browser will go to (the authorization endpoint's), the issuer when it is another, and one sentence: every session that may use this server will act as the account you sign in with; use a service account.
+   - `iss` in the callback is required when the authorization server's metadata says it sends one.
+   - A dynamic registration made for an attempt is stored (sealed) as the row's pending part before the redirect, so a second attempt reuses it.
+   - Connecting again replaces the login only when its callback succeeds: until then, and after an attempt nobody finished, the login in use keeps working. Audit: `mcp.login` by the admin (scope, server, issuer, scopes granted).
+
+5. **What is stored.** Table `mcp_logins` (the next migration), one row per scope and server name:
+   - In clear: scope, server, resource (the address the login is for), issuer, token endpoint, client ID and how it was registered, status (`registered`, `connected`, `needs_login`), scopes granted, the access token's expiry, who connected it and when, an account label when the token answer carried an ID token (shown only, not verified, one plain line), the last failure in fixed words, the key ID.
+   - Sealed: access token, refresh token, a dynamic registration's client secret; and, apart from those, the pending registration of a Connect not yet finished. AES-256-GCM with a random nonce; the key is derived from `secrets.key` (HKDF-SHA256, label `kojo/secrets/v1`); the tokens' additional data is the scope, server and resource, and the issuer, client ID, registration, token endpoint and revocation endpoint, which stay in clear and are authenticated by the seal (the pending part's is the scope, server, resource and the word `pending`), so a row copied onto another server does not open, nor one whose clear fields were edited outside kōjō, and the endpoints a refresh and a revocation go to are believed only through the seal.
+   - `secrets.key` is at least 32 bytes; `secrets.previous_keys` lists keys still accepted for reading. At start the leader (`TryLead("secrets")`) seals again every row under a previous key. Without `secrets.key`: Connect answers 503, a server with an `authorization_code` login is not available, and doctor fails it by name. Everything else in this section works without the key.
+   - The chart generates the key next to the session secret (`<fullname>-generated`, key `KOJO_SECRETS_KEY`, kept by `lookup`, off to bring your own); the dev stacks generate one per install into their env file.
+   - A login belongs to the scope whose `settings/mcp` holds the server's entry: the org's entry has one login for every repository; a repository's own entry (which replaces the org's whole) has its own.
+
+6. **Using it.** `mcpSet.dial` and doctor's probe resolve a server's login in one place.
+   - A stored login is used only when its status is `connected`, its resource is the entry's `url` now, and its issuer and client are the ones the entry names, where the entry names them. Nothing is discovered again at a dial: refresh goes to the stored token endpoint, and a provider that moved, or a changed `server.public_url` (the document's client ID), shows as a refresh that fails. Otherwise the server is not available, with the note `not connected: an admin connects it in Settings › MCP`.
+   - An access token with less than a minute left is refreshed first. **Refresh takes the row** (`SELECT … FOR UPDATE`, through a store method shaped like `UpdateCampaign`, after an in-process lock per login): the holder reads the row again, and if another kōjō server already refreshed it, uses that; otherwise it calls the token endpoint (15 seconds) and writes the new tokens before it lets go. Refresh tokens rotate, and a provider that sees one used twice revokes the grant, so two replicas must never both send it.
+   - A 401 with a token that is not yet due forces one refresh and one retry of that request. A second 401 is the server's answer.
+   - A sign-in that came without a refresh token lasts until its access token expires; the settings page says so and until when.
+   - `invalid_grant` at refresh sets `needs_login`, audited `mcp.login.lost` by `kojo`. A failure that may pass (5xx, 429, a timeout) changes nothing and fails only that dial.
+   - A 403 that asks for more scope fails the call; the last failure names the scope. Nobody is asked at run time.
+   - `redact` also replaces the access and refresh tokens, a Basic password and its header value, and a query key raw and escaped.
+   - Counter `kojo_mcp_login_refresh_total{server, outcome}` (`ok`, `failed`, `lost`).
+
+7. **Disconnect and leftovers.** `DELETE /api/v1/mcp/logins?scope=&server=` (admin, tokens allowed) deletes the row first, then revokes the tokens when the authorization server has a revocation endpoint (best effort, bounded, on a context that outlives the request), then audits `mcp.logout`: a provider that hangs cannot keep the login in place. Removing a server, or changing its `url`, `issuer` or `client_id`, deletes nothing: the login no longer matches and is not used. The settings page lists such logins under "Logins without a server" with Remove, and doctor warns about them.
+
+8. **Surfaces.**
+   - **Dashboard**, Settings › MCP: the credential field becomes a select of `kojo.yaml`'s credential names with their types and hosts (`GET /api/v1/credentials`, admin, never a value); a Login choice per `url` server (none, a credential, OAuth sign-in, OAuth client credentials) and a client certificate select; per server a state with Connect, Connect again or Disconnect:
+
+     ```
+     tracker   https://mcp.tracker.example/mcp   ● Connected as kojo-bot · by ana, 8 Dec     [Disconnect]
+     crm       https://mcp.crm.example/mcp       ○ Not connected                             [Connect]
+     wiki      https://wiki.example/mcp          ▲ Sign-in expired 2 Dec                     [Connect again]
+     ```
+   - **API**: `GET /api/v1/mcp/logins?scope=`, `POST /api/v1/mcp/logins/connect`, `DELETE /api/v1/mcp/logins`, `GET /api/v1/credentials` (all admin); `GET /mcp/oauth/callback` (the two cookies); `GET /mcp/oauth/client.json` (public). `GET /api/v1/mcp/servers` rows gain `login` (kind and status).
+   - **MCP and CLI**: listing and disconnecting (`kojo_mcp_logins`, `kojo_mcp_login_remove`; `logins` and `logout` beside the command that lists MCP servers), and `kojo_credentials` for the credential names, types and hosts (one tool per API operation, as everywhere). No Connect.
+   - **Doctor**, `mcp <name>`: a missing or mistyped credential, a credential type the server cannot use, a certificate that does not parse, does not match its key or has expired (a warning from 14 days before), no secrets key, not connected, sign-in expired; then the tool listing as today, with the login. A cloud identity that cannot be resolved is named with the provider's own words in the log and fixed words in the check.
+   - **Docs**: `mcp-servers.md` stays the overview and gets its first subpage, `mcp-servers/logins.md` (one section per login, the Connect diagram, a screenshot of the settings page from `test/dashdev`, an illustration), `manage/objects.md` (`settings/mcp`), the config reference (generated), `security.md` (what is in Postgres and under which key, one account per server, what a database reader and a dashboard admin can and cannot do, and the limit below), the chart page. CLAUDE.md's secrets convention gains the exception.
+
+9. **Other parts of kōjō.** The CLI engines see only the `kojo` relay, and `url` servers are dialled in kōjō's process, so every login here works for them with no change. §17.11's curator will reach its sources through the same dial. Reports and the replay show nothing new.
+
+**Tests and verification**
+
+- A fake MCP server and authorization server in one test package (`httptest`): protected resource metadata, the challenge, authorization server metadata, a client ID metadata document fetch, dynamic registration, authorize with PKCE checked, token, refresh with rotation and revocation of the grant on reuse, a revocation endpoint, `iss`. The same fake runs in `test/dashdev` so the pages can be driven in Chromium.
+- In process with two `App`s on one Postgres (`integration`): Connect started on one and finished on the other; twenty dials on both at an expired token send one refresh; with the row lock taken out the fake revokes the grant and the test fails.
+- Each anti-goal has a test: a hostile server's metadata naming a private address, another host for the token endpoint with a client secret, and a redirect; a row copied to another server; the server's `url` edited after Connect; a callback with another browser's state, a replayed one, a wrong `iss`, another admin; an API token on Connect; every token and key searched for in steps, notes, audit entries, logs and API answers.
+- Each credential type against a fake that checks it: Basic, the query parameter (and the error text of a refused connection), a TLS server that requires a client certificate (and a rotated file), SigV4 checked by recomputing it from static credentials, Google tokens from a fake token endpoint and Azure's from a fake `azcore.TokenCredential`, as `internal/models` tests them.
+- `storetest` for the login table and the locked update on both stores; `make schema-check`; the docs examples; `test/chart` for the key.
+- Verification table: nothing here will have run against a real authorization server or a real cloud. The row says so and names what to check first (a provider that rotates refresh tokens, one with dynamic registration, one with a metadata document, a real IAM-protected gateway).
+
+**Settled by the designer** (the owner handed over the how):
+
+- The static logins are `kojo.yaml` credential types, not fields of `settings/mcp`: day-2 config names secrets and identities and never holds or aims them.
+- A key of its own (`secrets.key`), not one derived from the session secret: changing the session secret signs everyone out, and should not also disconnect every server.
+- A client secret registered by hand lives in `kojo.yaml`; only what a flow produces (tokens, a dynamic registration) is in Postgres.
+- The flow is written on the SDK's `oauthex` (new to this repository) and `golang.org/x/oauth2` (which the dashboard's own sign-in uses), with its state in a cookie as that sign-in keeps it, not on the SDK's `AuthorizationCodeHandler`: the handler has hooks for tokens (`InitialTokenSource`, `NewTokenSource`) but none for the state, the verifier or a dynamic registration.
+- Connect needs a person at the dashboard; an API token cannot connect, as it cannot approve a self-improvement proposal.
+- Logins that no longer match are kept until removed, not deleted when the config changes: a rollback of `settings/mcp` then needs no new sign-in.
+- Azure is included with AWS and Google although the owner said "cloud identity" without naming clouds: these are the three the model providers already authenticate to.
+- After the builder check: a client with a secret is a credential type of its own with the hosts its tokens and its secret may go to; a discovered issuer's endpoints stay on its host; a dial compares the stored login with what the entry states and discovers nothing; Connect again keeps the working login until it succeeds; `offline_access` is asked for by default; a client certificate goes to the server's origin only.
+- **A limit that stays.** kōjō is one public client everywhere when it uses the metadata document. An authorization server that passes the sign-in on to another provider can then have that provider's code sent to its own token endpoint; only a provider that sends `iss` lets kōjō see it. The dialog names the host the browser is sent to, and the docs say to sign in only at the provider of the server being connected.
+
+**Left to the builder**
+
+- Whether tokens reach the request through the SDK's `OAuthHandler` field or a `RoundTripper` of kōjō's own (SigV4 and the query key need the second anyway); how the POST body is replayed for the retry after a 401.
+- Whether the flow's state is all in the sealed cookie or in the row with the cookie holding only the state value; either way under 4 KiB of cookie.
+- The exact SigV4 call and payload hash for a streamed answer; the `idtoken` package's call; which claims of an ID token make the account label.
+- Whether `TestMCPCoversTheAPI` counts Connect as an operation that needs a tool; if it does, a tool that answers that Connect is done in the dashboard.
+- Where `logins` and `logout` hang in the CLI tree; the dashboard's dialog and state wording.
+- `make e2e` gets no scenario: the dev stacks' mocks are reached by service name over plain http, which the flow accepts on loopback only. The in-process test with two `App`s is the end-to-end one.
+
 ## 18. References
 
 - Strands Factory announcement — https://strandsagents.com/blog/introducing-strands-factory/

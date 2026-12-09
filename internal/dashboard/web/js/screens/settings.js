@@ -27,6 +27,7 @@ const PAGES = {
   access: () => import('../settings/access.js'),
   memory: () => import('../settings/memory.js'),
   'self-improvement': () => import('../settings/improvement.js'),
+  knowledge: () => import('../settings/knowledge.js'),
   plan: () => import('../settings/plan.js'),
   reports: () => import('../settings/reports.js'),
   agents: () => import('../settings/agents.js'),
@@ -149,7 +150,10 @@ function frame({ mod, meta, current, inherited, extra, scope, slug, selectedRev,
     tag(`${role} role`, editable ? 'line' : 'warn'), ' ',
     editable ? `Changing this needs the ${role} role, which you have.`
       : `Read-only for you: changing this needs the ${role} role (${ROLE_HELP[role].toLowerCase()}).`),
-  inherited && (meta.ownPerScope
+  // meta.inheritedNote: [title, text] for an object a repository inherits
+  // in a way of its own (settings/knowledge: key by key, some keys not at all).
+  inherited && (meta.inheritedNote ? banner('', meta.inheritedNote[0], h('p', null, meta.inheritedNote[1]))
+    : meta.ownPerScope
     ? banner('', 'This repository has no value of its own',
       h('p', null, 'It does not inherit the organisation’s: what you see is the default. Saving here creates this repository’s value.'))
     : meta.merged ? banner('', 'This repository has no entries of its own',

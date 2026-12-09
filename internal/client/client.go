@@ -469,6 +469,84 @@ func (c *Client) MCPServers(ctx context.Context, scope string) (json.RawMessage,
 	return b, c.do(ctx, http.MethodGet, path, nil, &b)
 }
 
+// MCPLogins is GET /mcp/logins: the logins of a scope's MCP servers that
+// sign in with OAuth or client credentials, the stored logins no server
+// signs in with any more, and whether kojo.yaml sets secrets.key.
+type MCPLogins struct {
+	SecretsKey bool            `json:"secrets_key"`
+	Logins     []MCPLoginState `json:"logins"`
+	Leftovers  []MCPLeftover   `json:"leftovers"`
+	// Raw is the document as the server sent it.
+	Raw json.RawMessage `json:"-"`
+}
+
+// MCPLoginState is the login of one server (mcplogin.State; the client
+// stays free of it). Status is connected, not_connected, needs_login or
+// no_key; the rest is set only for a stored login.
+type MCPLoginState struct {
+	Scope       string    `json:"scope"`
+	Server      string    `json:"server"`
+	Kind        string    `json:"kind"`
+	Status      string    `json:"status"`
+	Issuer      string    `json:"issuer,omitempty"`
+	Account     string    `json:"account,omitempty"`
+	ConnectedBy string    `json:"connected_by,omitempty"`
+	ConnectedAt time.Time `json:"connected_at,omitzero"`
+	Expiry      time.Time `json:"expiry,omitzero"`
+	Refreshable bool      `json:"refreshable,omitempty"`
+	Scopes      []string  `json:"scopes,omitempty"`
+	LastFailure string    `json:"last_failure,omitempty"`
+}
+
+// MCPLeftover is a stored login that no server signs in with any more
+// (mcplogin.Leftover), with the reason in fixed words.
+type MCPLeftover struct {
+	Scope       string    `json:"scope"`
+	Server      string    `json:"server"`
+	Resource    string    `json:"resource,omitempty"`
+	Issuer      string    `json:"issuer,omitempty"`
+	ConnectedBy string    `json:"connected_by,omitempty"`
+	ConnectedAt time.Time `json:"connected_at,omitzero"`
+	Reason      string    `json:"reason"`
+}
+
+// MCPLogins returns the logins of the MCP servers of scope ("org" or
+// "repo:<id>"). An empty scope gives the org's logins and the stored
+// logins without a server of every scope.
+func (c *Client) MCPLogins(ctx context.Context, scope string) (*MCPLogins, error) {
+	path := "/mcp/logins"
+	if scope != "" {
+		path += "?" + url.Values{"scope": {scope}}.Encode()
+	}
+	var raw []byte
+	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+	var out MCPLogins
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("read the logins: %w", err)
+	}
+	out.Raw = raw
+	return &out, nil
+}
+
+// MCPLogout removes the login of the MCP server called server kept under
+// scope (empty means org), and says whether its tokens were revoked at the
+// provider.
+func (c *Client) MCPLogout(ctx context.Context, scope, server string) (revoked bool, err error) {
+	q := url.Values{"server": {server}}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	var out struct {
+		Revoked bool `json:"revoked"`
+	}
+	if err := c.do(ctx, http.MethodDelete, "/mcp/logins?"+q.Encode(), nil, &out); err != nil {
+		return false, err
+	}
+	return out.Revoked, nil
+}
+
 // ConfigObject returns the active revision of a day-2 object of a scope
 // ("org" or "repo:<id>").
 func (c *Client) ConfigObject(ctx context.Context, scope, object string) (*store.Revision, error) {

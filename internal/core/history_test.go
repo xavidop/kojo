@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -55,14 +56,19 @@ const (
 	addTest   = ". ./calc.sh\n[ \"$(add 3 2)\" = 5 ] || { echo \"add 3 2 is $(add 3 2)\"; exit 1; }\n"
 )
 
-func newHistRepo(t *testing.T) *histRepo {
+// newHistRepoWith makes the repository the history evals mine: a buggy
+// add, a merged fix with its test, and in the first commit also the files
+// extra.
+func newHistRepoWith(t *testing.T, extra map[string]string) *histRepo {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed: the history eval tests did not run")
 	}
 	r := &histRepo{dir: t.TempDir()}
-	writeFiles(t, r.dir, map[string]string{"calc.sh": calcBuggy, "tests/run.sh": runTests,
-		"tests/test_ok.sh": "exit 0\n", "AGENTS.md": "EARLY-AGENTS: keep functions small.\n"})
+	files := map[string]string{"calc.sh": calcBuggy, "tests/run.sh": runTests,
+		"tests/test_ok.sh": "exit 0\n", "AGENTS.md": "EARLY-AGENTS: keep functions small.\n"}
+	maps.Copy(files, extra)
+	writeFiles(t, r.dir, files)
 	git(t, r.dir, "init", "-q", "-b", "main")
 	git(t, r.dir, "add", "-A")
 	git(t, r.dir, "commit", "-q", "-m", "calc")
@@ -94,7 +100,14 @@ type histSetup struct {
 
 func newHistSetup(t *testing.T) *histSetup {
 	t.Helper()
-	r := newHistRepo(t)
+	return newHistSetupWith(t, nil)
+}
+
+// newHistSetupWith is newHistSetup whose repository's first commit also
+// has the files extra.
+func newHistSetupWith(t *testing.T, extra map[string]string) *histSetup {
+	t.Helper()
+	r := newHistRepoWith(t, extra)
 	fake := forgetest.New("forgejo")
 	id := fake.AddRepo("acme/calc", "main", map[string]string{"AGENTS.md": "LATER-AGENTS: the default branch today.\n",
 		".factory/memory/notes.md": "LATER-KNOWLEDGE: add() was fixed.\n"})
@@ -312,6 +325,35 @@ func TestHistorySessionCannotSeeTheFix(t *testing.T) {
 	last := h.driver.Policies()[len(h.driver.Policies())-1].Policy
 	assert.Empty(t, last.Credentials, "the forge's credential is gone after the fetch")
 	assert.NotContains(t, last.EgressAllow, "forge.test")
+}
+
+// A history eval is told the knowledge of its workspace, the commit before
+// the fix, whether or not the repository keeps its knowledge in git: not
+// the default branch's files, and no note file of today.
+func TestAHistoryEvalKeepsItsWorkspacesKnowledge(t *testing.T) {
+	s := newHistSetupWith(t, map[string]string{".factory/memory/notes.md": "EARLY-KNOWLEDGE: add() lives in calc.sh.\n"})
+	r := s.repo
+	s.f.SeedCommit(forge.Repo{Forge: "forgejo", Path: "acme/calc"}, "main", "a note on a source",
+		[]forge.FileChange{{Path: ".factory/memory/sources/linear.md", Content: []byte("LATER-SOURCE: Linear holds the fix.\n")}})
+	h := s.harness(t, replayRecordings(r))
+	mw := watch(h)
+	ctx := context.Background()
+	_, err := h.cfg.Put(ctx, store.RepoScope(histRepoID), config.ObjKnowledge, config.KnowledgeSettings{Git: config.KnowledgeGitPR}, "test", "")
+	require.NoError(t, err)
+
+	ses, err := h.engine.Submit(ctx, s.request(&store.HistoryRequest{FixPR: 2, FixSHA: r.merge, BaseSHA: r.base, PRBaseSHA: r.base, Cutoff: s.cutoff}))
+	require.NoError(t, err)
+	h.drain()
+	got := h.session(ses.ID)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+	assert.Equal(t, "Fixed add.", got.Result.Summary, "nothing from after the cutoff reached the subagent's prompt")
+	reqs := mw.requests("subagent:replay-bug")
+	require.NotEmpty(t, reqs)
+	assert.Contains(t, reqs[0].System, "## notes.md\n\nEARLY-KNOWLEDGE: add() lives in calc.sh.")
+	for _, req := range reqs {
+		assert.NotContains(t, req.System, "LATER-")
+		assert.NotContains(t, req.System, "sources/linear.md")
+	}
 }
 
 func TestHistoryRequestsAreChecked(t *testing.T) {

@@ -81,7 +81,7 @@ func (r *run) currentPlan() *store.Plan {
 func (r *run) planReason(ctx context.Context, sk *skills.Skill) string {
 	req := r.ses.Request
 	if !sk.Writes() || req.DryRun || !req.Actor.Trusted || req.Repo == "" || req.FollowUp != nil || req.History != nil ||
-		req.Kind == store.KindFeedback || req.Kind == store.KindImprove {
+		req.Kind == store.KindFeedback || req.Kind == store.KindImprove || req.Kind == store.KindCurate {
 		return ""
 	}
 	ps := r.snap.Plan
@@ -404,7 +404,7 @@ Be concrete and short. Do not write the code. Do not promise what reading the re
 	if md := strings.TrimSpace(r.set.AgentsMD); md != "" {
 		b.WriteString("\n---\nThe repository's AGENTS.md:\n\n" + md + "\n")
 	}
-	if k := strings.TrimSpace(r.set.Knowledge); k != "" {
+	if k := strings.TrimSpace(r.knowledgeBlock()); k != "" {
 		b.WriteString("\n---\nRepository knowledge (.factory/memory):\n\n" + k + "\n")
 	}
 	b.WriteString(r.memoryContext(ctx, sk, task))

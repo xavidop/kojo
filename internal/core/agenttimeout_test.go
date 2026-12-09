@@ -59,6 +59,10 @@ func TestARunPastItsTimeoutIsJudgedOnWhatItChanged(t *testing.T) {
 	audited := auditOf(t, x.h, id, "agent.run")
 	require.Len(t, audited, 1)
 	assert.Equal(t, "timeout", detailOf(t, audited[0])["outcome"])
+	// Self-improvement's trace evidence reads how the run ended.
+	ran := auditOf(t, x.h, id, "skill.run")
+	require.Len(t, ran, 1)
+	assert.Equal(t, "timeout", detailOf(t, ran[0])["ended"])
 }
 
 // A CLI that exits 0 with no result event and no text has reported

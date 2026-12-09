@@ -24,6 +24,7 @@ func (e *Engine) RunScheduler(ctx context.Context) error {
 			e.Log.Error("scheduler", "err", err)
 		}
 		e.improveWhenDue(ctx, time.Now())
+		e.curateWhenDue(ctx, time.Now())
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

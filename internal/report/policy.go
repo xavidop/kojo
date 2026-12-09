@@ -41,6 +41,8 @@ func Decide(set config.ReportSettings, f Facts) error {
 		return refuse("it is confidential: it ran a skill marked confidential (such as security-audit), or its request was confidential")
 	case f.Kind == store.KindImprove:
 		return refuse("it is a self-improvement session, whose evidence and proposal stay in the dashboard")
+	case f.Kind == store.KindCurate:
+		return refuse("it is a curator session, whose evidence and proposal stay in the dashboard")
 	case f.Repo == "":
 		return refuse("it is about no repository")
 	}

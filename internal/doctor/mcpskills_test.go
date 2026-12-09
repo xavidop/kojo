@@ -269,10 +269,10 @@ func TestDoctorMCPRedirectHostIsNotShown(t *testing.T) {
 				boot.Credentials = map[string]config.NamedCredential{"docs": {Value: tc.credential}}
 				server.Credential = "docs"
 			}
-			s, d := doctor.CheckMCPServer(context.Background(), boot, "x", server)
+			s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", server)
 			assert.Equal(t, doctor.Fail, s)
 			assert.Equal(t, fixed, d, "the host is not named")
-			_, failed := doctor.ListMCPTools(context.Background(), boot, "x", server)
+			_, failed := doctor.ListMCPTools(context.Background(), doctor.MCPProbe{Boot: boot}, "x", server)
 			assert.Equal(t, fixed, failed, "nor in what GET /api/v1/mcp/servers answers")
 			require.Contains(t, log.String(), "mcp server check failed", "the failure is logged")
 			if tc.logged != "" {
@@ -290,7 +290,7 @@ func TestDoctorMCPDetailIsNotScrubbed(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	addr := strings.TrimPrefix(gone.URL, "http://")
 	gone.Close()
-	s, d := doctor.CheckMCPServer(context.Background(), &config.Boot{Dev: true}, "x",
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: &config.Boot{Dev: true}}, "x",
 		config.MCPServer{URL: "http://e@" + addr + "/mcp?o", Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
 	assert.Equal(t, "cannot connect: the connection was refused or could not be made", d)
@@ -310,7 +310,7 @@ func TestDoctorMCPLogLeavesOutWhatTheAddressHolds(t *testing.T) {
 
 	const inQuery, password = "query-secret-0123456789", "pass-secret-0123456789"
 	boot := &config.Boot{Dev: true}
-	s, d := doctor.CheckMCPServer(context.Background(), boot, "x",
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x",
 		config.MCPServer{URL: "http://bot:" + password + "@" + addr + "/mcp?api_key=" + inQuery, Tools: []string{"*"}})
 	assert.Equal(t, doctor.Fail, s)
 	assert.NotContains(t, d, inQuery)
@@ -318,4 +318,27 @@ func TestDoctorMCPLogLeavesOutWhatTheAddressHolds(t *testing.T) {
 	require.Contains(t, log.String(), "mcp server check failed", "the failure is logged")
 	assert.NotContains(t, log.String(), inQuery)
 	assert.NotContains(t, log.String(), password)
+}
+
+// The log line of a failed probe takes out the address's own secrets and
+// the credential's whole, longest first: a credential's value inside the
+// address's query used to be taken out first, which left the rest of the
+// query to the log.
+func TestDoctorMCPLogTakesTheAddressQueryOutWhole(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := srv.URL
+	srv.Close() // refused: the error quotes the address
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	server := config.MCPServer{URL: addr + "/mcp?q=" + testKey + "-rest-of-the-query", Credential: "docs", Tools: []string{"*"}}
+	s, _ := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x", server)
+	assert.Equal(t, doctor.Fail, s)
+	require.Contains(t, log.String(), "mcp server check failed")
+	assert.Contains(t, log.String(), "[redacted]", "the address is quoted, scrubbed")
+	assert.NotContains(t, log.String(), testKey)
+	assert.NotContains(t, log.String(), "rest-of-the-query", "the query goes whole")
 }

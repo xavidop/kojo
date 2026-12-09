@@ -186,12 +186,16 @@
           "$ref": "#/$defs/Alerts",
           "description": "Alerts are the sources of production alerts kōjō takes work from:\nSentry and Datadog Error Tracking."
         },
+        "secrets": {
+          "$ref": "#/$defs/Secrets",
+          "description": "Secrets is the key kōjō seals stored secrets with: the tokens an\nOAuth sign-in to an MCP server gives. Only that sign-in needs it."
+        },
         "credentials": {
           "additionalProperties": {
             "$ref": "#/$defs/NamedCredential"
           },
           "type": "object",
-          "description": "Credentials are API keys by name, for kits and agent engines to\nname. kojo-proxy sets them on the way out; a sandbox sees a\nplaceholder. A name may not be a configured forge's."
+          "description": "Credentials are named secrets, or ways to get one, for kits, agent\nengines, plugins and MCP servers to name. A credential's type says\nwhich of them may: a header credential goes to any of them and a\nbasic one to all but an engine, and kojo-proxy sets those on a\nsandbox's requests, where the sandbox sees a placeholder; the other\ntypes are for url MCP servers, which kōjō dials from its own process.\nA name may not be a configured forge's."
         },
         "mcp": {
           "$ref": "#/$defs/MCPBoot",
@@ -262,7 +266,7 @@
         },
         "max_conns": {
           "type": "integer",
-          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 2,\nbecause a campaign update holds one connection while it uses another."
+          "description": "MaxConns is the size of the connection pool: 0 for pgx's default\n(the larger of 4 and the number of CPUs), otherwise at least 3,\nbecause the config watcher holds one connection for good, and a\nlead, a campaign update or a login update holds one while it uses\nanother. Login updates (a sign-in's or a token refresh's, which may\nwait on an authorization server) take at most half of the places left\nafter two, so with fewer than 6 connections one runs at a time per\nreplica. The default is 4 on a host with 4 CPUs or fewer, which is\nthat case."
         }
       },
       "additionalProperties": false,
@@ -667,32 +671,87 @@
     },
     "NamedCredential": {
       "properties": {
+        "type": {
+          "type": "string",
+          "description": "Type says what a request gets from the credential and which fields\nit takes besides hosts: header (the default; value, header, format),\nbasic (username, value), query (param, value), client_cert\n(cert_file, key_file), aws (region, service, role_arn), google\n(audience or scopes), azure (scope) or oauth_client (client_id,\nvalue, token_hosts). A field of another type is refused."
+        },
         "value": {
           "type": "string",
-          "description": "Value is the secret, usually \"${ANTHROPIC_API_KEY}\". At least 8\nbytes: kōjō takes the value out of what an MCP server answers, and a\nshorter one cannot be kept out of a text."
+          "description": "Value is the secret: a header's value, usually\n\"${ANTHROPIC_API_KEY}\", a basic password, a query key or an\noauth_client's client secret. At least 8 bytes: kōjō takes the value\nout of what an MCP server answers, and a shorter one cannot be kept\nout of a text. The other types have none."
         },
         "header": {
           "type": "string",
-          "description": "Header is the request header the value goes in. Default\n\"Authorization\"."
+          "description": "Header is the request header a header credential's value goes in.\nDefault \"Authorization\"."
         },
         "format": {
           "type": "string",
-          "description": "Format is a printf format with one %s that turns the value into the\nheader's value. Default \"Bearer %s\"; \"%s\" sends the value as it is."
+          "description": "Format is a printf format with one %s that turns a header\ncredential's value into the header's value. Default \"Bearer %s\";\n\"%s\" sends the value as it is."
         },
         "hosts": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Hosts are the only hosts the credential may be sent to, written as\negress entries: a hostname or \"*.domain\" for ports 443 and 80, or\neither with \":port\" for that port only. An engine, an MCP server, a\nplugin or a kit that names the credential for another host is\nrefused. Empty means any host the day-2 objects name."
+          "description": "Hosts are the only hosts what the credential yields may be sent to,\nwritten as egress entries: a hostname or \"*.domain\" for ports 443\nand 80, or either with \":port\" for that port only. An engine, an MCP\nserver, a plugin or a kit that names the credential for another host\nis refused. Required for every type but header; a header credential\nwithout hosts goes to any host the day-2 objects name."
+        },
+        "username": {
+          "type": "string",
+          "description": "Username is a basic credential's user. It may not hold a colon,\nwhich ends the username in Basic auth."
+        },
+        "param": {
+          "type": "string",
+          "description": "Param is the query parameter a query credential's value is sent in:\n1 to 64 letters, digits, \"_\", \".\", \"~\" or \"-\"."
+        },
+        "cert_file": {
+          "type": "string",
+          "description": "CertFile is the absolute path of a client_cert's PEM certificate.\nLoading kojo.yaml does not read it."
+        },
+        "key_file": {
+          "type": "string",
+          "description": "KeyFile is the absolute path of a client_cert's PEM private key.\nLoading kojo.yaml does not read it."
+        },
+        "region": {
+          "type": "string",
+          "description": "Region is the AWS region an aws credential signs for, such as\n\"us-east-1\"."
+        },
+        "service": {
+          "type": "string",
+          "description": "Service is the AWS service name an aws credential signs for, such as\n\"execute-api\"."
+        },
+        "role_arn": {
+          "type": "string",
+          "description": "RoleARN is an IAM role an aws credential assumes, from the default\ncredential chain's identity. Optional."
+        },
+        "audience": {
+          "type": "string",
+          "description": "Audience makes a google credential an identity token for this\naudience, such as a Cloud Run service's URL. Exactly one of audience\nand scopes."
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Scopes make a google credential an access token with these scopes.\nExactly one of audience and scopes."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Scope is the scope an azure credential's Entra ID token is for, such\nas \"api://\u003capp\u003e/.default\"."
+        },
+        "client_id": {
+          "type": "string",
+          "description": "ClientID is an oauth_client's client ID; Value is its secret."
+        },
+        "token_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "TokenHosts are the only hosts an oauth_client's secret may be sent\nto (its token and revocation endpoints), written as hosts are.\nRequired for that type. Hosts are then the MCP servers its tokens\nmay go to."
         }
       },
       "additionalProperties": false,
       "type": "object",
-      "required": [
-        "value"
-      ],
-      "description": "NamedCredential is an API key a kit or an agent engine names in `credentials`."
+      "description": "NamedCredential is a secret, or a way to get one, that a kit, an agent engine or an MCP server names in `credentials`."
     },
     "OIDC": {
       "properties": {
@@ -959,6 +1018,24 @@
       "additionalProperties": false,
       "type": "object",
       "description": "Sandbox selects and wires the sandbox driver."
+    },
+    "Secrets": {
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Key is at least 32 bytes, such as the output of `openssl rand -hex 32`,\nusually \"${KOJO_SECRETS_KEY}\". It is a key of its own, not derived from\nserver.auth.session_secret, so that changing the session secret signs\npeople out without disconnecting MCP servers."
+        },
+        "previous_keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "PreviousKeys are earlier values of key, still accepted for reading\nwhat was sealed with them. Each is at least 32 bytes and differs from\nkey, which they need."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Secrets is the key kōjō seals stored secrets with: the tokens an OAuth sign-in to an MCP server gives."
     },
     "Seed": {
       "properties": {

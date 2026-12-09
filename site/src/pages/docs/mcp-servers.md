@@ -82,7 +82,7 @@ objects:
           skills: [release-notes]
 ```
 
-Two kinds of entry are open to a `.factory` skill without that: a server whose list is `["*"]`, which every skill gets, and a server without a `skills` list, which every skill that names it in `mcp:` gets, with the server's credential behind its tools. Give a server a list of names unless that is what you want. A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
+Two kinds of entry are open to a `.factory` skill without that: a server whose list is `["*"]`, which every skill gets, and a server without a `skills` list, which every skill that names it in `mcp:` gets, with the server's credential behind its tools. Give a server a list of names unless that is what you want. For a server that signs in with an admin's OAuth login, that credential is the admin's account at the provider, and `kojo doctor` warns about such a server without a list, or with `"*"` in it (`mcp <server> skills`, and `mcp <server> skills <repo>` for an enabled repository's own entry that differs from the org's). A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
 
 `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 
@@ -90,12 +90,24 @@ Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 ch
 
 ## Remote servers
 
-A `url` server uses Streamable HTTP. kōjō connects from its own process with the credential's header, so the secret never enters a sandbox. The credential's `header` and `format` apply here (default `Authorization: Bearer <value>`). When the credential lists `hosts` in `kojo.yaml`, the server's host must be one of them (`host:port` for a port other than 443 and 80); otherwise the server is not dialed. A local server's `env` credential is checked the same way against the hosts it names. See [Named credentials](/docs/security/#named-credentials).
+A `url` server uses Streamable HTTP. kōjō connects from its own process, so the server's login is used there and never enters a sandbox. The entry chooses one login, and may add a client certificate beside it:
+
+| Login | In the entry | Where the secret is |
+|---|---|---|
+| A header (default `Authorization: Bearer <value>`) | `credential` | `kojo.yaml` |
+| Basic auth | `credential` | `kojo.yaml` |
+| A key in the query string | `credential` | `kojo.yaml` |
+| An AWS, Google or Azure identity | `credential` | kōjō's own cloud identity |
+| An OAuth sign-in, which an admin connects in Settings › MCP | `oauth: {}` | Postgres, sealed under `secrets.key` |
+| OAuth client credentials | `oauth: {grant: client_credentials, client: <name>}` | `kojo.yaml`; the token in kōjō's memory |
+| A client certificate, beside any of these | `client_cert` | the files `kojo.yaml` names |
+
+[Logins for MCP servers](/docs/mcp-servers/logins/) describes each, with an example, and what to do when one stops working. The server's host (`host:port` for a port other than 443 and 80) must be on the `hosts` of each credential the entry names, which every type but a `header` credential requires; otherwise the server is not dialed. A local server's `env` credential is checked the same way against the hosts it names. A server's `url` is written in ASCII, an internationalized name in its `xn--` form: a host with any other character or a percent-escape is refused, and nothing is sent to it. See [Named credentials](/docs/security/#named-credentials).
 
 - **https.** `http://` is accepted only in dev mode, and dev mode also lets a server resolve to a private address (except the always-refused ones below).
 - **Private addresses.** An address that is not public is refused unless its host is in `kojo.yaml`'s `mcp.private_hosts` (names only, no port). kōjō's network guard, shared with kojo-proxy, always refuses link-local and metadata addresses, whatever `private_hosts` or `allow_private` say.
 - **No proxy.** kōjō dials the server itself: `HTTPS_PROXY` and the other proxy variables of kōjō's environment are not used, because the guard checks the address kōjō connects to, and through a proxy that would be the proxy's. A kōjō that reaches the internet only through such a proxy cannot use `url` servers.
-- **Redirects.** A redirect is followed only to the same scheme, host and port. Another redirect is an error, and the credential's header is sent only on requests to the configured address. Configure the server at its final address.
+- **Redirects.** A redirect is followed only to the same scheme, host and port. Another redirect is an error, and the login is sent only on requests to the configured address. Configure the server at its final address.
 - **Connection.** Connected when the run first lists or calls the server's tools, and kept until the subagent's run ends.
 
 ## Local servers
@@ -120,15 +132,23 @@ A `command` server runs inside the session's sandbox, because its code is not k�
 
 ## Calls
 
-A call is a `tool` step named `<server>__<tool>` with its input and output clipped to 4096 bytes, an `mcp.call` audit entry (server, tool, skill and outcome, no arguments) and a count in `kojo_mcp_calls_total{server, outcome}`. The outcomes are `ok`, `tool_error` (the tool reported a failure), `failed` (no answer), `refused` (the tool is not listed for the server, or is not one the run was offered) and `dry_run`. A call is bounded by the server's `timeout` (default 60 seconds, at most 10 minutes) and `max_result_bytes` (default 64 KiB, at most 1 MiB). The arguments are checked to be one JSON object and sent to the server as the model wrote them. An answer of a `url` server over 16 MiB fails the call, as a line of a local server over 16 MiB ends its connection, and a tool listing over 4 MiB in all fails (its pages past the hundredth are not read). When a connection has closed, kōjō dials again and repeats the call, so a tool that is not idempotent can run twice. Before an answer or an error of a server is recorded or reaches the model, kōjō replaces the value of each credential the server names (a `url` server's `credential`, a local server's `env` credentials) with `[redacted]`, in case the server or a host it called sent it back. That is why `kojo.yaml` is refused with a credential whose `value` is shorter than 8 bytes: a value that short cannot be kept out of a text without taking ordinary words with it.
+A call is a `tool` step named `<server>__<tool>` with its input and output clipped to 4096 bytes, an `mcp.call` audit entry (server, tool, skill and outcome, no arguments) and a count in `kojo_mcp_calls_total{server, outcome}`. The outcomes are `ok`, `tool_error` (the tool reported a failure), `failed` (no answer), `refused` (the tool is not listed for the server, or is not one the run was offered) and `dry_run`. A call is bounded by the server's `timeout` (default 60 seconds, at most 10 minutes) and `max_result_bytes` (default 64 KiB, at most 1 MiB). The arguments are checked to be one JSON object and sent to the server as the model wrote them. An answer of a `url` server over 16 MiB fails the call, as a line of a local server over 16 MiB ends its connection, and a tool listing over 4 MiB in all fails (its pages past the hundredth are not read). When a connection has closed, kōjō dials again and repeats the call, so a tool that is not idempotent can run twice. Before an answer or an error of a server is recorded or reaches the model, kōjō replaces the value of each credential the server names (a `url` server's `credential`, a local server's `env` credentials) with `[redacted]`, in case the server or a host it called sent it back. It does so before it cuts an answer to `max_result_bytes`, so the cut never leaves the first part of a value. That is why `kojo.yaml` is refused with a credential whose `value` is shorter than 8 bytes: a value that short cannot be kept out of a text without taking ordinary words with it.
 
 A dry run (an eval, a skill test, an eval from history) never reaches a real server. An eval case can give canned answers in its `case.yaml`: `mcp: {linear: {get_issue: {text: "…"}}}`. Any other call answers "not available in a dry run".
+
+## Notes on sources
+
+A tool list says what a server can do, not what lives behind it: which Linear team holds the bugs, which of two wikis is current, which field holds the priority. The team writes that down as a note on the server, one per server and scope, of at most 2,000 bytes, under **Memory**, **Sources** in the dashboard (or `POST /api/v1/memory` and MCP `kojo_memory_add` with `kind: source`). A skill offered a server's tools is given the organization's note on it, then the repository's, inside a fence of its own with a line that says the notes are data; kōjō's agent at the end of its system text, a coding-agent CLI in its task. A skill whose server's `skills` list leaves it out gets neither the tools nor the notes. A repository that keeps its knowledge in git keeps its notes as `.factory/memory/sources/<server>.md`. Bounds, and how a curator proposes notes, are in [Knowledge kept current](/docs/knowledge/#notes-on-sources).
+
+## Sources the curator reads
+
+`curate.sources` in [`settings/knowledge`](/docs/knowledge/#sources-the-curator-may-read) names `url` servers of this object that the [curator](/docs/knowledge/#the-curator) may call to check what a flag or a memory says, with the tools it may use. Naming a server there is a grant to the curator alone: the server's `skills` list is not consulted, and no skill gains the server by it. The curator signs in to a source with the server's [login](/docs/mcp-servers/logins/), as a session does; a source whose login does not resolve is not called. Each of the curator's calls is a step and an `mcp.call` audit entry, like a skill's, and a pass makes at most 40.
 
 ## Look at them
 
 <figure>
-  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: a form for each server with its URL or command, the credential by name, the tools offered, the skills that use it, a timeout and a result limit." width="2000" height="1265" loading="lazy" />
-  <figcaption>Settings, MCP servers.</figcaption>
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: the tracker server with its note on this source, which says tracker is the support team's queue and to trust Linear when the two differ, and a line saying to edit it under Memory, Sources, then its URL, the Login select set to OAuth sign-in, the Client and Client ID fields, a client certificate select, and a state line saying connected as kojo-bot, by ana@acme.test, with the buttons Connect again and Disconnect, above a checklist of the tools the server offers and the skills that may use it, and the object's history on the right." width="2000" height="1265" loading="lazy" />
+  <figcaption>Settings, MCP servers: a server that signs in with OAuth, connected, with its note.</figcaption>
 </figure>
 
-Settings, MCP servers edits `settings/mcp`. For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).
+Settings, MCP servers edits `settings/mcp`. Each of the scope's own servers shows the team's note on it, read-only, with a link to Memory, Sources, where it is written and edited. Each `url` server has a Login select (None, A credential, OAuth sign-in, OAuth client credentials) and a client certificate; a server that signs in with OAuth shows whether it is connected, with Connect and Disconnect ([Logins](/docs/mcp-servers/logins/#connect)). For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list, and `kojo mcp logins` and `GET /api/v1/mcp/logins` the logins (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).

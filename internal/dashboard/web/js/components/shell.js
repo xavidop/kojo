@@ -15,6 +15,7 @@ const SETTINGS_PAGES = [
   ['access', 'Access'],
   ['memory', 'Memory'],
   ['self-improvement', 'Self-improvement'],
+  ['knowledge', 'Knowledge'],
   ['plan', 'Plan first'],
   ['reports', 'Reports'],
   ['agents', 'Agents'],

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 // Day-2 config objects. Each is stored as revisions of (scope, object) and is
@@ -868,6 +871,12 @@ func DecodeObject(object string, content []byte) (any, error) {
 			return nil, err
 		}
 		return v, v.Validate()
+	case object == ObjKnowledge:
+		var v KnowledgeSettings
+		if err := strict(&v); err != nil {
+			return nil, err
+		}
+		return v, v.Validate()
 	case object == ObjPlan:
 		var v PlanSettings
 		if err := strict(&v); err != nil {
@@ -975,17 +984,39 @@ func ValidHostPattern(h string) error {
 	if rest == "" || strings.ContainsAny(rest, "*/:@[] \t") || strings.HasPrefix(rest, ".") || strings.HasSuffix(rest, ".") {
 		return fmt.Errorf("egress host %q is not a hostname or *.domain pattern, with an optional :port", h)
 	}
+	if !netguard.ASCIIHost(rest) {
+		return fmt.Errorf("egress host %q holds a byte outside ASCII or a percent-escape: %s", h, netguard.XNForm)
+	}
 	return nil
+}
+
+// asciiURLHost refuses a URL whose host, as url.Parse gives it (escapes
+// decoded), holds a byte outside ASCII or a '%': net/http dials what IDNA
+// makes of such a host, which is not the name the allowlist and a
+// credential's hosts are matched against. A URL that does not parse is left
+// to the caller's own check.
+func asciiURLHost(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || netguard.ASCIIHost(u.Hostname()) {
+		return nil
+	}
+	return errors.New("its host holds a byte outside ASCII or a percent-escape: " + netguard.XNForm)
 }
 
 // HostAllowed reports whether host, an egress entry with or without a
 // port, matches one of the patterns: the same port, or neither has one,
-// and the same host or one under a "*.domain" pattern.
+// and the same host or one under a "*.domain" pattern. Host and patterns
+// are compared as written with A to Z lower-cased (netguard.LowerASCII,
+// never Unicode's case rules), and a host that holds a byte outside ASCII
+// or a '%' matches nothing.
 func HostAllowed(patterns []string, host string) bool {
-	host, port, _ := SplitHostPattern(strings.ToLower(host))
+	host, port, _ := SplitHostPattern(netguard.LowerASCII(host))
 	host = strings.TrimSuffix(host, ".")
+	if !netguard.ASCIIHost(host) {
+		return false
+	}
 	for _, p := range patterns {
-		ph, pp, _ := SplitHostPattern(strings.ToLower(p))
+		ph, pp, _ := SplitHostPattern(netguard.LowerASCII(p))
 		if pp != port {
 			continue
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/xavidop/kojo/internal/agents"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/doctor"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -111,8 +112,13 @@ func engineVerdict(ctx context.Context, standIn, name string, cfg config.EngineC
 // the server's own shape (internal/dashboard/agents.go) from the demo's
 // configuration. The server's routes would ask the real providers and MCP
 // servers, which the demo has no keys for: here the providers are a
-// stand-in and the live tools are made up.
-func fakeAgentAPI(next http.Handler, cfg *config.Manager) (http.Handler, error) {
+// stand-in and the live tools are made up, but for the servers at the
+// demo's fake (demo, nil with -no-agents) whose issuer, if they name one,
+// is on loopback too, which are dialled for real with their logins, as the
+// server's route dials them. Each server's login is read from logins, as
+// the server's route reads it. Every other request goes to next, Connect
+// only past loginGuard.
+func fakeAgentAPI(next http.Handler, cfg *config.Manager, boot *config.Boot, logins *mcplogin.Resolver, demo *loginDemo) (http.Handler, error) {
 	standIn, err := modelLists()
 	if err != nil {
 		return nil, err
@@ -152,7 +158,8 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) (http.Handler, error) 
 		if strings.HasPrefix(scope, "repo:") {
 			repo = strings.TrimPrefix(scope, "repo:")
 		}
-		servers := cfg.Snapshot(repo).MCP.Servers
+		mcp := cfg.Snapshot(repo).MCP
+		servers := mcp.Servers
 		names := make([]string, 0, len(servers))
 		for n := range servers {
 			names = append(names, n)
@@ -161,11 +168,27 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) (http.Handler, error) 
 		out := []map[string]any{}
 		for _, n := range names {
 			s := servers[n]
-			e := map[string]any{"name": n, "tools_allowed": orEmpty(s.Tools), "skills": orEmpty(s.Skills), "live": nil}
+			login := map[string]string{"kind": s.LoginKind(), "status": ""}
+			if k := login["kind"]; k == "oauth" || k == "client_credentials" {
+				if st, err := logins.State(r.Context(), mcp.LoginScope(n, repo), n, s); err == nil {
+					login["status"] = st.Status
+				}
+			}
+			e := map[string]any{"name": n, "tools_allowed": orEmpty(s.Tools), "skills": orEmpty(s.Skills), "live": nil, "login": login}
 			// Only a url server is dialled: a command server runs in a sandbox.
 			if s.URL != "" {
 				e["url"] = s.URL
-				if tools, ok := liveTools[n]; ok {
+				if demo.serves(s.URL) && !loopbackOnly(s) {
+					// An oauth.issuer elsewhere: its login would be read there.
+					e["error"] = demoOnly
+				} else if demo.serves(s.URL) {
+					p := doctor.MCPProbe{Boot: boot, Logins: logins, Scope: mcp.LoginScope(n, repo)}
+					if tools, failed := doctor.ListMCPTools(r.Context(), p, n, s); failed != "" {
+						e["error"] = failed
+					} else {
+						e["live"] = liveOf(tools)
+					}
+				} else if tools, ok := liveTools[n]; ok {
 					e["live"] = tools
 				} else {
 					e["error"] = "cannot connect: the connection was refused or could not be made"
@@ -177,7 +200,11 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager) (http.Handler, error) 
 		}
 		writeJSON(w, out)
 	})
-	mux.Handle("/", next)
+	// Connect, and every route that can write, go through the guard
+	// (guard.go): the demo signs in on loopback only.
+	guard := &loginGuard{cfg: cfg}
+	mux.Handle("POST /api/v1/mcp/logins/connect", guard.connect(next))
+	mux.Handle("/", guard.writes(next))
 	return mux, nil
 }
 

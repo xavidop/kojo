@@ -13,6 +13,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 )
@@ -172,6 +173,47 @@ type CredentialRef struct {
 	// nothing else. The core sets it for a coding-agent CLI's plugin, which
 	// is fetched and never pushed. In memory only, like Header.
 	GitFetch bool `json:"-" yaml:"-"`
+	// Use says who names the credential: a kit (the zero value, and so
+	// every reference a kit's file holds), an engine, a plugin, a command
+	// server's env or a url server. A named credential's type decides
+	// which of them may use it (internal/mcplogin). The core sets it; in
+	// memory only, like Header.
+	Use CredentialUse `json:"-" yaml:"-"`
+}
+
+// CredentialUse is who names a credential in a CredentialRef.
+type CredentialUse int
+
+// The uses of a credential.
+const (
+	// UseKit is a kit's credentials list.
+	UseKit CredentialUse = iota
+	// UseEngine is a coding-agent engine's key.
+	UseEngine
+	// UsePlugin is a coding-agent CLI plugin's fetch.
+	UsePlugin
+	// UseCommandEnv is a variable of a command MCP server's env.
+	UseCommandEnv
+	// UseURLServer is a url MCP server's credential.
+	UseURLServer
+)
+
+// String names the use as a refusal says it: "a kit", "an engine", "a
+// plugin", "a command server's env" or "a url server".
+func (u CredentialUse) String() string {
+	switch u {
+	case UseKit:
+		return "a kit"
+	case UseEngine:
+		return "an engine"
+	case UsePlugin:
+		return "a plugin"
+	case UseCommandEnv:
+		return "a command server's env"
+	case UseURLServer:
+		return "a url server"
+	}
+	return fmt.Sprintf("CredentialUse(%d)", int(u))
 }
 
 // HostCredential is a resolved credential for one host: the header the proxy

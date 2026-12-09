@@ -52,6 +52,11 @@ type SkillResult struct {
 	// own agent was the engine named.
 	Engine   string `json:"engine,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+
+	// ended says the last attempt stopped before it finished: endedStepLimit
+	// or endedTimeout. It goes into the skill.run audit entry, which
+	// self-improvement's trace evidence reads (improve_evidence.go).
+	ended string
 }
 
 // skillLimitError is a model call refused because the skill it was made
@@ -144,6 +149,19 @@ type agent struct {
 	// mcp is the run's MCP servers (mcptools.go); nil when its skill may
 	// use none, for an untrusted request, and for a plan's reader.
 	mcp *mcpSet
+	// callStep is the step of the tool call being dispatched (call).
+	callStep string
+	// engine is the coding-agent CLI the run is on while it runs
+	// (runAgent), empty on kōjō's agent.
+	engine string
+	// flags counts the knowledge flags of this run, to bound them
+	// (flags.go).
+	flags int
+	// flagKeys are the keys of the flags a CLI's run raised through the
+	// bridge. Only the bridge's calls write them, one at a time (its
+	// turn), and cliRun.finish merges them into the checkpoint once the
+	// bridge has closed.
+	flagKeys []string
 }
 
 // delegate runs a skill as a subagent with a fresh context, then has the
@@ -195,7 +213,11 @@ func (r *run) delegate(ctx context.Context, parent string, sk *skills.Skill, tas
 		return res, nil
 	}
 	r.e.Metrics.skillDone(sk.Name, res)
-	r.audit(ctx, "skill.run", sk.Name, map[string]any{"passed": res.Passed, "attempts": res.Attempts, "changed_files": len(res.ChangedFiles)})
+	detail := map[string]any{"passed": res.Passed, "attempts": res.Attempts, "changed_files": len(res.ChangedFiles)}
+	if res.ended != "" {
+		detail["ended"] = res.ended
+	}
+	r.audit(ctx, "skill.run", sk.Name, detail)
 	return res, nil
 }
 
@@ -396,8 +418,10 @@ func (r *run) runSkill(ctx context.Context, stepID string, sk *skills.Skill, tas
 		switch {
 		case late != nil:
 			verdict.fail("%v without finishing", late)
+			res.ended = endedTimeout
 		case err != nil:
 			verdict.fail("the subagent used all its %d steps without finishing", sk.Steps())
+			res.ended = endedStepLimit
 		}
 		res.Passed, res.Failures, res.Checks, res.Unverified = verdict.Passed, verdict.Failures, verdict.Checks, verdict.Unverified
 		res.Outputs = a.outputs
@@ -504,14 +528,15 @@ func lastText(msgs []models.Message) string {
 }
 
 // system is the subagent's whole world: the skill's instructions, the rules
-// of its environment, what the repository says about itself, and the
-// memory found for the task.
+// of its environment, what the repository says about itself, the memory
+// found for the task, and the team's notes on the sources behind its MCP
+// tools.
 func (a *agent) system(ctx context.Context, task string) string {
-	return a.systemBase(ctx) + a.r.memoryContext(ctx, a.sk, task)
+	return a.systemBase(ctx) + a.r.memoryContext(ctx, a.sk, task) + a.sourceNotes(ctx)
 }
 
-// systemBase is system without the memory, which a CLI's run gets in its
-// task instead (cliPrompt).
+// systemBase is system without the memory and the notes on sources, which
+// a CLI's run gets in its task instead (cliPrompt).
 func (a *agent) systemBase(ctx context.Context) string {
 	r := a.r
 	var b strings.Builder
@@ -549,7 +574,7 @@ func (a *agent) systemBase(ctx context.Context) string {
 	if md := strings.TrimSpace(r.set.AgentsMD); md != "" {
 		b.WriteString("\n---\nThe repository's AGENTS.md:\n\n" + md + "\n")
 	}
-	if k := strings.TrimSpace(r.set.Knowledge); k != "" {
+	if k := strings.TrimSpace(r.knowledgeBlock()); k != "" {
 		b.WriteString("\n---\nRepository knowledge (.factory/memory):\n\n" + k + "\n")
 	}
 	return b.String()

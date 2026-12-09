@@ -41,7 +41,7 @@ The user message holds the task and the values recorded so far in the session. A
 
 ## Tool catalog
 
-A skill lists the tools its subagent may call. The model is only offered those tools, and a call to any other tool is refused. This is the whole catalog. A [follow-up](/docs/surfaces/triggers/#follow-ups) on one of kōjō's pull requests gives every subagent `get_review_comments` and `get_check_runs` as well, whatever its skill lists.
+A skill lists the tools its subagent may call. The model is only offered those tools, and a call to any other tool is refused. This is the whole catalog. A [follow-up](/docs/surfaces/triggers/#follow-ups) on one of kōjō's pull requests gives every subagent `get_review_comments` and `get_check_runs` as well, whatever its skill lists. `flag_knowledge` is the core's to give: every subagent gets it whether its skill lists it or not, except where flags are not offered (an untrusted request, a dry run, a history eval, confidential work, or `flags: false` in [`settings/knowledge`](/docs/knowledge/#who-gets-the-tool)), where a skill that lists it does not get it either.
 
 | Tool | Runs in | Arguments | What it does |
 |---|---|---|---|
@@ -53,7 +53,7 @@ A skill lists the tools its subagent may call. The model is only offered those t
 | `exec` | sandbox | `command`, `timeout_seconds`, `purpose` | Runs a shell command from the repository root. Default timeout 600 seconds, at most 3600. Output is capped at 24 KiB. |
 | `git_diff` | sandbox | none | Shows every change made to the workspace in the session so far. |
 | `set_output` | core | `name`, `value` | Records a named value. See [Skill outputs](#skill-outputs). |
-| `memory_search` | core | `query` | Searches team memory of the repository and the org, and the personal memory of whoever asked. Returns up to five entries, each marked `team` or `personal`. |
+| `memory_search` | core | `query` | Searches team memory of the repository and the org, and the personal memory of whoever asked. Returns up to five entries, each with its ID and marked `team` or `personal`. Never returns a retired memory or a note on a source. |
 | `memory_save` | core | `topic`, `content`, `scope` | Saves one fact, 1 to 2000 characters. `scope: team` (the default) saves to the repository's team memory and is refused in sessions that may not write. `scope: personal` saves to the [personal memory](/docs/memory/#per-person-memory) of whoever asked. Stores nothing in a dry run. |
 | `get_issue` | core | `number` | Reads an issue and its comments. Without a number, the session's own issue. |
 | `list_issues` | core | `state`, `since_hours`, `limit` | Lists issues, without pull requests. `state` is `open` (default), `closed` or `all`; `limit` defaults to 30. |
@@ -63,6 +63,7 @@ A skill lists the tools its subagent may call. The model is only offered those t
 | `comment` | core | `body` | Posts a comment on the issue or pull request the session is about. At most three per run; recorded but not posted in a dry run. |
 | `get_review_comments` | core | `number` | Reads the review of a pull request: the comments on lines of its diff, with file, line and diff hunk, and the text of each review with its verdict. Without a number, the session's own pull request. The newest 100, each body clipped to 4,000 characters. |
 | `get_check_runs` | core | `number`, `sha`, `failed_only` | Reads the checks of a commit with their state and, where the forge keeps it, their output, cut to its last 8 KiB. By default the head of the session's pull request (in a follow-up, the commit the session started from). At most 40 checks. |
+| `flag_knowledge` | core | `kind`, `about`, `subject`, `what`, `correction`, `how_known` | Reports knowledge that is missing, wrong or outdated, for the people and the curator who keep it: a [flag](/docs/knowledge/#flags). Changes nothing in the session. At most 5 per run of a skill and 20 per session. |
 
 Tools that run in the core use kōjō's own forge client and store. They do not go through the sandbox and need no egress.
 

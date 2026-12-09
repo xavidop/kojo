@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,6 +19,14 @@ import (
 	"github.com/xavidop/kojo/internal/store/postgres"
 	"github.com/xavidop/kojo/internal/store/storetest"
 )
+
+// testPool is the pool size the suite opens its stores with. pgx's default is
+// the larger of 4 and the number of CPUs, so a 4-CPU runner gets 4: kōjō then
+// lets one login update run at a time (max(1, (4-2)/2) places), and the
+// shared suite's "another login is not held" case, which needs a second
+// login's update to go through while the first is inside its function,
+// cannot pass. A fixed size keeps the suite from depending on the host.
+const testPool = 8
 
 // TestPostgresStore runs the shared suite against the database named by
 // KOJO_TEST_DATABASE_URL (scripts/integration.sh starts one). Every case gets
@@ -42,7 +51,7 @@ func TestPostgresStore(t *testing.T) {
 		if len(cfg.RuntimeParams) > 0 || containsQuery(url) {
 			sep = "&"
 		}
-		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: testPool})
 		require.NoError(t, err)
 		applied, err := s.Migrate(ctx)
 		require.NoError(t, err)
@@ -84,7 +93,7 @@ func openTest(t *testing.T) (*postgres.Store, *pgx.Conn, string) {
 	if containsQuery(url) {
 		sep = "&"
 	}
-	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: testPool})
 	require.NoError(t, err)
 	_, err = s.Migrate(ctx)
 	require.NoError(t, err)
@@ -179,17 +188,22 @@ func TestCampaignUpdatesAcrossProcesses(t *testing.T) {
 // campaign's row, the other's TryUpdateCampaign skips it (SKIP LOCKED)
 // instead of waiting.
 func TestCampaignTryUpdateAcrossProcesses(t *testing.T) {
-	a, b := openTwo(t, 0)
+	a, b := openTwo(t, testPool)
 	ctx := context.Background()
 	c := &store.Campaign{Title: "held", Status: store.CampaignRunning}
 	require.NoError(t, a.CreateCampaign(ctx, c))
 
-	inside, release := make(chan struct{}), make(chan struct{})
+	inside, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	// A failed assertion must not leave the holder parked on a connection:
+	// the store's close, which runs after this cleanup, would wait for it.
+	t.Cleanup(release)
 	held := make(chan error, 1)
 	go func() {
 		_, err := a.UpdateCampaign(ctx, c.ID, func(c *store.Campaign) error {
 			close(inside)
-			<-release
+			<-gate
 			c.Title = "held and changed"
 			return nil
 		})
@@ -209,7 +223,7 @@ func TestCampaignTryUpdateAcrossProcesses(t *testing.T) {
 	_, err = b.TryUpdateCampaign(cctx, "cmp_missing", func(*store.Campaign) error { return nil })
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	close(release)
+	release()
 	require.NoError(t, <-held)
 	got, err := b.TryUpdateCampaign(cctx, c.ID, func(c *store.Campaign) error {
 		c.Status = store.CampaignPaused
@@ -304,6 +318,12 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
+		"DROP TABLE " + schema + ".knowledge_proposals",
+		"DROP TABLE " + schema + ".knowledge_flags",
+		"DROP INDEX " + schema + ".memories_source_note",
+		"ALTER TABLE " + schema + ".memories DROP COLUMN kind, DROP COLUMN server, DROP COLUMN retired_at," +
+			" DROP COLUMN superseded_by, DROP COLUMN reviewed_at, DROP COLUMN origins",
 		"DROP INDEX " + schema + ".sessions_person",
 		"ALTER TABLE " + schema + ".sessions DROP COLUMN person",
 		"DROP TABLE " + schema + ".campaigns",
@@ -363,4 +383,85 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, before.Person, "a session from before migration 7 counts against no one")
 	require.NoError(t, s.PutProposal(ctx, &store.Proposal{Scope: store.ScopeOrg, Skill: "triage", Status: store.ProposalProposing}))
+}
+
+// TestUpgradeToKnowledge replays migration 8 over memories written by version
+// 7: a lesson learned from a review becomes kind lesson, anything else keeps
+// no kind, and both stay live. A scope has one open knowledge proposal.
+func TestUpgradeToKnowledge(t *testing.T) {
+	s, admin, schema := openTest(t)
+	ctx := context.Background()
+
+	// Take the database back to version 7.
+	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
+		"DROP TABLE " + schema + ".knowledge_proposals",
+		"DROP TABLE " + schema + ".knowledge_flags",
+		"DROP INDEX " + schema + ".memories_source_note",
+		"ALTER TABLE " + schema + ".memories DROP COLUMN kind, DROP COLUMN server, DROP COLUMN retired_at," +
+			" DROP COLUMN superseded_by, DROP COLUMN reviewed_at, DROP COLUMN origins",
+		"DELETE FROM " + schema + ".kojo_migrations WHERE version >= 8",
+	} {
+		_, err := admin.Exec(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	// Memories as version 7 wrote them.
+	repo := "github/acme/api"
+	lesson, saved := store.NewID("mem"), store.NewID("mem")
+	for _, row := range [][]any{
+		{lesson, repo, "fix-bug", store.ReviewSource(12, "alice"), "Wrap errors with %w."},
+		{saved, repo, "", "session:x", "Run make test before pushing."},
+	} {
+		_, err := admin.Exec(ctx, "INSERT INTO "+schema+".memories (id, repo, skill, source, content, created_at)"+
+			" VALUES ($1, $2, $3, $4, $5, now())", row...)
+		require.NoError(t, err)
+	}
+	pending, err := s.PendingMigrations(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, pending)
+	applied, err := s.Migrate(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, applied)
+
+	got, err := s.GetMemory(ctx, lesson)
+	require.NoError(t, err)
+	assert.Equal(t, store.MemoryLesson, got.Kind, "a lesson learned from a review")
+	assert.False(t, got.Retired())
+	got, err = s.GetMemory(ctx, saved)
+	require.NoError(t, err)
+	assert.Empty(t, got.Kind, "a memory from before kinds has none")
+	assert.False(t, got.Retired())
+	live, err := s.ListMemory(ctx, store.MemoryFilter{Repo: repo})
+	require.NoError(t, err)
+	assert.Len(t, live, 2, "both are live")
+
+	// One open proposal per scope.
+	propose := func(status string) error {
+		_, err := admin.Exec(ctx, "INSERT INTO "+schema+".knowledge_proposals (id, scope, status, body, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, '{}', now(), now())", store.NewID("kp"), "repo:"+repo, status)
+		return err
+	}
+	require.NoError(t, propose("ready"))
+	require.NoError(t, propose("rejected"), "a closed proposal is not open")
+	err = propose("ready")
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "23505", pgErr.Code)
+	assert.Equal(t, "knowledge_proposals_open", pgErr.ConstraintName)
+}
+
+// PoolSize is the pool's size as Open set it, from Options' MaxConns or
+// else from the URL's pool_max_conns: what doctor compares with 4.
+func TestPoolSize(t *testing.T) {
+	a, _ := openTwo(t, 3)
+	assert.Equal(t, 3, a.PoolSize())
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	sep := "?"
+	if containsQuery(url) {
+		sep = "&"
+	}
+	s, err := postgres.Open(context.Background(), postgres.Options{URL: url + sep + "pool_max_conns=5"})
+	require.NoError(t, err)
+	defer s.Close()
+	assert.Equal(t, 5, s.PoolSize())
 }

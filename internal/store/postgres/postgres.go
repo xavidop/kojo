@@ -30,11 +30,46 @@ type Store struct {
 	pool   *pgxpool.Pool
 	log    *slog.Logger
 	vector bool
+	// holders is the budget of callers that hold a connection while they
+	// need another: leads (TryLead), campaign updates and MCP login
+	// updates, whose functions call the store. It has the pool's size
+	// minus two places: one connection is the config watcher's LISTEN for
+	// the life of the process (counted whether or not it runs), and one
+	// always stays free, so a holder's own calls get a connection in the
+	// end, however many holders wait.
+	holders chan struct{}
 	// campaignLocks runs this process's updates of one campaign one at a
-	// time, and campaignSlots bounds how many connections its campaign
-	// updates hold at once (campaign.go).
+	// time (campaign.go); loginLocks does the same for one MCP login, and
+	// loginSlots keeps login updates, which may wait on an authorization
+	// server, to half of the holders' places (at least one), so leads and
+	// campaign updates keep the rest (mcplogin.go).
 	campaignLocks store.IDLocks
-	campaignSlots chan struct{}
+	loginLocks    store.IDLocks
+	loginSlots    chan struct{}
+}
+
+// minPool is the smallest pool Open accepts: the config watcher's LISTEN,
+// one holder (holders) and one connection for that holder's calls.
+const minPool = 3
+
+// hold takes one of the holders' places, waiting for one until ctx ends.
+func (s *Store) hold(ctx context.Context) (func(), error) {
+	select {
+	case s.holders <- struct{}{}:
+		return func() { <-s.holders }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// tryHold takes one of the holders' places when one is free now.
+func (s *Store) tryHold() (func(), bool) {
+	select {
+	case s.holders <- struct{}{}:
+		return func() { <-s.holders }, true
+	default:
+		return nil, false
+	}
 }
 
 var _ store.Store = (*Store)(nil)
@@ -44,7 +79,7 @@ type Options struct {
 	// URL is a Postgres connection string.
 	URL string
 	// MaxConns is the pool's size: pgx's default (or the URL's
-	// pool_max_conns) when 0. It must be at least 2.
+	// pool_max_conns) when 0. It must be at least 3.
 	MaxConns int
 	Logger   *slog.Logger
 }
@@ -58,9 +93,10 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if o.MaxConns > 0 {
 		cfg.MaxConns = int32(o.MaxConns)
 	}
-	if cfg.MaxConns < 2 {
-		// A campaign update holds a connection while it calls the store.
-		return nil, fmt.Errorf("postgres: the connection pool needs at least 2 connections, not %d", cfg.MaxConns)
+	if cfg.MaxConns < minPool {
+		return nil, fmt.Errorf("postgres: the connection pool needs at least %d connections, not %d: "+
+			"the config watcher holds one, and a lead, a campaign update or a login update holds one while its calls need another",
+			minPool, cfg.MaxConns)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -70,7 +106,9 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1)}
+	budget := int(cfg.MaxConns) - 2
+	s := &Store{pool: pool, log: log, holders: make(chan struct{}, budget),
+		loginSlots: make(chan struct{}, max(1, budget/2))}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -144,6 +182,11 @@ func (s *Store) PendingMigrations(ctx context.Context) (int, error) {
 
 // HasVector reports whether team memory can store embeddings (pgvector).
 func (s *Store) HasVector() bool { return s.vector }
+
+// PoolSize is how many connections the pool holds at most: Options'
+// MaxConns, else the URL's pool_max_conns, else pgx's default. Doctor
+// warns below 4.
+func (s *Store) PoolSize() int { return int(s.pool.Config().MaxConns) }
 
 func (s *Store) hasVector(ctx context.Context) bool {
 	var ok bool
@@ -421,6 +464,9 @@ func (s *Store) ListSessions(ctx context.Context, f store.SessionFilter) ([]stor
 	if f.DedupeKey != "" {
 		add("r.dedupe_key = ?", f.DedupeKey)
 	}
+	if f.FollowUps {
+		q += " AND r.body->'follow_up' IS NOT NULL"
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
@@ -592,6 +638,9 @@ func (s *Store) ListAudit(ctx context.Context, f store.AuditFilter) ([]store.Aud
 		add("action LIKE ?", strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Action)+"%")
 	case f.Action != "":
 		add("action = ?", f.Action)
+	}
+	if f.Target != "" {
+		add("target = ?", f.Target)
 	}
 	if !f.Since.IsZero() {
 		add("at >= ?", f.Since)
@@ -1067,7 +1116,8 @@ func vectorLiteral(v []float32) string {
 
 // memoryColumns are the columns every memory read selects, in scanMemory's
 // order.
-const memoryColumns = `id, repo, person, topic, skill, source, url, content, created_at`
+const memoryColumns = `id, repo, person, topic, skill, source, url, content, created_at,
+	kind, server, retired_at, superseded_by, reviewed_at, origins`
 
 // visibleMemory is the rule of who sees a memory, as SQL over two
 // parameters: the person asking and whether team memory is left out. It is
@@ -1076,18 +1126,29 @@ func visibleMemory(person, personOnly int) string {
 	return fmt.Sprintf(`((person = '' AND NOT $%d) OR (person <> '' AND person = $%d))`, personOnly, person)
 }
 
+// searchedMemory is what SearchMemory may return: neither a retired memory
+// nor a source note.
+const searchedMemory = `(retired_at IS NULL AND kind <> 'source')`
+
 func collectMemories(rows pgx.Rows, withScore bool) ([]store.Memory, error) {
 	defer rows.Close()
 	var out []store.Memory
 	for rows.Next() {
-		var m store.Memory
-		dest := []any{&m.ID, &m.Repo, &m.Person, &m.Topic, &m.Skill, &m.Source, &m.URL, &m.Content, &m.CreatedAt}
+		var (
+			m                 store.Memory
+			retired, reviewed *time.Time
+			origins           []byte
+		)
+		dest := []any{&m.ID, &m.Repo, &m.Person, &m.Topic, &m.Skill, &m.Source, &m.URL, &m.Content, &m.CreatedAt,
+			&m.Kind, &m.Server, &retired, &m.SupersededBy, &reviewed, &origins}
 		if withScore {
 			dest = append(dest, &m.Score)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		m.RetiredAt, m.ReviewedAt = ts(retired), ts(reviewed)
+		unjson(origins, &m.Origins)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -1101,16 +1162,38 @@ func (s *Store) AddMemory(ctx context.Context, m *store.Memory) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
-	if s.vector && len(m.Embedding) > 0 {
-		_, err := s.pool.Exec(ctx, `INSERT INTO memories (`+memoryColumns+`, embedding)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector)`,
-			m.ID, m.Repo, m.Person, m.Topic, m.Skill, m.Source, m.URL, m.Content, m.CreatedAt, vectorLiteral(m.Embedding))
-		return err
+	err := s.insertMemory(ctx, s.pool, m)
+	if isSourceNoteTaken(err) {
+		return store.ErrConflict
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO memories (`+memoryColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		m.ID, m.Repo, m.Person, m.Topic, m.Skill, m.Source, m.URL, m.Content, m.CreatedAt)
 	return err
+}
+
+// execer runs a statement: the pool, or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// insertMemory writes m as it is through db.
+func (s *Store) insertMemory(ctx context.Context, db execer, m *store.Memory) error {
+	args := []any{m.ID, m.Repo, m.Person, m.Topic, m.Skill, m.Source, m.URL, m.Content, m.CreatedAt,
+		m.Kind, m.Server, tsOrNil(m.RetiredAt), m.SupersededBy, tsOrNil(m.ReviewedAt), jsonb(m.Origins)}
+	query := `INSERT INTO memories (` + memoryColumns + `)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
+	if s.vector && len(m.Embedding) > 0 {
+		query = `INSERT INTO memories (` + memoryColumns + `, embedding)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::vector)`
+		args = append(args, vectorLiteral(m.Embedding))
+	}
+	_, err := db.Exec(ctx, query, args...)
+	return err
+}
+
+// isSourceNoteTaken reports whether err is memories_source_note refusing a
+// row: its scope and server have a live note already.
+func isSourceNoteTaken(err error) bool {
+	var pgErr *pgconn.PgError
+	return isUnique(err) && errors.As(err, &pgErr) && pgErr.ConstraintName == "memories_source_note"
 }
 
 // GetMemory implements store.Store.
@@ -1146,10 +1229,10 @@ func (s *Store) SearchMemory(ctx context.Context, q store.MemoryQuery) ([]store.
 		rows, err = s.pool.Query(ctx, `SELECT `+memoryColumns+`,
 				1 - (embedding <=> $2::vector) AS score
 			FROM memories
-			WHERE (repo = '' OR repo = $1) AND `+visibleMemory(5, 6)+`
+			WHERE (repo = $1 OR (repo = '' AND NOT $7)) AND `+visibleMemory(5, 6)+` AND `+searchedMemory+`
 				AND embedding IS NOT NULL AND vector_dims(embedding) = $3
 			ORDER BY embedding <=> $2::vector LIMIT $4`,
-			q.Repo, vectorLiteral(q.Embedding), len(q.Embedding), k, q.Person, q.PersonOnly)
+			q.Repo, vectorLiteral(q.Embedding), len(q.Embedding), k, q.Person, q.PersonOnly, q.Exact)
 	case strings.TrimSpace(q.Text) != "":
 		// Any query word may match (OR), ranked by how many do.
 		rows, err = s.pool.Query(ctx, `WITH query AS (
@@ -1157,8 +1240,9 @@ func (s *Store) SearchMemory(ctx context.Context, q store.MemoryQuery) ([]store.
 				FROM regexp_split_to_table(lower($2), '[^[:alnum:]_]+') AS w WHERE w <> '')
 			SELECT `+memoryColumns+`, ts_rank(tsv, query.tsq)::float8 AS score
 			FROM memories, query
-			WHERE (repo = '' OR repo = $1) AND `+visibleMemory(4, 5)+` AND tsv @@ query.tsq
-			ORDER BY score DESC, id DESC LIMIT $3`, q.Repo, q.Text, k, q.Person, q.PersonOnly)
+			WHERE (repo = $1 OR (repo = '' AND NOT $6)) AND `+visibleMemory(4, 5)+` AND `+searchedMemory+`
+				AND tsv @@ query.tsq
+			ORDER BY score DESC, id DESC LIMIT $3`, q.Repo, q.Text, k, q.Person, q.PersonOnly, q.Exact)
 	default:
 		return nil, nil
 	}
@@ -1176,15 +1260,132 @@ func (s *Store) ListMemory(ctx context.Context, f store.MemoryFilter) ([]store.M
 	}
 	// A source filter ending in ":" is a prefix (store.MatchSource).
 	source, prefix := f.Source, strings.HasSuffix(f.Source, ":")
+	order := `id DESC`
+	if f.Order == store.OrderReview {
+		order = `reviewed_at ASC NULLS FIRST, id DESC`
+	}
+	live, retired := true, false
+	switch f.Retired {
+	case store.RetiredOnly:
+		live, retired = false, true
+	case store.RetiredAll:
+		retired = true
+	}
+	// A source note is listed only when the filter asks for its kind.
 	rows, err := s.pool.Query(ctx, `SELECT `+memoryColumns+` FROM memories
-		WHERE ($1 = '' OR repo = $1) AND `+visibleMemory(2, 3)+`
+		WHERE (repo = $1 OR ($1 = '' AND NOT $8)) AND `+visibleMemory(2, 3)+`
 			AND ($4 = '' OR skill = $4)
 			AND ($5 = '' OR (NOT $6 AND source = $5) OR ($6 AND starts_with(source, $5)))
-		ORDER BY id DESC LIMIT $7`, f.Repo, f.Person, f.PersonOnly, f.Skill, source, prefix, limit)
+			AND (kind = $9 OR ($9 = '' AND kind <> 'source'))
+			AND ($10 = '' OR server = $10)
+			AND ((retired_at IS NULL AND $11) OR (retired_at IS NOT NULL AND $12))
+			AND (NOT $13 OR reviewed_at IS NULL)
+			AND ($14::timestamptz IS NULL OR created_at >= $14)
+		ORDER BY `+order+` LIMIT $7`,
+		f.Repo, f.Person, f.PersonOnly, f.Skill, source, prefix, limit, f.Exact,
+		f.Kind, f.Server, live, retired, f.Unreviewed, tsOrNil(f.Since))
 	if err != nil {
 		return nil, err
 	}
 	return collectMemories(rows, false)
+}
+
+// RetireMemory implements store.Store.
+func (s *Store) RetireMemory(ctx context.Context, id, supersededBy string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE memories SET retired_at = $2, superseded_by = $3
+		WHERE id = $1 AND retired_at IS NULL`, id, time.Now().UTC(), supersededBy)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	if err := s.memoryExists(ctx, id); err != nil {
+		return err
+	}
+	return store.ErrConflict
+}
+
+// RestoreMemory implements store.Store.
+func (s *Store) RestoreMemory(ctx context.Context, id string, retiredAt time.Time, supersededBy string) error {
+	var at any // NULL: any time
+	if !retiredAt.IsZero() {
+		at = retiredAt
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE memories SET retired_at = NULL, superseded_by = ''
+		WHERE id = $1 AND retired_at IS NOT NULL AND superseded_by = $3
+			AND ($2::timestamptz IS NULL OR retired_at = $2::timestamptz)`, id, at, supersededBy)
+	switch {
+	case isSourceNoteTaken(err):
+		return store.ErrConflict
+	case err != nil:
+		return err
+	case tag.RowsAffected() == 1:
+		return nil
+	}
+	if err := s.memoryExists(ctx, id); err != nil {
+		return err
+	}
+	return store.ErrConflict
+}
+
+// MarkMemoryReviewed implements store.Store. Rows are locked in ID order (see
+// "Lock order" in knowledge.go).
+func (s *Store) MarkMemoryReviewed(ctx context.Context, ids []string, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `WITH named AS MATERIALIZED (
+			SELECT id AS named_id FROM memories WHERE id = ANY($1) ORDER BY id FOR UPDATE)
+		UPDATE memories SET reviewed_at = $2 FROM named WHERE id = named_id`, ids, at)
+	return err
+}
+
+// SetMemoryEmbedding implements store.Store. Without pgvector there is no
+// column to keep it in, and only the ID is checked.
+func (s *Store) SetMemoryEmbedding(ctx context.Context, id string, v []float32) error {
+	if !s.vector {
+		return s.memoryExists(ctx, id)
+	}
+	var vec any
+	if len(v) > 0 {
+		vec = vectorLiteral(v)
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE memories SET embedding = $2::vector WHERE id = $1`, id, vec)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// MemoriesToEmbed implements store.Store.
+func (s *Store) MemoriesToEmbed(ctx context.Context, dims, limit int) ([]store.Memory, error) {
+	if !s.vector {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+memoryColumns+` FROM memories
+		WHERE retired_at IS NULL AND kind <> 'source'
+			AND (embedding IS NULL OR ($1 > 0 AND vector_dims(embedding) <> $1))
+		ORDER BY (embedding IS NULL) DESC, created_at DESC, id DESC LIMIT $2`, dims, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collectMemories(rows, false)
+}
+
+// memoryExists returns ErrNotFound when no memory has the ID.
+func (s *Store) memoryExists(ctx context.Context, id string) error {
+	var ok bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM memories WHERE id = $1)`, id).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // DeleteMemory implements store.Store.
@@ -1471,6 +1672,10 @@ func (s *Store) sessionMessages(ctx context.Context, sessionID string, pendingOn
 	if err != nil {
 		return nil, err
 	}
+	return collectSessionMessages(rows)
+}
+
+func collectSessionMessages(rows pgx.Rows) ([]store.SessionMessage, error) {
 	defer rows.Close()
 	var out []store.SessionMessage
 	for rows.Next() {
@@ -1481,6 +1686,22 @@ func (s *Store) sessionMessages(ctx context.Context, sessionID string, pendingOn
 		out = append(out, *m)
 	}
 	return out, rows.Err()
+}
+
+// ListSessionMessagesOf implements store.Store.
+func (s *Store) ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]store.SessionMessage, error) {
+	if len(sessionIDs) > store.MaxMessageSessions {
+		return nil, fmt.Errorf("%w: messages of %d sessions asked for, at most %d", store.ErrTooManySessions, len(sessionIDs), store.MaxMessageSessions)
+	}
+	if len(sessionIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT seq, status, delivered_to, body, delivered_at FROM session_messages
+		WHERE session_id = ANY($1) ORDER BY session_id, seq`, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	return collectSessionMessages(rows)
 }
 
 func scanSessionMessage(row pgx.Row) (*store.SessionMessage, error) {
@@ -1566,22 +1787,33 @@ func (s *Store) PutScheduleState(ctx context.Context, st store.ScheduleState) er
 // TryLead implements store.Store with a session-level advisory lock held on
 // a dedicated connection. If that connection dies Postgres frees the lock,
 // so two replicas never lead at once for longer than a failed tick.
+//
+// The leader calls the store while it holds that connection, so a lead takes
+// one of the holders' places first; when none is free this process is not
+// the leader this time, as when another replica leads.
 func (s *Store) TryLead(ctx context.Context, name string) (func(), bool, error) {
+	unhold, ok := s.tryHold()
+	if !ok {
+		return nil, false, nil
+	}
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
+		unhold()
 		return nil, false, err
 	}
-	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, "kojo_lead_"+name).Scan(&ok); err != nil {
 		conn.Release()
+		unhold()
 		return nil, false, err
 	}
 	if !ok {
 		conn.Release()
+		unhold()
 		return nil, false, nil
 	}
 	return func() {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext($1))`, "kojo_lead_"+name)
 		conn.Release()
+		unhold()
 	}, true, nil
 }

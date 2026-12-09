@@ -22,6 +22,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/dashboard"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/store"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	"github.com/xavidop/kojo/internal/surfaces/mcp"
@@ -55,10 +56,17 @@ func (a *App) MetricsHandler() http.Handler {
 // routes, MCP, and the dashboard with its API. Metrics are on a port of
 // their own (MetricsHandler).
 func (a *App) Handler(ctx context.Context) (http.Handler, error) {
+	// The engine's resolver, which doctor uses too: sessions, doctor and
+	// the dashboard share one set of logins and caches.
+	var logins *mcplogin.Resolver
+	if a.Engine != nil {
+		logins = a.Engine.Logins
+	}
 	dash, err := dashboard.New(ctx, dashboard.Deps{
 		Boot: a.Boot, Store: a.Store, Config: a.Config, Skills: a.Skills, Engine: a.Engine, Models: a.Models, Forges: a.Forges,
 		Eval: a.Eval, History: a.Eval, Schemas: schemas.All(), Log: a.Log, Version: version.Version,
 		Doctor: func(ctx context.Context) any { return a.Doctor(ctx, false) },
+		Logins: logins,
 	})
 	if err != nil {
 		return nil, err
@@ -218,6 +226,48 @@ func (a *App) setupTracing(ctx context.Context) (func(context.Context) error, er
 	return tp.Shutdown, nil
 }
 
+// resealTimeout bounds one pass of resealLogins. Each row is one short
+// transaction (read and hold the row, open, seal, write), a few
+// milliseconds on a healthy database, so ten minutes leaves room for some
+// 100,000 rows at 6 ms each, far more logins than an install keeps. A pass
+// that a stalled database holds past it gives way: the rows it did not
+// reach stay under their previous key, which still opens them, and the
+// next start goes on.
+var resealTimeout = 10 * time.Minute
+
+// resealLogins seals again under secrets.key's current key every stored
+// login of an MCP server that a previous key sealed
+// (mcplogin.Resolver.Reseal), once per start, beside the rest of the start.
+// Every kōjō server runs it, and none waits for another: each row is
+// compared while it is held before it is written, so two servers at once
+// still seal each row once, and the pass holds one database connection at
+// a time, as any query does. Without a key it does nothing. It never stops
+// the start: a row left under a previous key still opens while that key is
+// listed in secrets.previous_keys. Each pass logs how many rows it sealed
+// again: at Info when it ends or the server's shutdown cuts it, at Warn
+// when resealTimeout cuts it, at Error, with fixed words, when it fails.
+func (a *App) resealLogins(ctx context.Context) error {
+	if a.Engine == nil || !a.Engine.Logins.HasKey() {
+		return nil
+	}
+	pass, cancel := context.WithTimeout(ctx, resealTimeout)
+	defer cancel()
+	n, err := a.Engine.Logins.Reseal(pass)
+	switch {
+	case err == nil:
+		a.Log.Info("mcp logins: logins of MCP servers sealed again under the current key", "sealed_again", n)
+	case ctx.Err() != nil:
+		a.Log.Info("mcp logins: sealing the logins of MCP servers again under the current key stopped with the server; the next start goes on",
+			"sealed_again", n)
+	case pass.Err() != nil:
+		a.Log.Warn("mcp logins: sealing the logins of MCP servers again under the current key took longer than its bound and stopped; the next start goes on",
+			"sealed_again", n, "bound", resealTimeout)
+	default:
+		a.Log.Error("mcp logins: some logins of MCP servers could not be sealed again under the current key, and stay under their key", "sealed_again", n)
+	}
+	return nil
+}
+
 // Serve runs everything until ctx ends: the HTTP server, the workers, the
 // scheduler, the config watcher, the chat connections, the embedded proxy
 // or the re-sending of a remote proxy's policies, and the sandbox reaper.
@@ -277,6 +327,7 @@ func (a *App) Serve(ctx context.Context) error {
 	run("scheduler", a.Engine.RunScheduler)
 	run("campaigns", a.Engine.RunCampaigns)
 	run("reaper", a.Engine.RunReaper)
+	run("secrets", a.resealLogins)
 	if a.Proxy != nil {
 		run("proxy", a.Proxy.Run)
 	}

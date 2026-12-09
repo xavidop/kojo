@@ -2,7 +2,9 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -148,4 +150,99 @@ func TestPersonalMemoryFollowsThePersonAndNobodyElse(t *testing.T) {
 	assert.Equal(t, "I can triage issues and fix bugs.", say("1.3", "U02ANA", "ana@acme.test", "what can you do").Result.Summary)
 	say("1.4", "U02ANA", "ana@acme.test", "remember that I also like tabs")
 	assert.Len(t, personal(t, h, ana), 1, "the save was refused; what was stored stays")
+}
+
+// A lesson the curator merged from review lessons has the curator as its
+// source and the reviews in its origins. It is still a lesson of its skill:
+// the skill's next run is given it inside the lessons fence, and the lesson
+// it replaced is given to nobody.
+func TestACuratedLessonStillOpensItsSkillsRuns(t *testing.T) {
+	f, repo := newForge(t)
+	issue := f.AddIssue(repo, forge.Issue{Title: "add returns the wrong sum", Body: "2 + 3 gives -1", Author: "ana"})
+	h := newHarness(t, flowRecordings, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-72 * time.Hour)
+	replaced := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.ReviewSource(3, "ana"),
+		URL: "https://forge.test/acme/adder/pulls/3#c1", Content: "Look at what test.sh exits with, not at what it prints.", CreatedAt: at}
+	require.NoError(t, h.store.AddMemory(ctx, replaced))
+	curated := &store.Memory{Repo: repoID, Kind: store.MemoryLesson, Skill: "fix-add", Topic: "testing", Source: store.CuratorSource("cur_1"),
+		Content: "Run sh test.sh and judge the change by its exit status before finishing.",
+		Origins: []store.MemoryOrigin{{Source: replaced.Source, URL: replaced.URL, At: at}}}
+	require.NoError(t, h.store.AddMemory(ctx, curated))
+	require.NoError(t, h.store.RetireMemory(ctx, replaced.ID, curated.ID))
+	w := watch(h)
+
+	require.NoError(t, h.engine.HandleForgeEvent(ctx, f, &forge.Event{Kind: forge.EventMention, Repo: repo, Actor: "ana", Number: issue,
+		Title: "add returns the wrong sum", Text: "@kojo-bot fix this", DeliveryID: "d-1"}))
+	h.drain()
+
+	reqs := w.requests("subagent:fix-add")
+	require.NotEmpty(t, reqs)
+	inside, outside := splitFence(t, reqs[0].System, "lessons")
+	assert.Contains(t, inside, curated.Content, "the curated lesson is one of the skill's lessons")
+	assert.NotContains(t, outside, curated.Content, "and nowhere else in the prompt")
+	assert.NotContains(t, reqs[0].System, replaced.Content, "the lesson it replaced is retired")
+}
+
+// Each memory_search hit carries the memory's ID, so a flag can name it, and
+// its kind when it has one. A personal memory's hit carries its ID too.
+func TestMemorySearchHitsCarryIDs(t *testing.T) {
+	f, repo := newForge(t)
+	issue := f.AddIssue(repo, forge.Issue{Title: "what do we know", Body: "?", Author: "ana"})
+	h := newHarness(t, `
+- purpose: orchestrator
+  turns:
+    - tool_calls:
+        - { name: memory_search, input: { query: "release" } }
+    - text: "Searched."
+`, map[string]forge.Forge{"forgejo": f}, nil)
+	enableRepo(t, h, config.RepoEntry{})
+	ctx := context.Background()
+	fact := &store.Memory{Repo: repoID, Kind: store.MemoryFact, Topic: "release", Content: "The release branch is main."}
+	old := &store.Memory{Repo: repoID, Topic: "release", Content: "A release is tagged by hand."}
+	mine := &store.Memory{Person: "forgejo:ana", Topic: "release", Content: "Ana reads release notes on Mondays."}
+	for _, m := range []*store.Memory{fact, old, mine} {
+		require.NoError(t, h.store.AddMemory(ctx, m))
+	}
+	w := watch(h)
+
+	require.NoError(t, h.engine.HandleForgeEvent(ctx, f, &forge.Event{Kind: forge.EventMention, Repo: repo, Actor: "ana", Number: issue,
+		Title: "what do we know", Text: "@kojo-bot what do we know about releases", DeliveryID: "d-1"}))
+	h.drain()
+	list, err := h.store.ListSessions(ctx, store.SessionFilter{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	ses := h.session(list[0].ID)
+	require.Equal(t, store.SessionSucceeded, ses.Status, ses.Error)
+
+	// The tool's answer is what the orchestrator's next turn is given.
+	var out []byte
+	for _, req := range w.requests("orchestrator") {
+		for _, m := range req.Messages {
+			for _, r := range m.ToolResults {
+				if r.Name == "memory_search" {
+					out = r.Output
+				}
+			}
+		}
+	}
+	require.NotEmpty(t, out, "the orchestrator searched memory")
+	var answer struct {
+		Memories []map[string]any `json:"memories"`
+	}
+	require.NoError(t, json.Unmarshal(out, &answer))
+	byContent := map[string]map[string]any{}
+	for _, m := range answer.Memories {
+		byContent[m["content"].(string)] = m
+	}
+	require.Len(t, byContent, 3, "the team's two and Ana's own")
+	for _, m := range []*store.Memory{fact, old, mine} {
+		hit := byContent[m.Content]
+		require.NotNil(t, hit, m.Content)
+		assert.Equal(t, m.ID, hit["id"], "the hit names the memory %q", m.Content)
+	}
+	assert.Equal(t, store.MemoryFact, byContent[fact.Content]["kind"])
+	assert.NotContains(t, byContent[old.Content], "kind", "a memory from before kinds has none")
+	assert.Equal(t, "personal", byContent[mine.Content]["scope"])
 }

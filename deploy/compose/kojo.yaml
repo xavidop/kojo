@@ -37,6 +37,14 @@ database:
   # The Postgres of docker-compose.yml, published on loopback.
   url: "postgres://kojo:${POSTGRES_PASSWORD}@127.0.0.1:5432/kojo?sslmode=disable"
 
+# The key kōjō seals the logins of MCP servers with, for servers that need a
+# sign-in. Without KOJO_SECRETS_KEY in .env, kōjō starts with no key and such
+# a server cannot be connected. Keep the key once set: a new one opens none of
+# the logins stored under the old one unless the old one is listed in
+# secrets.previous_keys.
+secrets:
+  key: "${KOJO_SECRETS_KEY:-}"
+
 # Forges. `kojo setup github` creates the GitHub App through the manifest
 # flow; its ID and webhook secret go to .env, its private key to the file
 # named here (readable by the user kōjō runs as, and by nobody else).

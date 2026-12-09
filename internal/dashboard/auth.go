@@ -27,6 +27,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/netguard"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -228,14 +229,17 @@ func (a *auth) localName(host string) bool {
 	switch {
 	case name == "":
 		return false
-	case strings.EqualFold(name, "localhost"):
+	case netguard.LowerASCII(name) == "localhost":
+		// Compared with A to Z lower-cased and nothing else, here and with
+		// public_url's host below: strings.EqualFold takes "localhoſt"
+		// (the long s) for localhost.
 		return true
 	}
 	if ip := net.ParseIP(name); ip != nil {
 		return ip.IsLoopback()
 	}
 	u, err := url.Parse(a.s.d.Boot.Server.PublicURL)
-	return err == nil && u.Hostname() != "" && strings.EqualFold(name, u.Hostname())
+	return err == nil && u.Hostname() != "" && netguard.LowerASCII(name) == netguard.LowerASCII(u.Hostname())
 }
 
 // require wraps a handler with authentication, the CSRF check and a role.

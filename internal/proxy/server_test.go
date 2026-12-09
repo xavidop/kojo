@@ -177,10 +177,24 @@ func TestMatchHost(t *testing.T) {
 		{"*.example.com", "badexample.com", false},
 		{"*.example.com", ".example.com", false},
 		{"10.0.0.1", "10.0.0.1", true},
+		// A request's host as the sandbox wrote it, normalized: ASCII
+		// letters lower-cased, nothing else. strings.ToLower took U+0130
+		// for i and the Kelvin sign for k.
+		{"*.kojo-ci.example", normalizeHost("EVIL.KOJO-CI.EXAMPLE"), true},
+		{"*.kojo-ci.example", normalizeHost("evil.kojo-cİ.example"), false},
+		{"*.kojo-ki.example", normalizeHost("evil.kojo-Ki.example"), false},
+		{"*.kojo-ci.example", normalizeHost("a%b.kojo-ci.example"), false},
 	}
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, matchHost(tc.pattern, tc.host), "%s vs %s", tc.pattern, tc.host)
 	}
+	// An entry is normalized the same way: one written outside ASCII
+	// matches nothing.
+	e, err := parseEntry("*.KOJO-Cİ.example")
+	require.NoError(t, err)
+	assert.Equal(t, "*.kojo-cİ.example", e.host)
+	assert.False(t, e.matches(normalizeHost("evil.kojo-cİ.example"), "443"))
+	assert.False(t, e.matches("evil.kojo-ci.example", "443"))
 }
 
 func TestCompileRefusesBadPolicies(t *testing.T) {

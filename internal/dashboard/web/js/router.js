@@ -39,7 +39,10 @@ export function onLeave(fn) {
 
 // A screen with unsaved work sets a guard; it returns false to stay put.
 let guard = null;
-let currentUrl = window.location.pathname + window.location.search;
+// The address shown, put back when the person stays; render() sets it. The
+// module reads no window when it loads, so Node can import it (the tests of
+// appLink, and of the settings forms, which import the dialogs).
+let currentUrl = '';
 
 /** fn() is asked before the screen is left; return false to cancel. Cleared on leaving. */
 export function setLeaveGuard(fn) {
@@ -95,11 +98,30 @@ export function landed() {
   if (!outlet.contains(document.activeElement) || document.activeElement === document.body) h1.focus({ preventScroll: true });
 }
 
+/** Goes to the page at to. Resolves true once it is shown, false when the person stayed (a leave guard). */
 export function navigate(to, { replace = false } = {}) {
-  if (!mayLeave()) return Promise.resolve();
+  if (!mayLeave()) return Promise.resolve(false);
   if (replace) window.history.replaceState(null, '', to);
   else window.history.pushState(null, '', to);
-  return render();
+  return render().then(() => true);
+}
+
+/**
+ * The address in the dashboard a click on a link goes to, which the router
+ * follows in place, or null when the click is the browser's: one another
+ * handler took (default prevented), not with the main button or with a
+ * modifier key, not on a link, on a link with a target or a download, to
+ * another origin, or to the server's own /api/ and /auth/ paths. here is
+ * the page's address.
+ */
+export function appLink(e, here) {
+  if (!e || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
+  const a = e.target?.closest?.('a[href]');
+  if (!a || a.target || a.hasAttribute('download')) return null;
+  const base = new URL(here);
+  const url = new URL(a.href, base);
+  if (url.origin !== base.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return null;
+  return url.pathname + url.search;
 }
 
 export function start(el, { onNavigate } = {}) {
@@ -111,13 +133,10 @@ export function start(el, { onNavigate } = {}) {
   });
   // Plain same-origin links become client-side navigations.
   document.addEventListener('click', (e) => {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const a = e.target.closest?.('a[href]');
-    if (!a || a.target || a.hasAttribute('download')) return;
-    const url = new URL(a.href, window.location.href);
-    if (url.origin !== window.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
+    const to = appLink(e, window.location.href);
+    if (!to) return;
     e.preventDefault();
-    navigate(url.pathname + url.search);
+    navigate(to);
   });
   return render();
 }

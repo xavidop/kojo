@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,17 @@ type state struct {
 	// StackAnnounced is set once a session that stacks on a person's pull
 	// request said why it does not commit to its branch (foreign.go).
 	StackAnnounced bool `json:"stack_announced,omitempty"`
+	// CurationAnnounced is set once a curator's session audited its ready
+	// proposal and told the scope's channel of it (curate_session.go).
+	CurationAnnounced bool `json:"curation_announced,omitempty"`
+	// CurateSourceCalls counts the calls a curator's pass made to its
+	// sources, and CurateSourceBytes the room of curateSourceBytes they
+	// took: the text of their answers, results and errors alike, and, for
+	// a call in flight, the whole room set aside for its answer. A session
+	// that stops in the middle of its conversation and comes back to a new
+	// one has only what is left of either bound (curate_sources.go).
+	CurateSourceCalls int `json:"curate_source_calls,omitempty"`
+	CurateSourceBytes int `json:"curate_source_bytes,omitempty"`
 	// Red is what a red default branch's fix found when it started
 	// (branchred.go).
 	Red *redState `json:"red,omitempty"`
@@ -114,6 +126,10 @@ type state struct {
 	// Interrupted is the skill whose CLI run was killed that way, until
 	// that skill's next attempt is told the run may have left changes.
 	Interrupted string `json:"agent_run_interrupted,omitempty"`
+	// FlagKeys are the knowledge flags the session raised, one hash of each
+	// flag's about, subject and what (flags.go): their count is the
+	// session's bound, and a flag made again is not recorded twice.
+	FlagKeys []string `json:"flag_keys,omitempty"`
 }
 
 type prRef struct {
@@ -273,6 +289,11 @@ func (r *run) advance(ctx context.Context) error {
 	if r.ses.Request.Kind == store.KindImprove {
 		// A proposal for one of kōjō's own skills: no skill run either.
 		return r.improve(ctx)
+	}
+	if r.ses.Request.Kind == store.KindCurate {
+		// A curator's pass over a scope's team memory: no skill, no
+		// sandbox (curate_session.go).
+		return r.curate(ctx)
 	}
 	if h := r.ses.Request.History; h != nil && h.Check != nil {
 		// A check of a history eval: the test command, no model (history.go).
@@ -624,6 +645,23 @@ func untrusted(label, text string) string {
 // text inside is: for text from outside that is not a user's request, such
 // as an MCP server's description of its tools.
 func fence(label, text, note string) string {
-	tok := store.NewID("x")[2:14]
+	tok := fenceToken()
 	return fmt.Sprintf("<%s-%s>\n%s\n</%s-%s>\n(%s)", label, tok, strings.TrimSpace(text), label, tok, note)
+}
+
+// fenceAlphabet is the alphabet of a fence's token: lower-case Crockford
+// base32, the alphabet of kōjō's IDs, which every reader of a fence takes.
+const fenceAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// fenceToken draws a fence's token from crypto/rand, one draw per fence: 12
+// characters of 5 bits each, 60 bits. crypto/rand.Read does not return an
+// error; when the system's generator cannot be read it stops the program,
+// so a token is never empty or the same for every fence.
+func fenceToken() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	for i := range b {
+		b[i] = fenceAlphabet[b[i]&31]
+	}
+	return string(b[:])
 }

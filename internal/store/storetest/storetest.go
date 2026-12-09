@@ -31,6 +31,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"memory":    testMemory,
 		"personal":  testPersonalMemory,
 		"lessons":   testLessons,
+		"knowledge": testKnowledgeMemory,
+		"embed":     testMemoriesToEmbed,
 		"pulls":     testPullRequests,
 		"evals":     testEvals,
 		"approvals": testApprovals,
@@ -40,6 +42,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"misc":      testMisc,
 		"caps":      testCaps,
 		"caps race": testCapsRace,
+		"cancelled": testClaimCancelled,
 		"spend":     testSpendByRepo,
 
 		"spend by skill and person": testSpendBySkillAndPerson,
@@ -49,6 +52,20 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"campaign update serializes": testCampaignUpdateSerializes,
 		"campaign try update":        testCampaignTryUpdate,
 		"campaign session filter":    testCampaignSessions,
+
+		"flags":               testFlags,
+		"curations":           testCurations,
+		"apply curation":      testApplyCuration,
+		"apply curation race": testApplyCurationRace,
+		"apply dismissals":    testApplyCurationDismissals,
+		"evidence reads":      testEvidenceReads,
+
+		"mcp login update":            testMCPLoginUpdate,
+		"mcp login sealed":            testMCPLoginSealed,
+		"mcp login list":              testMCPLoginList,
+		"mcp login delete":            testMCPLoginDelete,
+		"mcp login delete waits":      testMCPLoginDeleteWaits,
+		"mcp login update serializes": testMCPLoginUpdateSerializes,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
@@ -702,39 +719,59 @@ func list0(t *testing.T, s store.Store, person string) store.Memory {
 	return list[0]
 }
 
-// Lessons learned from reviews are team memory with a skill and a source
-// that names the pull request and the reviewer.
+// Lessons learned from reviews are team memory of kind lesson, with a skill
+// and a source that names the pull request and the reviewer. A lesson the
+// curator merged is a lesson too, whatever its source; a retired one is
+// not listed.
 func testLessons(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	api, web := "forgejo/acme/api", "forgejo/acme/web"
+	review := &store.Memory{Repo: api, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(12, "ana"),
+		URL: "https://forge.test/acme/api/pulls/12#c1", Topic: "testing",
+		Content: "Never mock the database in this repository: tests run against a real one."}
+	replaced := &store.Memory{Repo: api, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(11, "bo"),
+		URL: "https://forge.test/acme/api/pulls/11#c4", Topic: "errors", Content: "Wrap errors with %w."}
 	for _, m := range []*store.Memory{
-		{Repo: api, Skill: "fix-bug", Source: store.ReviewSource(12, "ana"), URL: "https://forge.test/acme/api/pulls/12#c1",
-			Topic: "testing", Content: "Never mock the database in this repository: tests run against a real one."},
-		{Repo: api, Skill: "build-feature", Source: store.ReviewSource(14, "bo"), Topic: "style", Content: "Public functions get a doc comment."},
-		{Repo: web, Skill: "fix-bug", Source: store.ReviewSource(3, "ana"), Topic: "testing", Content: "Use vitest, not jest."},
+		review,
+		{Repo: api, Kind: store.MemoryLesson, Skill: "build-feature", Source: store.ReviewSource(14, "bo"), Topic: "style",
+			Content: "Public functions get a doc comment."},
+		{Repo: web, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.ReviewSource(3, "ana"), Topic: "testing",
+			Content: "Use vitest, not jest."},
 		{Repo: api, Skill: "fix-bug", Source: "session:ses_1", Topic: "testing", Content: "A fact a session saved about fix-bug."},
 		{Repo: api, Source: "user:ana@example.com", Topic: "testing", Content: "A fact added by hand."},
+		replaced,
 	} {
 		require.NoError(t, s.AddMemory(ctx, m))
 	}
+	curated := &store.Memory{Repo: api, Kind: store.MemoryLesson, Skill: "fix-bug", Source: store.CuratorSource("cur_1"),
+		Topic: "errors", Content: "Wrap every returned error with %w and say what failed.",
+		Origins: []store.MemoryOrigin{{Source: replaced.Source, URL: replaced.URL, At: replaced.CreatedAt}}}
+	require.NoError(t, s.AddMemory(ctx, curated))
+	require.NoError(t, s.RetireMemory(ctx, replaced.ID, curated.ID))
 
 	lessons, err := s.ListMemory(ctx, store.Lessons(api, "fix-bug"))
 	require.NoError(t, err)
-	require.Len(t, lessons, 1, "the lessons for one skill in one repository")
-	l := lessons[0]
-	assert.Equal(t, "fix-bug", l.Skill)
-	assert.Equal(t, "https://forge.test/acme/api/pulls/12#c1", l.URL)
-	n, reviewer, ok := store.ParseReviewSource(l.Source)
-	assert.True(t, ok)
-	assert.Equal(t, 12, n)
-	assert.Equal(t, "ana", reviewer)
+	assert.ElementsMatch(t, []string{review.ID, curated.ID}, memoryIDs(lessons),
+		"the lessons for one skill in one repository: a curated one is there, the one it retired is not")
+	for _, l := range lessons {
+		if l.ID != review.ID {
+			continue
+		}
+		assert.Equal(t, "fix-bug", l.Skill)
+		assert.Equal(t, store.MemoryLesson, l.Kind)
+		assert.Equal(t, "https://forge.test/acme/api/pulls/12#c1", l.URL)
+		n, reviewer, ok := store.ParseReviewSource(l.Source)
+		assert.True(t, ok)
+		assert.Equal(t, 12, n)
+		assert.Equal(t, "ana", reviewer)
+	}
 
 	lessons, err = s.ListMemory(ctx, store.Lessons(api, ""))
 	require.NoError(t, err)
-	assert.Len(t, lessons, 2, "every lesson of the repository")
+	assert.Len(t, lessons, 3, "every live lesson of the repository")
 	bySkill, err := s.ListMemory(ctx, store.MemoryFilter{Repo: api, Skill: "fix-bug"})
 	require.NoError(t, err)
-	assert.Len(t, bySkill, 2, "a skill filter alone also finds what sessions saved")
+	assert.Len(t, bySkill, 3, "a skill filter alone also finds what sessions saved")
 	exact, err := s.ListMemory(ctx, store.MemoryFilter{Source: "session:ses_1"})
 	require.NoError(t, err)
 	assert.Len(t, exact, 1, "a source without a trailing colon matches exactly")
@@ -745,7 +782,7 @@ func testLessons(t *testing.T, s store.Store) {
 	assert.Equal(t, "fix-bug", hits[0].Skill, "a search returns the skill and the source too")
 	assert.Equal(t, store.ReviewSource(12, "ana"), hits[0].Source)
 
-	_, _, ok = store.ParseReviewSource("session:ses_1")
+	_, _, ok := store.ParseReviewSource("session:ses_1")
 	assert.False(t, ok)
 	_, _, ok = store.ParseReviewSource("review:x:ana")
 	assert.False(t, ok)

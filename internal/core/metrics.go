@@ -36,6 +36,10 @@ type Metrics struct {
 	mcpCalls       *prometheus.CounterVec
 	agentRuns      *prometheus.CounterVec
 	agentSeconds   *prometheus.HistogramVec
+	knowledgeFlags *prometheus.CounterVec
+	curations      *prometheus.CounterVec
+	knowledgeOps   *prometheus.CounterVec
+	loginRefresh   *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -94,13 +98,37 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		agentSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "kojo_agent_run_seconds",
 			Help: "Time a coding-agent CLI ran for one attempt of a skill, by engine.", Buckets: prometheus.ExponentialBuckets(5, 2, 12)},
 			[]string{"engine"}),
+		knowledgeFlags: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_flags_total",
+			Help: "Knowledge flags agents raised (flag_knowledge), by what the knowledge is (skill, memory, repository, source, other) and what is the matter with it (missing, wrong, outdated)."},
+			[]string{"about", "kind"}),
+		curations: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_proposals_total",
+			Help: "What became of the curator's proposals for team memory: ready (left for a person), nothing_to_propose, failed or expired, and what a person decided. A proposal counts under ready and again under how it ended; one approved through a pull request (knowledge in git) counts under approved and again when its pull request merges (applied, partly_applied) or closes (rejected)."},
+			[]string{"outcome"}),
+		knowledgeOps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_operations_total",
+			Help: "Operations of the curator's proposals a person decided, by operation (merge, rewrite, retire, add, note, dismiss, for_people, file, remove_file) and decision: applied, or declined (not chosen, changed since the proposal was written, or in a rejected proposal). An operation that waits for a proposal's pull request counts when the pull request merges or closes."},
+			[]string{"op", "decision"}),
+		loginRefresh: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_mcp_login_refresh_total",
+			Help: "Refreshes of the stored logins of MCP servers, by server and outcome (ok, failed, lost)."}, []string{"server", "outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
-			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds)
+			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags, m.curations,
+			m.knowledgeOps, m.loginRefresh)
 	}
 	return m
+}
+
+// flagRaised counts a knowledge flag (flags.go).
+func (m *Metrics) flagRaised(about, kind string) { m.knowledgeFlags.WithLabelValues(about, kind).Inc() }
+
+// curationOutcome counts what became of a curator's proposal (curate.go).
+func (m *Metrics) curationOutcome(outcome string) { m.curations.WithLabelValues(outcome).Inc() }
+
+// curationOps counts an operation of a proposal a person decided, by what
+// became of it: applied or declined (curate_apply.go).
+func (m *Metrics) curationOps(op, decision string) {
+	m.knowledgeOps.WithLabelValues(op, decision).Inc()
 }
 
 // configProposal counts a proposal of a repository's .factory/ setting:
@@ -111,6 +139,17 @@ func (m *Metrics) configProposal(object, outcome string) {
 
 // mcpCall counts a call of an MCP server's tool (mcptools.go).
 func (m *Metrics) mcpCall(server, outcome string) { m.mcpCalls.WithLabelValues(server, outcome).Inc() }
+
+// LoginRefresh counts a refresh of an MCP server's stored login, by its
+// outcome: ok, failed (nothing stored, or the provider refused for another
+// reason than invalid_grant) or lost (the login needs a sign-in). It is the
+// login resolver's OnRefresh. A nil Metrics counts nothing.
+func (m *Metrics) LoginRefresh(server, outcome string) {
+	if m == nil {
+		return
+	}
+	m.loginRefresh.WithLabelValues(server, outcome).Inc()
+}
 
 // agentRun counts a coding-agent CLI's run and its duration (agentrun.go).
 func (m *Metrics) agentRun(engine, outcome string, d time.Duration) {

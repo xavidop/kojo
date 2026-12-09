@@ -6,7 +6,7 @@ description: "How kōjō proposes changes to its own skills from the evidence of
 
 # Self-improvement
 
-kōjō's skills are files: `SKILL.md`, `goals.yaml` and `kit.yaml` ([Skills](/docs/skills/)). Over time kōjō sees how each skill does. The goal critic rejects some of its results and says why, maintainers leave review comments that become [lessons](/docs/memory/#lessons-learned-from-reviews), and pull requests are closed unmerged or changed by a person before they are merged.
+kōjō's skills are files: `SKILL.md`, `goals.yaml` and `kit.yaml` ([Skills](/docs/skills/)). Over time kōjō sees how each skill does. The goal critic rejects some of its results and says why, maintainers leave review comments that become [lessons](/docs/memory/#lessons-learned-from-reviews), pull requests are closed unmerged or changed by a person before they are merged, the skill's runs [flag](/docs/knowledge/#flags) what is missing or wrong in its instructions, people correct it while it works, and its runs run out of steps or fail the same command again and again.
 
 With self-improvement turned on, kōjō turns that evidence into a proposal: a changed version of a skill's instructions or goals, with a rationale that cites the evidence item by item. The proposal is a skill draft written by kōjō. It is measured by [evals](/docs/evals/) against the version in use, and it only becomes the skill in use when a person approves it in the dashboard. kōjō never changes its own skills by itself.
 
@@ -22,7 +22,7 @@ It is off by default.
 
 ```mermaid
 flowchart TD
-    E["Evidence: rejected results, lessons, pull requests"] --> T{"Enough, past the cooldown, no open proposal?"}
+    E["Evidence: rejected results, lessons, pull requests, flags, messages, plan revisions, follow-ups, where runs struggled"] --> T{"Enough, past the cooldown, no open proposal?"}
     T -- no --> W["Wait for more"]
     T -- yes --> M["One model call writes the changed files"]
     M --> C{"Checked in code: widens the skill, does not validate, cites nothing?"}
@@ -47,13 +47,19 @@ A proposal is written by a session of kind `improve`. It runs no skill and needs
 | Goal critic | A real run of the skill whose result the critic rejected, or accepted only after rejecting earlier attempts. The unmet criteria and the end of the failed checks' output are shown. | The session |
 | Lesson | A lesson learned from a maintainer's review of a pull request the skill produced | The review comment |
 | Pull request | A pull request of the skill that was closed without merging, merged only after a person pushed commits to it, or is open with a person's commits | The pull request |
+| Flag | An open [flag](/docs/knowledge/#flags) about the skill: its kind, what it says, the correction and how the run knew | The session |
+| Message to a session | A message a person sent a [session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) that the skill's subagent read, or that the orchestrator of a session the skill ran in read | The session |
+| Plan revision | A revision a person asked of a [plan](/docs/plan-first/) for the skill before it ran | The session |
+| Follow-up | A person's mention on one of the skill's pull requests that asked for more (a [follow-up](/docs/surfaces/triggers/#follow-ups); a failed check does not count) | The session |
+| Where runs struggled | From the skill's 20 newest runs: a run that used all its steps without finishing, or a run on a coding-agent CLI that took longer than its timeout; each reason the skill ran on kōjō's agent instead of its engine, with how often; and in one run, a command of `exec` that failed 3 times or more, with its first 200 characters, its exit code and the last line of its error output (at most 300 characters) | The session |
 
 - Dry runs (skill tests, evals) are not evidence: a fixture says nothing about how a skill does on real work.
 - For a dashboard-managed or built-in skill, only the runs of the version in use count. For a skill kept in git, every run of it counts, since its commit moves with every push.
 - The org's proposals read the evidence of every repository that uses the org's skill. A repository's proposals read that repository's evidence only.
 - Evidence is read from the last `window_days` days, and never from before the last approved proposal for the skill: what came before was about the version it replaced.
 - The periodic check counts only the evidence that is newer than the last proposal for the skill, so the same evidence does not propose twice.
-- Every item counts towards `min_evidence`. The model is shown at most 10 critic results, 20 lessons and 10 pull requests.
+- Every item counts towards `min_evidence`. The model is shown the newest of each kind: at most 10 critic results, 20 lessons, 10 pull requests, 10 flags, 10 messages, 5 plan revisions, 10 follow-ups and 10 items of where runs struggled. A message or a follow-up's text is shown up to 600 characters.
+- A flag counts for the proposals of the scope it belongs to: a flag about an organization's skill raised in a repository's session is evidence for the organization's proposal ([whose flag it is](/docs/knowledge/#whose-flag-it-is)).
 
 ## What the model is asked
 
@@ -120,7 +126,7 @@ Only a person. Approving a proposal activates its draft through the [activation 
 
 A person may edit a ready proposal in the Skills studio before approving it. The edit is held to the same limits: saving files that would widen the skill is refused. The proposal then records who edited it and what it loosens now, and the eval it was measured with no longer counts: run an eval of the draft again. A proposal's draft cannot be deleted; reject the proposal instead. Rejecting takes an optional reason, which the next proposal for the skill is shown, and the same files are not proposed again.
 
-When activation goes through, the proposal is `approved` with the approver's name, and what the new version is judged on starts from there. Where the scope's skills are kept in git, approving opens the pull request, as activating any draft does.
+When activation goes through, the proposal is `approved` with the approver's name, and what the new version is judged on starts from there. The flags its rationale cites are marked `used`; the flags it does not cite stay open for the next proposal. Where the scope's skills are kept in git, approving opens the pull request, as activating any draft does.
 
 ## Telling the maintainers
 
@@ -196,8 +202,13 @@ A proposal's page in the dashboard (`/skills/proposals/<id>`) has, from the top:
 7. The decision: approve and activate, reject with a reason, or open the draft in the studio to edit or test it first.
 
 <figure>
-  <img src="/screenshots/dashboard-proposal.webp" alt="A proposal page for fix-bug, ready for review: a box saying it loosens the bar in one way (max_attempts raised from 3 to 4), its pass rate of 100% against 75% for the version in use, the rationale with the evidence each change answers, and the start of the evidence list." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-proposal.webp" alt="A proposal page for fix-bug, ready for review: the pass rates, 100% for the proposal against 75% for the version in use, a box saying it loosens the bar in one way (max_attempts raised from 3 to 4), its facts with 9 pieces of evidence, the rationale with two changes and the evidence references each answers, and the first four evidence items: two goal critic results, a lesson and a pull request." width="2000" height="1265" loading="lazy" />
   <figcaption>The top of a ready proposal: items 1 to 4 of the list, with the evidence references (E1, E2, …) under each change.</figcaption>
+</figure>
+
+<figure>
+  <img src="/screenshots/dashboard-proposal-evidence.webp" alt="The evidence list of the same proposal, nine items, each with its kind, repository and date and a link: two goal critic results, a lesson, a pull request merged only after a person pushed commits, a flag, a message to a session, a plan revision, a follow-up and an item of where runs struggled." width="2000" height="1265" loading="lazy" />
+  <figcaption>Item 4 of the list: the evidence, with every kind there is.</figcaption>
 </figure>
 
 The same is in `GET /api/v1/proposals/{id}` and the MCP tool `kojo_proposal`. Every step is in the [audit log](/docs/observability/audit-log/#actions-recorded) as `skill.proposal.start`, `create`, `validate`, `close`, `approve` and `reject`, and counted by `kojo_skill_proposals_total` and `kojo_skill_proposal_outcomes_total` ([Prometheus metrics](/docs/observability/metrics/#factory-metrics)).

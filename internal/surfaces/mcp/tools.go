@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,12 +19,14 @@ import (
 // text, so a tool can never do more than the API lets the caller's token do,
 // and its result is exactly what the HTTP API documents.
 
-// call is one request to kōjō's API.
+// call is one request to kōjō's API. A call with refused set is not made:
+// the tool answers with that error.
 type call struct {
-	method string
-	path   string
-	query  url.Values
-	body   any
+	method  string
+	path    string
+	query   url.Values
+	body    any
+	refused error
 }
 
 // effect says what a tool does to the factory, for the hints MCP clients
@@ -59,6 +62,9 @@ func add[In any](s *sdk.Server, c *client.Client, name, title, description strin
 	sdk.AddTool(s, &sdk.Tool{Name: name, Title: title, Description: description, Annotations: annotations(title, e)},
 		func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
 			rq := build(in)
+			if rq.refused != nil {
+				return nil, nil, rq.refused
+			}
 			raw, err := c.Call(ctx, rq.method, rq.path, rq.query, rq.body)
 			if err != nil {
 				return nil, nil, err
@@ -143,6 +149,17 @@ type SchemaInput struct {
 // ScopeInput optionally names a scope.
 type ScopeInput struct {
 	Scope string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists every scope"`
+}
+
+// MCPLoginsInput names the scope whose MCP servers' logins are listed.
+type MCPLoginsInput struct {
+	Scope string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists the org's logins and the logins without a server of every scope"`
+}
+
+// MCPLoginRemoveInput names one login of an MCP server.
+type MCPLoginRemoveInput struct {
+	Scope  string `json:"scope,omitempty" jsonschema:"the scope the login is kept under, as kojo_mcp_logins lists it: org (the default) or repo:forge/owner/name"`
+	Server string `json:"server" jsonschema:"the MCP server's name, as kojo_mcp_logins lists it"`
 }
 
 // DraftCreateInput starts a skill draft.
@@ -267,13 +284,16 @@ type EvalConfirmInput struct {
 
 // MemoryInput searches or lists memory.
 type MemoryInput struct {
-	Query  string `json:"query,omitempty" jsonschema:"what to search for; empty lists the latest"`
-	Repo   string `json:"repo,omitempty" jsonschema:"repository as forge/owner/name"`
-	Scope  string `json:"scope,omitempty" jsonschema:"team (default): the team's memory; mine: your own personal memory; all: both"`
-	Person string `json:"person,omitempty" jsonschema:"list one person's memories by their key (email:ana@example.com, github:ana); someone else's needs the admin role and is audited"`
-	Skill  string `json:"skill,omitempty" jsonschema:"only memories about this skill"`
-	Source string `json:"source,omitempty" jsonschema:"only memories from this source; review: lists the lessons learned from reviews, session:<id> what a session saved"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many"`
+	Query   string `json:"query,omitempty" jsonschema:"what to search for; empty lists the latest"`
+	Repo    string `json:"repo,omitempty" jsonschema:"repository as forge/owner/name"`
+	Scope   string `json:"scope,omitempty" jsonschema:"team (default): the team's memory; mine: your own personal memory; all: both"`
+	Person  string `json:"person,omitempty" jsonschema:"list one person's memories by their key (email:ana@example.com, github:ana); someone else's needs the admin role and is audited"`
+	Skill   string `json:"skill,omitempty" jsonschema:"only memories about this skill"`
+	Source  string `json:"source,omitempty" jsonschema:"only memories from this source; review: lists the lessons learned from reviews, session:<id> what a session saved"`
+	Kind    string `json:"kind,omitempty" jsonschema:"only memories of this kind: fact, procedure, lesson or source; notes on MCP servers (source) are listed only with kind source or with server, and a memory saved without a kind only when kind is left out"`
+	Server  string `json:"server,omitempty" jsonschema:"only the notes on this MCP server: kind source is implied, and another kind with it is refused, as is query"`
+	Retired bool   `json:"retired,omitempty" jsonschema:"list the retired memories (replaced or retired by an approved curator proposal) instead of the live ones"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"at most this many"`
 }
 
 // MemoryAddInput saves a memory.
@@ -282,6 +302,37 @@ type MemoryAddInput struct {
 	Topic   string `json:"topic" jsonschema:"a short title"`
 	Content string `json:"content" jsonschema:"what to remember"`
 	Scope   string `json:"scope,omitempty" jsonschema:"team (default): for every session, needs the operator role; personal: your own memory, read only in sessions you start"`
+	Kind    string `json:"kind,omitempty" jsonschema:"fact, procedure, or source: a note on how to use an MCP server, which replaces the scope's live note on that server; left out, the memory has no kind"`
+	Server  string `json:"server,omitempty" jsonschema:"for kind source: the MCP server of the scope's settings/mcp the note is about"`
+}
+
+// KnowledgeFlagsInput lists the flags skill runs raised about team memory.
+type KnowledgeFlagsInput struct {
+	Scope  string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists every scope"`
+	Repo   string `json:"repo,omitempty" jsonschema:"only flags raised by sessions on this repository, as forge/owner/name"`
+	Skill  string `json:"skill,omitempty" jsonschema:"only flags raised by this skill"`
+	Status string `json:"status,omitempty" jsonschema:"open, used (a proposal used it), dismissed or expired"`
+	About  string `json:"about,omitempty" jsonschema:"skill, memory, repository, source or other"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many, default 100, at most 500"`
+}
+
+// KnowledgeProposalsInput lists the curator's proposals.
+type KnowledgeProposalsInput struct {
+	Scope  string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists every scope"`
+	Status string `json:"status,omitempty" jsonschema:"proposing, ready, approved (its pull request is open), applied, partly_applied, rejected, nothing_to_propose, failed or expired"`
+	Open   bool   `json:"open,omitempty" jsonschema:"only the proposals still being written, waiting for a person, or waiting for their pull request"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many, default 100, at most 500"`
+}
+
+// KnowledgeCurateInput asks the curator for a proposal now.
+type KnowledgeCurateInput struct {
+	Scope string `json:"scope,omitempty" jsonschema:"org (the default) or repo:forge/owner/name; the curator must be on in that scope's settings/memory"`
+}
+
+// KnowledgeFlagDismissInput closes a flag without a change.
+type KnowledgeFlagDismissInput struct {
+	ID     string `json:"id" jsonschema:"flag ID (flag_...)"`
+	Reason string `json:"reason" jsonschema:"why the flag needs no change; required"`
 }
 
 // MemoryEraseInput deletes every memory of one person.
@@ -352,6 +403,22 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in ScopeInput) call {
 			return call{method: "GET", path: "/mcp/servers", query: query("scope", in.Scope)}
 		})
+	// Logins of MCP servers. Connecting a server is not a tool: the
+	// sign-in happens in the browser of an admin signed in to the
+	// dashboard, and comes back to that browser.
+	add(s, c, "kojo_mcp_logins", "List MCP servers' logins", "List the login of each MCP server of a scope that signs in with OAuth or client credentials (org by default; a repository's settings/mcp merged over the org's): its status (connected, not_connected, needs_login or no_key), and for a stored login the issuer, the account, who connected it and when, when its token expires and whether it can be refreshed. Also lists the stored logins no server signs in with any more, with the reason, and whether kojo.yaml sets secrets.key. It reads what kōjō stored and asks no server. No token or secret is shown. Needs the admin role.", reads,
+		func(in MCPLoginsInput) call {
+			return call{method: "GET", path: "/mcp/logins", query: query("scope", in.Scope)}
+		})
+	add(s, c, "kojo_mcp_login_remove", "Remove an MCP server's login", "Remove the login of an MCP server kept under a scope (org by default), a login without a server included, and revoke its tokens at the provider where it has a revocation endpoint. The answer says whether they were revoked. Sessions then cannot call the server until an admin connects it again in the dashboard. Needs the admin role.", changes,
+		func(in MCPLoginRemoveInput) call {
+			if in.Server == "" {
+				return call{refused: errors.New("server is required: the MCP server's name, as kojo_mcp_logins lists it")}
+			}
+			return call{method: "DELETE", path: "/mcp/logins", query: query("scope", scopeOr(in.Scope), "server", in.Server)}
+		})
+	add(s, c, "kojo_credentials", "List credential names", "List the names, types and hosts of kojo.yaml's credentials, never a value, for naming one in settings/mcp. Needs the admin role.", reads,
+		func(NoInput) call { return call{method: "GET", path: "/credentials"} })
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,
@@ -492,14 +559,24 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		})
 	add(s, c, "kojo_memory", "Search memory", "Search or list what kōjō remembers: the team's memory of a repository or the org (conventions, and the lessons learned from maintainers' reviews), or your own personal memory with scope mine. Each memory says where it came from.", reads,
 		func(in MemoryInput) call {
+			retired := ""
+			if in.Retired {
+				retired = "true"
+			}
 			return call{method: "GET", path: "/memory", query: query("q", in.Query, "repo", in.Repo, "scope", in.Scope, "person", in.Person,
-				"skill", in.Skill, "source", in.Source, "limit", num(in.Limit))}
+				"skill", in.Skill, "source", in.Source, "kind", in.Kind, "server", in.Server, "retired", retired, "limit", num(in.Limit))}
 		})
-	add(s, c, "kojo_memory_add", "Add a memory", "Save something for kōjō to remember in later sessions: for the team (needs the operator role), or with scope personal for yourself only.", adds,
+	add(s, c, "kojo_memory_add", "Add a memory", "Save something for kōjō to remember in later sessions: for the team (needs the operator role), or with scope personal for yourself only. With kind source it is the team's note on how to use one MCP server: it replaces the scope's live note on that server, which is retired.", adds,
 		func(in MemoryAddInput) call {
 			body := map[string]any{"repo": in.Repo, "topic": in.Topic, "content": in.Content}
 			if in.Scope != "" {
 				body["scope"] = in.Scope
+			}
+			if in.Kind != "" {
+				body["kind"] = in.Kind
+			}
+			if in.Server != "" {
+				body["server"] = in.Server
 			}
 			return call{method: "POST", path: "/memory", body: body}
 		})
@@ -508,6 +585,36 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 	add(s, c, "kojo_memory_erase", "Erase a person's memory", "Delete every personal memory of one person: your own, or anyone's with the admin role. It is audited and cannot be undone.", changes,
 		func(in MemoryEraseInput) call {
 			return call{method: "DELETE", path: "/memory", query: query("person", in.Person)}
+		})
+	add(s, c, "kojo_memory_restore", "Restore a memory", "Make a retired team memory live again, as it was before it was replaced or retired. A note on an MCP server is refused while the scope has another live note on that server. Needs the operator role.", changes,
+		func(in IDInput) call { return call{method: "POST", path: "/memory/" + seg(in.ID) + "/restore"} })
+
+	// Team knowledge: flags that skill runs raised about team memory, and
+	// the curator's proposals to change it. Approving or rejecting a
+	// proposal is not a tool: only a person signed in to the dashboard can,
+	// never an API token.
+	add(s, c, "kojo_knowledge_flags", "List knowledge flags", "List the flags skill runs raised about the knowledge they were given (a skill, a team memory, the repository, a note on an MCP server), newest first: whether it is missing, wrong or outdated, what it names, the session that raised it, and its status (open, used, dismissed, expired).", reads,
+		func(in KnowledgeFlagsInput) call {
+			return call{method: "GET", path: "/knowledge/flags", query: query("scope", in.Scope, "repo", in.Repo, "skill", in.Skill,
+				"status", in.Status, "about", in.About, "limit", num(in.Limit))}
+		})
+	add(s, c, "kojo_knowledge_flag_dismiss", "Dismiss a knowledge flag", "Close an open flag without changing team memory. The reason is required and is kept with the flag. Needs the operator role.", changes,
+		func(in KnowledgeFlagDismissInput) call {
+			return call{method: "POST", path: "/knowledge/flags/" + seg(in.ID) + "/dismiss", body: map[string]any{"reason": in.Reason}}
+		})
+	add(s, c, "kojo_knowledge_proposals", "List curator proposals", "List the curator's proposals to change team memory, newest first, with their status and the operations each proposes. A proposal is approved or rejected in the dashboard by a person signed in.", reads,
+		func(in KnowledgeProposalsInput) call {
+			open := ""
+			if in.Open {
+				open = "true"
+			}
+			return call{method: "GET", path: "/knowledge/proposals", query: query("scope", in.Scope, "status", in.Status, "open", open, "limit", num(in.Limit))}
+		})
+	add(s, c, "kojo_knowledge_proposal", "Get a curator proposal", "Get one curator proposal: its operations and evidence, with every team memory and flag they name, retired ones included.", reads,
+		func(in IDInput) call { return call{method: "GET", path: "/knowledge/proposals/" + seg(in.ID)} })
+	add(s, c, "kojo_knowledge_curate", "Curate team memory now", "Ask the curator to propose changes to one scope's team memory now, from its open flags and its memories. Refused when the curator is off for the scope or while the scope has an open proposal. The proposal waits for a person to approve it in the dashboard. Needs the operator role.", adds,
+		func(in KnowledgeCurateInput) call {
+			return call{method: "POST", path: "/knowledge/curate", body: map[string]any{"scope": scopeOr(in.Scope)}}
 		})
 }
 
