@@ -783,7 +783,9 @@ func TestAlertAndRedSessionsMayFlag(t *testing.T) {
 // A flag belongs to the scope of what it names. A subject that names a
 // memory of another repository, a personal memory or nothing gives the
 // session's repository and the same answer as any other flag: a flag never
-// says whether a row exists elsewhere.
+// says whether a row exists elsewhere. A subagent's flag about a skill is
+// its own skill's, in the scope its own skill resolves in, whichever skill
+// it names.
 func TestFlagScope(t *testing.T) {
 	ctx := context.Background()
 	f, _ := newForgeWith(t, map[string]string{
@@ -807,6 +809,8 @@ func TestFlagScope(t *testing.T) {
 		{"a source nobody notes", "probe", repoID, "source", "jira", repo},
 		{"a skill of the repository's .factory", "factory-probe", repoID, "skill", "factory-probe", repo},
 		{"a skill of the organization", "probe", repoID, "skill", "probe", org},
+		{"another skill, from a skill of the repository's .factory", "factory-probe", repoID, "skill", "probe", repo},
+		{"a skill of the repository's .factory, from a skill of the organization", "probe", repoID, "skill", "factory-probe", org},
 		{"a file of the repository", "probe", repoID, "repository", "AGENTS.md", repo},
 		{"something else", "probe", repoID, "other", "", repo},
 		{"a session without a repository", "probe", "", "repository", "AGENTS.md", org},
@@ -846,6 +850,7 @@ func TestFlagScope(t *testing.T) {
 		require.Len(t, flags, 1, r.name)
 		assert.Equal(t, r.want, flags[0].Scope, r.name)
 		assert.Equal(t, r.repo, flags[0].Repo, r.name)
+		assert.Equal(t, r.skill, flags[0].Skill, "%s: a subagent's flag is its own skill's, whatever it names", r.name)
 		reqs := gw.requests("subagent:" + r.skill)
 		answers[r.name] = toolResult(reqs[len(reqs)-1], flagTool)
 	}
