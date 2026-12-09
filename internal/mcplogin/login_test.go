@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -199,12 +200,39 @@ func TestServerLogin(t *testing.T) {
 		})
 	}
 
+	// A client credentials entry's client is checked before any request:
+	// the entries below point at a listener that must accept nothing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	listening := ln.Addr().String()
+	billing := func(client string) config.MCPServer {
+		return config.MCPServer{URL: "https://" + listening + "/mcp", OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: client}}
+	}
+
 	refusals := []struct {
 		name string
 		srv  config.MCPServer
 		kind mcplogin.Kind
 		msg  string
 	}{
+		{"client credentials with an unknown client", billing("nope"), mcplogin.NotFound,
+			"the credential nope is not one of kojo.yaml's credentials"},
+		{"client credentials with a client of another type", billing("docs-key"), mcplogin.Refused,
+			"credential docs-key is of type header: an oauth block's client names a credential of type oauth_client"},
+		{"client credentials for a host the client does not list", billing("crm-app"), mcplogin.Refused,
+			"the credential crm-app may not be sent to " + listening + ": kojo.yaml lists the hosts it is for (credentials.crm-app.hosts)"},
 		{"a client certificate as the credential", config.MCPServer{URL: "https://mcp.internal.example/mcp", Credential: "internal"}, mcplogin.Refused,
 			"credential internal is of type client_cert: name it as the server's client_cert"},
 		{"an OAuth client as the credential", config.MCPServer{URL: "https://mcp.crm.example/mcp", Credential: "crm-app"}, mcplogin.Refused,
@@ -240,6 +268,7 @@ func TestServerLogin(t *testing.T) {
 		})
 	}
 	assert.Equal(t, before, cloud.lookups.Load(), "no cloud identity is looked up for a server it is not for")
+	assert.Zero(t, accepted.Load(), "nothing was sent for a client credentials entry whose client is refused")
 }
 
 // A cloud identity is looked up once per credential, and its token fetched

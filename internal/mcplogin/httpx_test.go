@@ -15,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/oauth2"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
@@ -31,6 +30,7 @@ func TestAnswerCode(t *testing.T) {
 		{name: "a space", body: `{"error":"invalid grant"}`},
 		{name: "an upper-case letter", body: `{"error":"Invalid_grant"}`},
 		{name: "a digit", body: `{"error":"error_1"}`},
+		{name: "a hyphen", body: `{"error":"invalid-grant"}`},
 		{name: "empty", body: `{"error":""}`},
 		{name: "not a string", body: `{"error":3}`},
 		{name: "another member's case", body: `{"ERROR":"invalid_grant"}`},
@@ -43,46 +43,6 @@ func TestAnswerCode(t *testing.T) {
 			assert.Equal(t, tc.want, answerCode([]byte(tc.body)))
 		})
 	}
-}
-
-func TestRetrieveErrorNeverQuotesTheBody(t *testing.T) {
-	const marker = "marker-0a7d"
-	re := &oauth2.RetrieveError{
-		Response:         &http.Response{StatusCode: http.StatusBadRequest},
-		Body:             []byte(`{"error":"invalid_grant","error_description":"` + marker + `"}`),
-		ErrorCode:        "invalid_grant",
-		ErrorDescription: marker,
-	}
-	require.Contains(t, re.Error(), marker, "the error's own text quotes the body")
-
-	status, code := retrieveError(fmt.Errorf("exchange: %w", re))
-	assert.Equal(t, http.StatusBadRequest, status)
-	assert.Equal(t, "invalid_grant", code)
-
-	status, code = retrieveError(&oauth2.RetrieveError{
-		Response: &http.Response{StatusCode: http.StatusBadGateway},
-		Body:     []byte("<html>" + marker + "</html>"),
-	})
-	assert.Equal(t, http.StatusBadGateway, status)
-	assert.Empty(t, code)
-
-	// A code the body gives that is not one is left out, whatever the
-	// error's parsed ErrorCode says.
-	status, code = retrieveError(&oauth2.RetrieveError{
-		Response:  &http.Response{StatusCode: http.StatusBadRequest},
-		Body:      []byte(`{"error":"` + marker + `"}`),
-		ErrorCode: marker,
-	})
-	assert.Equal(t, http.StatusBadRequest, status)
-	assert.Empty(t, code)
-
-	status, code = retrieveError(errors.New(marker))
-	assert.Zero(t, status)
-	assert.Empty(t, code)
-
-	status, code = retrieveError(&oauth2.RetrieveError{Body: []byte(`{"error":"invalid_client"}`)})
-	assert.Zero(t, status, "no response, no status")
-	assert.Equal(t, "invalid_client", code)
 }
 
 func TestTokenClientBoundsTheAnswer(t *testing.T) {

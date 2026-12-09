@@ -613,3 +613,118 @@ func TestAClientCredentialsServerAskingForScopeIsLogged(t *testing.T) {
 	assert.Contains(t, e.log.String(), "the server asked for more scope: invoices:write")
 	assert.Equal(t, counts.Token, e.fake.Requests().Token)
 }
+
+// A token request that fails answers the dials that waited for it: twenty
+// dials waiting for one entry's token make one discovery and one token
+// request, and each fails with the same words. A dial that begins after
+// the failure discovers and asks again.
+func TestAClientCredentialsFailureAnswersTheDialsBehindIt(t *testing.T) {
+	e := newClientCreds(t, mcplogintest.Options{}, config.MCPOAuth{})
+	e.fake.Fail("token", http.StatusInternalServerError, nil, `{"error":"server_error","error_description":"MARKER-5c1e"}`, 100)
+	// The test holds the entry's turn until every dial waits for it.
+	held := e.r.tokens.entry(clientKey(e.srv))
+	held.turn <- struct{}{}
+	var waiting sync.WaitGroup
+	waiting.Add(20)
+	e.r.tokens.waiting = waiting.Done
+	errs := make(chan error, 20)
+	var dials sync.WaitGroup
+	for range 20 {
+		dials.Go(func() {
+			_, err := e.r.Server(context.Background(), store.ScopeOrg, "billing", e.srv)
+			errs <- err
+		})
+	}
+	waiting.Wait()
+	e.r.tokens.waiting = nil
+	// The request one of them makes ends after they all began to wait.
+	e.clock.Add(time.Second)
+	<-held.turn
+	dials.Wait()
+	close(errs)
+
+	var words []string
+	for err := range errs {
+		require.Error(t, err)
+		assert.Equal(t, Upstream, KindOf(err))
+		words = append(words, Message(err))
+	}
+	require.Len(t, words, 20)
+	assert.Contains(t, words[0], "asking the token endpoint for a client credentials token at")
+	assert.Contains(t, words[0], "it answered HTTP 500 (server_error)")
+	for _, w := range words {
+		assert.Equal(t, words[0], w, "the same fixed words")
+		assert.NotContains(t, w, "MARKER-5c1e")
+	}
+	assert.NotContains(t, e.log.String(), "MARKER-5c1e")
+	assert.Equal(t, 1, e.fake.Requests().Token, "one token request")
+	assert.Len(t, e.requests("server_metadata", 0), 1, "one discovery")
+
+	e.fake.Fail("token", 0, nil, "", 0)
+	e.works(t, "a dial that began after the failure")
+	assert.Equal(t, 2, e.fake.Requests().Token, "a second token request")
+	assert.Len(t, e.requests("server_metadata", 0), 2, "a second discovery")
+}
+
+// A token that lives a minute or less is renewed once half its life has
+// passed, not at every request: the margin is the smaller of a minute and
+// half the lifetime the answer gave.
+func TestAShortClientCredentialsTokenIsRenewedHalfwayThrough(t *testing.T) {
+	e := newClientCreds(t, mcplogintest.Options{AccessTTL: 30 * time.Second}, config.MCPOAuth{})
+	c, _ := e.works(t, "the first dial")
+	require.Equal(t, 1, e.fake.Requests().Token)
+
+	e.clock.Add(14 * time.Second)
+	e.works(t, "a dial at half the lifetime less a second")
+	whoamiClient(t, c)
+	assert.Equal(t, 1, e.fake.Requests().Token, "no token request before half the lifetime")
+
+	e.clock.Add(time.Second)
+	from := len(e.fake.Seen())
+	e.works(t, "a dial at half the lifetime")
+	assert.Equal(t, 2, e.fake.Requests().Token, "a token request at half the lifetime")
+	whoamiClient(t, c)
+	assert.Equal(t, 2, e.fake.Requests().Token, "the first dial's connection takes the new token")
+	assert.Len(t, e.bearers(from), 1, "every request since carried the new token")
+}
+
+// Two entries that differ only in their client_cert have a token each, and
+// each entry's requests carry its own certificate.
+func TestAClientCredentialsTokenIsPerClientCertificate(t *testing.T) {
+	ctx := context.Background()
+	e := newClientCreds(t, mcplogintest.Options{MCPWantsClientCert: true}, config.MCPOAuth{})
+	certFile, keyFile := clientCertFiles(t)
+	e.r.d.Credentials["billing-cert"] = config.NamedCredential{Type: config.CredentialClientCert, CertFile: certFile, KeyFile: keyFile,
+		Hosts: []string{hostOf(t, e.fake.URL)}}
+	e.works(t, "the entry without a certificate")
+	require.Equal(t, 1, e.fake.Requests().Token)
+
+	withCert := e.srv
+	withCert.ClientCert = "billing-cert"
+	from := len(e.fake.Seen())
+	c, _, err := e.dialEntry(ctx, t, "billing-with-cert", withCert)
+	require.NoError(t, err)
+	whoamiClient(t, c)
+	assert.Equal(t, 2, e.fake.Requests().Token, "a token of its own")
+	mcp := e.requests("mcp", from)
+	require.NotEmpty(t, mcp)
+	for _, s := range mcp {
+		assert.True(t, s.ClientCert, "the entry's requests carry its certificate")
+	}
+}
+
+// A token endpoint that redirects is refused: the client's secret does not
+// follow the redirect, and nothing reaches the address it names.
+func TestTheClientSecretDoesNotFollowARedirect(t *testing.T) {
+	e := newClientCreds(t, mcplogintest.Options{}, config.MCPOAuth{})
+	rec := newRecorder(t)
+	e.fake.RedirectFrom("token", rec.url("/token"))
+	_, _, err := e.dial(context.Background(), t)
+	require.Error(t, err)
+	assert.Equal(t, Refused, KindOf(err))
+	assert.Contains(t, Message(err), "it redirected to another origin, which kōjō does not follow")
+	assert.Zero(t, rec.accepted.Load(), "nothing reached the address the redirect named")
+	assert.Equal(t, 1, e.fake.Requests().Token, "the token endpoint was asked once")
+	e.noSecretIn(t, "the error", Message(err))
+	e.noSecretIn(t, "the log", e.log.String())
+}

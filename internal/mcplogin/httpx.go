@@ -18,8 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/mcpclient"
 	"github.com/xavidop/kojo/internal/netguard"
@@ -455,21 +453,6 @@ func answerCode(body []byte) string {
 		return ""
 	}
 	return code
-}
-
-// retrieveError is the HTTP status and the answerCode of the token
-// endpoint's answer an *oauth2.RetrieveError in err holds, and 0 and ""
-// for any other error. Its Error() and its body's other members, which
-// quote the answer, go nowhere.
-func retrieveError(err error) (status int, code string) {
-	var re *oauth2.RetrieveError
-	if !errors.As(err, &re) {
-		return 0, ""
-	}
-	if re.Response != nil {
-		status = re.Response.StatusCode
-	}
-	return status, answerCode(re.Body)
 }
 
 // checkEndpoint takes an address kōjō is to send a request to that it did
