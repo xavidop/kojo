@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/xavidop/kojo/internal/cli"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/dashboard"
 	"github.com/xavidop/kojo/internal/store"
 )
 
@@ -734,6 +736,55 @@ func TestAddASourceNote(t *testing.T) {
 	require.Equal(t, http.StatusCreated, e.call(operatorTok, "POST", "/api/v1/memory", repoNote, &row))
 	assert.Equal(t, knowledgeRepo, row.Repo)
 	assert.Len(t, e.memories(viewerTok, "?kind=source&server=linear").Memories, 2, "the org's note and the repository's")
+}
+
+// failingNoteAdd fails every add of a source note, after before ran.
+type failingNoteAdd struct {
+	store.Store
+	before func(context.Context)
+}
+
+func (s failingNoteAdd) AddMemory(ctx context.Context, m *store.Memory) error {
+	if m.Kind != store.MemorySource {
+		return s.Store.AddMemory(ctx, m)
+	}
+	if s.before != nil {
+		s.before(ctx)
+	}
+	return errors.New("disk full")
+}
+
+// A note whose replacement is not saved is given back. When it changed in
+// between (another restore made it live), the give-back is a conflict,
+// which is an ordinary answer and not logged as an error.
+func TestANoteWhoseReplacementFailsIsGivenBack(t *testing.T) {
+	var logs bytes.Buffer
+	var before func(context.Context)
+	e := newEnvWith(t, nil, func(d *dashboard.Deps) {
+		d.Store = failingNoteAdd{Store: d.Store, before: func(ctx context.Context) {
+			if before != nil {
+				before(ctx)
+			}
+		}}
+		d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"linear": {URL: "https://mcp.linear.test/mcp", Tools: []string{"list_issues"}},
+	}})
+	live := &store.Memory{ID: "mem_note", Kind: store.MemorySource, Server: "linear", Content: "Issues are in project Adder."}
+	require.NoError(t, e.store.AddMemory(context.Background(), live))
+	note := map[string]any{"kind": "source", "server": "linear", "content": "Issues are in project Adder, team ENG."}
+
+	assert.Equal(t, http.StatusInternalServerError, e.call(operatorTok, "POST", "/api/v1/memory", note, nil))
+	assert.False(t, e.memory(live.ID).Retired(), "the note is given back")
+
+	before = func(ctx context.Context) {
+		_, err := e.engine.RestoreMemory(ctx, live.ID, "ana@acme.test")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, http.StatusInternalServerError, e.call(operatorTok, "POST", "/api/v1/memory", note, nil))
+	assert.False(t, e.memory(live.ID).Retired())
+	assert.NotContains(t, logs.String(), "level=ERROR msg=\"give back")
 }
 
 // The notes of a repository that keeps its knowledge in git come with its

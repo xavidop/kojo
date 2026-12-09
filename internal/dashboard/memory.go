@@ -303,8 +303,14 @@ func (s *Server) addSourceNote(w http.ResponseWriter, r *http.Request, in memory
 	}
 	if err := s.d.Store.AddMemory(ctx, m); err != nil {
 		if len(live) > 0 {
-			// Only the retirement this request made is given back.
-			if rerr := s.d.Store.RestoreMemory(context.WithoutCancel(ctx), live[0].ID, time.Time{}, m.ID); rerr != nil {
+			// Only the retirement this request made is given back; a
+			// conflict means the note changed since (another restore, or
+			// a note now live beside it), and it is left as it is.
+			rerr := s.d.Store.RestoreMemory(context.WithoutCancel(ctx), live[0].ID, time.Time{}, m.ID)
+			switch {
+			case errors.Is(rerr, store.ErrConflict):
+				s.d.Log.Info("a note whose replacement was not saved changed since, and was not given back", "memory", live[0].ID)
+			case rerr != nil:
 				s.d.Log.Error("give back a note whose replacement was not saved", "memory", live[0].ID, "err", rerr)
 			}
 		}
