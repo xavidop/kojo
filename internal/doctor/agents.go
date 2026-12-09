@@ -330,15 +330,19 @@ func unwrap(err error) string {
 
 // clip is outside text made fit for a message: no control characters, one
 // line, 200 characters at most.
-func clip(s string) string {
+func clip(s string) string { return clipTo(s, 200) }
+
+// clipTo is clip with n characters at most: control and format characters
+// become spaces, and a longer text is cut and ends in "...".
+func clipTo(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
 		}
 		return r
 	}, s)
-	if r := []rune(s); len(r) > 200 {
-		s = string(r[:200]) + "..."
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n]) + "..."
 	}
 	return s
 }

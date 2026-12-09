@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ type loginEnv struct {
 	boot *config.Boot
 	st   store.Store
 	r    *mcplogin.Resolver
-	log  *bytes.Buffer
+	log  *syncBuffer
 }
 
 func newLoginEnv(t *testing.T, o mcplogintest.Options, creds map[string]config.NamedCredential, key string) *loginEnv {
@@ -65,10 +66,30 @@ func newLoginEnv(t *testing.T, o mcplogintest.Options, creds map[string]config.N
 	if o.IDToken == nil {
 		o.IDToken = map[string]any{"preferred_username": mcplogintest.Account}
 	}
-	e := &loginEnv{fake: mcplogintest.New(t, o), st: memory.New(), log: &bytes.Buffer{}}
+	e := &loginEnv{fake: mcplogintest.New(t, o), st: memory.New(), log: &syncBuffer{}}
 	e.boot = loginBoot(creds, key)
 	e.r = e.resolver(t, e.boot)
 	return e
+}
+
+// syncBuffer is a log that several handlers, on the goroutines of
+// doctor's probes, may write at once: a handler serializes its own writes
+// only.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // loginBoot is a dev kojo.yaml with creds, secrets.key key and the previous
@@ -158,17 +179,21 @@ func certServer(t *testing.T, certFile, keyFile string) (map[string]config.Named
 
 // A name the entry gives that kojo.yaml does not hold fails in Task 8's
 // words, before anything is looked up or read: a credential, a client
-// certificate, an oauth block's client.
+// certificate, an oauth block's client, for client credentials and for a
+// sign-in, which would otherwise be "not connected" (doctor's own Check,
+// ahead of the sign-in's checks: the resolver has a key, an address for
+// the sign-in to come back to and a store).
 func TestDoctorMCPLoginNameNotInKojoYAML(t *testing.T) {
 	var auth atomic.Value
 	srv := mcpServer(t, &auth, "search")
-	boot := devBoot(nil)
+	e := newLoginEnv(t, mcplogintest.Options{}, nil, loginKey)
 	for _, entry := range []config.MCPServer{
 		{URL: srv.URL, Credential: "nope", Tools: []string{"*"}},
 		{URL: srv.URL, ClientCert: "nope", Tools: []string{"*"}},
 		{URL: srv.URL, OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: "nope"}, Tools: []string{"*"}},
+		{URL: srv.URL, OAuth: &config.MCPOAuth{Client: "nope"}, Tools: []string{"*"}},
 	} {
-		s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "docs", entry)
+		s, d := e.check("docs", entry)
 		assert.Equal(t, doctor.Fail, s)
 		assert.Equal(t, "the credential nope is not one of kojo.yaml's credentials", d)
 	}
@@ -253,6 +278,14 @@ func TestDoctorMCPLoginCertificateExpired(t *testing.T) {
 func TestDoctorMCPLoginNoSecretsKey(t *testing.T) {
 	e := newLoginEnv(t, mcplogintest.Options{}, nil, "")
 	s, d := e.check("tracker", e.tracker())
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "no secrets key: set secrets.key in kojo.yaml", d)
+
+	// The key comes first: an http public_url outside dev mode, which the
+	// next check refuses, is not what the line says.
+	boot := loginBoot(nil, "")
+	boot.Dev = false
+	s, d = doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot, Logins: e.resolver(t, boot)}, "tracker", e.tracker())
 	assert.Equal(t, doctor.Fail, s)
 	assert.Equal(t, "no secrets key: set secrets.key in kojo.yaml", d)
 	assert.Zero(t, e.fake.Requests(), "nothing was asked of the server")
@@ -623,4 +656,62 @@ func TestDoctorClipsTheEngineHostItRefuses(t *testing.T) {
 		assert.False(t, strings.ContainsFunc(d, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }), d)
 		assert.NotContains(t, d, testKey)
 	}
+}
+
+// A detail built from the resolver's words is one line, holds no control
+// or format character, and is bounded, whatever kojo.yaml or an
+// authorization server put in those words: a cert_file with a newline, a
+// right-to-left override and 400 characters; a server's host of 739
+// characters, refused by doctor's check and by the dial the dashboard's
+// list makes; a token endpoint's host of 400 characters that an
+// authorization server named, which the resolver refuses as on another
+// host than the issuer. No name is looked up: each is refused before
+// anything is sent.
+func TestDoctorCleansAndBoundsTheResolversWords(t *testing.T) {
+	asked := recordLookups(t)
+	ctx := context.Background()
+	const bound = 512 + len("...")
+	clean := func(d string) {
+		t.Helper()
+		assert.LessOrEqual(t, len([]rune(d)), bound, "the detail is bounded: %q", d)
+		assert.False(t, strings.ContainsFunc(d, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }),
+			"one line, no control or format character: %q", d)
+	}
+	long := strings.Repeat(strings.Repeat("a", 49)+".", 8) + "example"
+	longer := strings.Repeat(strings.Repeat("a", 60)+".", 12) + "example"
+
+	certFile := "/nonexistent/x\u202e\n" + strings.Repeat("a", 400) + ".pem"
+	creds, entry := certServer(t, certFile, "/nonexistent/x.key")
+	e := newLoginEnv(t, mcplogintest.Options{}, creds, loginKey)
+	s, d := e.check("docs", entry)
+	assert.Equal(t, doctor.Fail, s)
+	assert.True(t, strings.HasPrefix(d, "certificate /nonexistent/x"), d)
+	clean(d)
+
+	boot := devBoot(map[string]config.NamedCredential{"docs": {Value: testKey, Hosts: []string{"docs.example"}}})
+	far := config.MCPServer{URL: "https://" + longer + "/mcp", Credential: "docs", Tools: []string{"*"}}
+	s, d = doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot}, "docs", far)
+	assert.Equal(t, doctor.Fail, s)
+	assert.True(t, strings.HasPrefix(d, "the credential docs may not be sent to aaaa"), d)
+	clean(d)
+	_, failed := doctor.ListMCPTools(ctx, doctor.MCPProbe{Boot: boot}, "docs", far)
+	assert.True(t, strings.HasPrefix(failed, "the credential docs may not be sent to aaaa"), failed)
+	clean(failed)
+
+	const secret = "client-secret-0123456789"
+	e = newLoginEnv(t, mcplogintest.Options{Clients: map[string]string{"abc": secret}}, nil, loginKey)
+	host := hostPort(t, e.fake.URL)
+	e.boot.Credentials = map[string]config.NamedCredential{"app": {Type: config.CredentialOAuthClient, ClientID: "abc",
+		Value: secret, Hosts: []string{host}, TokenHosts: []string{host}}}
+	e.r = e.resolver(t, e.boot)
+	e.fake.SetMetadata(func(_, srv map[string]any) { srv["token_endpoint"] = "https://" + long + "/token" })
+	s, d = e.check("billing", config.MCPServer{URL: e.fake.URL, Tools: []string{"*"},
+		OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: "app"}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.True(t, strings.HasPrefix(d, "the token endpoint is on aaaa"), d)
+	assert.NotContains(t, d, secret)
+	clean(d)
+	assert.Zero(t, e.fake.Requests().Token, "nothing was sent to a token endpoint")
+
+	assert.Empty(t, asked(), "no name was looked up")
 }

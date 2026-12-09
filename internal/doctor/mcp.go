@@ -106,7 +106,7 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 		return ownMCPServers(d.Config, scope)
 	})
 	if err != nil {
-		add("mcp logins", Fail, "%s", mcplogin.Message(err))
+		add("mcp logins", Fail, "%s", said(err))
 		return
 	}
 	for _, l := range left {
@@ -115,7 +115,7 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 	}
 	switch n, err := logins.UnderPreviousKeys(ctx); {
 	case err != nil:
-		add("mcp logins", Fail, "%s", mcplogin.Message(err))
+		add("mcp logins", Fail, "%s", said(err))
 	case n == 1:
 		add("mcp logins", Warn, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys")
 	case n > 1:
@@ -256,8 +256,9 @@ const certWarning = 14 * 24 * time.Hour
 //     the account the sign-in was made as, when the provider gave one.
 //
 // Dates are UTC. No secret of the login and nothing the server or a
-// provider said appears in the detail; the server's own names are
-// clipped.
+// provider said appears in the detail; the server's own names, and the
+// resolver's words with the names and hosts they hold, are cleaned and
+// bounded (clip, said).
 func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (status, detail string) {
 	logins := p.logins()
 	if srv.URL == "" {
@@ -268,7 +269,7 @@ func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCP
 					return Fail, fmt.Sprintf("env %s names the credential %s, which kojo.yaml's credentials do not hold", clip(n), clip(c))
 				case err != nil:
 					// Its type, or a host it is not for.
-					return Fail, fmt.Sprintf("env %s: %v", clip(n), err)
+					return Fail, clipTo(fmt.Sprintf("env %s: %s", n, mcplogin.Message(err)), maxSaid)
 				}
 			}
 		}
@@ -277,7 +278,7 @@ func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCP
 
 	p.Logins = logins
 	if err := logins.Check(name, srv); err != nil {
-		return Fail, mcplogin.Message(err)
+		return Fail, said(err)
 	}
 	now := time.Now()
 	var leaf *x509.Certificate
@@ -285,7 +286,7 @@ func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCP
 	if srv.ClientCert != "" {
 		var err error
 		if leaf, err = logins.Certificate(srv.ClientCert); err != nil {
-			return Fail, mcplogin.Message(err)
+			return Fail, said(err)
 		}
 		if !now.Before(leaf.NotAfter) {
 			return Fail, fmt.Sprintf("certificate %s expired on %s", certFile, day(leaf.NotAfter))
@@ -348,7 +349,7 @@ func oauthLogin(ctx context.Context, logins *mcplogin.Resolver, scope, name stri
 	st, err := logins.State(ctx, scope, name, srv)
 	switch {
 	case err != nil:
-		return Fail, true, mcplogin.Message(err)
+		return Fail, true, said(err)
 	case st.Status == mcplogin.StateNeedsLogin && !st.Expiry.IsZero() && !st.Expiry.After(now):
 		return Fail, true, fmt.Sprintf("sign-in expired on %s: connect again in Settings › MCP", day(st.Expiry))
 	case st.Status == mcplogin.StateNeedsLogin:
@@ -370,6 +371,19 @@ func certFileOf(boot *config.Boot, name string) string {
 	return name
 }
 
+// maxSaid bounds the resolver's words in a detail. Its fixed words run to
+// about 230 characters, so clip's 200 would cut the remedy off ordinary
+// messages; 512 leaves room for them and for names of a usual length.
+const maxSaid = 512
+
+// said is the resolver's words for err (mcplogin.Message) as a detail:
+// one line with no control or format character, at most maxSaid
+// characters (clipTo). They are fixed words and names, but a name can be
+// as long as kojo.yaml or an authorization server made it, and hold
+// anything its writer put there: a cert_file, a server's host, a token
+// endpoint's host.
+func said(err error) string { return clipTo(mcplogin.Message(err), maxSaid) }
+
 // day is t's date in UTC, as doctor writes dates.
 func day(t time.Time) string { return t.UTC().Format("2 Jan 2006") }
 
@@ -379,10 +393,10 @@ func day(t time.Time) string { return t.UTC().Format("2 Jan 2006") }
 // failure it was, never the server's own text, a secret of the login or
 // the host of a redirect (the raw error goes to the log, with the login's
 // secrets taken out); a login that does not resolve, or whose cloud
-// identity does not, is said in the resolver's words (mcplogin.Message);
-// a 401 or 403 on an OAuth login (authorization_code or
-// client_credentials) is "the sign-in was refused (HTTP <code>)".
-// srv must be a url server.
+// identity does not, is said in the resolver's words, cleaned and bounded
+// (said); a 401 or 403 on an OAuth login (authorization_code or
+// client_credentials) is "the sign-in was refused (HTTP <code>)". srv must
+// be a url server.
 func ListMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
 	tools, _, _, failed = listMCPTools(ctx, p, name, srv)
 	return tools, failed
@@ -435,7 +449,7 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 		switch {
 		case errors.As(err, &le):
 			// The login failed at a request: the resolver logged why.
-			return nil, login, secretsNow(), le.Msg
+			return nil, login, secretsNow(), clipTo(le.Msg, maxSaid)
 		case signsIn(login) && errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):
 			// The token was sent and not taken (after a 401, the resolver
 			// renews it once and the request is sent again).
@@ -449,7 +463,7 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 	var err error
 	login, err = logins.Server(ctx, cmp.Or(p.Scope, store.ScopeOrg), name, srv)
 	if err != nil {
-		return nil, nil, secretsNow(), mcplogin.Message(err)
+		return nil, nil, secretsNow(), said(err)
 	}
 	o = login.Apply(o)
 
