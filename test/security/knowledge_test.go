@@ -880,10 +880,14 @@ func TestAKnowledgePullRequestsDescriptionIsInert(t *testing.T) {
 	require.Contains(t, body, "approved them in kōjō", "the description is the approval's, not the one written while kōjō checks the branch")
 
 	// The approver's name: once, on one line, as one code span, its
-	// mentions defused. A blank line in it would end the code span's
-	// paragraph and leave what follows live.
+	// mentions and closing keywords defused (whether a forge reads a
+	// closing keyword inside a code span is not something to rely on). A
+	// blank line in it would end the code span's paragraph and leave what
+	// follows live.
 	defused := strings.ReplaceAll(strings.Join(strings.Fields(approverAt), " "), "@", "@\u200b")
+	defused = strings.ReplaceAll(defused, "Fixes #", "F\u200bixes #")
 	assert.Equal(t, 1, strings.Count(body, "`"+defused+"`"), body)
+	assert.NotContains(t, body, "Fixes #", "no closing keyword is live, in the code span either")
 	assert.NotContains(t, body, "@someone", "no mention is live")
 	assert.NotContains(t, body, "@other")
 	// Nothing the curator, a flag or the file wrote, and outside the

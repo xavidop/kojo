@@ -935,12 +935,14 @@ func (e *Engine) knowledgeRead(ctx context.Context, src *factorySource, branch s
 // the marker, who approved it, the operations chosen with their paths or
 // how many memories they retire, the evidence as counts by kind and the
 // proposal's link. No text of a flag, a memory, a source or a file is in
-// it; the approver's name is one line in a code span, mentions defused.
+// it; the approver's name is one line in a code span, mentions and
+// closing keywords defused (whether a forge reads a closing keyword inside
+// a code span is not relied on).
 func (e *Engine) knowledgeDescription(c *store.Curation, chosen []store.CurationOp, by string) string {
 	var b strings.Builder
 	b.WriteString(knowledgeMarker + "\n")
 	fmt.Fprintf(&b, "kōjō's curator proposed these changes to the knowledge kept in `.factory/memory`, and %s approved them in kōjō.\n\n",
-		defuseMentions(codeSpan(plainLine(by, 200))))
+		defuseMentions(codeSpan(defuseClosing(plainLine(by, 200)))))
 	b.WriteString("Operations:\n\n")
 	cited := map[string]bool{}
 	for _, op := range chosen {
