@@ -202,6 +202,39 @@ func TestPassStartedByTime(t *testing.T) {
 	})
 }
 
+// A pass that fails counts for the cooldown: the flags it did not read
+// still start the next pass, but not before the cooldown has passed, so a
+// pass that fails for a reason that does not change is not started again
+// at every check.
+func TestAFailedPassCountsForTheCooldown(t *testing.T) {
+	h, _ := curateHarness(t, `
+- purpose: curate
+  repeat_last: true
+  turns:
+    - tool_calls:
+        - { name: memory_search, input: { query: "tests" } }
+`)
+	gw := watch(h)
+	now := time.Now()
+	h.repoFlag("flag_001", "Nothing says how to run the tests.", now.Add(-time.Hour))
+	queued := 0
+	for i := range 4 {
+		queued += h.tick(now.Add(time.Duration(i) * 15 * time.Minute))
+		h.drain()
+	}
+	assert.Equal(t, 1, queued, "one pass in 45 minutes")
+	require.Len(t, h.curations(curateScope), 1)
+	assert.Equal(t, store.CurationFailed, h.curations(curateScope)[0].Status)
+	assert.Len(t, gw.requests(core.CuratePurpose), core.MaxCurateTurns)
+	assert.Empty(t, h.flag("flag_001").ReadBy, "the flag is still unread")
+
+	// Past the cooldown (24 hours by default) the unread flag starts the
+	// next pass.
+	assert.Zero(t, h.tick(now.Add(23*time.Hour)))
+	assert.Equal(t, 1, h.tick(now.Add(24*time.Hour+time.Minute)))
+	assert.Equal(t, "flag", h.curations(curateScope)[0].Why)
+}
+
 func TestNoPass(t *testing.T) {
 	now := time.Now()
 	for name, set := range map[string]func(h *harness){

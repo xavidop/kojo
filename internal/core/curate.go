@@ -57,8 +57,8 @@ const (
 // for it: a repository disabled or removed since, or a switch turned off,
 // leaves its proposal to expire or fail like any other. Then, for each
 // scope the curator runs for, it queues a pass when the scope has no open
-// proposal, its cooldown has passed since the last pass, and one of the
-// triggers holds (curateDue). It returns how many passes it queued. It does
+// proposal, its cooldown has passed since the last pass (a failed one
+// included), and one of the triggers holds (curateDue). It returns how many passes it queued. It does
 // nothing when another replica leads.
 func (e *Engine) CurateTick(ctx context.Context, now time.Time) (int, error) {
 	e.init()
@@ -93,7 +93,11 @@ func (e *Engine) CurateTick(ctx context.Context, now time.Time) (int, error) {
 		if openCuration(earlier) != nil {
 			continue
 		}
-		if last := lastPass(earlier, ""); last != nil && now.Sub(last.CreatedAt) < set.CooldownOrDefault() {
+		// The cooldown counts from the newest pass, a failed one included:
+		// the flags a failed pass did not read still start the next one,
+		// but a pass that fails for a reason that does not change is tried
+		// once a cooldown, not at every check.
+		if len(earlier) > 0 && now.Sub(earlier[0].CreatedAt) < set.CooldownOrDefault() {
 			continue
 		}
 		why, err := e.curateDue(ctx, scope, set, earlier, now)
@@ -344,8 +348,9 @@ func openCuration(list []store.Curation) *store.Curation {
 }
 
 // lastPass is the newest proposal of a list, newest first, that counts as
-// a pass, other than the one named skip: a pass whose session failed before
-// a result does not count.
+// a pass over what it was shown, other than the one named skip: a pass whose
+// session failed before a result covered nothing. (The cooldown counts
+// failed passes too: CurateTick.)
 func lastPass(list []store.Curation, skip string) *store.Curation {
 	for i := range list {
 		if list[i].ID != skip && list[i].Status != store.CurationFailed {

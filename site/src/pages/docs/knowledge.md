@@ -115,11 +115,11 @@ With the curator on for the organization, it is on for every enabled repository 
 
 ### When a pass starts
 
-Every 15 minutes one server of the install looks at every scope the curator is on for. A scope gets a pass when it has no open proposal (being written, ready, or waiting for its pull request), its `cooldown` has passed since its last pass that did not fail, and one of these holds:
+Every 15 minutes one server of the install looks at every scope the curator is on for. A scope gets a pass when it has no open proposal (being written, ready, or waiting for its pull request), its `cooldown` has passed since its last pass (a pass that failed counts: it is tried again once a cooldown, not at every check), and one of these holds:
 
 - an open flag of the scope, not about a skill, that no pass has read;
 - 10 memories of the scope that no pass has reviewed (notes on sources do not count);
-- `every` has passed since the last pass, and a memory of the scope was added since.
+- `every` has passed since the last pass that did not fail, and a memory of the scope was added since.
 
 A pass can be asked for by hand: **Curate now** on the Memory page, `POST /api/v1/knowledge/curate`, MCP `kojo_knowledge_curate` or `kojo knowledge curate`, with the `operator` role. That skips the cooldown and the three triggers; it is refused when the curator is off for the scope, when the scope's repository is not enabled, and while the scope has an open proposal.
 
