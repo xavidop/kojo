@@ -1143,6 +1143,21 @@ func (f failingWrite) UpdateMCPLogin(ctx context.Context, scope, server string, 
 }
 
 // failingOnce is a failingWrite whose first write fails, then runs then.
+// landedOnce commits its first update of a login and answers it with an
+// error, as a commit whose answer is lost does.
+type landedOnce struct {
+	store.Store
+	done atomic.Bool
+}
+
+func (f *landedOnce) UpdateMCPLogin(ctx context.Context, scope, server string, fn func(*store.MCPLogin) error) (*store.MCPLogin, error) {
+	l, err := f.Store.UpdateMCPLogin(ctx, scope, server, fn)
+	if err == nil && f.done.CompareAndSwap(false, true) {
+		return nil, errDatabase
+	}
+	return l, err
+}
+
 func failingOnce(st store.Store, then func()) failingWrite {
 	fails := &atomic.Int32{}
 	fails.Store(1)
@@ -1220,6 +1235,21 @@ func TestARefreshThatCannotBeStored(t *testing.T) {
 			assert.Equal(t, []string{"tracker failed", "tracker ok"}, rec.list())
 		})
 	}
+
+	// A commit whose answer was lost: the row holds this refresh's tokens,
+	// and the dial goes on with them.
+	t.Run("a write that lands and answers an error", func(t *testing.T) {
+		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		e.pastExpiry(t)
+		e.r.d.Store = &landedOnce{Store: e.st}
+		counts, from := e.fake.Requests(), len(e.fake.Seen())
+		c, _ := e.works(t, "the row already holds the refresh")
+		whoami(t, c)
+		assert.Equal(t, 1, e.fake.Requests().Refresh-counts.Refresh, "nobody is asked again")
+		now := e.sealed(t, e.row(t))
+		assert.Equal(t, []string{now.AccessToken}, e.bearers(from))
+		assert.Equal(t, []string{"tracker ok"}, rec.list())
+	})
 
 	t.Run("a write that fails once, the row deleted meanwhile", func(t *testing.T) {
 		e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})

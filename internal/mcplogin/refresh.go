@@ -660,7 +660,9 @@ func (r *Resolver) writeRefresh(l *store.MCPLogin, s sealedLogin, res *renewal) 
 // (res.from). A later refresh, a sign-in or a disconnect is never written
 // over, and a deleted row is not made again: then, as when this write
 // fails too, the refresh's tokens are lost, and it returns first (or this
-// write's own error). Nobody is asked again.
+// write's own error). A row that already holds the refresh's tokens is the
+// first write, whose commit landed though its answer was an error: that is
+// a success, and nothing is written. Nobody is asked again.
 func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv config.MCPServer, res *renewal, first error) error {
 	_, err := r.d.Store.UpdateMCPLogin(ctx, scope, name, func(l *store.MCPLogin) error {
 		if l.Status != store.MCPLoginConnected {
@@ -670,16 +672,28 @@ func (r *Resolver) storeRefresh(ctx context.Context, scope, name string, srv con
 			return errGone
 		}
 		s, err := r.openLogin(l)
-		if err != nil || s.AccessToken != res.from.AccessToken || s.RefreshToken != res.from.RefreshToken {
+		switch {
+		case err != nil:
+			return errGone
+		case s.AccessToken == res.token && s.RefreshToken == res.refresh:
+			return errLanded
+		case s.AccessToken != res.from.AccessToken || s.RefreshToken != res.from.RefreshToken:
 			return errGone
 		}
 		return r.writeRefresh(l, s, res)
 	})
-	if errors.Is(err, errGone) {
+	switch {
+	case errors.Is(err, errLanded):
+		return nil
+	case errors.Is(err, errGone):
 		return first
 	}
 	return err
 }
+
+// errLanded ends storeRefresh's update of a row that already holds what it
+// would write.
+var errLanded = errors.New("mcplogin: the refresh is stored already")
 
 // waitedTooLong is the failure of a refresh that waited too long for the
 // login's row, held by another refresh: nobody was asked.
