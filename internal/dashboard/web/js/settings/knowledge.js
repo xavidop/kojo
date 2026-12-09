@@ -230,7 +230,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           placeholder: 'search', disabled: readOnly, addLabel: 'Add tool',
           onChange: (v) => { s.tools = v; changed(); },
         }),
-      h('p', { class: 'field__hint' }, 'None: every tool the server offers in its MCP settings.'),
+      h('p', { class: 'field__hint' }, 'None: every tool the server offers in its MCP settings, write tools included, called with nobody watching. Choose its read tools to keep the curator to reading.'),
       !readOnly && h('div', null, h('button', {
         class: 'btn btn--quiet btn--small', type: 'button',
         on: { click: () => { state.sources.splice(i, 1); drawSources(); changed(); } },

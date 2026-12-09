@@ -166,6 +166,40 @@ func TestKnowledgeCheckFailsForASourceThatIsNotAURLServer(t *testing.T) {
 	assert.True(t, hasLine(lines, "knowledge "+kApi, doctor.Fail, "wiki"), "%v", lines)
 }
 
+// A source with no tools list gives the curator every tool its server's
+// entry offers, write tools included: one warning per such source, the
+// org's on the install's line and a repository's on its own. A source
+// that names no url server fails instead, without the warning.
+func TestKnowledgeCheckWarnsForASourceWithoutTools(t *testing.T) {
+	g := newKnowledgeRig(t)
+	g.repos(t, kApi, kWeb)
+	g.put(t, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki":    urlServer("*"),
+		"tracker": urlServer("*"),
+	}})
+	g.put(t, store.ScopeOrg, config.ObjKnowledge, config.KnowledgeSettings{Curate: config.CurateSettings{
+		Sources: []config.CurateSource{{Server: "wiki"}, {Server: "tracker", Tools: []string{"search"}}, {Server: "ghost"}}}})
+	g.put(t, store.RepoScope(kApi), config.ObjKnowledge, config.KnowledgeSettings{Curate: config.CurateSettings{
+		Sources: []config.CurateSource{{Server: "tracker"}}}})
+	lines := knowledgeLines(g.run(doctor.Deps{}))
+	const said = "lists no tools: the curator is given every tool the server's entry in settings/mcp offers, write tools included"
+	assert.True(t, hasLine(lines, "knowledge", doctor.Warn, "the source wiki "+said), "%v", lines)
+	assert.True(t, hasLine(lines, "knowledge "+kApi, doctor.Warn, "the source tracker "+said), "%v", lines)
+	var warned []string
+	for _, l := range lines {
+		if strings.Contains(l, said) {
+			warned = append(warned, strings.SplitN(l, "|", 2)[0])
+		}
+	}
+	assert.Equal(t, []string{"knowledge", "knowledge " + kApi}, warned,
+		"a source with tools, a source that is no server and a repository without sources are not warned about")
+	for _, l := range lines {
+		if strings.Contains(l, said) {
+			assert.Contains(t, l, "a tools list of read tools keeps it to reading")
+		}
+	}
+}
+
 func TestKnowledgeCheckWarnsForCurationWithNoNotify(t *testing.T) {
 	g := newKnowledgeRig(t)
 	g.put(t, store.ScopeOrg, config.ObjKnowledge, config.KnowledgeSettings{Curate: config.CurateSettings{Enabled: ptr(true)}})

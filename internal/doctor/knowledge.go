@@ -25,10 +25,11 @@ const maxApprovedChecked = 500
 //     sources are read against the org's servers, a repository's against the
 //     servers its sessions see). The curator reads its sources live and skips
 //     such a source at the pass with a reason; this tells the admin before.
-//   - Warn: curation on with no notify; curation on anywhere with no
-//     embedder; a notify whose chat surface is not configured; git
-//     pull_request on a repository whose forge is not configured; an
-//     approved proposal older than its scope's expire.
+//   - Warn: a curate source that lists no tools (the curator gets every
+//     tool of its server's entry); curation on with no notify; curation on
+//     anywhere with no embedder; a notify whose chat surface is not
+//     configured; git pull_request on a repository whose forge is not
+//     configured; an approved proposal older than its scope's expire.
 //   - OK: how many scopes are curated, or that curation is off and flags
 //     are recorded, and that flags are off.
 //
@@ -77,6 +78,7 @@ func checkKnowledge(ctx context.Context, d Deps, add func(name, status, format s
 	for _, err := range orgK.CheckSources(d.Config.Snapshot("").MCP) {
 		add("knowledge", Fail, "%s", clip(err.Error()))
 	}
+	sourcesWithoutTools("knowledge", orgK, d.Config.Snapshot("").MCP, add)
 	if orgK.Curate.On() {
 		curateWarnings(d, "knowledge", orgK.Curate, add)
 	}
@@ -107,6 +109,7 @@ func checkKnowledge(ctx context.Context, d Deps, add func(name, status, format s
 		for _, err := range k.CheckSources(d.Config.Snapshot(id).MCP) {
 			add(name, Fail, "%s", clip(err.Error()))
 		}
+		sourcesWithoutTools(name, k, d.Config.Snapshot(id).MCP, add)
 		// The curate keys a repository takes from the org were said at the
 		// install's line.
 		if k.Curate.On() && (!orgK.Curate.On() || orgK.Curate.Notify != k.Curate.Notify) {
@@ -120,6 +123,21 @@ func checkKnowledge(ctx context.Context, d Deps, add func(name, status, format s
 			}
 		}
 		lateLines(name, store.RepoScope(id))
+	}
+}
+
+// sourcesWithoutTools warns about each source of a scope (its own: sources
+// are not inherited) that lists no tools and names a url server of the
+// scope: the curator is given every tool that server's entry offers. A
+// source that names no url server fails in CheckSources instead.
+func sourcesWithoutTools(name string, k config.KnowledgeSettings, servers config.MCPSettings, add func(name, status, format string, a ...any)) {
+	for _, src := range k.Curate.Sources {
+		if len(src.Tools) > 0 || servers.Servers[src.Server].URL == "" {
+			continue
+		}
+		add(name, Warn, "the source %s lists no tools: the curator is given every tool the server's entry in settings/mcp offers, "+
+			"write tools included, and calls them unattended on text outsiders can shape; a tools list of read tools keeps it to reading",
+			clip(src.Server))
 	}
 }
 
