@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/forge"
 )
 
 // An approval in git mode writes to the forge only once it holds the
@@ -888,5 +890,334 @@ func TestAPullRequestIsDescribedOnlyAfterItsHeadIsRead(t *testing.T) {
 		require.ErrorIs(t, err, core.ErrFactoryConflict)
 		assert.Contains(t, err.Error(), "the branch "+branchOf(k.c)+foreignBranch)
 		check(t, fx, k, approver, "bob@acme.test")
+	})
+}
+
+// A forge can report a pull request's head some time after a push. The
+// head kōjō's own commit was pinned on, read back right after that commit,
+// is such a late answer, not someone else's commit: the approval goes on
+// and nothing is disowned.
+func TestAPullRequestHeadReportedLateIsNotAForeignCommit(t *testing.T) {
+	// approved checks an approval by who that went through: the proposal
+	// is approved at the branch's real head, and its pull request names
+	// who, with no word of kōjō not standing behind it.
+	approved := func(t *testing.T, fx *knowledgeFixture, k knowledgeCase, got *store.Curation, err error, who string) {
+		t.Helper()
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationApproved, got.Status)
+		require.NotNil(t, got.PullRequest)
+		assert.Equal(t, fx.kf.head(fx.repo, branchOf(k.c)), got.PullRequest.HeadSHA)
+		for _, u := range fx.kf.callsOf("UpdatePR") {
+			assert.NotContains(t, u.PR.Body, "does not stand behind")
+		}
+		pr, err := fx.kf.GetPR(context.Background(), fx.repo, got.PullRequest.Number)
+		require.NoError(t, err)
+		assert.Contains(t, pr.Body, who)
+		assert.Contains(t, pr.Body, "- O1 ")
+		assert.NotContains(t, pr.Body, "is checking the branch")
+	}
+	// retried is a proposal whose first approval opened and recorded its
+	// pull request and then failed; it returns the head recorded.
+	retried := func(t *testing.T, fx *knowledgeFixture, k knowledgeCase) string {
+		t.Helper()
+		fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+		_, err := fx.approve(k.c.ID)
+		require.Error(t, err)
+		fx.h.engine.Store = fx.h.store
+		failed := fx.h.curation(k.c.ID)
+		require.NotNil(t, failed.PullRequest)
+		require.NotZero(t, failed.PullRequest.Number)
+		fx.kf.ResetCalls()
+		return failed.PullRequest.HeadSHA
+	}
+	fewer := core.CurationSelection{Operations: []string{"O1", "O2", "O3", "O4"}}
+
+	t.Run("the read after a commit on an open pull request", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		recorded := retried(t, fx, k)
+		// bo's approval leaves extra.md out: one more commit, and the
+		// read after it still gives the head it was made on.
+		fx.kf.on("CommitFiles answered", func() { fx.kf.lag("GetPR", recorded) })
+		got, err := fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "bo@acme.test", fewer)
+		approved(t, fx, k, got, err, "bo@acme.test")
+		assert.NotEqual(t, recorded, got.PullRequest.HeadSHA)
+		assert.Equal(t, "2", fx.kf.commits(fx.repo, branchOf(k.c)))
+	})
+	t.Run("the head OpenPR answers", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		fx.kf.lag("OpenPR", fx.kf.head(fx.repo, "main"))
+		got, err := fx.approve(k.c.ID)
+		approved(t, fx, k, got, err, approver)
+	})
+	t.Run("the read after an OpenPR that named no head", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		fx.kf.lag("OpenPR", "")
+		fx.kf.lag("GetPR", fx.kf.head(fx.repo, "main"))
+		got, err := fx.approve(k.c.ID)
+		approved(t, fx, k, got, err, approver)
+	})
+	// Only the head this approval's commit was pinned on is a late
+	// answer: any other one is a commit kōjō did not make.
+	t.Run("a head from before this approval is someone else's", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		retried(t, fx, k)
+		fx.kf.on("CommitFiles answered", func() { fx.kf.lag("GetPR", fx.kf.head(fx.repo, "main")) })
+		_, err := fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "bo@acme.test", fewer)
+		require.ErrorIs(t, err, core.ErrFactoryConflict)
+		assert.Contains(t, err.Error(), "the branch "+branchOf(k.c)+foreignBranch)
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+	})
+}
+
+// recordOfAnotherFails is a store whose first write of a pull request
+// number other than first fails: a second pull request opened, and its
+// record did not.
+type recordOfAnotherFails struct {
+	store.Store
+	first  int
+	failed atomic.Bool
+}
+
+func (s *recordOfAnotherFails) PutCuration(ctx context.Context, c *store.Curation) error {
+	if c.PullRequest != nil && c.PullRequest.Number > 0 && c.PullRequest.Number != s.first && s.failed.CompareAndSwap(false, true) {
+		return errors.New("the database went away")
+	}
+	return s.Store.PutCuration(ctx, c)
+}
+
+// A proposal can end with an open pull request on its branch that is not
+// the one it records: kōjō says on that one too that it is to be closed.
+func TestAnEndedProposalsOtherPullRequestGetsWord(t *testing.T) {
+	without := "was decided in kōjō without the files of this pull request"
+	// first is a proposal whose approval opened and recorded its pull
+	// request and then failed; it returns that pull request's number.
+	first := func(t *testing.T, fx *knowledgeFixture, k knowledgeCase) int {
+		t.Helper()
+		fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+		_, err := fx.approve(k.c.ID)
+		require.Error(t, err)
+		fx.h.engine.Store = fx.h.store
+		rec := fx.h.curation(k.c.ID).PullRequest
+		require.NotNil(t, rec)
+		require.NotZero(t, rec.Number)
+		return rec.Number
+	}
+	// A person closes the recorded pull request, the next approval opens
+	// a second one and cannot record it, then a decision without files
+	// ends the proposal.
+	t.Run("the recorded one closed and a second one unrecorded", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		one := first(t, fx, k)
+		fx.kf.ClosePR(fx.repo, one)
+		fx.h.engine.Store = &recordOfAnotherFails{Store: fx.h.store, first: one}
+		_, err := fx.approve(k.c.ID)
+		require.Error(t, err)
+		fx.h.engine.Store = fx.h.store
+		opened := fx.kf.callsOf("OpenPR")
+		require.Len(t, opened, 2)
+		two := opened[1].Number
+		require.NotEqual(t, one, two)
+		require.Equal(t, one, fx.h.curation(k.c.ID).PullRequest.Number, "the record still names the first")
+
+		got, err := fx.approve(k.c.ID, "O4")
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationPartlyApplied, got.Status)
+		said := fx.endedComments(two)
+		require.Len(t, said, 1)
+		assert.Contains(t, said[0], k.c.ID)
+		assert.Contains(t, said[0], without)
+		assert.Empty(t, fx.endedComments(one), "a closed pull request is not told to close")
+	})
+	// Both open (a second pull request of kōjō's account on the branch,
+	// which the forges kōjō knows refuse): each is told, once.
+	t.Run("the recorded one and another both open", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		one := first(t, fx, k)
+		two := fx.kf.AddPR(fx.repo, forge.PullRequest{Title: "Knowledge", Head: branchOf(k.c), Author: forgeBotLogin(t, fx.kf)})
+		_, err := fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Not now.")
+		require.NoError(t, err)
+		for _, number := range []int{one, two} {
+			said := fx.endedComments(number)
+			require.Len(t, said, 1, "#%d", number)
+			assert.Contains(t, said[0], "was rejected before an approval in kōjō finished")
+		}
+	})
+}
+
+// A pull request that is no longer open when kōjō reads it back refuses
+// the approval in words that say what happened to it: closed, the next
+// approval opens another; merged, its changes are on the default branch
+// with nothing of the proposal applied.
+func TestAPullRequestClosedOrMergedWhileItIsApprovedSaysWhich(t *testing.T) {
+	fewer := core.CurationSelection{Operations: []string{"O1", "O2", "O3", "O4"}}
+	// during runs change on the proposal's recorded pull request right
+	// after the commit of a second approval, and returns that approval's
+	// error with the pull request's number.
+	during := func(t *testing.T, fx *knowledgeFixture, k knowledgeCase, change func(number int)) (int, error) {
+		t.Helper()
+		fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+		_, err := fx.approve(k.c.ID)
+		require.Error(t, err)
+		fx.h.engine.Store = fx.h.store
+		number := fx.h.curation(k.c.ID).PullRequest.Number
+		require.NotZero(t, number)
+		fx.kf.on("CommitFiles answered", func() { change(number) })
+		_, err = fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "bo@acme.test", fewer)
+		require.ErrorIs(t, err, core.ErrFactoryConflict)
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+		return number, err
+	}
+	t.Run("closed", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		number, err := during(t, fx, k, func(number int) { fx.kf.ClosePR(fx.repo, number) })
+		assert.Equal(t, fmt.Sprintf("factory: refused: the proposal's pull request #%d was closed while it was being approved: approve the proposal again",
+			number), err.Error())
+		// Approving again does what the words say: another pull request.
+		got, err := fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "bo@acme.test", fewer)
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationApproved, got.Status)
+		assert.NotEqual(t, number, got.PullRequest.Number)
+	})
+	t.Run("merged", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		number, err := during(t, fx, k, func(number int) { fx.kf.merge(fx.repo, number) })
+		assert.Equal(t, fmt.Sprintf("factory: refused: the proposal's pull request #%d was merged while it was being approved: "+
+			"its changes are on the default branch, and kōjō applied nothing of the proposal (no memory is retired, no flag is marked used); "+
+			"approve the proposal without the operations on the files it changed, or reject it", number), err.Error())
+		// What the words say holds: the files are on the default branch,
+		// the memory folded into one of them is not retired, the merge's
+		// event changes nothing.
+		assert.True(t, fx.kf.has(fx.repo, "main", ".factory/memory/deploy.md"))
+		assert.False(t, fx.kf.has(fx.repo, "main", ".factory/memory/old.md"))
+		fx.closed(number, true)
+		assert.Equal(t, store.CurationReady, fx.h.curation(k.c.ID).Status)
+		m1, err := fx.h.store.GetMemory(context.Background(), k.m1.ID)
+		require.NoError(t, err)
+		assert.False(t, m1.Retired())
+		// And what they tell a person to do works: the operations on the
+		// merged files are refused, the others are approved.
+		_, err = fx.h.engine.ApproveCuration(context.Background(), k.c.ID, "bo@acme.test", fewer)
+		require.ErrorIs(t, err, core.ErrFactoryConflict)
+		assert.Contains(t, err.Error(), "changed on the default branch since the proposal was written")
+		got, err := fx.approve(k.c.ID, "O4")
+		require.NoError(t, err)
+		assert.Equal(t, store.CurationPartlyApplied, got.Status)
+		assert.Empty(t, fx.endedComments(number), "a merged pull request is not told to close")
+	})
+}
+
+// What kōjō says on the pull request of a proposal that ended is best
+// effort, and has one deadline over all its forge calls: a forge that
+// stopped answering holds neither the decision's answer nor the
+// proposal's lock past it.
+func TestTheWordOnAnEndedProposalsPullRequestHasADeadline(t *testing.T) {
+	const cut = "the word on the pull request of a proposal that ended was cut at its deadline"
+	// within runs fn and fails the test when it has not returned in ten
+	// seconds: a decision held by the forge.
+	within := func(t *testing.T, what string, fn func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			fn()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not come back while the forge hung", what)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		// end ends the proposal whose pull request an earlier approval
+		// left open, and returns the status it ends in.
+		end func(t *testing.T, fx *knowledgeFixture, id string) string
+	}{
+		{"a rejection", func(t *testing.T, fx *knowledgeFixture, id string) string {
+			got, err := fx.h.engine.RejectCuration(context.Background(), id, approver, "Not now.")
+			assert.NoError(t, err)
+			if got != nil {
+				assert.Equal(t, store.CurationRejected, got.Status)
+			}
+			return store.CurationRejected
+		}},
+		{"an approval without files", func(t *testing.T, fx *knowledgeFixture, id string) string {
+			got, err := fx.approve(id, "O4")
+			assert.NoError(t, err)
+			if got != nil {
+				assert.Equal(t, store.CurationPartlyApplied, got.Status)
+			}
+			return store.CurationPartlyApplied
+		}},
+		{"an expiry", func(t *testing.T, fx *knowledgeFixture, id string) string {
+			_, err := fx.h.engine.CurateTick(context.Background(), time.Now().Add(config.CurateSettings{}.ExpireOrDefault()+time.Hour))
+			assert.NoError(t, err)
+			return store.CurationExpired
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newKnowledgeFixture(t, "", knowledgeFiles)
+			k := fx.proposal()
+			fx.h.engine.Store = &applyFailsOnce{Store: fx.h.store}
+			_, err := fx.approve(k.c.ID)
+			require.Error(t, err)
+			fx.h.engine.Store = fx.h.store
+			number := fx.h.curation(k.c.ID).PullRequest.Number
+			require.NotZero(t, number)
+
+			logs := &syncBuffer{}
+			fx.h.engine.Log = slog.New(slog.NewTextHandler(logs, nil))
+			fx.h.engine.SetKnowledgeEndedTimeout(50 * time.Millisecond)
+			fx.kf.hang()
+			var status string
+			within(t, c.name, func() { status = c.end(t, fx, k.c.ID) })
+			assert.Equal(t, status, fx.h.curation(k.c.ID).Status, "the decision is stored")
+			assert.Empty(t, fx.endedComments(number), "nothing is said past the deadline")
+			var said []string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, cut) {
+					said = append(said, line)
+				}
+			}
+			require.Len(t, said, 1, logs.String())
+			assert.Contains(t, said[0], "curation="+k.c.ID)
+			// The proposal's lock is free: the next decision on it is
+			// answered.
+			within(t, "the next decision", func() {
+				_, err := fx.h.engine.RejectCuration(context.Background(), k.c.ID, approver, "Again.")
+				assert.ErrorIs(t, err, core.ErrRejected)
+			})
+		})
+	}
+	// An approval that finds its proposal expired while its pull request
+	// opened says so on it under the same deadline.
+	t.Run("an approval whose proposal expired while its pull request opened", func(t *testing.T) {
+		fx := newKnowledgeFixture(t, "", knowledgeFiles)
+		k := fx.proposal()
+		logs := &syncBuffer{}
+		fx.h.engine.Log = slog.New(slog.NewTextHandler(logs, nil))
+		fx.h.engine.SetKnowledgeEndedTimeout(50 * time.Millisecond)
+		fx.kf.hang()
+		later := time.Now().Add(config.CurateSettings{}.ExpireOrDefault() + time.Hour)
+		fx.kf.on("OpenPR", func() {
+			_, err := fx.h.engine.CurateTick(context.Background(), later)
+			assert.NoError(t, err)
+		})
+		within(t, "the approval", func() {
+			_, err := fx.approve(k.c.ID)
+			assert.ErrorIs(t, err, store.ErrConflict)
+		})
+		assert.Equal(t, store.CurationExpired, fx.h.curation(k.c.ID).Status)
+		assert.Empty(t, fx.endedComments(fx.kf.callsOf("OpenPR")[0].Number))
+		assert.Contains(t, logs.String(), cut)
+		assert.Contains(t, logs.String(), "curation="+k.c.ID)
 	})
 }

@@ -55,6 +55,10 @@ func (e *Engine) CurateSearch(ctx context.Context, scope, query string) (any, er
 func (e *Engine) CurateEmbedTimeout() time.Duration     { return e.embedDeadline() }
 func (e *Engine) SetCurateEmbedTimeout(d time.Duration) { e.embedTimeout = d }
 
+// SetKnowledgeEndedTimeout shortens the deadline of what kōjō says on the
+// pull request of a proposal that ended.
+func (e *Engine) SetKnowledgeEndedTimeout(d time.Duration) { e.endedTimeout = d }
+
 // MemorySearch is what a subagent's memory_search searches in a session on
 // repo that has no person: the team memory of the repository and of the
 // organization.

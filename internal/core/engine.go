@@ -117,6 +117,10 @@ type Engine struct {
 	// embedTimeout bounds the embedding of what an approval wrote; zero is
 	// curateEmbedTimeout (curate_apply.go). Only tests set it.
 	embedTimeout time.Duration
+	// endedTimeout bounds what kōjō says on the pull request of a proposal
+	// that ended; zero is knowledgeEndedTimeout (curate_git.go). Only tests
+	// set it.
+	endedTimeout time.Duration
 
 	// spent, spentSkills and spentPeople keep the month's older spend, by
 	// repository, skill and person, for the monthly limits (limits.go).

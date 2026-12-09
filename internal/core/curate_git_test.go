@@ -34,6 +34,10 @@ type knowledgeForge struct {
 	*gitForge
 	hookMu sync.Mutex
 	hooks  map[string]func()
+	// late is the head the next answer of a method carries (lag).
+	late map[string]string
+	// hung, when set, is what ListComments waits on (hang).
+	hung chan struct{}
 }
 
 // on runs fn once at the next event: "OpenPR" before an OpenPR lands;
@@ -59,8 +63,56 @@ func (f *knowledgeForge) fire(method string) {
 	}
 }
 
+// lag makes the next answer of method ("GetPR" or "OpenPR") give head as
+// the pull request's head, whatever the branch has: a forge that moves a
+// pull request's head some time after a push. An empty head is a forge
+// that names none.
+func (f *knowledgeForge) lag(method, head string) {
+	f.hookMu.Lock()
+	defer f.hookMu.Unlock()
+	if f.late == nil {
+		f.late = map[string]string{}
+	}
+	f.late[method] = head
+}
+
+// lagging gives pr the head lag set for method, once.
+func (f *knowledgeForge) lagging(method string, pr *forge.PullRequest) {
+	f.hookMu.Lock()
+	defer f.hookMu.Unlock()
+	if head, ok := f.late[method]; ok && pr != nil {
+		delete(f.late, method)
+		pr.HeadSHA = head
+	}
+}
+
+// hang makes every ListComments wait until its context ends, as a forge
+// that stopped answering would; the test's end lets them go.
+func (f *knowledgeForge) hang() {
+	hung := make(chan struct{})
+	f.hookMu.Lock()
+	f.hung = hung
+	f.hookMu.Unlock()
+	f.t.Cleanup(func() { close(hung) })
+}
+
+func (f *knowledgeForge) ListComments(ctx context.Context, repo forge.Repo, number int) ([]forge.Comment, error) {
+	f.hookMu.Lock()
+	hung := f.hung
+	f.hookMu.Unlock()
+	if hung != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-hung:
+		}
+	}
+	return f.gitForge.ListComments(ctx, repo, number)
+}
+
 func (f *knowledgeForge) GetPR(ctx context.Context, repo forge.Repo, number int) (*forge.PullRequest, error) {
 	pr, err := f.gitForge.GetPR(ctx, repo, number)
+	f.lagging("GetPR", pr)
 	f.fire("GetPR")
 	return pr, err
 }
@@ -68,6 +120,7 @@ func (f *knowledgeForge) GetPR(ctx context.Context, repo forge.Repo, number int)
 func (f *knowledgeForge) OpenPR(ctx context.Context, repo forge.Repo, req forge.PRRequest) (*forge.PullRequest, error) {
 	f.fire("OpenPR")
 	pr, err := f.gitForge.OpenPR(ctx, repo, req)
+	f.lagging("OpenPR", pr)
 	f.fire("OpenPR answered")
 	return pr, err
 }

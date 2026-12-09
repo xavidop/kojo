@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/xavidop/kojo/internal/skills"
 	"github.com/xavidop/kojo/internal/store"
@@ -335,7 +336,9 @@ func approvedOps(ops []store.CurationOp) []store.CurationOp {
 // words that name nobody (knowledgeChecking), and an existing one is given
 // them before a commit; the approval's description is written only once
 // the pull request's head, as OpenPR answered it or as read after the
-// commit, is the one kōjō recorded, and the disowning one when it is not.
+// commit, is the one kōjō recorded, or the one this approval's commit was
+// pinned on (a forge that reports the head late, below), and the disowning
+// one for any other head.
 //
 // Before writing it refuses (ErrFactoryConflict) a chosen operation on a
 // file that changed on the default branch since the proposal was written,
@@ -429,7 +432,8 @@ func (e *Engine) openKnowledgePR(ctx context.Context, cl *claim, c *store.Curati
 	// head, read after kōjō's last write to the branch, is kōjō's; until
 	// then it carries knowledgeChecking's words, which name nobody.
 	checking := e.knowledgeChecking(c, branch)
-	committed := false
+	// pinned is the head this approval's commit was made on.
+	committed, pinned := false, ""
 	switch {
 	case len(changes) > 0:
 		if pr != nil && pr.Body != checking {
@@ -455,7 +459,7 @@ func (e *Engine) openKnowledgePR(ctx context.Context, cl *claim, c *store.Curati
 		if err != nil {
 			return nil, e.writeFailed(repoID, "commit", err)
 		}
-		expected, committed = head, true
+		pinned, expected, committed = expected, head, true
 		next := store.CurationPR{Branch: branch, HeadSHA: head}
 		if pr != nil {
 			next.Number, next.URL = pr.Number, pr.HTMLURL
@@ -496,7 +500,23 @@ func (e *Engine) openKnowledgePR(ctx context.Context, cl *claim, c *store.Curati
 		}
 		pr = read
 	}
-	if pr.HeadSHA != "" && pr.HeadSHA != expected {
+	// The head read back has three answers. kōjō's own head: checked. The
+	// head this approval's commit was pinned on: the forge has not moved
+	// the pull request's head yet (GitLab does it in a background job
+	// after a push), and since CommitFiles was pinned to that head, the
+	// branch was kōjō's when the commit landed: checked too, with no wait
+	// and no second read. What is not seen then is a push that lands in
+	// that moment on a forge that reports late: the pull request is
+	// described as this approval's while its branch has a commit kōjō did
+	// not make, and kōjō does not read the head again (at the merge it
+	// checks only that the files the retires were folded into are there,
+	// mergedFiles). Any other head is someone else's commit.
+	late := committed && pr.HeadSHA == pinned
+	if late {
+		e.Log.Info("knowledge: the forge still reports the proposal's pull request at the head kōjō committed on", "curation", c.ID,
+			"pr", pr.Number, "head", pr.HeadSHA, "committed", expected)
+	}
+	if pr.HeadSHA != "" && pr.HeadSHA != expected && !late {
 		// Someone else's commit is on the branch, though none of the files
 		// kōjō writes changed: the pull request says kōjō does not stand
 		// behind it. When that write fails it keeps the words it has,
@@ -590,21 +610,22 @@ func (e *Engine) knowledgeWant(ctx context.Context, src *factorySource, c *store
 	return want, nil
 }
 
-// knowledgeEnded says on the pull request an earlier approval of c left
-// open, when c stopped being ready without that pull request becoming an
+// knowledgeEnded says on the pull requests an earlier approval of c left
+// open, when c stopped being ready without one of them becoming an
 // approval's own, that the proposal ended and the pull request is to be
 // closed, not merged (knowledgeEndedWord): an approval that failed after
 // opening it leaves the proposal ready with its pull request open. It is
 // called for every such end: a rejection (how "was rejected"), an expiry
 // ("expired"), and an approval whose selection writes no file (how "").
-// The pull request is the one recorded by its number, else kōjō's open one
-// on the proposal's branch. The forge's failures are logged: they undo
-// nothing.
+// The pull requests are the one recorded by its number, when it is still
+// open, and kōjō's open ones on the proposal's branch: another one is
+// there when the recorded one was closed and the next approval could not
+// record the one it opened. Each is told once. The forge's failures are
+// logged: they undo nothing. All of it has one deadline (endedWithin).
 func (e *Engine) knowledgeEnded(ctx context.Context, c *store.Curation, how string) {
 	if !c.Git || c.PullRequest == nil || c.PullRequest.Branch == "" {
 		return
 	}
-	ctx = context.WithoutCancel(ctx)
 	repoID := scopeRepo(c.Scope)
 	repo, err := skills.ParseRepoID(repoID)
 	if err != nil {
@@ -615,14 +636,66 @@ func (e *Engine) knowledgeEnded(ctx context.Context, c *store.Curation, how stri
 		return
 	}
 	src := &factorySource{id: repoID, repo: repo, f: f}
-	pr, err := e.knowledgePR(ctx, src, c.PullRequest.Branch, c.PullRequest)
-	if err != nil || pr == nil {
+	rec := c.PullRequest
+	e.endedWithin(ctx, c.ID, func(ctx context.Context) {
+		var numbers []int
+		if rec.Number > 0 {
+			pr, err := e.knowledgePR(ctx, src, rec.Branch, rec)
+			if err != nil {
+				e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", c.ID, "err", err)
+			} else if pr != nil {
+				numbers = append(numbers, pr.Number)
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		prs, err := e.knowledgeBranchPRs(ctx, src, rec.Branch)
 		if err != nil {
 			e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", c.ID, "err", err)
 		}
-		return
+		for _, pr := range prs {
+			if !slices.Contains(numbers, pr.Number) {
+				numbers = append(numbers, pr.Number)
+			}
+		}
+		for _, number := range numbers {
+			if ctx.Err() != nil {
+				return
+			}
+			e.knowledgeEndedWord(ctx, src, c.ID, number, how)
+		}
+	})
+}
+
+// knowledgeEndedTimeout bounds everything kōjō does on the forge to say
+// that a proposal ended without its pull request: one adapter request's
+// own bound. The decision is stored by then and the word is best effort,
+// so a forge that does not answer must hold neither the person's answer
+// nor the proposal's lock for the sum of its requests' timeouts.
+const knowledgeEndedTimeout = 30 * time.Second
+
+// endedDeadline is how long endedWithin gives the word:
+// Engine.endedTimeout, else knowledgeEndedTimeout.
+func (e *Engine) endedDeadline() time.Duration {
+	if e.endedTimeout > 0 {
+		return e.endedTimeout
 	}
-	e.knowledgeEndedWord(ctx, src, c.ID, pr.Number, how)
+	return knowledgeEndedTimeout
+}
+
+// endedWithin runs say, the forge calls that tell the pull requests of
+// the proposal id that it ended, under one deadline (endedDeadline) and
+// apart from the caller's cancellation. When the deadline cut them, it
+// logs that with the proposal's ID: what was not said by then is not said.
+func (e *Engine) endedWithin(ctx context.Context, id string, say func(ctx context.Context)) {
+	d := e.endedDeadline()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d)
+	defer cancel()
+	say(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		e.Log.Warn("knowledge: the word on the pull request of a proposal that ended was cut at its deadline", "curation", id, "deadline", d)
+	}
 }
 
 // knowledgeEndedClose ends what kōjō says on a pull request whose proposal
@@ -648,6 +721,8 @@ func knowledgeEndedText(id, how string) string {
 // comment of kōjō's account that already says the proposal ended leaves
 // it at that. A listing that fails is logged and the comment is made: a
 // second one is better than none on a pull request nothing will apply.
+// ctx carries the deadline of the whole word (endedWithin); once it has
+// passed, no comment is made.
 func (e *Engine) knowledgeEndedWord(ctx context.Context, src *factorySource, id string, number int, how string) {
 	bot, err := src.f.BotLogin(ctx)
 	if err == nil {
@@ -659,6 +734,11 @@ func (e *Engine) knowledgeEndedWord(ctx context.Context, src *factorySource, id 
 				}
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		// Cut at the deadline (endedWithin, which logs it): nothing more
+		// is asked of the forge.
+		return
 	}
 	if err != nil {
 		e.Log.Warn("knowledge: could not read the comments of a pull request whose proposal ended", "curation", id, "pr", number, "err", err)
@@ -678,7 +758,8 @@ func (e *Engine) knowledgeEndedWord(ctx context.Context, src *factorySource, id 
 // the approval that holds or next takes the proposal finds it among kōjō's
 // open pull requests and describes it for its own selection, and each way
 // the proposal can end without it says so on it (knowledgeEnded). The
-// store's and the forge's failures are logged.
+// store's and the forge's failures are logged; the forge calls have the
+// word's deadline (endedWithin).
 func (e *Engine) knowledgeOrphaned(ctx context.Context, src *factorySource, id string, number int) {
 	ctx = context.WithoutCancel(ctx)
 	c, err := e.Store.GetCuration(ctx, id)
@@ -696,7 +777,7 @@ func (e *Engine) knowledgeOrphaned(ctx context.Context, src *factorySource, id s
 	case store.CurationExpired:
 		how = "expired"
 	}
-	e.knowledgeEndedWord(ctx, src, c.ID, number, how)
+	e.endedWithin(ctx, c.ID, func(ctx context.Context) { e.knowledgeEndedWord(ctx, src, c.ID, number, how) })
 }
 
 // knowledgeChecking is the description a pull request opens with while
@@ -769,32 +850,48 @@ func (e *Engine) knowledgePR(ctx context.Context, src *factorySource, branch str
 		}
 		return pr, nil
 	}
+	prs, err := e.knowledgeBranchPRs(ctx, src, branch)
+	if err != nil || len(prs) == 0 {
+		return nil, err
+	}
+	return &prs[0], nil
+}
+
+// knowledgeBranchPRs are kōjō's open pull requests whose head is branch
+// (botPullRequests: among the 200 most recently updated).
+func (e *Engine) knowledgeBranchPRs(ctx context.Context, src *factorySource, branch string) ([]forge.PullRequest, error) {
 	prs, err := e.botPullRequests(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	for i := range prs {
-		if prs[i].Head == branch {
-			return &prs[i], nil
-		}
-	}
-	return nil, nil
+	return slices.DeleteFunc(prs, func(pr forge.PullRequest) bool { return pr.Head != branch }), nil
 }
 
 // knowledgeRead reads kōjō's pull request number of the proposal's branch
-// again: its head and description as they are now. One that was closed or
-// merged in the meantime, or no longer has branch as its head, is refused
-// (ErrFactoryConflict); the next approval opens another on the branch.
+// again: its head and description as they are now. One that is no longer
+// open on branch is refused (ErrFactoryConflict), in words that say which:
+// closed (or gone, or on another branch), the next approval opens another
+// on the branch; merged, its changes are on the default branch while the
+// proposal is still ready, so nothing of it is applied (closeKnowledge
+// applies only an approved proposal's merge), an approval of the
+// operations on those files is refused from then on (knowledgeWant: they
+// changed on the default branch), and the other operations can still be
+// approved, or the proposal rejected.
 func (e *Engine) knowledgeRead(ctx context.Context, src *factorySource, branch string, number int) (*forge.PullRequest, error) {
-	read, err := e.knowledgePR(ctx, src, branch, &store.CurationPR{Number: number})
-	if err != nil {
-		return nil, err
+	pr, err := src.f.GetPR(ctx, src.repo, number)
+	switch {
+	case errors.Is(err, forge.ErrNotFound):
+	case err != nil:
+		return nil, e.unavailable(src.id, "read pull request", err)
+	case pr.Merged || pr.State == forge.PRMerged:
+		return nil, fmt.Errorf("%w: the proposal's pull request #%d was merged while it was being approved: "+
+			"its changes are on the default branch, and kōjō applied nothing of the proposal (no memory is retired, no flag is marked used); "+
+			"approve the proposal without the operations on the files it changed, or reject it", ErrFactoryConflict, number)
+	case pr.State == forge.PROpen && pr.Head == branch:
+		return pr, nil
 	}
-	if read == nil {
-		return nil, fmt.Errorf("%w: the proposal's pull request #%d was closed while it was being approved: approve the proposal again",
-			ErrFactoryConflict, number)
-	}
-	return read, nil
+	return nil, fmt.Errorf("%w: the proposal's pull request #%d was closed while it was being approved: approve the proposal again",
+		ErrFactoryConflict, number)
 }
 
 // knowledgeDescription is the description of a proposal's pull request:
