@@ -880,7 +880,12 @@ func TestEmbeddingsComeAfter(t *testing.T) {
 			out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
 			require.NoError(t, err)
 			assert.Equal(t, store.CurationApplied, out.Status)
-			require.Len(t, w.texts, 1, "one call")
+			if fail {
+				require.Len(t, w.texts, 3, "one call, then each memory alone")
+				assert.Equal(t, [][]string{{"Run the tests with sh test.sh."}, {"The changelog is CHANGES.md."}}, w.texts[1:])
+			} else {
+				require.Len(t, w.texts, 1, "one call")
+			}
 			assert.Equal(t, []string{"Run the tests with sh test.sh.", "The changelog is CHANGES.md."}, w.texts[0],
 				"the new contents a search can find: a note is never a hit")
 			assert.Equal(t, store.CurationApplied, w.status[0], "asked after the store was written")
@@ -940,10 +945,11 @@ func TestEmbeddingsAreCaughtUp(t *testing.T) {
 }
 
 // dimsEmbedder answers every text with a vector of dims dimensions and
-// records the texts of each call.
+// records the texts of each call. A call that holds the text refuse fails.
 type dimsEmbedder struct {
 	models.Gateway
-	dims int
+	dims   int
+	refuse string
 
 	mu    sync.Mutex
 	calls [][]string
@@ -953,6 +959,9 @@ func (d *dimsEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, slices.Clone(texts))
+	if d.refuse != "" && slices.Contains(texts, d.refuse) {
+		return nil, errors.New("the provider answered 400: a text is not accepted")
+	}
 	out := make([][]float32, len(texts))
 	for i := range texts {
 		out[i] = make([]float32, d.dims)
@@ -1000,6 +1009,39 @@ func TestEmbeddingsOfAnotherEmbedderAreRedone(t *testing.T) {
 
 	h.tick(time.Now())
 	assert.Len(t, d.calls, 2, "nothing left to embed: no call")
+}
+
+// A memory the embedder always refuses keeps no other from its embedding:
+// when the catch-up's call fails, each memory is embedded alone within the
+// same deadline, and the refused one is warned about by its ID, never by
+// its text. At the next tick it is the only one left.
+func TestARefusedMemoryLeavesTheOthersEmbedded(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	d := h.embedding(3)
+	const refused = "A text the embedder refuses."
+	d.refuse = refused
+	logs := &syncBuffer{}
+	h.engine.Log = slog.New(slog.NewTextHandler(logs, nil))
+	at := time.Now().Add(-time.Hour)
+	h.remember(
+		&store.Memory{ID: "mem_a", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test.", CreatedAt: at},
+		&store.Memory{ID: "mem_refused", Repo: repoID, Kind: store.MemoryFact, Content: refused, CreatedAt: at.Add(time.Minute)},
+		&store.Memory{ID: "mem_b", Repo: repoID, Kind: store.MemoryFact, Content: "The changelog is CHANGES.md.", CreatedAt: at.Add(2 * time.Minute)})
+
+	h.tick(time.Now())
+	require.Len(t, d.calls, 4, "the batch, then each memory alone")
+	assert.Len(t, d.calls[0], 3)
+	assert.Equal(t, [][]string{{"The changelog is CHANGES.md."}, {refused}, {"Run the tests with make test."}}, d.calls[1:])
+	assert.Len(t, h.memory("mem_a").Embedding, 3)
+	assert.Len(t, h.memory("mem_b").Embedding, 3)
+	assert.Empty(t, h.memory("mem_refused").Embedding)
+	assert.Contains(t, logs.String(), "memory=mem_refused")
+	assert.NotContains(t, logs.String(), "embedder refuses", "a memory's text is never logged")
+
+	h.tick(time.Now())
+	require.Len(t, d.calls, 5, "the refused one alone: one call")
+	assert.Equal(t, []string{refused}, d.calls[4])
+	assert.Empty(t, h.memory("mem_refused").Embedding)
 }
 
 // A person dismisses an open flag, with their reason; a flag that is not

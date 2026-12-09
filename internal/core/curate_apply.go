@@ -640,10 +640,11 @@ func nonNil(s []string) []string {
 }
 
 // embedCurated embeds the memories an approval wrote, once they are
-// stored, in one call, within embedDeadline. A failure, the deadline
-// included, is logged, and the knowledge loop's next tick embeds them
-// (embedMissing): until then, on Postgres with pgvector, a search finds a
-// memory without an embedding only when the vector search finds nothing.
+// stored, in one call (one by one when it fails: embedMemories), within
+// embedDeadline. A failure, the deadline included, is logged, and the
+// knowledge loop's next tick embeds them (embedMissing): until then, on
+// Postgres with pgvector, a search finds a memory without an embedding
+// only when the vector search finds nothing.
 func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 	if len(ids) == 0 {
 		return
@@ -668,10 +669,11 @@ func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 // call takes.
 const embedCatchUp = 50
 
-// embedMissing embeds, in one call within embedDeadline, up to embedCatchUp
-// live memories that have no embedding: those whose embedding failed when
-// they were saved (memory_save, the dashboard, a review lesson) or after an
-// approval (embedCurated), or that a crash left without one. Once an answer
+// embedMissing embeds, in one call within embedDeadline (one by one when
+// it fails: embedMemories), up to embedCatchUp live memories that have no
+// embedding: those whose embedding failed when they were saved
+// (memory_save, the dashboard, a review lesson) or after an approval
+// (embedCurated), or that a crash left without one. Once an answer
 // of the embedder gave its number of dimensions (embed), those embedded at
 // another number, by an embedder used before, follow them: a vector search
 // compares only embeddings of the query's number. A failure is logged and
@@ -711,26 +713,51 @@ func (e *Engine) embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
 // embedMemories embeds the contents of ms in one call and stores each
-// embedding. A failure is logged with what, never returned.
+// embedding. When that call fails, each memory is embedded alone, within
+// what is left of ctx's deadline, so that one text the embedder refuses
+// keeps no other without its embedding; a memory left without one is
+// logged with what and its ID, never its text. Nothing is returned.
 func (e *Engine) embedMemories(ctx context.Context, ms []store.Memory, what string) {
-	if len(ms) == 0 {
-		return
+	if len(ms) > 1 {
+		texts := make([]string, len(ms))
+		for i, m := range ms {
+			texts[i] = m.Content
+		}
+		vecs, err := e.embed(ctx, texts)
+		switch {
+		case errors.Is(err, models.ErrNoEmbedder):
+			return
+		case err == nil && len(vecs) == len(ms):
+			e.setEmbeddings(ctx, ms, vecs)
+			return
+		case err != nil:
+			e.Log.Warn(what+": embedding them one by one", "memories", len(ms), "err", err)
+		default:
+			e.Log.Warn(what+": embedding them one by one", "memories", len(ms), "embeddings", len(vecs))
+		}
 	}
-	texts := make([]string, len(ms))
-	for i, m := range ms {
-		texts[i] = m.Content
+	for i := range ms {
+		if err := ctx.Err(); err != nil {
+			e.Log.Warn(what, "memories", len(ms)-i, "err", err)
+			return
+		}
+		vecs, err := e.embed(ctx, []string{ms[i].Content})
+		switch {
+		case errors.Is(err, models.ErrNoEmbedder):
+			return
+		case err != nil:
+			e.Log.Warn(what, "memory", ms[i].ID, "err", err)
+		case len(vecs) != 1:
+			e.Log.Warn(what, "memory", ms[i].ID, "embeddings", len(vecs))
+		default:
+			e.setEmbeddings(ctx, ms[i:i+1], vecs)
+		}
 	}
-	vecs, err := e.embed(ctx, texts)
-	switch {
-	case errors.Is(err, models.ErrNoEmbedder):
-		return
-	case err != nil:
-		e.Log.Warn(what, "memories", len(texts), "err", err)
-		return
-	case len(vecs) != len(texts):
-		e.Log.Warn(what, "memories", len(texts), "embeddings", len(vecs))
-		return
-	}
+}
+
+// setEmbeddings stores vecs[i] as the embedding of ms[i]; a failure is
+// logged with the memory's ID.
+func (e *Engine) setEmbeddings(ctx context.Context, ms []store.Memory, vecs [][]float32) {
 	for i, m := range ms {
 		if err := e.Store.SetMemoryEmbedding(ctx, m.ID, vecs[i]); err != nil {
 			e.Log.Warn("store a memory's embedding", "memory", m.ID, "err", err)
