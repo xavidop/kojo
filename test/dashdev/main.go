@@ -1,6 +1,8 @@
 // Command dashdev serves the dashboard against an in-memory store filled
 // with demo data, with no Postgres, no real forge (an in-memory GitHub holds
-// two repositories), no sandbox and no model keys.
+// two repositories), no sandbox and no model keys. The MCP servers that sign
+// in with OAuth do so at a fake authorization server on 127.0.0.1
+// (logins.go), so Connect works.
 // It exists to work on the web UI: `go run ./test/dashdev` and open
 // http://localhost:8088. Everyone is a local admin (dev mode).
 package main
@@ -23,6 +25,7 @@ import (
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/dashboard"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/skills"
@@ -53,13 +56,14 @@ const recordings = `
     - json: { propose: false, summary: "", skill_md: "", goals_yaml: "", changes: [], reason: "The demo stack has no model: nothing is proposed." }
 `
 
-// noAgents leaves settings/agents and settings/mcp unwritten. kōjō does not
-// seed them, so this is how their pages look on a new install.
+// noAgents leaves settings/agents and settings/mcp unwritten, with no MCP
+// login, secrets key or credential. kōjō does not seed them, so this is how
+// their pages look on a new install.
 var noAgents bool
 
 func main() {
 	listen := flag.String("listen", "localhost:8088", "address to serve the dashboard on")
-	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents and settings/mcp unwritten, as on a new install")
+	flag.BoolVar(&noAgents, "no-agents", false, "leave settings/agents, settings/mcp and the MCP logins unwritten, as on a new install")
 	flag.Parse()
 	if err := run(*listen); err != nil {
 		fmt.Fprintln(os.Stderr, "dashdev:", err)
@@ -86,6 +90,13 @@ func run(listen string) error {
 		Seed:    config.Seed{Activation: config.Activation{RequireEval: true, MinEvalPassRate: 0.7}},
 	}
 	boot.ApplyDefaults()
+	var demo *loginDemo
+	if !noAgents {
+		if demo, err = startLogins(boot); err != nil {
+			return err
+		}
+		defer demo.Close()
+	}
 	gw, err := models.New(ctx, models.Options{Config: boot.Models, Logger: log, Getenv: func(string) string { return "" }})
 	if err != nil {
 		return err
@@ -117,12 +128,23 @@ func run(listen string) error {
 	if err := seedFactory(ctx, engine, st, cfg, github); err != nil {
 		return err
 	}
+	// One resolver of named credentials and MCP logins, as a server has:
+	// the dashboard's routes and the stand-in for the tool list use it.
+	logins, err := mcplogin.FromBoot(boot, st, log)
+	if err != nil {
+		return err
+	}
+	if demo != nil {
+		if err := demo.seed(ctx, cfg, st, logins); err != nil {
+			return err
+		}
+	}
 	go func() { _ = cfg.Run(ctx) }()
 	// The engine's workers are not started: the seeded sessions stay as they
 	// are, and sessions created from the UI stay queued.
 
 	dash, err := dashboard.New(ctx, dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
-		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(),
+		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(), Logins: logins,
 		Doctor: func(context.Context) any {
 			return map[string]any{"ok": false, "checks": []map[string]string{
 				{"name": "database", "status": "ok", "detail": "in-memory demo store"},
@@ -134,7 +156,7 @@ func run(listen string) error {
 		return err
 	}
 	log.Info("dashboard demo", "url", "http://"+listen)
-	handler, err := fakeAgentAPI(dash.Handler(), cfg)
+	handler, err := fakeAgentAPI(dash.Handler(), cfg, boot, logins, demo)
 	if err != nil {
 		return err
 	}

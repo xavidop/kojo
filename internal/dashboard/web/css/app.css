@@ -662,6 +662,16 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .tier:first-child { border-top: 0; }
 .tier__head { display: flex; align-items: center; gap: 8px; }
 .tier__name { font: 600 13px var(--mono); }
+/* An MCP server's login: its state, with Connect and Disconnect beside it. */
+.login__state { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; }
+.login__lines { display: grid; gap: 2px; flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.login__mark--ok { color: var(--ok); }
+.login__mark--warn { color: var(--warn); }
+.login__mark--off { color: var(--faint); }
+.login__failure { color: var(--steel); font-size: 12px; }
+.login__more > summary { cursor: pointer; color: var(--steel); font-size: 12px; width: max-content; }
+.login__more[open] > summary { margin-bottom: 8px; }
+.login__note { margin: 10px 12px 0; }
 .bands { display: flex; height: 22px; border-radius: 3px; overflow: hidden; font: 11px/22px var(--mono); text-align: center; color: #111418; }
 .bands > span { overflow: hidden; white-space: nowrap; min-width: 0; }
 .bands__low { background: #7fd6a4; }
