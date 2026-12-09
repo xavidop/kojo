@@ -295,16 +295,33 @@ func TestACallbackNeverRevivesALogin(t *testing.T) {
 }
 
 // TestLongValuesAreRefusedBeforeAnyRequest: the address, an issuer and a
-// client ID the entry names are known before discovery, and one over 512
-// bytes is refused before kōjō sends anything anywhere.
+// client ID the entry names, or its oauth_client credential holds, are
+// known before discovery, and one over 512 bytes is refused before kōjō
+// sends anything anywhere.
 func TestLongValuesAreRefusedBeforeAnyRequest(t *testing.T) {
 	long := strings.Repeat("a", maxFlowValue)
-	for what, entry := range map[string]func(u string) config.MCPServer{
-		"address":   func(u string) config.MCPServer { return oauthEntry(u+"/"+long, config.MCPOAuth{}) },
-		"issuer":    func(u string) config.MCPServer { return oauthEntry(u, config.MCPOAuth{Issuer: u + "/" + long}) },
-		"client ID": func(u string) config.MCPServer { return oauthEntry(u, config.MCPOAuth{ClientID: long + "a"}) },
+	client := Deps{Credentials: map[string]config.NamedCredential{"login-client": {Type: config.CredentialOAuthClient,
+		ClientID: long + "a", Value: "client-secret-0123456789"}}}
+	for what, c := range map[string]struct {
+		entry func(u string) config.MCPServer
+		deps  Deps
+	}{
+		"address":   {entry: func(u string) config.MCPServer { return oauthEntry(u+"/"+long, config.MCPOAuth{}) }},
+		"issuer":    {entry: func(u string) config.MCPServer { return oauthEntry(u, config.MCPOAuth{Issuer: u + "/" + long}) }},
+		"client ID": {entry: func(u string) config.MCPServer { return oauthEntry(u, config.MCPOAuth{ClientID: long + "a"}) }},
+		"the client credential's client ID": {deps: client,
+			entry: func(u string) config.MCPServer { return oauthEntry(u, config.MCPOAuth{Client: "login-client"}) }},
 	} {
-		e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+		entry := c.entry
+		e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, c.deps)
+		if cred, ok := c.deps.Credentials["login-client"]; ok {
+			// For the fake's host, which is known once it runs: the
+			// client's hosts are checked before its client ID.
+			u, err := url.Parse(e.fake.URL)
+			require.NoError(t, err)
+			cred.Hosts = []string{u.Host}
+			c.deps.Credentials["login-client"] = cred
+		}
 		_, err := e.r.Begin(context.Background(), store.ScopeOrg, "tracker", entry(e.fake.URL), ana)
 		require.Error(t, err, what)
 		assert.Equal(t, Refused, KindOf(err), what)
