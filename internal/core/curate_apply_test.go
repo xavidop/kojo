@@ -974,7 +974,7 @@ func TestRestoreMemory(t *testing.T) {
 	assert.NotContains(t, string(entry.Detail), "make test", "no text")
 
 	_, err = h.engine.RestoreMemory(ctx, "mem_old", approver)
-	require.ErrorIs(t, err, core.ErrRejected)
+	require.ErrorIs(t, err, store.ErrConflict)
 	assert.Contains(t, err.Error(), "mem_old is not retired")
 	_, err = h.engine.RestoreMemory(ctx, "mem_mine", approver)
 	require.ErrorIs(t, err, core.ErrRejected)
@@ -986,6 +986,56 @@ func TestRestoreMemory(t *testing.T) {
 	assert.True(t, h.memory("mem_note_old").Retired())
 	_, err = h.engine.RestoreMemory(ctx, "mem_missing", approver)
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// restoreRacing runs before(call, id) ahead of each RestoreMemory it passes
+// on.
+type restoreRacing struct {
+	store.Store
+	before func(call int, id string)
+	calls  int
+}
+
+func (s *restoreRacing) RestoreMemory(ctx context.Context, id string) error {
+	s.calls++
+	s.before(s.calls, id)
+	return s.Store.RestoreMemory(ctx, id)
+}
+
+// Two restores of one memory at once: the one that reaches the store second
+// finds the memory live and is a conflict, changes nothing and audits
+// nothing, so the restore is audited once. A note on a server that lost the
+// same race says so, not that its server has another live note.
+func TestARestoreThatLosesARaceIsAConflict(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	ctx := context.Background()
+	h.remember(&store.Memory{ID: "mem_old", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test."},
+		&store.Memory{ID: "mem_note", Repo: repoID, Kind: store.MemorySource, Server: "linear", Content: "Linear: the API team."})
+	require.NoError(t, h.store.RetireMemory(ctx, "mem_old", ""))
+	require.NoError(t, h.store.RetireMemory(ctx, "mem_note", ""))
+	racing := &restoreRacing{Store: h.engine.Store}
+	racing.before = func(call int, id string) {
+		if call%2 == 1 {
+			// Another restore read the memory retired too, and reaches the
+			// store first.
+			_, err := h.engine.RestoreMemory(ctx, id, "someone-else@acme.test")
+			require.NoError(t, err)
+		}
+	}
+	h.engine.Store = racing
+
+	for _, id := range []string{"mem_old", "mem_note"} {
+		_, err := h.engine.RestoreMemory(ctx, id, approver)
+		require.ErrorIs(t, err, store.ErrConflict, id)
+		assert.Equal(t, "store: conflict: "+id+" is not retired: another restore made it live first", err.Error())
+		assert.False(t, h.memory(id).Retired(), "the restore that won stands")
+	}
+	entries, err := h.store.ListAudit(ctx, store.AuditFilter{Action: "memory.restore"})
+	require.NoError(t, err)
+	require.Len(t, entries, 2, "one entry per memory, the winner's")
+	for _, entry := range entries {
+		assert.Equal(t, "someone-else@acme.test", entry.Actor)
+	}
 }
 
 // A proposal is approved only while the curator still runs for its scope:

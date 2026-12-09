@@ -1404,9 +1404,11 @@ type Store interface {
 	// already retired.
 	RetireMemory(ctx context.Context, id, supersededBy string) error
 	// RestoreMemory makes a retired memory live again, clearing RetiredAt
-	// and SupersededBy; a live one is left as it is. It returns ErrNotFound
-	// for an unknown ID, and ErrConflict for a source note whose scope and
-	// server have a live one.
+	// and SupersededBy. It changes the memory only while it is retired, so
+	// of two restores at once one makes it live and the other changes
+	// nothing. It returns ErrNotFound for an unknown ID, and ErrConflict for
+	// a live memory and for a source note whose scope and server have a
+	// live one.
 	RestoreMemory(ctx context.Context, id string) error
 	// MarkMemoryReviewed sets ReviewedAt on the memories ids names. IDs
 	// that do not exist are skipped.

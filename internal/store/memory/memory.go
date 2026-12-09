@@ -863,8 +863,11 @@ func (s *Store) RestoreMemory(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.memoryAt(id)
-	if i < 0 {
+	switch {
+	case i < 0:
 		return store.ErrNotFound
+	case !s.memories[i].Retired():
+		return store.ErrConflict
 	}
 	restored := s.memories[i]
 	restored.RetiredAt, restored.SupersededBy = time.Time{}, ""

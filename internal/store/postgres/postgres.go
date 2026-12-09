@@ -1265,16 +1265,20 @@ func (s *Store) RetireMemory(ctx context.Context, id, supersededBy string) error
 
 // RestoreMemory implements store.Store.
 func (s *Store) RestoreMemory(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE memories SET retired_at = NULL, superseded_by = '' WHERE id = $1`, id)
+	tag, err := s.pool.Exec(ctx, `UPDATE memories SET retired_at = NULL, superseded_by = ''
+		WHERE id = $1 AND retired_at IS NOT NULL`, id)
 	switch {
 	case isSourceNoteTaken(err):
 		return store.ErrConflict
 	case err != nil:
 		return err
-	case tag.RowsAffected() == 0:
-		return store.ErrNotFound
+	case tag.RowsAffected() == 1:
+		return nil
 	}
-	return nil
+	if err := s.memoryExists(ctx, id); err != nil {
+		return err
+	}
+	return store.ErrConflict
 }
 
 // MarkMemoryReviewed implements store.Store.

@@ -798,8 +798,11 @@ func (e *Engine) DismissFlag(ctx context.Context, id, by, reason string) (*store
 }
 
 // RestoreMemory makes a retired team memory live again, as by asks. A
-// personal memory, or one that is not retired, is refused; a note on a
-// source whose scope has a live note on that server is store.ErrConflict.
+// personal memory is refused. A memory that is not retired is
+// store.ErrConflict, when it is read and when another restore makes it live
+// between that read and the write (the store changes only a retired
+// memory), as is a note on a source whose scope has a live note on that
+// server. Only the restore that changed the memory is audited.
 func (e *Engine) RestoreMemory(ctx context.Context, id, by string) (*store.Memory, error) {
 	e.init()
 	ctx = context.WithoutCancel(ctx)
@@ -815,14 +818,24 @@ func (e *Engine) RestoreMemory(ctx context.Context, id, by string) (*store.Memor
 	case m.Person != "":
 		return nil, fmt.Errorf("%w: %s is a personal memory: only team memory is retired and restored", ErrRejected, id)
 	case !m.Retired():
-		return nil, fmt.Errorf("%w: %s is not retired", ErrRejected, id)
+		return nil, fmt.Errorf("%w: %s is not retired", store.ErrConflict, id)
 	}
 	if err := e.Store.RestoreMemory(ctx, id); err != nil {
-		if errors.Is(err, store.ErrConflict) && m.Kind == store.MemorySource {
+		if !errors.Is(err, store.ErrConflict) {
+			return nil, err
+		}
+		// The store says which only for a note: read the memory again.
+		now, gerr := e.Store.GetMemory(ctx, id)
+		switch {
+		case gerr != nil:
+			return nil, gerr
+		case !now.Retired():
+			return nil, fmt.Errorf("%w: %s is not retired: another restore made it live first", store.ErrConflict, id)
+		case m.Kind == store.MemorySource:
 			return nil, fmt.Errorf("%w: %s is a note on %s, which has a live note in this scope: retire that one first",
 				store.ErrConflict, id, m.Server)
 		}
-		return nil, err
+		return nil, fmt.Errorf("%w: %s could not be restored: try again", store.ErrConflict, id)
 	}
 	e.auditKnowledge(ctx, by, "memory.restore", id, map[string]any{"repo": m.Repo, "kind": m.Kind, "superseded_by": m.SupersededBy})
 	return e.Store.GetMemory(ctx, id)

@@ -653,9 +653,12 @@ func TestMemoryKindsAndRetired(t *testing.T) {
 	assert.Empty(t, list("?retired=true"))
 	require.Len(t, e.auditOf("memory.restore"), 1)
 
+	// A live memory is a conflict, as a restore that lost a race to
+	// another one is.
 	var out apiError
-	require.Equal(t, http.StatusBadRequest, e.call(operatorTok, "POST", "/api/v1/memory/mem_6/restore", nil, &out))
-	assert.Contains(t, out.Error, "mem_6 is not retired")
+	require.Equal(t, http.StatusConflict, e.call(operatorTok, "POST", "/api/v1/memory/mem_6/restore", nil, &out))
+	assert.Equal(t, "store: conflict: mem_6 is not retired", out.Error)
+	require.Len(t, e.auditOf("memory.restore"), 1, "audited once")
 	// A note whose server has a live note in the scope stays retired.
 	out = apiError{}
 	require.Equal(t, http.StatusConflict, e.call(operatorTok, "POST", "/api/v1/memory/mem_7/restore", nil, &out))

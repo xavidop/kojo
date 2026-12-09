@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,8 +90,35 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 	assert.True(t, got.RetiredAt.IsZero())
 	assert.Empty(t, got.SupersededBy)
 	assert.Contains(t, listIDs(t, s, store.MemoryFilter{Repo: api}), old.ID, "a restored memory is listed again")
-	require.NoError(t, s.RestoreMemory(ctx, old.ID), "restoring a live memory changes nothing")
+	assert.ErrorIs(t, s.RestoreMemory(ctx, old.ID), store.ErrConflict, "a live memory is not restored")
+	got, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Retired(), "a refused restore leaves a live memory live")
 	assert.ErrorIs(t, s.RestoreMemory(ctx, "mem_missing"), store.ErrNotFound)
+
+	// Two restores at once: one makes the memory live, the other finds it
+	// live and changes nothing.
+	require.NoError(t, s.RetireMemory(ctx, old.ID, newer.ID))
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- s.RestoreMemory(ctx, old.ID) }()
+	}
+	var won, lost int
+	for range 2 {
+		switch err := <-errs; {
+		case err == nil:
+			won++
+		case errors.Is(err, store.ErrConflict):
+			lost++
+		default:
+			t.Errorf("a restore that lost the race: %v", err)
+		}
+	}
+	assert.Equal(t, 1, won, "one restore wins")
+	assert.Equal(t, 1, lost, "the other is a conflict")
+	got, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Retired())
 
 	// Source notes.
 	note := &store.Memory{Repo: api, Kind: store.MemorySource, Server: "linear",
