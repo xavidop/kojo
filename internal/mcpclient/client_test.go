@@ -291,3 +291,25 @@ func TestARedirectErrorDoesNotNameTheHost(t *testing.T) {
 	assert.NotContains(t, err.Error(), "7333637265742e")
 	assert.Contains(t, err.Error(), "the server redirected to another host: configure the server at its final address")
 }
+
+// A server that redirects on its own origin without end answers ten
+// redirects: nine are followed and the tenth is refused, which is what
+// ErrTooManyRedirects says.
+func TestTheTenthRedirectIsRefused(t *testing.T) {
+	var asked atomic.Int32
+	srv := newServerWith(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		asked.Add(1)
+		http.Redirect(w, r, "/mcp", http.StatusTemporaryRedirect)
+		return true
+	})
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	hc, _ := httpClient(opts(srv, Options{}).withDefaults(), nil, originOf(u))
+	resp, err := hc.Get(srv.URL + "/mcp")
+	if err == nil {
+		discard(resp)
+	}
+	require.ErrorIs(t, err, ErrTooManyRedirects)
+	assert.EqualValues(t, 10, asked.Load(), "ten requests, each answered with a redirect")
+	assert.Contains(t, err.Error(), "the server redirected 10 times in a row")
+}

@@ -46,7 +46,7 @@ const (
 // person, unanswered gives the words a person reads.
 var (
 	errCrossOrigin      = errors.New("mcplogin: a redirect to another origin")
-	errTooManyRedirects = errors.New("mcplogin: more than 10 redirects")
+	errTooManyRedirects = errors.New("mcplogin: 10 redirects in a row")
 	errAnswerTooLarge   = errors.New("mcplogin: an answer over 64 KiB")
 )
 
@@ -123,8 +123,9 @@ func (t *byOrigin) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // sameOriginRedirects follows a redirect on the first request's origin
-// only, and at most maxRedirects times: a token, a client secret or a
-// certificate never goes where a redirect sends it.
+// only, and refuses the maxRedirects-th in a row (so nine are followed): a
+// token, a client secret or a certificate never goes where a redirect
+// sends it.
 func sameOriginRedirects(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
@@ -396,7 +397,7 @@ func unanswered(err error, dev bool) (Kind, string) {
 	case errors.Is(err, errCrossOrigin):
 		return Refused, "it redirected to another origin, which kōjō does not follow"
 	case errors.Is(err, errTooManyRedirects):
-		return Upstream, "it redirected more than 10 times"
+		return Upstream, "it redirected 10 times in a row"
 	case errors.Is(err, errAnswerTooLarge):
 		return Upstream, "its answer is over 64 KiB"
 	case errors.Is(err, mcpclient.ErrBlockedAddress) && dev:

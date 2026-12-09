@@ -310,7 +310,7 @@ func TestQueryKeyIsInNoErrorText(t *testing.T) {
 
 	// A server that redirects in a loop on its own origin and keeps the
 	// query (a proxy and an application that disagree about a trailing
-	// slash): the eleventh redirect is refused, and the refusal is reported
+	// slash): the tenth redirect is refused, and the refusal is reported
 	// alone, without the Location net/http would name.
 	t.Run("a redirect loop on the same origin that keeps the query", func(t *testing.T) {
 		loop := func(w http.ResponseWriter, r *http.Request) {

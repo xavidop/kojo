@@ -788,7 +788,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 	case redirect != nil, errors.Is(terr, errCrossOrigin):
 		f.note = "the token endpoint redirected to another origin"
 	case errors.Is(terr, errTooManyRedirects):
-		f.note = "the token endpoint redirected more than 10 times"
+		f.note = "the token endpoint redirected 10 times in a row"
 	case errors.Is(terr, errAnswerTooLarge):
 		f.note = "the provider's answer is over 64 KiB"
 	case errors.Is(terr, mcpclient.ErrBlockedAddress):

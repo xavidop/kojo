@@ -150,8 +150,9 @@ func (e *RedirectError) Error() string {
 	return "the server redirected to another host: configure the server at its final address"
 }
 
-// ErrTooManyRedirects is the refusal of an eleventh redirect.
-var ErrTooManyRedirects = errors.New("the server redirected more than 10 times: configure the server at its final address")
+// ErrTooManyRedirects is the refusal of a tenth redirect in a row: nine
+// are followed.
+var ErrTooManyRedirects = errors.New("the server redirected 10 times in a row: configure the server at its final address")
 
 // refusedRedirect is every refusal DialURL's CheckRedirect returns (a
 // RedirectError, ErrTooManyRedirects). net/http then reports the Location
@@ -507,7 +508,8 @@ func httpClient(o Options, auth Auth, origin string) (*http.Client, *http.Transp
 	}
 	return &http.Client{
 		Transport: boundedTransport{next: authTransport{next: tr, auth: auth, origin: origin, cert: o.ClientCert != nil}},
-		// A redirect stays on the configured origin, for ten hops. A
+		// A redirect stays on the configured origin, and nine in a row are
+		// followed (the tenth is refused). A
 		// refusal is reported alone (failed), never the Location it
 		// refused. A query key the server repeats in a Location never
 		// reaches net/http: authTransport takes it out (scrubLocation).
