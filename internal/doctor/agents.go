@@ -199,7 +199,8 @@ func checkEngine(ctx context.Context, boot *config.Boot, logins *mcplogin.Resolv
 		secret = nc.Value
 		key := ad.Key(cfg.BaseURL)
 		if err := cfg.CheckBaseURL(boot != nil && boot.Dev); err != nil {
-			// Nothing is sent: the key would travel in clear.
+			// Nothing is sent: the key would travel in clear. The error is
+			// fixed words, with nothing of base_url in them.
 			note(Fail, err.Error())
 		} else if _, err := logins.Credential(sandbox.UseEngine, cfg.Credential, key.Host); err != nil {
 			// Nothing is sent to a host the credential is not for. The

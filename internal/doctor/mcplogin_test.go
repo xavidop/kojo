@@ -679,7 +679,9 @@ func TestDoctorCleansAndBoundsTheResolversWords(t *testing.T) {
 			"one line, no control or format character: %q", d)
 	}
 	long := strings.Repeat(strings.Repeat("a", 49)+".", 8) + "example"
-	longer := strings.Repeat(strings.Repeat("a", 60)+".", 12) + "example"
+	// 434 characters: the resolver takes the address (at most 512 bytes)
+	// and names its host in words longer than a detail.
+	longer := strings.Repeat(strings.Repeat("a", 60)+".", 7) + "example"
 
 	certFile := "/nonexistent/x\u202e\n" + strings.Repeat("a", 400) + ".pem"
 	creds, entry := certServer(t, certFile, "/nonexistent/x.key")
@@ -713,6 +715,45 @@ func TestDoctorCleansAndBoundsTheResolversWords(t *testing.T) {
 	assert.NotContains(t, d, secret)
 	clean(d)
 	assert.Zero(t, e.fake.Requests().Token, "nothing was sent to a token endpoint")
+
+	assert.Empty(t, asked(), "no name was looked up")
+}
+
+// Doctor cleans and bounds, itself, the words it builds from what it does
+// not choose: a command server's env name beside the refusal of its
+// credential, and the account a stored login names (a row the connect did
+// not clean, from an older release or written by hand).
+func TestDoctorCleansWhatItBuildsFromALogin(t *testing.T) {
+	asked := recordLookups(t)
+	ctx := context.Background()
+	clean := func(d string, bound int) {
+		t.Helper()
+		assert.LessOrEqual(t, len([]rune(d)), bound, "the detail is bounded: %q", d)
+		assert.False(t, strings.ContainsFunc(d, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }),
+			"one line, no control or format character: %q", d)
+	}
+
+	boot := devBoot(map[string]config.NamedCredential{"app": {Type: config.CredentialOAuthClient, ClientID: "abc",
+		Value: "client-secret-0123456789", Hosts: []string{"docs.example"}}})
+	cmd := config.MCPServer{Command: []string{"srv"}, Env: map[string]config.MCPEnv{
+		"TOKEN\u202e\n" + strings.Repeat("A", 600): {Credential: "app", Hosts: []string{"docs.example"}},
+	}}
+	s, d := doctor.CheckMCPServer(ctx, doctor.MCPProbe{Boot: boot}, "docs", cmd)
+	assert.Equal(t, doctor.Fail, s)
+	assert.True(t, strings.HasPrefix(d, "env TOKEN  AAAA"), d)
+	clean(d, 512+len("..."))
+
+	e := newLoginEnv(t, mcplogintest.Options{}, nil, loginKey)
+	e.connect(t, store.ScopeOrg, "tracker", e.tracker())
+	_, err := e.st.UpdateMCPLogin(ctx, store.ScopeOrg, "tracker", func(l *store.MCPLogin) error {
+		l.Account = "kojo\u202e\nbot" + strings.Repeat("b", 300)
+		return nil
+	})
+	require.NoError(t, err)
+	s, d = e.check("tracker", e.tracker())
+	assert.Equal(t, doctor.OK, s, d)
+	assert.True(t, strings.HasPrefix(d, "connected, 2 tools offered, login: oauth, signed in as kojo  bot"), d)
+	clean(d, len("connected, 2 tools offered, login: oauth, signed in as ")+200+len("..."))
 
 	assert.Empty(t, asked(), "no name was looked up")
 }
