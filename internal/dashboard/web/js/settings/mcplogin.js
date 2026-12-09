@@ -212,6 +212,10 @@ const RESULTS = {
   no_key: () => NO_KEY,
 };
 
+// What a sign-in that says it connected gets when the listing that would
+// confirm it could not be read.
+const UNREAD = 'The logins could not be read, so whether the sign-in finished is not known: reload the page';
+
 /**
  * What the page says when the browser comes back from a sign-in, by the
  * callback's result code. server comes from the address, so only a server
@@ -228,16 +232,18 @@ export function resultMessage(code, server) {
  * the page has just read, and the page's scope: {message, error}, or null
  * with no result. The address can be typed by anyone, so "Connected" is
  * said only when the listing shows that server's login connected in the
- * page's scope; otherwise the sign-in did not finish. The other results
- * are failures and are said as they come.
+ * page's scope; otherwise the sign-in did not finish, unless the listing
+ * could not be read (null), when nothing is known. The other results are
+ * failures and are said as they come.
  */
 export function signInResult(params, listing, scope) {
   const code = params?.get('result');
   if (code == null) return null;
   const server = params.get('login') || '';
   if (code === 'connected') {
+    if (!Array.isArray(listing?.logins)) return { message: UNREAD, error: true };
     const where = scope || 'org';
-    const l = (Array.isArray(listing?.logins) ? listing.logins : []).find((x) => isObject(x) && x.server === server && x.scope === where);
+    const l = listing.logins.find((x) => isObject(x) && x.server === server && x.scope === where);
     if (l?.status !== 'connected') return { message: resultMessage('', server), error: true };
   }
   return { message: resultMessage(code, server), error: code !== 'connected' };

@@ -439,7 +439,7 @@ After a sign-in the browser comes back to Settings › MCP with a result, which 
 
 | Result | The page says | What happened |
 |---|---|---|
-| `connected` | Connected `<server>` | The login is stored. The page says it only when the listing shows the login connected; otherwise "The sign-in did not finish". |
+| `connected` | Connected `<server>` | The login is stored. The page says it only when the listing shows the login connected; otherwise "The sign-in did not finish", or, when the listing could not be read, that whether it finished is not known. |
 | `denied` | The sign-in was refused or cancelled at the provider | The provider sent back an error: you refused, or it did. |
 | `expired` | The sign-in took longer than 10 minutes: connect again | The flow is past its 10 minutes, or the browser's flow cookie is missing or does not open (another browser, or a kōjō server with another `secrets.key`). |
 | `state` | This sign-in was not started in this browser, or was used already | The state is not the one this browser's cookie holds, not the newest attempt's, or was used already; or, while the code was exchanged, the login was disconnected or a sign-in with another client began. |
