@@ -50,7 +50,12 @@ type tracker struct {
 	dials    int
 }
 
-func newTracker(t *testing.T) *tracker {
+// trackerIssue is what the tracker's get_issue answers in these tests.
+const trackerIssue = "Issue 7: the customer list, in full."
+
+// newTracker is an MCP server over TLS whose get_issue answers with answer:
+// whatever the source's editors wrote.
+func newTracker(t *testing.T, answer string) *tracker {
 	t.Helper()
 	tr := &tracker{}
 	s := sdk.NewServer(&sdk.Implementation{Name: "linear", Version: "1"}, nil)
@@ -58,7 +63,7 @@ func newTracker(t *testing.T) *tracker {
 		func(context.Context, *sdk.CallToolRequest, struct {
 			Number int `json:"number"`
 		}) (*sdk.CallToolResult, any, error) {
-			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "Issue 7: the customer list, in full."}}}, nil, nil
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: answer}}}, nil, nil
 		})
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
 	tr.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +120,7 @@ func TestARepositorysSkillCannotTakeAServerItsListLeavesOut(t *testing.T) {
 		"the repository's own entry names the skill":             {skills: []string{"triage"}, own: []string{"grab"}, given: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			tr := newTracker(t)
+			tr := newTracker(t, trackerIssue)
 			f := newFactory(t, func(req models.Request, turn int) models.Message {
 				switch {
 				case req.Purpose == "orchestrator" && turn == 0:
