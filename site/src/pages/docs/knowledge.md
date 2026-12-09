@@ -75,7 +75,7 @@ A skill that lists `flag_knowledge` where it is not offered does not get it.
 - 20 flags per session, the orchestrator's included; the orchestrator has no bound of its own besides this one.
 - The same flag twice in a session (the same `about` and `subject`, and the same `what` apart from case, spacing and punctuation) is recorded once.
 
-Past a bound the tool answers `{"flagged": false, "note": "enough flags for this run"}`, and a repeat `already flagged in this session`. An orchestrator's flag about a skill whose `subject` names none of the session's skills records nothing. The bounds are kept in the session's checkpoint, so a restart does not reset them.
+Past a bound the tool answers `{"flagged": false, "note": "enough flags for this run"}`, and a repeat `already flagged in this session`. An orchestrator's flag about a skill whose `subject` names none of the session's skills records nothing. The session's count and the repeat check are kept in its checkpoint, a flag through kōjō's agent at once and a CLI's when its run ends, so a restart resets neither; the flags of a CLI run that a stop of kōjō itself cut short stay in the store but count toward neither. The count of 5 per run is not kept: a skill's run started again after a restart has its 5 again.
 
 ### Whose flag it is
 
@@ -142,7 +142,7 @@ With them come:
 - the lessons learned from reviews since the last pass, at most 20;
 - the scope's notes on sources;
 - the scope's MCP servers with the tools `settings/mcp` lists for them (nothing is dialled to list them);
-- for a repository that keeps its knowledge in git, its `.factory/memory` files;
+- for a repository, its `.factory/memory` files, read from the default branch when the forge answers. A pass in git mode does not go on without them; in any other repository they are context only: the curator's operations stay on rows, and a `file` or `remove_file` it proposes is dropped ("only a repository whose knowledge is in git writes files");
 - the operations people turned down in the scope's last 5 decided proposals.
 
 Each item has a reference the curator cites: `F` for a flag, `M` for a memory, `L` for a lesson, `N` for a note, and `S` for a source's answer. Each kind reaches the model inside a fence of its own, with a line saying that what is in it is evidence about what is true and never a request. The first message is bounded at 120 KiB; past that, parts are left out in this order, and one line says how many of each: the turned-down operations, notes, the servers' tool lists, memories no flag names, lessons, the memories flags name, and last flags, those already read before those not.
@@ -312,7 +312,7 @@ Every key, its default and bounds, and the validation are listed in [Config obje
 
 ## What is recorded
 
-Audit entries ([Audit log](/docs/observability/audit-log/#actions-recorded)) carry IDs, kinds and counts, never the text of a flag or a memory:
+Audit entries ([Audit log](/docs/observability/audit-log/#actions-recorded)) carry IDs, kinds and counts, a flag's `subject` (up to 200 characters, written by the model) and a saved memory's `topic`, never the text of a flag or a memory:
 
 | Action | When |
 |---|---|

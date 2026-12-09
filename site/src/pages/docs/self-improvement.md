@@ -48,7 +48,7 @@ A proposal is written by a session of kind `improve`. It runs no skill and needs
 | Lesson | A lesson learned from a maintainer's review of a pull request the skill produced | The review comment |
 | Pull request | A pull request of the skill that was closed without merging, merged only after a person pushed commits to it, or is open with a person's commits | The pull request |
 | Flag | An open [flag](/docs/knowledge/#flags) about the skill: its kind, what it says, the correction and how the run knew | The session |
-| Message to a session | A message a person sent a [session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) that the skill's subagent read, or that the session's orchestrator read while the skill was at work in it | The session |
+| Message to a session | A message a person sent a [session at work](/docs/surfaces/triggers/#talking-to-a-session-at-work) that the skill's subagent read, or that the orchestrator of a session the skill ran in read | The session |
 | Plan revision | A revision a person asked of a [plan](/docs/plan-first/) for the skill before it ran | The session |
 | Follow-up | A person's mention on one of the skill's pull requests that asked for more (a [follow-up](/docs/surfaces/triggers/#follow-ups); a failed check does not count) | The session |
 | Where runs struggled | From the skill's 20 newest runs: a run that used all its steps without finishing, or a run on a coding-agent CLI that took longer than its timeout; each reason the skill ran on kōjō's agent instead of its engine, with how often; and in one run, a command of `exec` that failed 3 times or more, with its first 200 characters, its exit code and the last line of its error output (at most 300 characters) | The session |
