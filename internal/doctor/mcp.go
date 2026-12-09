@@ -276,9 +276,9 @@ const certWarning = 14 * 24 * time.Hour
 //     the account the sign-in was made as, when the provider gave one.
 //
 // Dates are UTC. No secret of the login and nothing the server or a
-// provider said appears in the detail; the server's own names, and the
-// resolver's words with the names and hosts they hold, are cleaned and
-// bounded (clip, said).
+// provider said appears in the detail, but for an OAuth error code in the
+// resolver's words; the server's own names, and the resolver's words with
+// the names and hosts they hold, are cleaned and bounded (clip, said).
 func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (status, detail string) {
 	logins := p.logins()
 	if srv.URL == "" {
@@ -460,7 +460,8 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 	scrub := func(s string) string {
 		return mcplogin.Redact(s, append(secretsNow(), inURL...))
 	}
-	// The detail is fixed words, so nothing is taken out of it.
+	// The detail is fixed words, or the resolver's (mcplogin.Error), so
+	// nothing is taken out of it.
 	fail := func(what string, err error) ([]mcpclient.Tool, *mcplogin.Login, []string, string) {
 		attrs := []any{"server", name, "step", what, "error", clip(scrub(err.Error()))}
 		// The redirect's host is not in the error's text; it is here.
@@ -472,7 +473,11 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 		var status *mcpclient.StatusError
 		switch {
 		case errors.As(err, &le):
-			// The login failed at a request: the resolver logged why.
+			// The login failed at a request: the resolver logged why. Its
+			// words are not fixed: they may name a host a server or an
+			// authorization server chose, and an OAuth error code
+			// (mcplogin.Error), which doctor shows to an operator as they
+			// are, cleaned and bounded.
 			return nil, login, secretsNow(), clipTo(le.Msg, maxSaid)
 		case signsIn(login) && errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden):
 			// The token was sent and not taken (after a 401, the resolver
