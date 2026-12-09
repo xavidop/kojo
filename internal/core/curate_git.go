@@ -1068,13 +1068,14 @@ func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 }
 
 // closeKnowledge ends the approved proposal id whose pull request closed.
-// Merged, the operations it committed are applied in one ApplyCuration:
-// the memories its retire operations name retired with git:<path> (a
-// memory gone or retired since is left out), the flags they cite used, the
+// Merged, what planMerge decides is written in one ApplyCuration: the
+// memories its retire operations name retired with git:<path> (a memory
+// gone or retired since is left out), the flags they cite used, the
 // working set reviewed; the proposal is applied, or partly applied when an
-// operation was declined at approval. Closed unmerged, it is rejected and
-// nothing else changes. A proposal no longer approved is left alone. actor
-// is who merged it, when the event says.
+// operation was declined at approval or by planMerge (a merge into another
+// branch than the default one, a retire whose file did not merge). Closed
+// unmerged, it is rejected and nothing else changes. A proposal no longer
+// approved is left alone. actor is who merged it, when the event says.
 func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool, actor string) error {
 	ctx = context.WithoutCancel(ctx)
 	if !merged {
