@@ -742,20 +742,25 @@ func (e *Engine) decidedCurations(ctx context.Context, scope string) ([]store.Cu
 }
 
 // turnedDown returns the operations a person turned down in a proposal
-// they decided: every one of a rejected proposal, and of any other the
-// declined ones the person did not choose. One declined with a Note was
-// chosen, and declined because what it named had changed since it was
-// written (planApply): that is not a person's no, and the same operation
-// may be proposed again.
+// they decided: every one of a proposal rejected before it was approved
+// (they carry no decision), and of any other the declined ones without a
+// Note, which the approver did not choose or whose pull request was closed
+// unmerged. One applied at approval was not turned down when its pull
+// request closed later. One declined with a Note was chosen, and declined
+// because what it named had changed since it was written (planApply): that
+// is not a person's no, and the same operation may be proposed again. Each
+// carries the curator's own content and topic, not an approver's edit,
+// which later passes never read.
 func turnedDown(c store.Curation) []store.CurationOp {
-	if c.Status == store.CurationRejected {
-		return c.Operations
-	}
 	var out []store.CurationOp
 	for _, op := range c.Operations {
-		if op.Decision == store.OpDeclined && op.Note == "" {
-			out = append(out, op)
+		whole := op.Decision == "" && c.Status == store.CurationRejected
+		if !whole && (op.Decision != store.OpDeclined || op.Note != "") {
+			continue
 		}
+		op.Content, op.Topic = cmp.Or(op.Original, op.Content), cmp.Or(op.OriginalTopic, op.Topic)
+		op.EditedBy, op.Original, op.OriginalTopic = "", "", ""
+		out = append(out, op)
 	}
 	return out
 }

@@ -704,3 +704,37 @@ func TestDecidedCurations(t *testing.T) {
 	assert.Equal(t, []string{"dismiss ", "merge Deploys run ops/deploy.sh with the staging key.", "add A person rejected this proposal.",
 		"add Declined long ago."}, turned)
 }
+
+// A proposal rejected because its pull request closed unmerged turned down
+// only the operations that waited for it and those the approver declined:
+// not the ones applied at approval, nor one declined because what it named
+// had changed. What later passes see of an operation is the curator's own
+// text and topic, never an approver's edit.
+func TestTurnedDownIsWhatWasTurnedDown(t *testing.T) {
+	closed := store.Curation{Status: store.CurationRejected, Reason: knowledgeClosed, Operations: []store.CurationOp{
+		{ID: "op1", Op: store.OpDismiss, Flag: "flag_1", Reason: "Answered.", Decision: store.OpApplied},
+		{ID: "op2", Op: store.OpFile, Path: ".factory/memory/tests.md", Content: "Ana's words.", Original: "The curator's words.",
+			EditedBy: "ana@acme.test", Decision: store.OpDeclined},
+		{ID: "op3", Op: store.OpRetire, IDs: []string{"mem_1"}, Reason: "Stale.", Decision: store.OpDeclined,
+			Note: "mem_1 changed since the proposal was written"},
+		{ID: "op4", Op: store.OpAdd, Topic: "Ana's topic", OriginalTopic: "deploys", Content: "Deploys need the key.",
+			EditedBy: "ana@acme.test", Decision: store.OpDeclined},
+	}}
+	var got []string
+	for _, op := range turnedDown(closed) {
+		got = append(got, op.ID+" "+op.Topic+" "+op.Content)
+	}
+	assert.Equal(t, []string{"op2  The curator's words.", "op4 deploys Deploys need the key."}, got)
+
+	rejected := store.Curation{Status: store.CurationRejected, Operations: []store.CurationOp{
+		{ID: "op1", Op: store.OpAdd, Topic: "tests", Content: "The tests run with sh test.sh."},
+	}}
+	require.Len(t, turnedDown(rejected), 1, "a person's rejection turns down every operation")
+
+	ws := &workingSet{}
+	text := curatePromptText(&store.Curation{Scope: store.ScopeOrg}, ws, turnedDown(closed), "", curateCut{})
+	assert.Contains(t, text, "The curator's words.")
+	assert.NotContains(t, text, "Ana's")
+	assert.NotContains(t, text, "Answered.")
+	assert.NotContains(t, text, "Stale.")
+}
