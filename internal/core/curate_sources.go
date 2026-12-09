@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/models"
@@ -202,8 +203,8 @@ func (l *sourceLog) record(server, tool, text string) (ref string) {
 // save fails the call is not made, and nothing is counted. A failed call
 // is an error answer; a result is answered with its reference. Either is
 // cut to that room, and what was given is the room taken, except that an
-// answer cut to what the pass had left takes all of it: the model reads
-// the cut text, and the links an add may carry are read from it.
+// answer that leaves less than a character takes all of it: the model
+// reads the cut text, and the links an add may carry are read from it.
 func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *sourceLog, call models.ToolCall) any {
 	switch {
 	case read.calls >= curateSourceCalls:
@@ -233,13 +234,14 @@ func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *
 		text, _ = res["content"].(string)
 	}
 	given := clipRoom(text, room)
-	if len(given) < len(text) && room == left {
-		// Cut to what the pass had left: it takes all of it. The cut stops
-		// at a character boundary before its mark, and the byte or two it
-		// leaves would let every later call reach the server and give "".
+	read.bytes += len(given)
+	if curateSourceBytes-read.bytes < utf8.UTFMax {
+		// A cut stops at a character boundary before its mark, so one to
+		// what the pass had left, or a server's own cut at a max_result_bytes
+		// equal to it, leaves a byte or two: room in which any cut answer is
+		// its mark alone. The answer takes it, so no later call reaches a
+		// server for it.
 		read.bytes = curateSourceBytes
-	} else {
-		read.bytes += len(given)
 	}
 	text = given
 	// The checkpoint holds the whole room until the next one is written.

@@ -952,6 +952,35 @@ func TestAnAnswerCutToThePassRoomTakesAllOfIt(t *testing.T) {
 	assert.InDelta(t, core.CurateSourceBytes, checkpoint["curate_source_bytes"], 0, "the whole room")
 }
 
+// A server whose max_result_bytes is the room the pass has left cuts its
+// own answer at a character boundary before its mark, a byte or two short
+// of that room: the answer takes all of it, so no later call reaches a
+// server for a room that holds no character.
+func TestAnAnswerCutToItsServerAtThePassRoomTakesAllOfIt(t *testing.T) {
+	page := "ab" + strings.Repeat("日本語", 500<<10/9) // its cut ends 2 bytes short
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: page}})
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+`+sourceCalls(2)+`    - tool_calls:
+        - { name: submit_curation, input: { summary: "Nothing needs to change.", operations: [] } }
+`, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}, MaxResultBytes: core.CurateSourceBytes}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationNothing, p.Status, p.Note)
+
+	results := lastResults(t, gw.requests(core.CuratePurpose))
+	require.Len(t, results, 2)
+	content, _ := answerOf(t, string(results[0].Output))["content"].(string)
+	require.Less(t, len(content), core.CurateSourceBytes, "the server's own cut")
+	assert.JSONEq(t, `{"error": "no room is left for source results in this pass (400 KiB)"}`, string(results[1].Output))
+	assert.Equal(t, 1, l.called("get_issue"))
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, core.CurateSourceBytes, checkpoint["curate_source_bytes"], 0, "the whole room")
+}
+
 // An answer cut only to its server's max_result_bytes, with room to spare
 // in the pass, takes what it gave. A tool's error is "the tool failed: "
 // and up to max_result_bytes of the server's text, so kōjō cuts it again.
