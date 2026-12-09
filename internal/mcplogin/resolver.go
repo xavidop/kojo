@@ -7,8 +7,10 @@
 package mcplogin
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 
@@ -39,6 +41,11 @@ type Deps struct {
 	Dev bool
 	// TLSConfig is for tests, as mcpclient.Options.TLSConfig is.
 	TLSConfig *tls.Config
+	// Dial opens the sockets of a sign-in's requests once checkEndpoint and
+	// the address guard have let the address through, as
+	// mcpclient.Options.Dial does a session's. Only tests set it; nil is
+	// the guard's own dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Log is where failures are logged; nil discards them.
 	Log *slog.Logger
 	// OnRefresh is told the outcome of each refresh of a server's login.

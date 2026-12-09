@@ -77,9 +77,10 @@ func (r *Resolver) tokenClient(srv config.MCPServer) *http.Client {
 // origin (scheme, host and port) and on no other: one transport has it,
 // one has not, and each request takes the one its origin calls for. A
 // client_cert that does not resolve presents nothing; discover and
-// clientFor refuse it before any request.
+// clientFor refuse it before any request. Deps.Dial, when set, opens the
+// sockets of addresses the guard let through.
 func (r *Resolver) flowClient(srv config.MCPServer, limit int64) *http.Client {
-	o := mcpclient.Options{Dev: r.d.Dev, PrivateHosts: r.d.PrivateHosts, TLSConfig: r.d.TLSConfig}
+	o := mcpclient.Options{Dev: r.d.Dev, PrivateHosts: r.d.PrivateHosts, TLSConfig: r.d.TLSConfig, Dial: r.d.Dial}
 	plain := mcpclient.GuardedTransport(o)
 	// Each client has transports of its own: kept connections would stay
 	// open after the client is dropped.

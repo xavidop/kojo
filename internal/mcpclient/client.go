@@ -88,10 +88,14 @@ type Options struct {
 	// TLSConfig replaces the default TLS configuration, which trusts the
 	// system's roots. Only tests set it, to trust a test server.
 	TLSConfig *tls.Config
+	// Dial opens the connection to an address the guard has checked, in
+	// place of the guard's own dialer (which checks the address once more
+	// on the socket). Only tests set it, to see or refuse what would be
+	// dialled.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
-	// Test hooks.
+	// Test hook.
 	resolver func(ctx context.Context, host string) ([]net.IP, error)
-	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // withDefaults fills in Timeout and MaxResult.
@@ -294,7 +298,7 @@ func GuardedTransport(o Options) *http.Transport { return newTransport(o) }
 func newTransport(o Options) *http.Transport {
 	g := &guard{
 		resolve:      o.resolver,
-		dial:         o.dial,
+		dial:         o.Dial,
 		dev:          o.Dev || o.AllowPrivate,
 		privateHosts: o.PrivateHosts,
 		timeout:      10 * time.Second,
