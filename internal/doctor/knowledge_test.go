@@ -246,6 +246,14 @@ func TestKnowledgeCheckWarnsWithNoEmbedder(t *testing.T) {
 	// Curation off: no embedder is needed, nothing is said.
 	off := newKnowledgeRig(t)
 	assert.False(t, hasLine(knowledgeLines(off.run(doctor.Deps{})), "knowledge", doctor.Warn, "near duplicates"))
+
+	// Only a repository curates: the warning is said all the same.
+	repo := newKnowledgeRig(t)
+	repo.repos(t, kApi)
+	repo.put(t, store.RepoScope(kApi), config.ObjKnowledge, config.KnowledgeSettings{Curate: config.CurateSettings{
+		Enabled: ptr(true), Notify: "slack:C1"}})
+	lines = knowledgeLines(repo.run(doctor.Deps{Chats: map[string]chat.Adapter{"slack": tokenChat{name: "slack"}}}))
+	assert.True(t, hasLine(lines, "knowledge", doctor.Warn, "near duplicates are found by text only"), "%v", lines)
 }
 
 func TestKnowledgeCheckWarnsForAChatSurfaceThatIsNotConfigured(t *testing.T) {
@@ -258,6 +266,7 @@ func TestKnowledgeCheckWarnsForAChatSurfaceThatIsNotConfigured(t *testing.T) {
 	lines := knowledgeLines(g.run(doctor.Deps{Boot: boot, Chats: map[string]chat.Adapter{
 		"slack": tokenChat{name: "slack"}, "discord": tokenChat{name: "discord"}}}))
 	assert.True(t, hasLine(lines, "knowledge", doctor.OK, "scope(s) curated"), "%v", lines)
+	assert.False(t, hasLine(lines, "knowledge", doctor.Warn, "is not configured"), "teams:C1 is a channel on slack: %v", lines)
 
 	// A surface that is named and absent.
 	g.put(t, store.ScopeOrg, config.ObjKnowledge, config.KnowledgeSettings{Curate: config.CurateSettings{

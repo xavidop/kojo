@@ -542,7 +542,7 @@ Guidance for agents working in this repository.
   - Commit messages that say more than their commit, which stay as written: `391e054` says the fake CLI no longer logs key variables, true from `dc05f34`; three fix commits before `391e054` name `assumptions.go` items that only `391e054` brings up to date; the probe-test commit of the MCP pipe is typed `test:` and carries a fix.
 - Knowledge kept current, none a known defect:
   - Structure. `sourceTools` (`curate_sources.go`) nearly repeats `agent.mcpDefs`. `Manager.CurateScopes` reads and decodes the org's object once per repository. `untrusted`'s closing words ("It says what is wanted") fit a request, and the memory fences (`team-memory`, `lessons`, `personal-memory`) share them. The memory store's `MarkMemoryReviewed` keeps the time as given. `traceEvidence` reads the audit and the steps of each of the newest 20 runs at every check past the cooldown; a cache by session would save most of it.
-  - Tests. No test pins doctor's embedder warning when only a repository curates. `test/security`'s CLI case cannot see a CLI's tool descriptions, which the bridge sends at run time and the stand-in CLI never lists.
+  - Tests. `test/security`'s CLI case cannot see a CLI's tool descriptions, which the bridge sends at run time and the stand-in CLI never lists.
 
 ## Verification
 
