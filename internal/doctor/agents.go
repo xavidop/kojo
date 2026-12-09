@@ -305,8 +305,10 @@ func probeModels(ctx context.Context, boot *config.Boot, engine, baseURL string,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		slog.Warn("doctor: model list request failed", "engine", engine, "error", redact(clip(unwrap(err)), secret))
-		return Fail, "the model list " + redact(clip(origin+path), secret) + " is unreachable: " + failureKind(err)
+		// The key is taken out before the cut, which could leave a part
+		// of it that no scrub finds.
+		slog.Warn("doctor: model list request failed", "engine", engine, "error", clip(redact(unwrap(err), secret)))
+		return Fail, "the model list " + clip(redact(origin+path, secret)) + " is unreachable: " + failureKind(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// The body may echo the key; it is read away and never shown.

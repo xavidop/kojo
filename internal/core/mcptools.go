@@ -336,23 +336,27 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 		// A server may write what it was sent (a credential, a token of
 		// its login) into its listing: every text of it is scrubbed of
 		// those secrets before it is kept or shown, after the dial, when
-		// the login is known.
+		// the login is known, and whole, as it would be shown, before it
+		// is cut: a part of a secret is not a secret scrub finds.
 		secrets := m.secrets(srv)
 		scrub := func(s string) string { return mcplogin.Redact(s, secrets) }
 		for _, t := range tools {
 			if !srv.Allows(t.Name) {
 				continue
 			}
+			// The name the model would get: a secret may straddle the
+			// join of the server's name and the tool's.
 			name := srv.Name + mcpSep + t.Name
+			shown := scrub(name)
 			switch {
-			case scrub(t.Name) != t.Name:
-				notes = append(notes, fmt.Sprintf("%s: left out, its name holds a secret of the server's credential or login", clipStep(scrub(name))))
+			case shown != name:
+				notes = append(notes, fmt.Sprintf("%s: left out, its name holds a secret of the server's credential or login", clipStep(shown)))
 				continue
 			case len(name) > maxToolName:
-				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(name), maxToolName))
+				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(shown), maxToolName))
 				continue
 			case !toolNameRE.MatchString(t.Name):
-				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(name)))
+				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(shown)))
 				continue
 			}
 			schema, args := toolSchema(t.InputSchema, scrub)
@@ -431,9 +435,9 @@ var (
 // stays in it. The descriptions of the arguments come back as lines,
 // "<path>: <text>", for the fenced description. The schema is nil (any
 // object) when the server gave none that reads as an object's. scrub takes
-// the server's secrets out of a text: an argument's description is
-// scrubbed, and an argument whose name, or an enum value that, scrub
-// changes is left out.
+// the server's secrets out of a text: an argument's line is scrubbed
+// whole, path included, before it is cut, and an argument whose name, or
+// an enum value that, scrub changes is left out.
 func toolSchema(raw json.RawMessage, scrub func(string) string) (map[string]any, []string) {
 	var s map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s["type"] != "object" {
@@ -449,7 +453,9 @@ func schemaNode(n map[string]any, path string, depth int, scrub func(string) str
 	out := map[string]any{}
 	if d, ok := n["description"].(string); ok && path != "" {
 		if d = strings.Join(strings.Fields(d), " "); d != "" {
-			*args = append(*args, clipBytes(path+": "+scrub(d), maxArgNote))
+			// Scrubbed as one line before the cut: a secret may straddle
+			// the dots that join the names of its path.
+			*args = append(*args, clipBytes(scrub(path+": "+d), maxArgNote))
 		}
 	}
 	if depth >= maxSchemaDepth {
@@ -573,7 +579,7 @@ func (m *mcpSet) call(ctx context.Context, parent, name string, args json.RawMes
 		// What the listing left out (a name too long or with other
 		// characters, a server that did not answer) was never offered:
 		// a model naming it anyway is refused as for a tool not listed.
-		outcome, err = mcpRefused, fmt.Errorf("tool %s is not offered: the MCP server %s did not list it, or kōjō left it out of the listing", clipBytes(tool, maxToolName), server)
+		outcome, err = mcpRefused, fmt.Errorf("tool %s is not offered: the MCP server %s did not list it, or kōjō left it out of the listing", clipBytes(m.redact(srv, tool), maxToolName), server)
 	case m.dry:
 		res, outcome, err = m.cannedCall(server, tool)
 	default:

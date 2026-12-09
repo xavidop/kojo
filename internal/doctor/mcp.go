@@ -332,7 +332,7 @@ func CheckMCPServer(ctx context.Context, p MCPProbe, name string, srv config.MCP
 	var missing []string
 	for _, want := range srv.Tools {
 		if want != "*" && !slices.Contains(have, want) {
-			missing = append(missing, mcplogin.Redact(clip(want), secrets))
+			missing = append(missing, clip(mcplogin.Redact(want, secrets)))
 		}
 	}
 	if len(missing) > 0 {

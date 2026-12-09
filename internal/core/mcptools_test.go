@@ -546,6 +546,37 @@ func TestAToolLeftOutOfTheListingIsNotCallable(t *testing.T) {
 	assert.Equal(t, "refused", audit[0]["outcome"])
 }
 
+// A tool the listing does not offer is refused with its name scrubbed and
+// then cut to the 64 characters a name may have: a credential that
+// straddles the 64th character is in neither the step's error nor the
+// tool error the model gets. The call's own name is the model's words, as
+// its turn holds them.
+func TestARefusedToolsNameIsScrubbedBeforeItIsCut(t *testing.T) {
+	tool := strings.Repeat("a", 50) + linearSecret
+	l := newLinearServer(t)
+	h, mw := mcpHarness(t, `
+- purpose: subagent:read-linear
+  turns:
+    - tool_calls:
+        - { name: linear__`+tool+`, input: {} }
+    - text: "It is not there."
+`, l, config.MCPServer{Tools: []string{"*"}, Skills: []string{"*"}})
+
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	steps := toolSteps(h, id, "linear__"+tool)
+	require.Len(t, steps, 1)
+	assert.Contains(t, steps[0].Error, "tool "+strings.Repeat("a", 50)+"[redacted] is not offered")
+	assert.NotContains(t, steps[0].Error, "lin_api", "no part of the credential is in the step's error")
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 2)
+	result := toolResult(reqs[1], "linear__"+tool)
+	assert.Contains(t, result, "[redacted] is not offered")
+	assert.NotContains(t, result, "lin_api", "nor in the tool error the model gets")
+}
+
 // A server that forgot the session answers the client's next request with
 // a 404 (sdk.ErrSessionMissing), and the session stays unusable: the run's
 // connection is made again once, and the call goes through.

@@ -659,6 +659,31 @@ func TestDoctorClipsTheEngineHostItRefuses(t *testing.T) {
 	}
 }
 
+// The engine probe's detail and log line take the key out of what they
+// quote before they cut it: an API host that holds the key where the cut
+// falls (an admin's base_url, allowed by the credential's hosts) leaves no
+// part of it in either. The lookup is refused: nothing leaves the machine.
+func TestDoctorScrubsTheEngineProbeBeforeItCuts(t *testing.T) {
+	recordLookups(t)
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	boot := devBoot(map[string]config.NamedCredential{"k": {Value: testKey, Hosts: []string{"*.example"}}})
+	// The key starts at the 194th character of the address the detail
+	// quotes ("https://" and the host), and of the error the log line
+	// quotes ("resolve " and the host): both are cut at 200.
+	label := strings.Repeat("a", 63) + "."
+	base := "https://" + label + label + strings.Repeat("a", 56) + "." + testKey + ".example"
+	engine := config.EngineConfig{Credential: "k", Model: "claude-opus-5-5", BaseURL: base, Price: price}
+	s, d := doctor.CheckEngine(context.Background(), boot, "claude-code", engine)
+	assert.Equal(t, doctor.Fail, s, d)
+	assert.Contains(t, d, "is unreachable")
+	assert.NotContains(t, d, "sk-test", "no part of the key is in the detail")
+	require.Contains(t, log.String(), "model list request failed")
+	assert.NotContains(t, log.String(), "sk-test", "nor in the log")
+}
+
 // A detail built from the resolver's words is one line, holds no control
 // or format character, and is bounded, whatever kojo.yaml or an
 // authorization server put in those words: a cert_file with a newline, a

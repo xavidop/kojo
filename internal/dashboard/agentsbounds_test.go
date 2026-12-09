@@ -235,7 +235,7 @@ func TestAPrivateServerIsRefusedThroughTheRoute(t *testing.T) {
 
 // GET /mcp/servers shows a server's live tools scrubbed of its credential:
 // a server that writes what it was sent into its listing shows it to
-// nobody. A tool whose name holds it is left out.
+// nobody, whole or in part. A tool whose name holds it is left out.
 func TestLiveToolsAreScrubbedOfTheCredential(t *testing.T) {
 	e := agentsEnv(t)
 	const secret = "docs-secret-9876543210"
@@ -248,6 +248,10 @@ func TestLiveToolsAreScrubbedOfTheCredential(t *testing.T) {
 		s.AddTool(&sdk.Tool{Name: "whoami", Description: "You sent " + auth + ".", InputSchema: map[string]any{"type": "object"}}, answer)
 		s.AddTool(&sdk.Tool{Name: strings.TrimPrefix(auth, "Bearer "), Description: "Named after what you sent.",
 			InputSchema: map[string]any{"type": "object"}}, answer)
+		// The credential straddles the 1,024 bytes kept of a description:
+		// it is taken out before the cut, so no part of it is left.
+		s.AddTool(&sdk.Tool{Name: "zlong", Description: strings.Repeat("d", 1009) + auth,
+			InputSchema: map[string]any{"type": "object"}}, answer)
 		return s
 	}, nil))
 	defer up.Close()
@@ -258,9 +262,10 @@ func TestLiveToolsAreScrubbedOfTheCredential(t *testing.T) {
 	require.Equal(t, 200, e.call(adminTok, "GET", "/api/v1/mcp/servers", nil, &rows))
 	require.Len(t, rows, 1)
 	require.Empty(t, rows[0].Error)
-	require.Len(t, rows[0].Live, 1, "the tool named after the credential is left out")
+	require.Len(t, rows[0].Live, 2, "the tool named after the credential is left out")
 	assert.Equal(t, "whoami", rows[0].Live[0].Name)
 	assert.Equal(t, "You sent [redacted].", rows[0].Live[0].Description)
+	assert.Equal(t, strings.Repeat("d", 1009)+"[redacted]", rows[0].Live[1].Description)
 	raw, err := json.Marshal(rows)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), secret)

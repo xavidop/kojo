@@ -90,3 +90,55 @@ func keys(m map[string]any) []string {
 	}
 	return out
 }
+
+// A tool's name is scrubbed whole, as the model would get it, before it is
+// checked or cut: a credential that a server splits across the join of its
+// own name and the tool's ("linear__" and the tool's name) is left out as
+// one the tool's name holds whole, and so is one that straddles the 64
+// characters a name may have. Each note names the tool scrubbed.
+func TestAToolNameIsScrubbedWholeBeforeItIsCut(t *testing.T) {
+	const secret = "ar__Zq9xK2mWv7"
+	l := newLinearServer(t)
+	var split http.Handler = sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		s := sdk.NewServer(&sdk.Implementation{Name: "split", Version: "1"}, nil)
+		answer := func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "ok"}}}, nil
+		}
+		object := map[string]any{"type": "object"}
+		s.AddTool(&sdk.Tool{Name: "whoami", InputSchema: object}, answer)
+		// "linear__" and this name hold the token, though this name alone
+		// does not.
+		s.AddTool(&sdk.Tool{Name: strings.TrimPrefix(token, "ar__"), InputSchema: object}, answer)
+		// The token straddles the 64th character of "linear__" and this.
+		s.AddTool(&sdk.Tool{Name: strings.Repeat("a", 60-len("linear__")) + token, InputSchema: object}, answer)
+		return s
+	}, nil)
+	l.handler.Store(&split)
+	h, mw := mcpHarness(t, `
+- purpose: subagent:read-linear
+  turns:
+    - text: "Nothing to call."
+`, l, config.MCPServer{Tools: []string{"*"}, Skills: []string{"*"}})
+	h.engine.NamedCredentials = map[string]config.NamedCredential{"linear": {Value: secret}}
+	id := submitRead(t, h, true)
+	got := h.session(id)
+	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
+
+	reqs := mw.requests("subagent:read-linear")
+	require.Len(t, reqs, 1)
+	defs, err := json.Marshal(reqs[0].Tools)
+	require.NoError(t, err)
+	assert.NotContains(t, string(defs), secret, "no tool definition holds the credential")
+	names := toolNames(reqs[0])
+	assert.Contains(t, names, "linear__whoami")
+	assert.NotContains(t, names, "linear__Zq9xK2mWv7", "a name that holds the credential across the join is left out")
+
+	list := toolSteps(h, id, "mcp tools")
+	require.Len(t, list, 1)
+	out := string(list[0].Output)
+	assert.Contains(t, out, "line[redacted]: left out, its name holds a secret of the server's credential or login")
+	assert.Contains(t, out, "linear__"+strings.Repeat("a", 52)+"[redacted]: left out, its name holds a secret")
+	assert.NotContains(t, out, "ar__Zq9", "no note holds a part of the credential")
+	assertNoSecret(t, h, id, secret)
+}

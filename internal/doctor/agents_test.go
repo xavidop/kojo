@@ -487,6 +487,21 @@ func TestDoctorMCPRedirectFailsInFixedWords(t *testing.T) {
 	assert.Nil(t, gotAuth.Load(), "the credential did not reach the redirect target")
 }
 
+// A tool settings/mcp lists and the server does not offer is named in the
+// detail scrubbed of the credential and then cut: a credential that
+// straddles the 200th character of the name leaves no part of it there.
+func TestDoctorScrubsAMissingToolBeforeItCutsIt(t *testing.T) {
+	var auth atomic.Value
+	srv := mcpServer(t, &auth, "search")
+	boot := &config.Boot{Dev: true, Credentials: map[string]config.NamedCredential{"docs": {Value: testKey}}}
+	want := strings.Repeat("a", 190) + testKey
+	s, d := doctor.CheckMCPServer(context.Background(), doctor.MCPProbe{Boot: boot}, "x",
+		config.MCPServer{URL: srv.URL, Credential: "docs", Tools: []string{"search", want}})
+	assert.Equal(t, doctor.Fail, s)
+	assert.Equal(t, "the server does not offer "+strings.Repeat("a", 190)+"[redacted] (it offers 1 tools)", d)
+	assert.NotContains(t, d, "sk-test")
+}
+
 // conns counts the connections a server accepted: a refused probe opens none.
 func conns(srv *httptest.Server) *atomic.Int32 {
 	var n atomic.Int32
