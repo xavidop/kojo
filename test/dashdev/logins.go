@@ -91,8 +91,9 @@ func demoCredentials(fakeHost string) map[string]config.NamedCredential {
 
 // seed declares the org's servers that sign in with OAuth at the fake and
 // makes their logins as the demo's admin would, in process: tracker
-// connected, crm not connected, wiki needing a new sign-in, and the login
-// of jira, a server removed since, which is a login without a server.
+// connected and with a note, crm not connected, wiki needing a new
+// sign-in, and the login of jira, a server removed since, which is a login
+// without a server.
 func (d *loginDemo) seed(ctx context.Context, cfg *config.Manager, st store.Store, logins *mcplogin.Resolver) error {
 	servers := maps.Clone(cfg.Snapshot("").MCP.Servers)
 	if servers == nil {
@@ -122,8 +123,14 @@ func (d *loginDemo) seed(ctx context.Context, cfg *config.Manager, st store.Stor
 		return err
 	}
 	delete(servers, "jira")
-	_, err := cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: servers}, "ana@acme.test", "jira's tools come from tracker now")
-	return err
+	if _, err := cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: servers}, "ana@acme.test", "jira's tools come from tracker now"); err != nil {
+		return err
+	}
+	// A note on the connected server, so Settings › MCP servers shows a
+	// login and a written note on one server.
+	return st.AddMemory(ctx, &store.Memory{Kind: store.MemorySource, Server: "tracker", Topic: "Tracker",
+		Source: "user:ana@acme.test", CreatedAt: now.Add(-3 * 24 * time.Hour),
+		Content: "Tracker is the support team's queue, read as the account kōjō signed in with. Engineering's issues are in Linear: trust Linear when the two differ."})
 }
 
 // connect signs in to the org's server called name as demoAdmin: Begin,

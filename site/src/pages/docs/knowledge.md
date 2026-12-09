@@ -214,8 +214,8 @@ A note on a source is a team memory of kind `source` about one MCP server: what 
 - **In git.** For a repository that keeps its knowledge in git, a note is the file `.factory/memory/sources/<server>.md` of the default branch. The Sources tab shows it read-only with its path, and writing a note there through the API is refused (409): change the file with a pull request.
 
 <figure>
-  <img src="/screenshots/dashboard-knowledge-sources.webp" alt="The Memory page on its Sources tab for the organization: the servers docs (a command server) and linear (a URL server), each with its note, who added it and when, and an Edit the note button." width="2000" height="1265" loading="lazy" />
-  <figcaption>The organization's notes on its two MCP servers.</figcaption>
+  <img src="/screenshots/dashboard-knowledge-sources.webp" alt="The Memory page on its Sources tab for the organization: its five MCP servers in name order. docs (a command server), linear and tracker (URL servers) each with its note, who added it and when, and an Edit the note button; crm and wiki (URL servers) with No note and a Write a note button." width="2000" height="1265" loading="lazy" />
+  <figcaption>The organization's MCP servers: three with a note, two without.</figcaption>
 </figure>
 
 A skill offered a server's tools is given that server's notes: the organization's, then the repository's (a repository's file in place of its row), each under a heading that names the server and the scope, inside a fence of its own with a line that says the notes are data. Each note is cut at 2,000 bytes, a file at 8 KiB, and the notes of one run together are at most 24 KiB: from the first note that does not fit, the rest are left out, and one line after the fence says `Notes on <servers> were left out for room.` A skill whose server's `skills` list leaves it out is not offered the server and gets none of its notes. kōjō's agent gets the notes at the end of its system text; a CLI in its task, never in its own system file. A dry run gets none. `memory_search` never returns a note, and a subagent's first memories never include one.
