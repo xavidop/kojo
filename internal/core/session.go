@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -644,6 +645,23 @@ func untrusted(label, text string) string {
 // text inside is: for text from outside that is not a user's request, such
 // as an MCP server's description of its tools.
 func fence(label, text, note string) string {
-	tok := store.NewID("x")[2:14]
+	tok := fenceToken()
 	return fmt.Sprintf("<%s-%s>\n%s\n</%s-%s>\n(%s)", label, tok, strings.TrimSpace(text), label, tok, note)
+}
+
+// fenceAlphabet is the alphabet of a fence's token: lower-case Crockford
+// base32, the alphabet of kōjō's IDs, which every reader of a fence takes.
+const fenceAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// fenceToken draws a fence's token from crypto/rand, one draw per fence: 12
+// characters of 5 bits each, 60 bits. crypto/rand.Read does not return an
+// error; when the system's generator cannot be read it stops the program,
+// so a token is never empty or the same for every fence.
+func fenceToken() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	for i := range b {
+		b[i] = fenceAlphabet[b[i]&31]
+	}
+	return string(b[:])
 }
