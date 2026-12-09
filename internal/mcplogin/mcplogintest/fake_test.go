@@ -1041,10 +1041,20 @@ func TestAccessTTL(t *testing.T) {
 	tok := signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams))
 	assert.EqualValues(t, 3, tok.Extra("expires_in"), "rounded up to whole seconds")
 	assert.Equal(t, http.StatusOK, mcp(t, f, tok.AccessToken).status)
+
+	// SetAccessTTL changes the tokens issued from then on, rounded as the
+	// option is; 0 is an hour.
+	f.SetAccessTTL(time.Hour + 1500*time.Millisecond)
+	longer := signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams))
+	assert.EqualValues(t, 3602, longer.Extra("expires_in"))
+	f.SetAccessTTL(0)
+	assert.EqualValues(t, 3600, signIn(t, f, config(f, e, "kojo", "", oauth2.AuthStyleInParams)).Extra("expires_in"))
+
 	// tok.Expiry counts from when the answer arrived, after the fake's
-	// clock started.
+	// clock started. A token issued before SetAccessTTL keeps its lifetime.
 	time.Sleep(time.Until(tok.Expiry) + 100*time.Millisecond)
 	assert.Equal(t, http.StatusUnauthorized, mcp(t, f, tok.AccessToken).status)
+	assert.Equal(t, http.StatusOK, mcp(t, f, longer.AccessToken).status)
 }
 
 func TestEcho(t *testing.T) {
