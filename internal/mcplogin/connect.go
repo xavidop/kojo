@@ -58,6 +58,13 @@ type Started struct {
 // one of the Result constants.
 type Finished struct {
 	Scope, Server, Result string
+	// KeepFlow is true when the callback was not the attempt's own (another
+	// admin, nobody signed in, a state that is not the cookie's): the
+	// attempt is left as it was, so the flow's cookie stays for its own
+	// callback. Any site can send a browser to the callback with a state
+	// of its own, and an older Connect's callback can come back after a
+	// newer one began.
+	KeepFlow bool
 }
 
 // The results of a callback (Finished.Result).
@@ -494,16 +501,21 @@ func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, 
 		return Finished{Result: ResultExpired}
 	}
 	done := func(result string) Finished { return Finished{Scope: f.Scope, Server: f.Server, Result: result} }
+	stray := func(result string) Finished {
+		d := done(result)
+		d.KeepFlow = true
+		return d
+	}
 	who256 := sha256.Sum256([]byte(who.Subject))
 	switch {
 	case r.d.Now().UnixMilli() >= f.Expires:
 		return done(ResultExpired)
 	case who.Subject == "" || subtle.ConstantTimeCompare(who256[:], f.Person) != 1:
 		r.d.Log.Warn("mcp login: a sign-in came back to another admin, or to nobody signed in", "server", f.Server, "scope", f.Scope)
-		return done(ResultOtherAdmin)
+		return stray(ResultOtherAdmin)
 	case subtle.ConstantTimeCompare([]byte(f.State), []byte(query.Get("state"))) != 1:
 		r.d.Log.Warn("mcp login: a sign-in came back with a state that is not its own", "server", f.Server, "scope", f.Scope)
-		return done(ResultState)
+		return stray(ResultState)
 	case query.Has("error"):
 		code := query.Get("error")
 		if !codePattern.MatchString(code) {
