@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -41,10 +42,11 @@ const runbookAnswer = "Issue 7: the app crashes on save. The runbook: " + runboo
 const sourceAbout = "Incidents and their runbooks: look an issue up by its number."
 
 // sourceTool is a tool of a test source: it answers text, or what answer
-// gives when it is set.
+// gives when it is set, as a result or, with isError, as the tool's error.
 type sourceTool struct {
-	text   string
-	answer func(ctx context.Context) string
+	text    string
+	answer  func(ctx context.Context) string
+	isError bool
 }
 
 // newSource is newLinearServer serving the tools given in place of
@@ -63,7 +65,7 @@ func newSource(t *testing.T, tools map[string]sourceTool) *linearServer {
 				if tool.answer != nil {
 					text = tool.answer(ctx)
 				}
-				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}}, nil, nil
+				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}, IsError: tool.isError}, nil, nil
 			})
 	}
 	mcp := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
@@ -827,8 +829,10 @@ func TestAnUnrecordedSourceCallIsNotCountedAfterARestart(t *testing.T) {
 // bigPage is a source's answer of 150 KiB of text that ends with a link.
 var bigPage = strings.Repeat("x", 150<<10) + " " + runbookLink
 
-func bigSource(t *testing.T) (*linearServer, map[string]config.MCPServer, []config.CurateSource) {
-	l := newSource(t, map[string]sourceTool{"get_issue": {text: bigPage}})
+// bigSource is a source whose get_issue answers page, with room in its
+// max_result_bytes for a page of 150 KiB.
+func bigSource(t *testing.T, page string) (*linearServer, map[string]config.MCPServer, []config.CurateSource) {
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: page}})
 	return l, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}, MaxResultBytes: 200 << 10}},
 		[]config.CurateSource{{Server: "linear", About: sourceAbout}}
 }
@@ -837,7 +841,7 @@ func bigSource(t *testing.T) (*linearServer, map[string]config.MCPServer, []conf
 // is given: the one that crosses the bound is cut, and a call after it
 // reaches no server and does not count.
 func TestSourceResultsAreBoundedForThePass(t *testing.T) {
-	l, servers, sources := bigSource(t)
+	l, servers, sources := bigSource(t, bigPage)
 	h, gw := sourceHarness(t, `
 - purpose: curate
   turns:
@@ -884,10 +888,67 @@ func TestSourceResultsAreBoundedForThePass(t *testing.T) {
 	assert.Contains(t, p.Note, "operation 2 (add): kept without its url, which no source it cites gave")
 }
 
+// An answer cut to the room the pass had left takes all of it. A cut stops
+// at a character boundary before its mark, so a page of three-byte
+// characters cut to 102,400 bytes is 102,399: the byte left over would
+// otherwise let every later call reach the server and give the model "",
+// with a reference, until the 40 calls were spent.
+func TestAnAnswerCutToThePassRoomTakesAllOfIt(t *testing.T) {
+	page := strings.Repeat("日本語", 150<<10/9) // 153,594 bytes
+	l, servers, sources := bigSource(t, page)
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+`+sourceCalls(5)+`    - tool_calls:
+        - { name: submit_curation, input: { summary: "Nothing needs to change.", operations: [] } }
+`, servers, sources, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationNothing, p.Status, p.Note)
+
+	results := lastResults(t, gw.requests(core.CuratePurpose))
+	require.Len(t, results, 5)
+	cut := answerOf(t, string(results[2].Output))
+	assert.Equal(t, "S3", cut["ref"])
+	content, _ := cut["content"].(string)
+	assert.Equal(t, core.CurateSourceBytes-2*len(page)-1, len(content), "cut on a character boundary, the mark included")
+	assert.True(t, utf8.ValidString(content))
+	assert.True(t, strings.HasSuffix(content, "日本…"), "and marked as cut")
+	for _, r := range results[3:] {
+		assert.JSONEq(t, `{"error": "no room is left for source results in this pass (400 KiB)"}`, string(r.Output))
+	}
+	assert.Equal(t, 3, l.called("get_issue"), "no call after the cut reaches the server")
+	assert.Len(t, toolSteps(h, p.SessionID, "linear__get_issue"), 3)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, 3, checkpoint["curate_source_calls"], 0)
+	assert.InDelta(t, core.CurateSourceBytes, checkpoint["curate_source_bytes"], 0, "the whole room")
+}
+
+// An answer cut only to its server's max_result_bytes, with room to spare
+// in the pass, takes what it gave. A tool's error is "the tool failed: "
+// and up to max_result_bytes of the server's text, so kōjō cuts it again.
+func TestAnAnswerCutToItsServerTakesWhatItGave(t *testing.T) {
+	page := strings.Repeat("日本語", 8<<10/9)
+	l := newSource(t, map[string]sourceTool{"get_issue": {text: page, isError: true}})
+	h, gw := sourceHarness(t, readOnce, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Tools: []string{"*"}, MaxResultBytes: 4096}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationNothing, p.Status, p.Note)
+
+	msg, _ := answerOf(t, toolResult(gw.requests(core.CuratePurpose)[1], "linear__get_issue"))["error"].(string)
+	require.True(t, strings.HasPrefix(msg, "the tool failed: "), msg)
+	assert.True(t, strings.HasSuffix(msg, "…"), "cut to the server's 4,096 bytes")
+	assert.LessOrEqual(t, len(msg), 4096)
+	var checkpoint map[string]any
+	require.NoError(t, json.Unmarshal(h.session(p.SessionID).Checkpoint, &checkpoint))
+	assert.InDelta(t, len(msg), checkpoint["curate_source_bytes"], 0, "what was given, not the pass's room")
+}
+
 // A session that stops comes back with the room it had left, not a second
 // 400 KiB.
 func TestSourceRoomCountsAcrossARestart(t *testing.T) {
-	l, servers, sources := bigSource(t)
+	l, servers, sources := bigSource(t, bigPage)
 	h, gw := sourceHarness(t, `
 - purpose: curate
   turns:

@@ -33,9 +33,14 @@ const curateSourceCalls = 40
 const curateSourceLinks = 50
 
 // curateSourceBytes bounds what the source calls of one pass give the model
-// together, results and errors, so that a pass that reads a lot does not
-// outgrow the model's context and fail at the provider with its work
-// lost. Forty results at the default max_result_bytes would be 2.5 MiB.
+// together, so that a pass that reads a lot does not outgrow the model's
+// context and fail at the provider with its work lost. Forty results at the
+// default max_result_bytes would be 2.5 MiB. It counts the bytes of the
+// answers' text, results and errors alike, as every max_result_bytes in
+// kōjō does. The model reads that text as JSON, which can be larger: up to
+// six times for a text of "<", ">", "&" or control characters other than
+// newline, tab, carriage return, backspace and form feed, each of which
+// json.Marshal writes as \u00XX.
 const curateSourceBytes = 400 << 10
 
 // Answers to a source call that reaches no server and is not counted.
@@ -193,7 +198,8 @@ func (l *sourceLog) record(server, tool, text string) (ref string) {
 // before the next checkpoint, comes back with both still taken. When that
 // save fails the call is not made, and nothing is counted. A failed call
 // is an error answer; a result is answered with its reference. Either is
-// cut to that room, and what was given is the room taken: the model reads
+// cut to that room, and what was given is the room taken, except that an
+// answer cut to what the pass had left takes all of it: the model reads
 // the cut text, and the links an add may carry are read from it.
 func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *sourceLog, call models.ToolCall) any {
 	switch {
@@ -203,7 +209,8 @@ func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *
 		return map[string]any{"error": fmt.Sprintf("no room is left for source results in this pass (%d KiB)", curateSourceBytes>>10)}
 	}
 	server, tool, _ := strings.Cut(call.Name, mcpSep)
-	room := curateSourceBytes - read.bytes
+	left := curateSourceBytes - read.bytes
+	room := left
 	if srv, ok := set.byName[server]; ok {
 		room = min(room, srv.MaxResult())
 	}
@@ -222,8 +229,16 @@ func (r *run) readSource(ctx context.Context, parent string, set *mcpSet, read *
 		res, _ := out.(map[string]any)
 		text, _ = res["content"].(string)
 	}
-	text = clipRoom(text, room)
-	read.bytes += len(text)
+	given := clipRoom(text, room)
+	if len(given) < len(text) && room == left {
+		// Cut to what the pass had left: it takes all of it. The cut stops
+		// at a character boundary before its mark, and the byte or two it
+		// leaves would let every later call reach the server and give "".
+		read.bytes = curateSourceBytes
+	} else {
+		read.bytes += len(given)
+	}
+	text = given
 	// The checkpoint holds the whole room until the next one is written.
 	r.st.CurateSourceBytes = read.bytes
 	if err != nil {
