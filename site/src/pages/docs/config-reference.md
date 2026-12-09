@@ -210,7 +210,7 @@ telemetry:
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
 | `secrets` | object | Secrets is the key kōjō seals stored secrets with: the tokens an OAuth sign-in to an MCP server gives. Only that sign-in needs it. |
-| `credentials` | map of objects | Credentials are API keys by name, for kits and agent engines to name. kojo-proxy sets them on the way out; a sandbox sees a placeholder. A name may not be a configured forge's. |
+| `credentials` | map of objects | Credentials are named secrets, or ways to get one, for kits, agent engines, plugins and MCP servers to name. A credential's type says which of them may: a header credential goes to any of them and a basic one to all but an engine, and kojo-proxy sets those on a sandbox's requests, where the sandbox sees a placeholder; the other types are for url MCP servers, which kōjō dials from its own process. A name may not be a configured forge's. |
 | `mcp` | object | MCP is what the deployment allows MCP servers to reach. |
 | `models` | object |  |
 | `sandbox` | object |  |
@@ -650,7 +650,7 @@ secrets:
 | `client_id` | string | ClientID is an oauth_client's client ID; Value is its secret. |
 | `token_hosts` | list of strings | TokenHosts are the only hosts an oauth_client's secret may be sent to (its token and revocation endpoints), written as hosts are. Required for that type. Hosts are then the MCP servers its tokens may go to. |
 
-API keys by name. A kit, an agent engine or an MCP server names one, and kojo-proxy sets it on requests to the hosts that kit, engine or server names; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it the key goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
+API keys by name: credentials of type `header`, the default (the other types are in the next example). A kit, an agent engine, a plugin or an MCP server names one. kojo-proxy sets it on a sandbox's requests to the hosts that kit, engine, plugin or local MCP server names, and the sandbox sees a placeholder, never the key; kōjō sets it itself on a `url` MCP server's requests. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it a `header` credential goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
 
 ```yaml
 credentials:

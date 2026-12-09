@@ -195,7 +195,7 @@
             "$ref": "#/$defs/NamedCredential"
           },
           "type": "object",
-          "description": "Credentials are API keys by name, for kits and agent engines to\nname. kojo-proxy sets them on the way out; a sandbox sees a\nplaceholder. A name may not be a configured forge's."
+          "description": "Credentials are named secrets, or ways to get one, for kits, agent\nengines, plugins and MCP servers to name. A credential's type says\nwhich of them may: a header credential goes to any of them and a\nbasic one to all but an engine, and kojo-proxy sets those on a\nsandbox's requests, where the sandbox sees a placeholder; the other\ntypes are for url MCP servers, which kōjō dials from its own process.\nA name may not be a configured forge's."
         },
         "mcp": {
           "$ref": "#/$defs/MCPBoot",

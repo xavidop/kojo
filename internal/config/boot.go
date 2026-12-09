@@ -34,9 +34,13 @@ type Boot struct {
 	// Secrets is the key kōjō seals stored secrets with: the tokens an
 	// OAuth sign-in to an MCP server gives. Only that sign-in needs it.
 	Secrets Secrets `yaml:"secrets,omitempty" json:"secrets,omitempty"`
-	// Credentials are API keys by name, for kits and agent engines to
-	// name. kojo-proxy sets them on the way out; a sandbox sees a
-	// placeholder. A name may not be a configured forge's.
+	// Credentials are named secrets, or ways to get one, for kits, agent
+	// engines, plugins and MCP servers to name. A credential's type says
+	// which of them may: a header credential goes to any of them and a
+	// basic one to all but an engine, and kojo-proxy sets those on a
+	// sandbox's requests, where the sandbox sees a placeholder; the other
+	// types are for url MCP servers, which kōjō dials from its own process.
+	// A name may not be a configured forge's.
 	Credentials map[string]NamedCredential `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 	// MCP is what the deployment allows MCP servers to reach.
 	MCP     MCPBoot `yaml:"mcp,omitempty" json:"mcp,omitempty"`
