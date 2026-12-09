@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -103,7 +102,7 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 	}
 	logins := d.logins()
 	left, err := logins.Leftovers(ctx, "", func(scope string) (map[string]config.MCPServer, bool) {
-		return ownMCPServers(d.Config, scope)
+		return d.Config.OwnMCPServers(scope)
 	})
 	if err != nil {
 		add("mcp logins", Fail, "%s", said(err))
@@ -121,27 +120,6 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 	case n > 1:
 		add("mcp logins", Warn, "%d logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys", n)
 	}
-}
-
-// ownMCPServers is the servers of scope's own settings/mcp, as the
-// dashboard reads them: false for a scope that has no object of its own,
-// whose object does not decode, or that is a repository the org's repos
-// object does not hold (enabled or not), whose logins are all leftovers.
-func ownMCPServers(cfg *config.Manager, scope string) (map[string]config.MCPServer, bool) {
-	if repo, ok := strings.CutPrefix(scope, "repo:"); ok {
-		if _, known := cfg.Snapshot("").Repos.Repos[repo]; !known {
-			return nil, false
-		}
-	}
-	rev, ok := cfg.Active(scope, config.ObjMCP)
-	if !ok {
-		return nil, false
-	}
-	var v config.MCPSettings
-	if json.Unmarshal(rev.Content, &v) != nil {
-		return nil, false
-	}
-	return v.Servers, true
 }
 
 // checkMCPSkills warns about each skill that does not get a server because

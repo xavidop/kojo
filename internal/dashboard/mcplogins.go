@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -148,23 +147,6 @@ func (s *Server) ownMCPServer(scope, name string) (config.MCPServer, bool) {
 	return srv, ok
 }
 
-// ownMCPObject is scope's own settings/mcp as it is now, and false when
-// there is none or it does not decode.
-func (s *Server) ownMCPObject(scope string) (config.MCPSettings, bool) {
-	if s.d.Config == nil {
-		return config.MCPSettings{}, false
-	}
-	rev, ok := s.d.Config.Active(scope, config.ObjMCP)
-	if !ok {
-		return config.MCPSettings{}, false
-	}
-	var v config.MCPSettings
-	if json.Unmarshal(rev.Content, &v) != nil {
-		return config.MCPSettings{}, false
-	}
-	return v, true
-}
-
 // mcpEntryScopes are the scopes that have a server called name of their
 // own (ownMCPServers, so not a repository that is not in repos), sorted.
 func (s *Server) mcpEntryScopes(name string) []string {
@@ -304,30 +286,23 @@ func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// ownMCPServers are the servers of scope's own settings/mcp as it is now,
-// and false when the scope has none: no such object, one that does not
-// decode, or a repository that is not in repos, whose settings/mcp may
-// still be active but which has no servers of its own (a disabled
-// repository is still configured and keeps them). It is the one rule of
-// the logins API: Connect, the callback and Leftovers ask it, and the
-// listing asks configuredRepo as it does, so every login stored under such
-// a scope is one without a server, and none is made there.
+// ownMCPServers are the servers of scope's own settings/mcp as it is now
+// (config.Manager.OwnMCPServers), and false when the scope has none: no
+// such object, one that does not decode, or a repository that is not in
+// repos. Connect, the callback and Leftovers ask it, and the listing asks
+// configuredRepo as it does, so every login stored under such a scope is
+// one without a server, and none is made there. Doctor asks the same rule.
 func (s *Server) ownMCPServers(scope string) (map[string]config.MCPServer, bool) {
-	if repo, ok := strings.CutPrefix(scope, "repo:"); ok && !s.configuredRepo(repo) {
+	if s.d.Config == nil {
 		return nil, false
 	}
-	v, ok := s.ownMCPObject(scope)
-	return v.Servers, ok
+	return s.d.Config.OwnMCPServers(scope)
 }
 
 // configuredRepo reports whether repo is in the org's repos object, enabled
-// or not.
+// or not (config.Manager.ConfiguredRepo).
 func (s *Server) configuredRepo(repo string) bool {
-	if s.d.Config == nil {
-		return false
-	}
-	_, ok := s.d.Config.Snapshot("").Repos.Repos[repo]
-	return ok
+	return s.d.Config != nil && s.d.Config.ConfiguredRepo(repo)
 }
 
 // logoutMCP is DELETE /api/v1/mcp/logins?scope=&server=: the login of the
