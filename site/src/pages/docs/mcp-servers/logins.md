@@ -451,7 +451,7 @@ After a sign-in the browser comes back to Settings › MCP with a result, which 
 
 Connect itself can be refused before the browser leaves, with words that say why: `403` for an API token; `503` without `secrets.key`; `400` for a `server.public_url` that is not https, a server whose entry is in another scope's object (the words name that scope), or what discovery refused (an endpoint on another host than the issuer's, no PKCE with S256, no way to register a client, a credential's hosts); `404` for a server or a credential nothing configures; `502` when a server kōjō asked (the MCP server, the authorization server, its registration endpoint) failed.
 
-`kojo doctor` checks each `url` server as a session would dial it, and says for a login:
+`kojo doctor` checks each `url` server as a session would dial it, and says for a login what follows. Asking a running server (`kojo doctor --remote`, `GET /api/v1/doctor`) needs the operator role, not admin: an operator can make kōjō dial every server with its stored login, a refresh included, and reads these words, which can name the host (with its port) of an address the server's challenge or metadata named. They never hold a token.
 
 | `mcp <server>` says | Meaning |
 |---|---|
