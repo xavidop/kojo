@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -652,6 +653,41 @@ func TestAddASourceNote(t *testing.T) {
 	require.Equal(t, http.StatusCreated, e.call(operatorTok, "POST", "/api/v1/memory", repoNote, &row))
 	assert.Equal(t, knowledgeRepo, row.Repo)
 	assert.Len(t, e.memories(viewerTok, "?kind=source&server=linear").Memories, 2, "the org's note and the repository's")
+}
+
+// The notes of a repository that keeps its knowledge in git come with its
+// note files, by server: a file is the note there, and the Memory page
+// shows it in place of a row it cannot replace.
+func TestARepositorysNotesComeWithItsNoteFiles(t *testing.T) {
+	e := newEnv(t, nil)
+	e.forge.AddRepo("acme/api", "", map[string]string{
+		".factory/memory/sources/linear.md": "Issues are in project Adder.\n",
+		".factory/memory/testing.md":        "Run make test.\n",
+	})
+	type notes struct {
+		Memories   []store.Memory             `json:"memories"`
+		Files      map[string]core.SourceNote `json:"files"`
+		FilesError string                     `json:"files_error"`
+	}
+	get := func(query string) notes {
+		t.Helper()
+		var out notes
+		require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/memory"+query, nil, &out))
+		return out
+	}
+	assert.Nil(t, get("?kind=source&repo="+knowledgeRepo).Files, "git is off: the files are not its knowledge")
+
+	put(t, e, knowledgeScope, config.ObjKnowledge, config.KnowledgeSettings{Git: config.KnowledgeGitPR})
+	want := map[string]core.SourceNote{"linear": {Path: ".factory/memory/sources/linear.md", Content: "Issues are in project Adder.\n"}}
+	assert.Equal(t, want, get("?kind=source&repo="+knowledgeRepo).Files)
+	assert.Equal(t, want, get("?server=linear&repo="+knowledgeRepo).Files, "server implies kind=source")
+	assert.Nil(t, get("?kind=source").Files, "only a repository's notes come with its files")
+	assert.Nil(t, get("?repo="+knowledgeRepo).Files, "only notes come with them")
+
+	e.forge.SetError("GetRepo", errors.New("forge down"))
+	got := get("?kind=source&repo=" + knowledgeRepo)
+	assert.Nil(t, got.Files)
+	assert.Equal(t, "the repository's .factory files could not be read on its forge", got.FilesError, "fixed words, not the forge's")
 }
 
 // Each knowledge tool calls its route, with the caller's role: a viewer

@@ -23,7 +23,7 @@ import { dateTime, duration, money, relative, shortDateTime, shortId, span, time
 const OBJECT_PAGE = {
   'settings/models': 'models', 'settings/merge_policy': 'merge-policy', 'settings/egress': 'egress',
   'settings/activation': 'activation', 'settings/skills_source': 'skills-source', repos: 'repos', rbac: 'access',
-  'settings/memory': 'memory', 'settings/improvement': 'self-improvement', 'settings/plan': 'plan',
+  'settings/memory': 'memory', 'settings/improvement': 'self-improvement', 'settings/knowledge': 'knowledge', 'settings/plan': 'plan',
   'settings/agents': 'agents', 'settings/mcp': 'mcp',
 };
 

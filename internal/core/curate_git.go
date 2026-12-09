@@ -87,24 +87,46 @@ func noteServer(p string) (string, bool) {
 	return server, true
 }
 
+// SourceNote is a note on a source that is a file: its path in the
+// repository, and what the default branch holds there.
+type SourceNote struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// SourceNoteFiles are a repository's notes on its sources that are files,
+// by server: when the repository keeps its knowledge in git, each
+// .factory/memory/sources/<server>.md of its default branch. Nil
+// otherwise, and for a repository kōjō cannot read on its forge. err is
+// the forge failing to answer (ErrFactoryUnavailable).
+func (e *Engine) SourceNoteFiles(ctx context.Context, repo string) (map[string]SourceNote, error) {
+	e.init()
+	if repo == "" || !e.Config.Knowledge(repo).GitPR() {
+		return nil, nil
+	}
+	src, err := e.factorySource(ctx, repo)
+	if err != nil || src == nil {
+		return nil, err
+	}
+	out := map[string]SourceNote{}
+	for server, text := range noteFilesOf(src.layer.MemoryFiles) {
+		out[server] = SourceNote{Path: skills.MemoryDir + "/" + skills.SourceNotesDir + "/" + server + ".md", Content: text}
+	}
+	return out, nil
+}
+
 // SourceNoteFile is the file that holds a repository's note on server,
 // when the repository keeps its knowledge in git and its default branch
 // has .factory/memory/sources/<server>.md: path is that file's path in the
 // repository. ok is false otherwise, and for a repository kōjō cannot read
 // on its forge. err is the forge failing to answer (ErrFactoryUnavailable).
 func (e *Engine) SourceNoteFile(ctx context.Context, repo, server string) (string, bool, error) {
-	e.init()
-	if repo == "" || !e.Config.Knowledge(repo).GitPR() {
-		return "", false, nil
-	}
-	src, err := e.factorySource(ctx, repo)
-	if err != nil || src == nil {
+	files, err := e.SourceNoteFiles(ctx, repo)
+	if err != nil {
 		return "", false, err
 	}
-	if _, ok := noteFilesOf(src.layer.MemoryFiles)[server]; !ok {
-		return "", false, nil
-	}
-	return skills.MemoryDir + "/" + skills.SourceNotesDir + "/" + server + ".md", true, nil
+	f, ok := files[server]
+	return f.Path, ok, nil
 }
 
 // memorySegment is one segment of a path under .factory/memory: letters,

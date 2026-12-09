@@ -77,6 +77,11 @@ const maxSourceNote = 2000
 // kind=source, and another kind with it is refused) and retired (true
 // lists retired memories only). A search never returns a retired memory or
 // a note, so q is refused with retired=true, kind=source or server.
+//
+// Notes of a repository (kind=source, or server, with repo) come with
+// files: the notes that are files of the repository's .factory/memory,
+// by server, when it keeps its knowledge in git; files_error says the
+// forge could not be read for them.
 func (s *Server) listMemory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	person, personOnly, err := s.memoryView(r)
@@ -139,7 +144,20 @@ func (s *Server) listMemory(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []store.Memory{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"memories": list, "person": s.person(r)})
+	out := map[string]any{"memories": list, "person": s.person(r)}
+	if repo := q.Get("repo"); kind == store.MemorySource && repo != "" && s.d.Engine != nil {
+		// A repository that keeps its knowledge in git has its notes as
+		// files too: a file is the note on its server, in place of a row.
+		files, err := s.d.Engine.SourceNoteFiles(r.Context(), repo)
+		switch {
+		case err != nil:
+			s.d.Log.Warn("source note files", "repo", repo, "err", err)
+			out["files_error"] = "the repository's .factory files could not be read on its forge"
+		case files != nil:
+			out["files"] = files
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // memoryInput is the body of POST /memory.

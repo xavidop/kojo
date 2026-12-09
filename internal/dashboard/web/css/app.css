@@ -346,7 +346,8 @@ legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
   display: inline-flex; gap: 6px; align-items: center;
 }
 .tab:hover { color: var(--ink); }
-.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.tab[aria-selected="true"], .tab[aria-current="page"] { color: var(--ink); border-bottom-color: var(--ink); }
+a.tab { text-decoration: none; }
 .tab__n { font: 11px var(--mono); color: var(--faint); }
 .tabs--sub { margin-bottom: 10px; }
 .tabs--sub .tab { font-family: var(--mono); font-size: 12px; font-weight: 400; padding: 5px 10px; }
@@ -624,6 +625,27 @@ a.line__unit:hover, a.line__unit:focus-visible { outline: 2px solid var(--focus)
 .evidence__body p { overflow-wrap: anywhere; }
 .evidence__links { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; }
 .btnrow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+/* A curator's proposal: a card per operation, what it replaces beside what
+   it proposes, and the evidence it cites as chips. */
+.ops { display: grid; gap: 10px; }
+.op { border: 1px solid var(--line); border-radius: 3px; background: var(--surface); padding: 10px 12px; display: grid; gap: 10px; min-width: 0; }
+.op:target { box-shadow: 0 0 0 2px var(--signal); }
+.op__head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.op__head .check { margin: 0; }
+.op__id { font: 600 12px var(--mono); }
+.op__sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.op__side { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.op__label { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--steel); }
+.op__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.op__mem { border-left: 3px solid var(--line-strong); padding: 2px 0 2px 10px; display: grid; gap: 4px; min-width: 0; }
+.op__note { color: var(--steel); font-size: 12px; overflow-wrap: anywhere; }
+.op__foot { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; }
+.op--declined .op__body { text-decoration: line-through; color: var(--faint); }
+.chip { border: 1px solid var(--line-strong); border-radius: 10px; padding: 1px 8px; background: none; color: var(--ink); font: 11.5px var(--mono); cursor: pointer; }
+.chip:hover { border-color: var(--ink); }
+.linklike { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+@media (max-width: 860px) { .op__sides { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- settings ---------- */
 

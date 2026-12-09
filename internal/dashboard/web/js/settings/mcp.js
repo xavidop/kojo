@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { panel, tag } from '../components/bits.js';
 import { banner } from '../components/states.js';
 import { checkbox, checklist, field, listEditor, numberInput, selectInput, textInput } from '../components/form.js';
+import { noteLine } from './mcpnotes.js';
 
 export const meta = {
   object: 'settings/mcp',
@@ -220,6 +221,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           on: { click: () => { delete state[name]; draw(); changed(); } },
         }, 'Remove server')),
       info?.error && h('p', { class: 'field__hint' }, `kōjō could not read its tools: ${clip(info.error)}`),
+      noteLine(name),
       remote
         ? h('div', { class: 'fields' },
           field('URL', textInput({ value: s.url || '', mono: true, readOnly, required: true, placeholder: 'https://mcp.linear.app/mcp', onChange: (v) => { s.url = v.trim(); changed(); } })),

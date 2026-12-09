@@ -29,6 +29,7 @@ route('/campaigns/:id', () => import('./screens/campaign.js'));
 route('/schedules', () => import('./screens/schedules.js'));
 route('/evals', () => import('./screens/evals.js'));
 route('/memory', () => import('./screens/memory.js'));
+route('/memory/proposals/:id', () => import('./screens/curation.js'));
 route('/audit', () => import('./screens/audit.js'));
 route('/doctor', () => import('./screens/doctor.js'));
 route('/settings', () => import('./screens/settings.js'));

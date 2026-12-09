@@ -87,7 +87,9 @@ export function skillForm({ files, catalog, readOnly, setFile }) {
         { hint: 'Which model runs is set per tier under Models & budgets.' }),
       field('Model turns per attempt', numberInput({ value: f.max_steps == null ? undefined : Number(f.max_steps), min: 1, max: 200, step: 1, placeholder: '40', readOnly, onChange: on(f, writeFront, ['max_steps']) }),
         { hint: 'From 1 to 200. Empty means 40.' })),
-    checklist('Tools', (catalog.tools || []).map((t) => ({
+    // flag_knowledge is not a skill's to choose: kōjō offers it to working
+    // sessions as Settings › Knowledge says, whether or not a skill lists it.
+    checklist('Tools', (catalog.tools || []).filter((t) => t.name !== 'flag_knowledge').map((t) => ({
       value: t.name,
       label: t.name,
       hint: `${t.description}${t.writes ? ' Changes the workspace.' : ''}${t.sandbox ? ' Runs in the sandbox.' : ''}`,

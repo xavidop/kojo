@@ -15,8 +15,7 @@ import { textDiff } from '../components/diff.js';
 import { evalStatusTag } from '../components/evalrun.js';
 import { isOpenProposal, loosensBanner, proposalStatusTag, proposedByKojo, rejectProposal } from '../components/proposals.js';
 import { percent, relative, shortDateTime } from '../format.js';
-
-const KIND = { critic: 'goal critic', lesson: 'lesson', pull_request: 'pull request' };
+import { evidenceLabel } from '../components/knowledge.js';
 
 export default function proposal({ params }) {
   const root = h('div', null, loadingState('Loading the proposal…'));
@@ -133,13 +132,14 @@ function evidence(p) {
     h('ol', { class: 'evidence' }, items.map((e) => h('li', { id: `evidence-${e.ref}`, class: 'evidence__item' },
       h('span', { class: 'evidence__ref mono' }, e.ref),
       h('div', { class: 'evidence__body' },
-        h('div', { class: 'tags' }, tag(KIND[e.kind] || e.kind, 'line'), e.repo && h('span', { class: 'mono faint' }, e.repo),
+        h('div', { class: 'tags' }, tag(evidenceLabel(e.kind), 'line'), e.repo && h('span', { class: 'mono faint' }, e.repo),
           h('span', { class: 'faint' }, shortDateTime(e.at))),
         h('p', null, e.text || ''),
         h('div', { class: 'evidence__links' },
           e.session_id && h('a', { href: `/sessions/${encodeURIComponent(e.session_id)}` }, 'Session'),
           e.url && externalLink(e.url, e.kind === 'lesson' ? 'The review' : e.number ? `Pull request #${e.number}` : 'Link'),
-          e.kind === 'lesson' && h('a', { href: '/memory' }, 'Lessons in memory')))))));
+          e.kind === 'lesson' && h('a', { href: '/memory?view=lessons' }, 'Lessons in memory'),
+          e.kind === 'flag' && h('a', { href: `/memory?tab=flags&status=all${e.repo ? `&repo=${encodeURIComponent(e.repo)}` : ''}` }, 'Flags in memory')))))));
 }
 
 function changes(p, res, open) {

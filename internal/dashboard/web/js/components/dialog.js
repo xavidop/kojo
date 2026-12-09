@@ -36,6 +36,13 @@ export function openDialog({ title, body, submitLabel = 'Save', cancelLabel = 'C
     }
   });
   dlg.addEventListener('close', () => dlg.remove());
+  // A link to another page of the dashboard, which the router follows in
+  // place, takes the dialog away with the page it was opened on.
+  dlg.addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest?.('a[href]');
+    if (a && !a.target && !a.hasAttribute('download') && new URL(a.href, window.location.href).origin === window.location.origin) dlg.close();
+  });
   document.body.append(dlg);
   dlg.showModal();
   return dlg;
