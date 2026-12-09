@@ -273,8 +273,8 @@ type MemoryInput struct {
 	Person  string `json:"person,omitempty" jsonschema:"list one person's memories by their key (email:ana@example.com, github:ana); someone else's needs the admin role and is audited"`
 	Skill   string `json:"skill,omitempty" jsonschema:"only memories about this skill"`
 	Source  string `json:"source,omitempty" jsonschema:"only memories from this source; review: lists the lessons learned from reviews, session:<id> what a session saved"`
-	Kind    string `json:"kind,omitempty" jsonschema:"only memories of this kind: fact, procedure, lesson or source; notes on MCP servers (source) are listed only when asked for"`
-	Server  string `json:"server,omitempty" jsonschema:"only notes on this MCP server"`
+	Kind    string `json:"kind,omitempty" jsonschema:"only memories of this kind: fact, procedure, lesson or source; notes on MCP servers (source) are listed only with kind source or with server, and a memory saved without a kind only when kind is left out"`
+	Server  string `json:"server,omitempty" jsonschema:"only the notes on this MCP server: kind source is implied, and another kind with it is refused, as is query"`
 	Retired bool   `json:"retired,omitempty" jsonschema:"list the retired memories (replaced or retired by an approved curator proposal) instead of the live ones"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"at most this many"`
 }
@@ -285,7 +285,7 @@ type MemoryAddInput struct {
 	Topic   string `json:"topic" jsonschema:"a short title"`
 	Content string `json:"content" jsonschema:"what to remember"`
 	Scope   string `json:"scope,omitempty" jsonschema:"team (default): for every session, needs the operator role; personal: your own memory, read only in sessions you start"`
-	Kind    string `json:"kind,omitempty" jsonschema:"fact (the default), procedure, or source: a note on how to use an MCP server, which replaces the scope's note on that server"`
+	Kind    string `json:"kind,omitempty" jsonschema:"fact, procedure, or source: a note on how to use an MCP server, which replaces the scope's live note on that server; left out, the memory has no kind"`
 	Server  string `json:"server,omitempty" jsonschema:"for kind source: the MCP server of the scope's settings/mcp the note is about"`
 }
 
@@ -315,7 +315,7 @@ type KnowledgeCurateInput struct {
 // KnowledgeFlagDismissInput closes a flag without a change.
 type KnowledgeFlagDismissInput struct {
 	ID     string `json:"id" jsonschema:"flag ID (flag_...)"`
-	Reason string `json:"reason,omitempty" jsonschema:"why the flag needs no change"`
+	Reason string `json:"reason" jsonschema:"why the flag needs no change; required"`
 }
 
 // MemoryEraseInput deletes every memory of one person.
@@ -533,7 +533,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 			return call{method: "GET", path: "/memory", query: query("q", in.Query, "repo", in.Repo, "scope", in.Scope, "person", in.Person,
 				"skill", in.Skill, "source", in.Source, "kind", in.Kind, "server", in.Server, "retired", retired, "limit", num(in.Limit))}
 		})
-	add(s, c, "kojo_memory_add", "Add a memory", "Save something for kōjō to remember in later sessions: for the team (needs the operator role), or with scope personal for yourself only.", adds,
+	add(s, c, "kojo_memory_add", "Add a memory", "Save something for kōjō to remember in later sessions: for the team (needs the operator role), or with scope personal for yourself only. With kind source it is the team's note on how to use one MCP server: it replaces the scope's live note on that server, which is retired.", adds,
 		func(in MemoryAddInput) call {
 			body := map[string]any{"repo": in.Repo, "topic": in.Topic, "content": in.Content}
 			if in.Scope != "" {
@@ -565,7 +565,7 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 			return call{method: "GET", path: "/knowledge/flags", query: query("scope", in.Scope, "repo", in.Repo, "skill", in.Skill,
 				"status", in.Status, "about", in.About, "limit", num(in.Limit))}
 		})
-	add(s, c, "kojo_knowledge_flag_dismiss", "Dismiss a knowledge flag", "Close an open flag without changing team memory. The reason is kept with the flag. Needs the operator role.", changes,
+	add(s, c, "kojo_knowledge_flag_dismiss", "Dismiss a knowledge flag", "Close an open flag without changing team memory. The reason is required and is kept with the flag. Needs the operator role.", changes,
 		func(in KnowledgeFlagDismissInput) call {
 			return call{method: "POST", path: "/knowledge/flags/" + seg(in.ID) + "/dismiss", body: map[string]any{"reason": in.Reason}}
 		})

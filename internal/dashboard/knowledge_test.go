@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -379,8 +381,16 @@ func TestApproveSomeOperationsWithAnEdit(t *testing.T) {
 	bo, _ := p.signIn(t, e, "bo@acme.test")
 	api := e.srv.URL + "/api/v1"
 
-	// An edit of an operation the proposal does not have changes nothing.
+	// all and operations are two ways to choose: a body with both is
+	// refused, even when operations names nothing the proposal has.
 	code, body := send(t, bo, "POST", api+"/knowledge/proposals/"+c.ID+"/approve",
+		map[string]any{"all": true, "operations": []string{"O99"}}, nil)
+	require.Equal(t, http.StatusBadRequest, code, body)
+	assert.Contains(t, body, "all approves every operation, operations names some: give one or the other")
+	assert.Equal(t, store.CurationReady, e.curationOf(c.ID).Status)
+
+	// An edit of an operation the proposal does not have changes nothing.
+	code, body = send(t, bo, "POST", api+"/knowledge/proposals/"+c.ID+"/approve",
 		map[string]any{"operations": []string{"O1"}, "edits": map[string]any{"O9": map[string]any{"content": "x"}}}, nil)
 	require.Equal(t, http.StatusBadRequest, code, body)
 	assert.Contains(t, body, "the proposal has no operation O9")
@@ -539,13 +549,20 @@ func TestMemoryKindsAndRetired(t *testing.T) {
 	assert.Equal(t, []string{"mem_2"}, list("?kind=lesson"))
 	assert.ElementsMatch(t, []string{"mem_4", "mem_5"}, list("?kind=source"))
 	assert.Equal(t, []string{"mem_4"}, list("?kind=source&server=linear"))
+	assert.Equal(t, []string{"mem_4"}, list("?server=linear"), "server lists the notes on that server: kind source is implied")
+	assert.Equal(t, []string{"mem_7"}, list("?server=linear&retired=true"))
 	assert.Equal(t, []string{"mem_6"}, list("?retired=true"), "retired memories that are not notes, and nobody's personal one")
 	assert.Equal(t, []string{"mem_7"}, list("?kind=source&retired=true"))
 	assert.ElementsMatch(t, []string{"mem_1", "mem_2", "mem_3"}, list("?retired=false"))
-	for _, query := range []string{"?kind=rumour", "?retired=yes", "?q=deploys&retired=true", "?q=adder&kind=source"} {
+	for _, query := range []string{"?kind=rumour", "?retired=yes", "?q=deploys&retired=true", "?q=adder&kind=source", "?q=adder&server=linear"} {
 		var out apiError
 		assert.Equal(t, http.StatusBadRequest, e.call(viewerTok, "GET", "/api/v1/memory"+query, nil, &out), query)
 		assert.NotEmpty(t, out.Error, query)
+	}
+	for _, kind := range []string{"fact", "lesson"} {
+		var refused apiError
+		require.Equal(t, http.StatusBadRequest, e.call(viewerTok, "GET", "/api/v1/memory?server=linear&kind="+kind, nil, &refused), kind)
+		assert.Equal(t, "server lists the notes on one MCP server, whose kind is source: leave kind out or set it to source", refused.Error)
 	}
 
 	// A restore brings a retired memory back, without what replaced it.
@@ -671,6 +688,28 @@ func TestKnowledgeMCPTools(t *testing.T) {
 	assert.True(t, e.memory("mem_old").Retired())
 
 	operator := mcpSession(t, e, operatorTok)
+	// A dismissal's reason is required, and the tool's schema says so.
+	tools, err := operator.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	var dismiss *sdk.Tool
+	for _, tl := range tools.Tools {
+		if tl.Name == "kojo_knowledge_flag_dismiss" {
+			dismiss = tl
+		}
+	}
+	require.NotNil(t, dismiss)
+	schema, err := json.Marshal(dismiss.InputSchema)
+	require.NoError(t, err)
+	var shape struct {
+		Required []string `json:"required"`
+	}
+	require.NoError(t, json.Unmarshal(schema, &shape))
+	assert.ElementsMatch(t, []string{"id", "reason"}, shape.Required, "%s", schema)
+	assert.Contains(t, dismiss.Description, "The reason is required")
+	res, err := operator.CallTool(context.Background(), &sdk.CallToolParams{Name: "kojo_knowledge_flag_dismiss", Arguments: map[string]any{"id": "flag_1"}})
+	assert.True(t, err != nil || res.IsError, "a dismissal without a reason is refused")
+	assert.Equal(t, store.FlagOpen, e.flagOf("flag_1").Status)
+
 	dismissed, text, failed := tool(t, operator, "kojo_knowledge_flag_dismiss", map[string]any{"id": "flag_1", "reason": "Covered by the README."})
 	require.False(t, failed, text)
 	assert.Equal(t, store.FlagDismissed, dismissed["status"])
@@ -715,4 +754,51 @@ func (e *env) sessionOfCuration(id string) *store.Session {
 	s, err := e.store.GetSession(context.Background(), c.SessionID)
 	require.NoError(e.t, err)
 	return s
+}
+
+// The two MCP tools that read proposals show who is approving one, never
+// the claim's token: they answer what the API answers.
+func TestKnowledgeMCPReadsHideTheClaimToken(t *testing.T) {
+	e := newEnv(t, nil)
+	c := e.readyCuration(store.ScopeOrg, nil, nil, store.CurationOp{Op: store.OpAdd, Kind: store.MemoryFact, Content: "x"})
+	c.Approving = &store.CurationClaim{By: "cy@acme.test", Token: claimToken, At: time.Now().UTC()}
+	require.NoError(t, e.store.PutCuration(context.Background(), c))
+
+	viewer := mcpSession(t, e, viewerTok)
+	listed, text, failed := tool(t, viewer, "kojo_knowledge_proposals", nil)
+	require.False(t, failed, text)
+	assert.NotContains(t, text, claimToken)
+	assert.NotContains(t, text, `"token"`)
+	proposals, _ := listed["proposals"].([]any)
+	require.Len(t, proposals, 1, text)
+	assert.Equal(t, "cy@acme.test", proposals[0].(map[string]any)["approving"].(map[string]any)["by"])
+
+	page, text, failed := tool(t, viewer, "kojo_knowledge_proposal", map[string]any{"id": c.ID})
+	require.False(t, failed, text)
+	assert.NotContains(t, text, claimToken)
+	assert.NotContains(t, text, `"token"`)
+	assert.Equal(t, "cy@acme.test", page["proposal"].(map[string]any)["approving"].(map[string]any)["by"])
+}
+
+// A list of flags or proposals holds at most 500, whatever limit asks for,
+// and 100 when it asks for none.
+func TestKnowledgeListsHoldAtMost500(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	for i := range 501 {
+		e.flag(&store.Flag{ID: fmt.Sprintf("flag_%03d", i), Scope: store.ScopeOrg})
+		require.NoError(t, e.store.PutCuration(ctx, &store.Curation{Scope: store.ScopeOrg, Status: store.CurationRejected, Reason: "No."}))
+	}
+	for _, query := range []string{"", "?limit=501", "?limit=1000"} {
+		want := 500
+		if query == "" {
+			want = 100
+		}
+		var flags flagList
+		require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/knowledge/flags"+query, nil, &flags), query)
+		assert.Len(t, flags.Flags, want, query)
+		var proposals curationList
+		require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/knowledge/proposals"+query, nil, &proposals), query)
+		assert.Len(t, proposals.Proposals, want, query)
+	}
 }

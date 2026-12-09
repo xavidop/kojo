@@ -72,9 +72,11 @@ const maxSourceNote = 2000
 // source (source matches exactly, or as a prefix when it ends with ":":
 // "review:" lists the lessons learned from reviews), kind (fact,
 // procedure, lesson or source: notes on sources are listed only with
-// kind=source), server (the MCP server a note is about) and retired (true
+// kind=source; a memory saved without a kind is listed only when kind is
+// left out), server (the MCP server a note is about: it implies
+// kind=source, and another kind with it is refused) and retired (true
 // lists retired memories only). A search never returns a retired memory or
-// a note, so q is refused with retired=true or kind=source.
+// a note, so q is refused with retired=true, kind=source or server.
 func (s *Server) listMemory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	person, personOnly, err := s.memoryView(r)
@@ -94,6 +96,15 @@ func (s *Server) listMemory(w http.ResponseWriter, r *http.Request) {
 	if kind != "" && !slices.Contains(memoryKinds, kind) {
 		s.fail(w, r, bad("kind must be "+strings.Join(memoryKinds, ", ")))
 		return
+	}
+	if server != "" {
+		// Only a note on a source has a server: asking for a server is
+		// asking for notes, which are listed only with their kind.
+		if kind != "" && kind != store.MemorySource {
+			s.fail(w, r, bad("server lists the notes on one MCP server, whose kind is source: leave kind out or set it to source"))
+			return
+		}
+		kind = store.MemorySource
 	}
 	var list []store.Memory
 	skill, source := q.Get("skill"), q.Get("source")

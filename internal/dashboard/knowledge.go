@@ -217,6 +217,9 @@ func (s *Server) getCuration(w http.ResponseWriter, r *http.Request) {
 
 // approveCuration approves a ready proposal: every operation (all), or
 // those operations names, each with the person's edit where they gave one.
+// A body with both all and operations is refused: the engine would let all
+// win and never read operations, so the person would not get what one of
+// the two said.
 // It answers 200 with the proposal once applied, and 202 when the approval
 // opened a pull request (git mode), which applies it once merged.
 func (s *Server) approveCuration(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +234,10 @@ func (s *Server) approveCuration(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if sel.All && len(sel.Operations) > 0 {
+		s.fail(w, r, bad("all approves every operation, operations names some: give one or the other"))
+		return
 	}
 	c, err := s.d.Engine.ApproveCuration(r.Context(), r.PathValue("id"), id.Actor(), sel)
 	if err != nil {
