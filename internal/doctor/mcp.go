@@ -116,9 +116,9 @@ func checkMCPLogins(ctx context.Context, d Deps, add func(name, status, format s
 	case err != nil:
 		add("mcp logins", Fail, "%s", said(err))
 	case n == 1:
-		add("mcp logins", Warn, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys")
+		add("mcp logins", Warn, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)")
 	case n > 1:
-		add("mcp logins", Warn, "%d logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys", n)
+		add("mcp logins", Warn, "%d logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)", n)
 	}
 }
 

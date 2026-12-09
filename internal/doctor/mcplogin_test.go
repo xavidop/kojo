@@ -536,13 +536,13 @@ func TestDoctorCountsLoginsUnderAPreviousKey(t *testing.T) {
 	}
 	r := run()
 	assert.Equal(t, doctor.Warn, status(r, "mcp logins"))
-	assert.Equal(t, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys",
+	assert.Equal(t, "1 login is sealed under a previous key: restart a kōjō server to seal it again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)",
 		detail(r, "mcp logins"))
 
 	e.connect(t, store.ScopeOrg, "wiki", e.tracker())
 	r = run()
 	assert.Equal(t, doctor.Warn, status(r, "mcp logins"))
-	assert.Equal(t, "2 logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys",
+	assert.Equal(t, "2 logins are sealed under a previous key: restart a kōjō server to seal them again before that key is removed from secrets.previous_keys (one still counted after a restart does not open under that key: connect it again or disconnect it)",
 		detail(r, "mcp logins"))
 
 	r = doctor.Run(context.Background(), doctor.Deps{Boot: e.boot, Store: e.st, Config: cfg, Logins: e.r})
