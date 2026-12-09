@@ -113,9 +113,11 @@ func engineVerdict(ctx context.Context, standIn, name string, cfg config.EngineC
 // configuration. The server's routes would ask the real providers and MCP
 // servers, which the demo has no keys for: here the providers are a
 // stand-in and the live tools are made up, but for the servers at the
-// demo's fake (demo, nil with -no-agents), which are dialled for real with
-// their logins, as the server's route dials them. Each server's login is
-// read from logins, as the server's route reads it.
+// demo's fake (demo, nil with -no-agents) whose issuer, if they name one,
+// is on loopback too, which are dialled for real with their logins, as the
+// server's route dials them. Each server's login is read from logins, as
+// the server's route reads it. Every other request goes to next, Connect
+// only past loginGuard.
 func fakeAgentAPI(next http.Handler, cfg *config.Manager, boot *config.Boot, logins *mcplogin.Resolver, demo *loginDemo) (http.Handler, error) {
 	standIn, err := modelLists()
 	if err != nil {
@@ -176,7 +178,10 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager, boot *config.Boot, log
 			// Only a url server is dialled: a command server runs in a sandbox.
 			if s.URL != "" {
 				e["url"] = s.URL
-				if demo.serves(s.URL) {
+				if demo.serves(s.URL) && !loopbackOnly(s) {
+					// An oauth.issuer elsewhere: its login would be read there.
+					e["error"] = demoOnly
+				} else if demo.serves(s.URL) {
 					p := doctor.MCPProbe{Boot: boot, Logins: logins, Scope: mcp.LoginScope(n, repo)}
 					if tools, failed := doctor.ListMCPTools(r.Context(), p, n, s); failed != "" {
 						e["error"] = failed
@@ -195,7 +200,11 @@ func fakeAgentAPI(next http.Handler, cfg *config.Manager, boot *config.Boot, log
 		}
 		writeJSON(w, out)
 	})
-	mux.Handle("/", next)
+	// Connect, and every route that can write, go through the guard
+	// (guard.go): the demo signs in on loopback only.
+	guard := &loginGuard{cfg: cfg}
+	mux.Handle("POST /api/v1/mcp/logins/connect", guard.connect(next))
+	mux.Handle("/", guard.writes(next))
 	return mux, nil
 }
 
