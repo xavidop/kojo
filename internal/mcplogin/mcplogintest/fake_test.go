@@ -363,6 +363,12 @@ func TestFakeFlow(t *testing.T) {
 		assert.NotEmpty(t, tok.AccessToken)
 		assert.NotEmpty(t, tok.RefreshToken, "the document lists refresh_token")
 		assert.Greater(t, f.Requests().Document, before)
+		// The document's client authenticates with none: Basic, even with
+		// no secret, is refused.
+		basic := post(t, c, e.token, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken},
+			"resource": {f.URL}}, cfg.ClientID, "")
+		assert.Equal(t, http.StatusUnauthorized, basic.status, basic.body)
+		assert.Equal(t, "invalid_client", basic.json(t)["error"])
 
 		tok = signIn(t, f, config(f, e, docs.URL+"/no-refresh.json", "", oauth2.AuthStyleInParams))
 		assert.NotEmpty(t, tok.AccessToken)
