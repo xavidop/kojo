@@ -57,6 +57,11 @@ func (s *knowledgeStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"scope must be org or repo:<forge/owner/name>"}`))
 			return
 		}
+		if s.curated["scope"] == "repo:forgejo/acme/down" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"the store did not answer"}`))
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"proposal":{"id":"cur_3","scope":"repo:forgejo/acme/api","status":"proposing"},"session":{"id":"ses_7"}}`))
 	default:
@@ -183,6 +188,10 @@ func TestKnowledgeCurate(t *testing.T) {
 	}
 	code, _, _ = run(t, "--server", "http://127.0.0.1:1", "--token", "t", "knowledge", "curate")
 	assert.Equal(t, cli.ExitInfra, code)
+	// A server that answers 5xx is infrastructure too.
+	code, _, errOut = run(t, append(append([]string{}, at...), "--scope", "repo:forgejo/acme/down")...)
+	assert.Equal(t, cli.ExitInfra, code)
+	assert.Contains(t, errOut, "the store did not answer")
 }
 
 // A pull request with no number is one an approval has not finished
