@@ -800,9 +800,10 @@ func (e *Engine) DismissFlag(ctx context.Context, id, by, reason string) (*store
 // RestoreMemory makes a retired team memory live again, as by asks. A
 // personal memory is refused. A memory that is not retired is
 // store.ErrConflict, when it is read and when another restore makes it live
-// between that read and the write (the store changes only a retired
-// memory), as is a note on a source whose scope has a live note on that
-// server. Only the restore that changed the memory is audited.
+// between that read and the write, as is one restored and retired again in
+// between (the store changes a memory only while its retirement is the one
+// read), and a note on a source whose scope has a live note on that server.
+// Only the restore that changed the memory is audited.
 func (e *Engine) RestoreMemory(ctx context.Context, id, by string) (*store.Memory, error) {
 	e.init()
 	ctx = context.WithoutCancel(ctx)
@@ -820,7 +821,7 @@ func (e *Engine) RestoreMemory(ctx context.Context, id, by string) (*store.Memor
 	case !m.Retired():
 		return nil, fmt.Errorf("%w: %s is not retired", store.ErrConflict, id)
 	}
-	if err := e.Store.RestoreMemory(ctx, id); err != nil {
+	if err := e.Store.RestoreMemory(ctx, id, m.RetiredAt, m.SupersededBy); err != nil {
 		if !errors.Is(err, store.ErrConflict) {
 			return nil, err
 		}
@@ -831,6 +832,8 @@ func (e *Engine) RestoreMemory(ctx context.Context, id, by string) (*store.Memor
 			return nil, gerr
 		case !now.Retired():
 			return nil, fmt.Errorf("%w: %s is not retired: another restore made it live first", store.ErrConflict, id)
+		case !now.RetiredAt.Equal(m.RetiredAt) || now.SupersededBy != m.SupersededBy:
+			return nil, fmt.Errorf("%w: %s was restored and retired again since it was read: look at it again", store.ErrConflict, id)
 		case m.Kind == store.MemorySource:
 			return nil, fmt.Errorf("%w: %s is a note on %s, which has a live note in this scope: retire that one first",
 				store.ErrConflict, id, m.Server)

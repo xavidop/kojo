@@ -865,14 +865,15 @@ func (s *Store) RetireMemory(_ context.Context, id, supersededBy string) error {
 }
 
 // RestoreMemory implements store.Store.
-func (s *Store) RestoreMemory(_ context.Context, id string) error {
+func (s *Store) RestoreMemory(_ context.Context, id string, retiredAt time.Time, supersededBy string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.memoryAt(id)
 	switch {
 	case i < 0:
 		return store.ErrNotFound
-	case !s.memories[i].Retired():
+	case !s.memories[i].Retired(), s.memories[i].SupersededBy != supersededBy,
+		!retiredAt.IsZero() && !s.memories[i].RetiredAt.Equal(retiredAt):
 		return store.ErrConflict
 	}
 	restored := s.memories[i]

@@ -996,10 +996,10 @@ type restoreRacing struct {
 	calls  int
 }
 
-func (s *restoreRacing) RestoreMemory(ctx context.Context, id string) error {
+func (s *restoreRacing) RestoreMemory(ctx context.Context, id string, retiredAt time.Time, supersededBy string) error {
 	s.calls++
 	s.before(s.calls, id)
-	return s.Store.RestoreMemory(ctx, id)
+	return s.Store.RestoreMemory(ctx, id, retiredAt, supersededBy)
 }
 
 // Two restores of one memory at once: the one that reaches the store second
@@ -1036,6 +1036,36 @@ func TestARestoreThatLosesARaceIsAConflict(t *testing.T) {
 	for _, entry := range entries {
 		assert.Equal(t, "someone-else@acme.test", entry.Actor)
 	}
+}
+
+// A restore that read one retirement, and reaches the store after another
+// restore and a new retirement of that memory, is a conflict: it does not
+// undo the retirement it never saw, and audits nothing.
+func TestARestoreDoesNotUndoARetirementItDidNotRead(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	ctx := context.Background()
+	h.remember(&store.Memory{ID: "mem_old", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test."})
+	require.NoError(t, h.store.RetireMemory(ctx, "mem_old", ""))
+	racing := &restoreRacing{Store: h.engine.Store}
+	racing.before = func(call int, id string) {
+		if call == 1 {
+			_, err := h.engine.RestoreMemory(ctx, id, "someone-else@acme.test")
+			require.NoError(t, err)
+			require.NoError(t, h.store.RetireMemory(ctx, id, "mem_newer"))
+		}
+	}
+	h.engine.Store = racing
+
+	_, err := h.engine.RestoreMemory(ctx, "mem_old", approver)
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Equal(t, "store: conflict: mem_old was restored and retired again since it was read: look at it again", err.Error())
+	got := h.memory("mem_old")
+	assert.True(t, got.Retired(), "the newer retirement stands")
+	assert.Equal(t, "mem_newer", got.SupersededBy)
+	entries, err := h.store.ListAudit(ctx, store.AuditFilter{Action: "memory.restore"})
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the restore that changed the memory")
+	assert.Equal(t, "someone-else@acme.test", entries[0].Actor)
 }
 
 // A proposal is approved only while the curator still runs for its scope:

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
@@ -302,7 +303,8 @@ func (s *Server) addSourceNote(w http.ResponseWriter, r *http.Request, in memory
 	}
 	if err := s.d.Store.AddMemory(ctx, m); err != nil {
 		if len(live) > 0 {
-			if rerr := s.d.Store.RestoreMemory(context.WithoutCancel(ctx), live[0].ID); rerr != nil {
+			// Only the retirement this request made is given back.
+			if rerr := s.d.Store.RestoreMemory(context.WithoutCancel(ctx), live[0].ID, time.Time{}, m.ID); rerr != nil {
 				s.d.Log.Error("give back a note whose replacement was not saved", "memory", live[0].ID, "err", rerr)
 			}
 		}

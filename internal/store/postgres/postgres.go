@@ -1275,9 +1275,14 @@ func (s *Store) RetireMemory(ctx context.Context, id, supersededBy string) error
 }
 
 // RestoreMemory implements store.Store.
-func (s *Store) RestoreMemory(ctx context.Context, id string) error {
+func (s *Store) RestoreMemory(ctx context.Context, id string, retiredAt time.Time, supersededBy string) error {
+	var at any // NULL: any time
+	if !retiredAt.IsZero() {
+		at = retiredAt
+	}
 	tag, err := s.pool.Exec(ctx, `UPDATE memories SET retired_at = NULL, superseded_by = ''
-		WHERE id = $1 AND retired_at IS NOT NULL`, id)
+		WHERE id = $1 AND retired_at IS NOT NULL AND superseded_by = $3
+			AND ($2::timestamptz IS NULL OR retired_at = $2::timestamptz)`, id, at, supersededBy)
 	switch {
 	case isSourceNoteTaken(err):
 		return store.ErrConflict

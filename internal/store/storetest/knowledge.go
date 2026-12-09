@@ -83,25 +83,36 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 	assert.ErrorIs(t, s.RetireMemory(ctx, old.ID, ""), store.ErrConflict, "a memory is retired once")
 	assert.ErrorIs(t, s.RetireMemory(ctx, "mem_missing", ""), store.ErrNotFound)
 
-	require.NoError(t, s.RestoreMemory(ctx, old.ID))
+	// restore restores the retirement the memory has now, as a caller that
+	// has just read it.
+	restore := func(id string) error {
+		m, err := s.GetMemory(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.RestoreMemory(ctx, id, m.RetiredAt, m.SupersededBy)
+	}
+	require.NoError(t, restore(old.ID))
 	got, err = s.GetMemory(ctx, old.ID)
 	require.NoError(t, err)
 	assert.False(t, got.Retired())
 	assert.True(t, got.RetiredAt.IsZero())
 	assert.Empty(t, got.SupersededBy)
 	assert.Contains(t, listIDs(t, s, store.MemoryFilter{Repo: api}), old.ID, "a restored memory is listed again")
-	assert.ErrorIs(t, s.RestoreMemory(ctx, old.ID), store.ErrConflict, "a live memory is not restored")
+	assert.ErrorIs(t, restore(old.ID), store.ErrConflict, "a live memory is not restored")
 	got, err = s.GetMemory(ctx, old.ID)
 	require.NoError(t, err)
 	assert.False(t, got.Retired(), "a refused restore leaves a live memory live")
-	assert.ErrorIs(t, s.RestoreMemory(ctx, "mem_missing"), store.ErrNotFound)
+	assert.ErrorIs(t, s.RestoreMemory(ctx, "mem_missing", time.Time{}, ""), store.ErrNotFound)
 
 	// Two restores at once: one makes the memory live, the other finds it
 	// live and changes nothing.
 	require.NoError(t, s.RetireMemory(ctx, old.ID, newer.ID))
+	read, err := s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
 	errs := make(chan error, 2)
 	for range 2 {
-		go func() { errs <- s.RestoreMemory(ctx, old.ID) }()
+		go func() { errs <- s.RestoreMemory(ctx, old.ID, read.RetiredAt, read.SupersededBy) }()
 	}
 	var won, lost int
 	for range 2 {
@@ -116,6 +127,41 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 	}
 	assert.Equal(t, 1, won, "one restore wins")
 	assert.Equal(t, 1, lost, "the other is a conflict")
+	got, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Retired())
+
+	// A restore that read one retirement changes nothing once the memory
+	// was restored and retired again since: by another replacement, or by
+	// none at another time.
+	require.NoError(t, s.RetireMemory(ctx, old.ID, newer.ID))
+	read, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	require.NoError(t, restore(old.ID))
+	require.NoError(t, s.RetireMemory(ctx, old.ID, "mem_other"))
+	assert.ErrorIs(t, s.RestoreMemory(ctx, old.ID, read.RetiredAt, read.SupersededBy), store.ErrConflict,
+		"retired since by another replacement")
+	got, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Retired(), "a stale restore leaves the newer retirement")
+	assert.Equal(t, "mem_other", got.SupersededBy)
+	require.NoError(t, restore(old.ID))
+	require.NoError(t, s.RetireMemory(ctx, old.ID, ""))
+	read, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	require.NoError(t, restore(old.ID))
+	time.Sleep(2 * time.Millisecond) // a retirement at another time
+	require.NoError(t, s.RetireMemory(ctx, old.ID, ""))
+	assert.ErrorIs(t, s.RestoreMemory(ctx, old.ID, read.RetiredAt, ""), store.ErrConflict, "retired since at another time")
+	got, err = s.GetMemory(ctx, old.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Retired())
+	// Without a time, the replacement alone names the retirement: what a
+	// caller gives back that it retired itself under a new ID.
+	require.NoError(t, restore(old.ID))
+	require.NoError(t, s.RetireMemory(ctx, old.ID, "mem_mine"))
+	assert.ErrorIs(t, s.RestoreMemory(ctx, old.ID, time.Time{}, "mem_theirs"), store.ErrConflict)
+	require.NoError(t, s.RestoreMemory(ctx, old.ID, time.Time{}, "mem_mine"))
 	got, err = s.GetMemory(ctx, old.ID)
 	require.NoError(t, err)
 	assert.False(t, got.Retired())
@@ -155,7 +201,7 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 		"a retired source note is listed only by its kind")
 	assert.NotContains(t, listIDs(t, s, store.MemoryFilter{Retired: store.RetiredAll}), note.ID)
 	assert.Equal(t, []string{note.ID}, listIDs(t, s, store.MemoryFilter{Kind: store.MemorySource, Retired: store.RetiredOnly}))
-	assert.ErrorIs(t, s.RestoreMemory(ctx, note.ID), store.ErrConflict, "its scope and server have a live note")
+	assert.ErrorIs(t, restore(note.ID), store.ErrConflict, "its scope and server have a live note")
 	got, err = s.GetMemory(ctx, note.ID)
 	require.NoError(t, err)
 	assert.True(t, got.Retired(), "a refused restore leaves the note retired")
