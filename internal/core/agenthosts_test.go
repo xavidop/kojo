@@ -42,6 +42,11 @@ func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
 		// stored: the object is one saved before validation refused its
 		// base_url (cliSetup.unvalidated).
 		stored bool
+		// typ and more: the credential's type and the fields it needs; an
+		// engine's key is one value in the CLI's own header, so only a
+		// header credential is one.
+		typ  string
+		more func(*config.NamedCredential)
 	}{
 		{name: "no hosts", engine: claudeEngine()},
 		{name: "its host", engine: claudeEngine(), hosts: []string{"api.anthropic.com"}},
@@ -59,12 +64,22 @@ func TestAnEngineFallsBackWhenItsKeyMayNotGoToItsHost(t *testing.T) {
 			reason: "credential anthropic does not resolve"},
 		{name: "U+0130 and a credential without hosts", engine: escaped, stored: true, reason: "credential anthropic does not resolve"},
 		{name: "an ASCII host in upper case", engine: ascii, hosts: []string{"*.kojo-ci.example"}},
+		{name: "a basic credential", engine: claudeEngine(), hosts: []string{"api.anthropic.com"}, typ: config.CredentialBasic,
+			more:   func(c *config.NamedCredential) { c.Username = "kojo" },
+			reason: "credential anthropic does not resolve"},
+		{name: "an aws credential", engine: claudeEngine(), hosts: []string{"api.anthropic.com"}, typ: config.CredentialAWS,
+			more:   func(c *config.NamedCredential) { c.Region, c.Service = "us-east-1", "bedrock" },
+			reason: "credential anthropic does not resolve"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			x := newCLIFixture(t, cliSetup{agents: on(c.engine), unvalidated: c.stored})
 			x.h.engine.Dev = c.dev
-			x.h.engine.NamedCredentials = map[string]config.NamedCredential{"anthropic": {Value: cliSecret, Hosts: c.hosts}}
+			cred := config.NamedCredential{Type: c.typ, Value: cliSecret, Hosts: c.hosts}
+			if c.more != nil {
+				c.more(&cred)
+			}
+			x.h.engine.NamedCredentials = map[string]config.NamedCredential{"anthropic": cred}
 			x.runs(writeMean(meanRight, "Wrote lib/mean.sh."))
 			id := x.submit(store.Request{})
 			x.h.drain()
