@@ -244,13 +244,16 @@ func envFile(t *testing.T, path string) map[string]string {
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	out := map[string]string{}
+	n := 0
 	for line := range strings.Lines(string(b)) {
+		n++
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		name, value, ok := strings.Cut(line, "=")
-		require.True(t, ok, "%s: %q is not NAME=value", path, line)
+		// The line itself is not shown: it may hold a key.
+		require.True(t, ok, "%s: line %d is not NAME=value", path, n)
 		out[name] = value
 	}
 	return out
@@ -284,7 +287,7 @@ func secretsKeyOf(t *testing.T, raw []byte) string {
 func TestDevConfigNamesTheSecretsKey(t *testing.T) {
 	raw, err := os.ReadFile(configFile)
 	require.NoError(t, err)
-	assert.Equal(t, "${KOJO_SECRETS_KEY}", secretsKeyOf(t, raw))
+	assert.True(t, secretsKeyOf(t, raw) == "${KOJO_SECRETS_KEY}", "kojo.dev.yaml needs the variable")
 	env := envFile(t, "../../deploy/compose/dev.env")
 	// What scripts/dev-sbx.sh generates besides the key, as CI's check of
 	// the sample configs stands in for it.
@@ -297,21 +300,21 @@ func TestDevConfigNamesTheSecretsKey(t *testing.T) {
 	env["KOJO_SECRETS_KEY"] = fakeKey
 	b, err := config.Parse(raw, lookupIn(env))
 	require.NoError(t, err)
-	assert.Equal(t, fakeKey, b.Secrets.Key)
+	assert.True(t, b.Secrets.Key == fakeKey, "secrets.key is the key of .env.dev")
 	_, err = config.ParseProxy(raw, lookupIn(env))
 	require.NoError(t, err, "kojo-proxy reads the same file and environment")
 
 	raw, err = os.ReadFile("../../deploy/compose/kojo.yaml")
 	require.NoError(t, err)
-	assert.Equal(t, "${KOJO_SECRETS_KEY:-}", secretsKeyOf(t, raw))
+	assert.True(t, secretsKeyOf(t, raw) == "${KOJO_SECRETS_KEY:-}", "kojo.yaml names the variable with an empty default")
 	env = envFile(t, "../../deploy/compose/.env.example")
 	b, err = config.Parse(raw, lookupIn(env))
 	require.NoError(t, err, "the single-VM install starts without the variable")
-	assert.Empty(t, b.Secrets.Key)
+	assert.Zero(t, len(b.Secrets.Key), "and without a key")
 	env["KOJO_SECRETS_KEY"] = fakeKey
 	b, err = config.Parse(raw, lookupIn(env))
 	require.NoError(t, err)
-	assert.Equal(t, fakeKey, b.Secrets.Key)
+	assert.True(t, b.Secrets.Key == fakeKey, "secrets.key is the key of .env")
 }
 
 const devScript = "../../scripts/dev-sbx.sh"
@@ -395,7 +398,9 @@ func TestDevStackKeepsItsSecretsKey(t *testing.T) {
 	// A key someone put there is kept as it is: kōjō's loader checks it.
 	require.NoError(t, os.WriteFile(generated, []byte("FORGEJO_TOKEN=x\nKOJO_SECRETS_KEY="+fakeKey+"\n"), 0o600))
 	start("FORGEJO_TOKEN=third")
-	assert.Equal(t, []string{fakeKey}, keyLines(t, generated))
+	keys = keyLines(t, generated)
+	require.Equal(t, 1, len(keys), "one key line")
+	assert.True(t, keys[0] == fakeKey, "the key that was there is kept")
 
 	// --down deletes .env.dev with the stack's database; the next start
 	// begins from an empty file and makes a new key.

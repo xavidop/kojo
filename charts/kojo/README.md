@@ -124,9 +124,13 @@ The chart makes five values itself, once. On every later upgrade it reads them b
 | `<fullname>-proxy-ca` | `tls.crt`, `tls.key` | the proxy's CA (ECDSA P-256, ten years) | `proxy.ca.existingSecret` |
 | `<fullname>-postgresql` | `password` | password of the bundled Postgres | `postgresql.auth.existingSecret` |
 
-`lookup` needs a cluster. `helm template` and tools that render without one (Argo CD, for example) see no Secret, and would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out, a new secrets key that opens none of the stored logins. With those tools, turn every generator off and bring your own Secrets (for the secrets key: `secretsKey.generate=false` and `KOJO_SECRETS_KEY` in `secrets.existingSecret`; on a release that has a generated key, copy it there first, since the upgrade that turns the generator off removes it). `ci/render/bring-your-own-values.yaml` in the repository is a complete example.
+`lookup` needs a cluster. `helm template` and tools that render without one (Argo CD, for example) see no Secret, and would make new values on every render: a new CA that no running sandbox trusts, a new session key that signs everyone out, a new secrets key that opens none of the stored logins. With those tools, turn every generator off and bring your own Secrets (for the secrets key: `secretsKey.generate=false` and `KOJO_SECRETS_KEY` in `secrets.existingSecret`). `ci/render/bring-your-own-values.yaml` in the repository is a complete example.
+
+While `secretsKey.generate` is on, the pods get the generated key: it is an `env` entry, which wins over the `envFrom` that loads `secrets.existingSecret`, so a `KOJO_SECRETS_KEY` there is not used. A `KOJO_SECRETS_KEY` in `secrets.create` fails the render. To bring your own key on a release that has a generated one, copy the generated key into your Secret first, then turn the generator off: from that upgrade on the pods no longer read `<fullname>-generated`, and while another generated value is still on, the upgrade also deletes the key from it.
 
 To rotate a generated value, delete its key from the Secret (or the whole Secret) and run `helm upgrade`. Sandboxes started before a CA rotation stop trusting the proxy; let them finish first. The secrets key is the exception: a deleted key leaves every stored login to be connected again. Rotate it through `secrets.previous_keys` instead, as the [Helm page of the docs](https://xavidop.github.io/kojo/docs/deploy/helm/#the-secrets-key) says.
+
+`<fullname>-generated` carries `helm.sh/resource-policy: keep`, as the bundled Postgres's password Secret does, so `helm uninstall` leaves it in the namespace with every value in it: the session secret, the bootstrap token and the proxy's admin token as well as the secrets key. The secrets key guards logins stored in a database that outlives the release, and a reinstall that made a new one could open none of them. A reinstall under the same release name and namespace takes the Secret over and keeps its values. To remove them for good, delete the Secret after the uninstall (see [Database](#database)).
 
 ### Sign-in
 
@@ -142,7 +146,7 @@ Configure OIDC (or your own tokens) and the chart drops it from the file.
 
 Postgres is kōjō's only dependency: the job queue, the sessions, team memory (pgvector), the audit log, the schedules and the runtime config all live in it. `kojo serve` runs the migrations when it starts.
 
-- **`postgresql.enabled: true`** (the default) runs one Postgres replica with pgvector, as the StatefulSet `<fullname>-postgresql` with an 8Gi volume. It has no replication and no backups. Its password Secret survives `helm uninstall`, like its volume, so a reinstall under the same name opens the same database.
+- **`postgresql.enabled: true`** (the default) runs one Postgres replica with pgvector, as the StatefulSet `<fullname>-postgresql` with an 8Gi volume. It has no replication and no backups. Its password Secret survives `helm uninstall`, like its volume, so a reinstall under the same name opens the same database. So does `<fullname>-generated`, whose secrets key opens the logins stored in that database. To remove an install whole, delete both Secrets after `helm uninstall`: `kubectl -n <namespace> delete secret <fullname>-generated <fullname>-postgresql`, then the volume claim `data-<fullname>-postgresql-0`.
 - **`database.externalUrl`** points at a Postgres you run, and **`database.existingSecret`** names a Secret that holds the URL (key `database.existingSecretKey`, default `DATABASE_URL`). Both need `postgresql.enabled=false`. The database must have the `vector` extension available, and the user must be allowed to create it or find it created.
 
 ```bash
@@ -207,6 +211,8 @@ The Agent Sandbox controller makes the Sandbox, its pod and its workspace volume
 ```bash
 kubectl -n kojo delete sandboxclaims,sandboxwarmpools,sandboxtemplates,configmaps -l app.kubernetes.io/managed-by=kojo
 ```
+
+**Upgrading from chart 0.6.0 or earlier with `helm template` or Argo CD.** Charts after 0.6.0 generate the secrets key by default (`secretsKey.generate: true`). Without a cluster to `lookup`, every render makes a new key, and no login stored under the last one can be opened any more. Before that upgrade, set `secretsKey.generate: false` and put `KOJO_SECRETS_KEY` in your own Secret (`secrets.existingSecret`, at least 32 bytes, for example `openssl rand -hex 32`). `helm upgrade` against a cluster needs nothing: it generates the key once and keeps it.
 
 ### Sandboxes at an E2B-compatible service
 

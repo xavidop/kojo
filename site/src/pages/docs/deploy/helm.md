@@ -181,6 +181,10 @@ Before this, an empty `sandbox.namespace` meant the release namespace. An upgrad
 kubectl -n kojo delete sandboxclaims,sandboxwarmpools,sandboxtemplates,configmaps -l app.kubernetes.io/managed-by=kojo
 ```
 
+### Upgrading from chart 0.6.0 or earlier with helm template or Argo CD
+
+Charts after 0.6.0 generate the secrets key by default (`secretsKey.generate: true`). `helm template` and Argo CD have no cluster to read the key back from, so every render makes a new one, and no login stored under the last key can be opened any more. Before that upgrade, set `secretsKey.generate: false` and put `KOJO_SECRETS_KEY` in your own Secret, the one `secrets.existingSecret` names (at least 32 bytes, `openssl rand -hex 32`). See [The secrets key](#the-secrets-key). `helm upgrade` against a cluster needs nothing: it generates the key once and keeps it.
+
 ## Network policies
 
 The sandbox egress policy (`networkPolicy.sandboxEgress.enabled`, on by default) selects the pods labelled `kojo.dev/sandbox: "true"` and allows them:
@@ -284,13 +288,17 @@ To rotate a generated value, delete its key from the Secret and run `helm upgrad
 
 `secrets.key` in `kojo.yaml` is the key kōjō seals what it keeps of the logins of [MCP servers](/docs/mcp-servers/) with: the tokens a sign-in gives and a dynamic registration's client secret, stored in Postgres, and the state a browser carries through a sign-in. It is a key of its own: changing the session secret signs people out and leaves the logins alone. The chart's `kojo.yaml` reads it as `secrets.key: ${KOJO_SECRETS_KEY:-}`. With `secretsKey.generate` (the default) the chart makes 64 random letters and digits once, keeps them in `<fullname>-generated` across upgrades, and gives them to the kōjō pods only; the kojo-proxy pods get neither the variable nor a `secrets` section. When nothing sets `KOJO_SECRETS_KEY`, kōjō starts without a key and no MCP server that signs in can be connected.
 
-`helm template` and Argo CD cannot `lookup`, so the chart would make a new key on every render. With them, set `secretsKey.generate: false` and bring your own: put `KOJO_SECRETS_KEY`, at least 32 bytes (`openssl rand -hex 32`), in the Secret that `secrets.existingSecret` names, and `${KOJO_SECRETS_KEY:-}` reads it from there. On a release that already has a generated key, copy it into that Secret first: the upgrade that turns the generator off removes it from `<fullname>-generated`.
+`helm template` and Argo CD cannot `lookup`, so the chart would make a new key on every render. With them, set `secretsKey.generate: false` and bring your own: put `KOJO_SECRETS_KEY`, at least 32 bytes (`openssl rand -hex 32`), in the Secret that `secrets.existingSecret` names, and `${KOJO_SECRETS_KEY:-}` reads it from there.
+
+While `secretsKey.generate` is on, the generated key is the one the pods get. It reaches them as an `env` entry, and an `env` entry wins over the `envFrom` that loads `secrets.existingSecret`, so a `KOJO_SECRETS_KEY` you put there is not used. The chart refuses to render a `KOJO_SECRETS_KEY` in `secrets.create` while the generator is on, and says which value to change. To move a release that has a generated key to your own Secret, copy the generated key into your Secret first, then set `secretsKey.generate: false` and upgrade. From that upgrade on the pods no longer read `<fullname>-generated`; while another generated value is still on, the upgrade also deletes `KOJO_SECRETS_KEY` from it, and when none is, Helm leaves the Secret where it is (see below).
+
+`<fullname>-generated` carries `helm.sh/resource-policy: keep`, as the bundled Postgres's password Secret does, so `helm uninstall` leaves it with every value in it: the session secret, the bootstrap token and the proxy's admin token as well as the secrets key. The key guards logins stored in a database that outlives the release, and a reinstall that made a new key could open none of them. A reinstall under the same release name and namespace takes the Secret over, and the chart reads its values back as on an upgrade. To remove them for good, delete the Secret after the uninstall, as [Database](#database) shows.
 
 A new key opens none of the logins sealed under the old one unless the old one is listed in `secrets.previous_keys`. To rotate it, put the new key in your Secret, as `KOJO_SECRETS_KEY_NEXT` for example, then:
 
 1. Accept the new key everywhere first: set `config.secrets.previous_keys: ["${KOJO_SECRETS_KEY_NEXT}"]` and run `helm upgrade`. Every kōjō pod restarts and can open what the new key seals, so during the next step a pod that still seals with the old key reads what one with the new key wrote.
 2. Make the new key the key and the old one a previous key: set `config.secrets.key: ${KOJO_SECRETS_KEY_NEXT}` and `config.secrets.previous_keys: ["${KOJO_SECRETS_KEY}"]` (while `secretsKey.generate` is on, `KOJO_SECRETS_KEY` is still the generated key), and run `helm upgrade`. Each kōjō server seals the stored logins again under the new key when it starts.
-3. Keep the old key listed until the logins are sealed under the new one: `kojo doctor` warns `mcp logins` with the number still sealed under a previous key, and says nothing once there are none. Then remove `previous_keys` and run `helm upgrade` again.
+3. Restart once more, after step 2's rollout has finished: `kubectl -n <namespace> rollout restart deploy/<fullname>`. During that rollout a pod that still had the old key kept sealing with it, after the new pods had sealed everything again; the restart seals those too. Then run `kojo doctor` and check that its `mcp logins` line no longer warns (it gives the number of logins still sealed under a previous key, and warns while there are any). Only then drop the old key: remove `previous_keys` and run `helm upgrade` again.
 
 ### Model provider credentials
 
@@ -320,7 +328,7 @@ extraVolumeMounts:
 
 ## Database
 
-- `postgresql.enabled: true` (default) runs one Postgres replica with pgvector as a StatefulSet with an 8Gi volume. It has no replication and no backups. Its password Secret and its volume survive `helm uninstall`.
+- `postgresql.enabled: true` (default) runs one Postgres replica with pgvector as a StatefulSet with an 8Gi volume. It has no replication and no backups. Its password Secret and its volume survive `helm uninstall`, and so does `<fullname>-generated`, whose secrets key opens the logins stored in the database. To remove an install whole, delete them after `helm uninstall`: `kubectl -n <namespace> delete secret <fullname>-generated <fullname>-postgresql`, then the volume claim `data-<fullname>-postgresql-0`.
 - For production, point the chart at a Postgres you run:
 
   ```sh

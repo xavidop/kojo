@@ -334,13 +334,13 @@ func TestSecretsKeyIsGenerated(t *testing.T) {
 	require.True(t, ok, "the server's container has KOJO_SECRETS_KEY")
 	assert.Equal(t, generatedSecret, get(e, "valueFrom", "secretKeyRef", "name"))
 	assert.Equal(t, "KOJO_SECRETS_KEY", get(e, "valueFrom", "secretKeyRef", "key"))
-	assert.Nil(t, get(e, "value"), "from the Secret, never written into the pod spec")
+	assert.True(t, get(e, "value") == nil, "from the Secret, never written into the pod spec")
 
-	assert.Equal(t, "${KOJO_SECRETS_KEY:-}", get(kojoYAML(t, objs), "secrets", "key"))
+	assert.True(t, get(kojoYAML(t, objs), "secrets", "key") == "${KOJO_SECRETS_KEY:-}", "kojo.yaml names the variable")
 	b, err := config.Parse([]byte(rawKojoYAML(t, objs)), chartEnv(key))
 	require.NoError(t, err, "kōjō's loader takes the rendered kojo.yaml with the generated key")
 	assert.True(t, b.Secrets.Key == key, "secrets.key is the generated key")
-	assert.Empty(t, b.Secrets.PreviousKeys)
+	assert.Zero(t, len(b.Secrets.PreviousKeys), "no previous key")
 }
 
 // lookupExpr is how secret-generated.yaml reads the Secret of the running
@@ -389,11 +389,11 @@ func TestSecretsKeyIsKeptAcrossUpgrades(t *testing.T) {
 			require.NoError(t, err)
 
 			session := get(find(t, objs, "Secret", generatedSecret), "data", "KOJO_SESSION_SECRET")
-			assert.Equal(t, b64([]byte(keptSession)), session, "the session secret is kept")
+			assert.True(t, session == b64([]byte(keptSession)), "the session secret is kept")
 			key, ok := generatedKey(t, objs)
 			require.True(t, ok)
 			if tc.keepKey {
-				assert.Equal(t, keptKey, key, "the key is kept")
+				assert.True(t, key == keptKey, "the key is kept")
 				return
 			}
 			assert.Equal(t, 64, len(key), "a key is generated")
@@ -415,14 +415,14 @@ func TestSecretsKeyOff(t *testing.T) {
 	assert.False(t, ok, "the chart sets no KOJO_SECRETS_KEY")
 
 	raw := rawKojoYAML(t, objs)
-	assert.Equal(t, "${KOJO_SECRETS_KEY:-}", get(kojoYAML(t, objs), "secrets", "key"))
+	assert.True(t, get(kojoYAML(t, objs), "secrets", "key") == "${KOJO_SECRETS_KEY:-}", "kojo.yaml names the variable")
 	b, err := config.Parse([]byte(raw), chartEnv(""))
 	require.NoError(t, err, "kōjō starts without the variable")
-	assert.Empty(t, b.Secrets.Key)
+	assert.Zero(t, len(b.Secrets.Key), "and without a key")
 	const own = "fake-secrets-key-brought-with-existing-secret-0123456789"
 	b, err = config.Parse([]byte(raw), chartEnv(own))
 	require.NoError(t, err)
-	assert.Equal(t, own, b.Secrets.Key, "a key from secrets.existingSecret is read")
+	assert.True(t, b.Secrets.Key == own, "a key from secrets.existingSecret is read")
 
 	// Rendering without a cluster: nothing is generated at all.
 	objs = mustRender(t, "--values="+chartDir+"/ci/render/bring-your-own-values.yaml")
@@ -430,6 +430,114 @@ func TestSecretsKeyOff(t *testing.T) {
 
 	_, err = render(t, "secretsKey.generat=false")
 	require.Error(t, err, "the values schema refuses an unknown key")
+}
+
+// TestSecretsKeyHasOneSource: with the generator on, the server gets the
+// generated key as an env entry, and Kubernetes takes an env entry over a
+// variable of the same name that envFrom loads (secrets.existingSecret,
+// secrets.create). A KOJO_SECRETS_KEY in secrets.create would so be ignored
+// without a word: the render refuses it and says which value to change.
+// With secretsKey.generate=false the same values render, and the server
+// gets the key through envFrom alone.
+func TestSecretsKeyHasOneSource(t *testing.T) {
+	const created = "secrets.create.KOJO_SECRETS_KEY=fake-secrets-key-in-secrets-create-0123456789"
+	_, err := render(t, created)
+	require.Error(t, err, "a second key is refused")
+	assert.Contains(t, err.Error(), "secrets.create holds KOJO_SECRETS_KEY while secretsKey.generate is true")
+	assert.Contains(t, err.Error(), "set secretsKey.generate=false")
+	assert.Contains(t, err.Error(), "remove KOJO_SECRETS_KEY from secrets.create")
+
+	envFroms := func(c map[string]any) []any {
+		var names []any
+		list, _ := c["envFrom"].([]any)
+		for _, f := range list {
+			names = append(names, get(f, "secretRef", "name"))
+		}
+		return names
+	}
+	objs, err := render(t, created, "secretsKey.generate=false")
+	require.NoError(t, err, "the same values render with the generator off")
+	_, ok := generatedKey(t, objs)
+	assert.False(t, ok, "no key is generated")
+	c := container(t, find(t, objs, "Deployment", "kojo"))
+	_, ok = envOf(c)["KOJO_SECRETS_KEY"]
+	assert.False(t, ok, "no env entry hides the key of secrets.create")
+	assert.Contains(t, envFroms(c), "kojo-secrets", "the server loads secrets.create")
+
+	objs, err = render(t, "secrets.create.SOMETHING_ELSE=x")
+	require.NoError(t, err, "secrets.create with other names renders beside the generator")
+	assert.Contains(t, envFroms(container(t, find(t, objs, "Deployment", "kojo"))), "kojo-secrets")
+
+	// secrets.existingSecret cannot be read at render time. What the docs
+	// say of it: the server has both the generated key as an env entry and
+	// the Secret through envFrom, so the env entry is the one it gets.
+	objs = mustRender(t, "secrets.existingSecret=kojo-env")
+	c = container(t, find(t, objs, "Deployment", "kojo"))
+	e, ok := envOf(c)["KOJO_SECRETS_KEY"]
+	require.True(t, ok, "the generated key is an env entry")
+	assert.Equal(t, generatedSecret, get(e, "valueFrom", "secretKeyRef", "name"))
+	assert.Contains(t, envFroms(c), "kojo-env")
+}
+
+// keptSecrets are the names of the Secrets of a render that carry
+// helm.sh/resource-policy: keep, which helm uninstall leaves.
+func keptSecrets(objs []object) []string {
+	var names []string
+	for _, o := range objs {
+		if o["kind"] == "Secret" && get(o, "metadata", "annotations", "helm.sh/resource-policy") == "keep" {
+			names = append(names, get(o, "metadata", "name").(string))
+		}
+	}
+	return names
+}
+
+// TestGeneratedSecretOutlivesAnUninstall: <fullname>-generated carries
+// helm.sh/resource-policy: keep in every render that has it, as the bundled
+// Postgres's password Secret does, because the secrets key guards logins
+// stored in a database that outlives the release. What the docs say of an
+// uninstall, as far as a render shows it: the kept Secret holds every value
+// the chart generates (not only the key), and the command the docs give
+// deletes exactly the Secrets an uninstall keeps.
+func TestGeneratedSecretOutlivesAnUninstall(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(chartDir, "ci", "*-values.yaml"))
+	require.NoError(t, err)
+	more, err := filepath.Glob(filepath.Join(chartDir, "ci", "render", "*-values.yaml"))
+	require.NoError(t, err)
+	renders := [][]string{nil, {"secretsKey.generate=false"}}
+	for _, f := range append(files, more...) {
+		renders = append(renders, []string{"--values=" + f}, []string{"--values=" + f, "secretsKey.generate=true"})
+	}
+	seen := 0
+	for _, set := range renders {
+		objs := mustRender(t, set...)
+		if !has(objs, "Secret", generatedSecret) {
+			continue
+		}
+		seen++
+		assert.Equal(t, "keep", get(find(t, objs, "Secret", generatedSecret), "metadata", "annotations", "helm.sh/resource-policy"),
+			"%v: helm uninstall keeps %s", set, generatedSecret)
+	}
+	assert.Greater(t, seen, 4, "renders with the generated Secret")
+
+	objs := mustRender(t)
+	data, _ := get(find(t, objs, "Secret", generatedSecret), "data").(map[string]any)
+	var keys []string
+	for k := range data {
+		keys = append(keys, k)
+	}
+	assert.ElementsMatch(t, []string{"KOJO_SESSION_SECRET", "KOJO_BOOTSTRAP_TOKEN", "KOJO_PROXY_ADMIN_TOKEN", "KOJO_SECRETS_KEY"}, keys,
+		"the kept Secret holds every generated value")
+
+	kept := keptSecrets(objs)
+	assert.ElementsMatch(t, []string{generatedSecret, "kojo-postgresql"}, kept, "what helm uninstall leaves")
+	const command = "kubectl -n <namespace> delete secret <fullname>-generated <fullname>-postgresql"
+	for _, doc := range []string{filepath.Join(chartDir, "README.md"), "../../site/src/pages/docs/deploy/helm.md"} {
+		b, err := os.ReadFile(doc)
+		require.NoError(t, err)
+		assert.True(t, strings.Contains(string(b), "`"+command+"`"), "%s gives the command that removes what helm uninstall keeps", doc)
+	}
+	named := strings.Fields(strings.ReplaceAll(strings.TrimPrefix(command, "kubectl -n <namespace> delete secret "), "<fullname>", "kojo"))
+	assert.ElementsMatch(t, kept, named, "the command deletes the Secrets an uninstall keeps")
 }
 
 // TestSecretsKeyGoesToTheServerOnly: of everything the chart renders, only

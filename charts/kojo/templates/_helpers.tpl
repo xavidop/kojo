@@ -555,6 +555,13 @@ Fails on values that would render a broken release.
 {{- fail "postgresql.auth.password and postgresql.auth.existingSecret are both set: use one of them" }}
 {{- end }}
 
+{{- /* The secrets key: one source. The generated key reaches the pods as an
+env entry, which wins over the envFrom that loads secrets.create, so a key
+there would be ignored without a word. */}}
+{{- if and $v.secretsKey.generate (kindIs "map" $v.secrets.create) (hasKey $v.secrets.create "KOJO_SECRETS_KEY") }}
+{{- fail "secrets.create holds KOJO_SECRETS_KEY while secretsKey.generate is true: the pods would get the generated key, not yours. To use yours, set secretsKey.generate=false; to keep the generated one, remove KOJO_SECRETS_KEY from secrets.create" }}
+{{- end }}
+
 {{- /* The sandbox driver and what it needs. */}}
 {{- if and $k8s (not $v.proxy.enabled) }}
 {{- fail "sandbox.driver is k8s but proxy.enabled is false: sandboxes reach the network only through kojo-proxy, so the k8s driver needs it" }}
