@@ -32,11 +32,11 @@ A server has one login (`credential` and `oauth` exclude each other) and may hav
 
 Every type of credential but `header` needs `hosts` in `kojo.yaml`: the only hosts what it gives may be sent to, written as egress entries (`mcp.example.com`, `*.example.com`, or either with `:port` for a port other than 443 and 80). A `header` credential without `hosts` goes to whatever host the day-2 objects name, and `kojo doctor` warns about it (`credential <name>`); see [Named credentials](/docs/security/#named-credentials).
 
-- **The server's host** (with its port when that is not 443 or 80) must be on the `hosts` of each credential its entry names: `credential`, `client_cert`, and `oauth.client`. Otherwise nothing is looked up and nothing is sent: the session leaves the server out, `kojo doctor`'s `mcp <server>` line fails, and Connect answers `400`, each with the same words: `the credential <name> may not be sent to <host>: kojo.yaml lists the hosts it is for (credentials.<name>.hosts)`.
+- **The server's host** (with its port when that is not 443 or 80) must be on the `hosts` of each credential its entry names: `credential`, `client_cert`, and `oauth.client`. Otherwise nothing is looked up and nothing is sent: the session leaves the server out, `kojo doctor`'s `mcp <server>` line fails, and Connect answers `400`, each with the same words: `the credential <name> may not be sent to <host>: kojo.yaml lists the hosts it is for (credentials.<name>.hosts)`. An `oauth.client` is checked at every dial, before a stored login is read, so narrowing its `hosts` stops a connected server's token from the next dial on (a session that dialled before keeps what it read, as after a [Disconnect](#disconnect)), and Connect then sends no request, not even to discover the authorization server. A login made with `client_id`, kōjō's metadata document or a dynamic registration names no credential, and no `hosts` apply to it.
 - **An `oauth_client`'s secret** goes only to a token endpoint or a revocation endpoint whose host is on the credential's `token_hosts`, which that type requires. Its `hosts` are then the MCP servers whose tokens it may get. A token endpoint elsewhere is refused before the secret is sent: `the credential <name> may not be sent to <host>: kojo.yaml lists the token endpoints' hosts it is for (credentials.<name>.token_hosts)`.
-- **A token** from a sign-in or from client credentials is sent to the server it was asked for and to nothing else. A refresh goes to the token endpoint that the sign-in used, which is kept with the login.
+- **Tokens.** An access token, from a sign-in or from client credentials, is sent to the server it was asked for (its own origin) and, for a sign-in's, to the revocation endpoint at a [Disconnect](#disconnect). A sign-in's refresh token is sent to the token endpoint the sign-in used, and to the revocation endpoint at a Disconnect. Both endpoints are stored with the login and bound to it by its seal: a row whose endpoint was changed outside kōjō does not open, and nothing is sent from it.
 - **A client certificate** goes to the server's own origin only; see [A client certificate](#a-client-certificate).
-- **Addresses.** A server is reached over https, or over plain http in dev mode. For a server that signs in with OAuth or client credentials, the server, its authorization server and every endpoint kōjō takes from metadata are reached over https, or over plain http to a loopback host in dev mode. kōjō dials them itself, with no proxy from its environment, and refuses an address that is not public unless its host is in `mcp.private_hosts`; link-local and metadata addresses are refused whatever that list says ([Remote servers](/docs/mcp-servers/#remote-servers)).
+- **Addresses.** A server is reached over https, or over plain http in dev mode. For a server that signs in with OAuth or client credentials, the server, its authorization server and every endpoint kōjō takes from metadata are reached over https, or over plain http to a loopback host in dev mode. kōjō dials them itself, with no proxy from its environment, and refuses an address that is not public unless kōjō is in dev mode or the host is in `mcp.private_hosts`; link-local and metadata addresses are refused whatever that list says ([Remote servers](/docs/mcp-servers/#remote-servers)). An address written as an IP address is refused in more cases; see [Limits](#limits).
 
 A credential's type also decides who may name it. A `url` server's `credential` may be a `header`, `basic`, `query`, `aws`, `google` or `azure` credential. A `client_cert` credential is named only as a server's `client_cert`, an `oauth_client` only as an `oauth` block's `client`. Kits, engines, plugins and a local server's `env` take `header` credentials, and all of them but engines take `basic` ones; the other types are for `url` servers alone.
 
@@ -120,9 +120,11 @@ kōjō signs in as a client of the provider's authorization server. Which client
 | `client_id: <id>` | A public client registered by hand, with no secret | `manual` |
 | neither, `registration: document` | kōjō's client ID metadata document: the client ID is the address `<server.public_url>/mcp/oauth/client.json`, which the authorization server fetches. It needs an https `server.public_url` and an authorization server whose metadata says it reads such documents. | `document` |
 | neither, `registration: dynamic` | A client kōjō registers itself at the authorization server's registration endpoint (dynamic client registration), asking for a public client with the authorization code and refresh token grants. A secret the server gives anyway is sealed with the login. The registration is reused by the next sign-in to the same issuer with the same callback address. | `dynamic` |
-| neither (`registration: auto`, the default) | The metadata document when the authorization server reads them, else dynamic registration | `document` or `dynamic` |
+| neither (`registration: auto`, the default) | The metadata document when the authorization server reads them and `server.public_url` is https, else dynamic registration | `document` or `dynamic` |
 
 `client` and `client_id` exclude each other. To register kōjō by hand, give the provider the callback address `<server.public_url>/mcp/oauth/callback`. When the authorization server reads no metadata documents and has no registration endpoint, Connect says so and asks for a client registered by hand.
+
+A login made with the metadata document keeps the client ID it was made with: the document's address under the `server.public_url` of that time. The document kōjō serves always names the current `server.public_url`'s address as its client ID and its callback, so once `server.public_url` changes, the login's client ID no longer leads to a document that names it, and the authorization server can refuse the login's next refresh. [Connect again](#connect-again) after changing `server.public_url`.
 
 ### The issuer
 
@@ -150,7 +152,7 @@ Settings › MCP shows a line under each server that signs in with OAuth or clie
 - `· until <day> <time>, then sign in again` after it, for a login without a refresh token.
 - `▲ Sign-in expired <day>`, for a login that lost its grant or whose token ran out with nothing to renew it.
 - `▲ Sealed under a key kojo.yaml no longer lists: connect again`, or `▲ No secrets key: set secrets.key in kojo.yaml`.
-- `○ Not connected`.
+- `○ Not connected`, or on a repository's page, for a login it inherits from the org, `○ Not connected for the organisation`.
 - `Last failure: …`, the login's last failure in kōjō's own words, never the provider's.
 - `● Client credentials: kōjō asks for a token when it needs one`, for client credentials, which keep no login.
 
@@ -158,31 +160,36 @@ The buttons are **Connect** (**Connect again** once a login is stored) and **Dis
 
 ### What a session does with it
 
-A session reads the login when a skill first lists or calls the server's tools; nothing is discovered then. A session never waits for a person: a server whose login is missing, expired or refused is left out of that run, and the skill's `mcp tools` step says why, for example `tracker: not available: not connected: an admin connects it in Settings › MCP`.
+A session reads the login when a skill first lists or calls the server's tools, after checking a `client` the entry names against its `hosts` (see [Where a credential may go](#where-a-credential-may-go)); nothing is discovered then. A session never waits for a person: a server whose login is missing, expired or refused is left out of that run, and the skill's `mcp tools` step says why, for example `tracker: not available: not connected: an admin connects it in Settings › MCP`.
 
 ```mermaid
 flowchart TD
-    A["A skill first lists or calls the server's tools"] --> B["Read the login's row"]
+    A["A skill first lists or calls the server's tools"] --> K{"Does the oauth block name a client that kojo.yaml does not allow for the server's host?"}
+    K -- "yes" --> X["The server is left out of the run; the mcp tools step says why"]
+    K -- "no" --> B["Read the login's row"]
     B --> C{"Connected, made for the entry as it is now, sealed under a listed key?"}
-    C -- "no" --> X["The server is left out of the run; the mcp tools step says why"]
-    C -- "yes" --> D{"Less than a minute left on the access token?"}
+    C -- "no" --> X
+    C -- "yes" --> D{"Less than a minute left on the access token, or, with no refresh token, past its expiry?"}
     D -- "no" --> F["Send the request with the access token"]
-    D -- "yes" --> E["Hold the row and refresh at the stored token endpoint, or take a newer token another server wrote"]
+    D -- "yes" --> E["Hold the row and refresh at the stored token endpoint, or take a newer token another server wrote; with no refresh token, the login is lost"]
     E -- "new token written" --> F
     E -- "refused or lost" --> Y["The dial or the call fails, with the reason"]
     F --> G{"401?"}
     G -- "no" --> H["The server's answer"]
-    G -- "yes" --> I["Renew once, as above, and send the request once more"]
+    G -- "yes" --> R{"A refresh token kept?"}
+    R -- "yes" --> I["Renew once, as above, and send the request once more"]
+    R -- "no" --> J["Send the request once more only when the row holds another token, else the 401 is the answer"]
     I --> H
+    J --> H
 ```
 
 - **Refresh.** A token with less than a minute left is refreshed first, holding the login's row in Postgres for the refresh and the write, so several sessions and several kōjō servers refresh it once: whoever comes second takes the new token from the row. A token whose answer gave no expiry is used until the server answers `401`.
-- **A `401`** renews the token once and sends the request again; that answer, a second `401` included, is the answer.
+- **A `401`** renews the token once and sends the request again; that answer, a second `401` included, is the answer. A login without a refresh token has nothing to renew with: the request is sent once more only when the row holds another token than the one refused (a later Connect's), and otherwise the `401` is the answer.
 - **A refresh that may pass** (no answer, a timeout, `5xx`, `408`, `429`) changes nothing and fails only that dial or call.
 - **A lost grant.** When the provider refuses the refresh token with `invalid_grant`, or a login without a refresh token reaches its expiry, the login becomes `needs_login`, its tokens are dropped, and `mcp.login.lost` is audited by `kojo`. An admin connects the server again.
 - **Another refusal** at refresh leaves the login connected and records `refresh failed: …` as its last failure, until a refresh succeeds.
 
-Each refresh kōjō sends is counted in `kojo_mcp_login_refresh_total{server, outcome}`, with outcome `ok`, `failed` or `lost` ([Metrics](/docs/observability/metrics/)).
+Each refresh kōjō sends is counted in `kojo_mcp_login_refresh_total{server, outcome}`, with outcome `ok`, `failed` or `lost` ([Metrics](/docs/observability/metrics/)). A login without a refresh token that is found past its expiry is counted `lost` too, though nothing is sent.
 
 ### A sign-in without a refresh token
 
@@ -190,13 +197,13 @@ A provider that gives no refresh token gives a login that lasts as long as its a
 
 ### Connect again
 
-**Connect again** runs the same sign-in. The login in use keeps working until the new sign-in's callback succeeds, and an attempt nobody finishes changes nothing. The tokens it replaces are not revoked: a provider may count the old and the new token as one grant. Connect again after a lost grant, after the entry's address, issuer or client changed, after `secrets.key` changed without the old key in `previous_keys`, or to grant more scope.
+**Connect again** runs the same sign-in. The login in use keeps working until the new sign-in's callback succeeds, and an attempt nobody finishes changes nothing. The tokens it replaces are not revoked: a provider may count the old and the new token as one grant. Connect again after a lost grant, after the entry's address, issuer or client changed, after `server.public_url` changed for a login made with kōjō's metadata document, after `secrets.key` changed without the old key in `previous_keys`, or to grant more scope.
 
 ### Disconnect
 
 **Disconnect** (also `kojo mcp logout <server> --scope <scope>`, the MCP tool `kojo_mcp_login_remove` and `DELETE /api/v1/mcp/logins`, admin role, an API token included) deletes the stored login first, then revokes its tokens at the provider's revocation endpoint (RFC 7009): the refresh token, then the access token. Revocation is best effort, within 15 seconds, and is audited in `mcp.logout` with whether the tokens were revoked.
 
-Nothing is revoked when the provider's metadata named no revocation endpoint, when the endpoint does not answer, or when the stored login does not open (no secrets key, or a key `kojo.yaml` no longer lists). The tokens then stay valid at the provider until they expire there. Sessions that start after the Disconnect get none of the server's tools. A session that dialled the server before keeps the access token it read for that dial and sends it until it is due for renewal or the server answers `401`; the renewal then finds no login and the call fails.
+Nothing is revoked when the provider's metadata named no revocation endpoint, when the endpoint does not answer, when the stored login does not open (no secrets key, or a key `kojo.yaml` no longer lists), or, for a client registered with a secret, when no `oauth_client` credential of `kojo.yaml` with the login's client ID lists the login's server in its `hosts` and the revocation endpoint's host in its `token_hosts`. The tokens then stay valid at the provider until they expire there. Sessions that start after the Disconnect get none of the server's tools. A session that dialled the server before keeps the access token it read for that dial and sends it until it is due for renewal or the server answers `401`; the renewal then finds no login and the call fails.
 
 ### Logins without a server
 
@@ -466,6 +473,6 @@ The audit log records `mcp.login` (by the admin who connected; the scope, server
 
 ## Limits
 
-- **A private authorization server is named by host name.** An authorization server on a private network is reached through a host name that `mcp.private_hosts` lists, as a private MCP server is. An issuer or endpoint written as a private IP address is refused even when `mcp.private_hosts` lists the address (`kōjō reaches a private address only through a host name that mcp.private_hosts lists`); a loopback address is taken in dev mode or when the list names it.
+- **A private authorization server is named by host name, and so is a private server that signs in with OAuth or client credentials.** An authorization server on a private network is reached through a host name that `mcp.private_hosts` lists, as a private MCP server is. Connect and a client credentials token request refuse an issuer, an endpoint, or the server's own `url`, written as a private IP address, even when `mcp.private_hosts` lists the address and in dev mode (`kōjō reaches a private address only through a host name that mcp.private_hosts lists`); a loopback address is taken in dev mode or when the list names it. A server with any other login is dialled at a private IP address that the list names.
 - **kōjō is one public client wherever it signs in with its metadata document.** An authorization server that passes the sign-in on to another provider can then have that provider's code sent to its own token endpoint, and only a provider that sends `iss` lets kōjō see that. Sign in only at the provider of the server you are connecting: the Connect dialog names the host before the browser goes there.
 - **One account per server.** Every session that may use a server acts as the one account connected to it; there is no sign-in per person.
