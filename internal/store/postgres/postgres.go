@@ -30,16 +30,46 @@ type Store struct {
 	pool   *pgxpool.Pool
 	log    *slog.Logger
 	vector bool
+	// holders is the budget of callers that hold a connection while they
+	// need another: leads (TryLead), campaign updates and MCP login
+	// updates, whose functions call the store. It has the pool's size
+	// minus two places: one connection is the config watcher's LISTEN for
+	// the life of the process (counted whether or not it runs), and one
+	// always stays free, so a holder's own calls get a connection in the
+	// end, however many holders wait.
+	holders chan struct{}
 	// campaignLocks runs this process's updates of one campaign one at a
-	// time, and campaignSlots bounds how many connections its campaign
-	// updates hold at once (campaign.go).
+	// time (campaign.go); loginLocks does the same for one MCP login, and
+	// loginSlots keeps login updates, which may wait on an authorization
+	// server, to half of the holders' places (at least one), so leads and
+	// campaign updates keep the rest (mcplogin.go).
 	campaignLocks store.IDLocks
-	campaignSlots chan struct{}
-	// loginLocks and loginSlots do the same for MCP logins (mcplogin.go),
-	// with half the pool's connections as slots, so updates waiting on an
-	// authorization server never hold every connection.
-	loginLocks store.IDLocks
-	loginSlots chan struct{}
+	loginLocks    store.IDLocks
+	loginSlots    chan struct{}
+}
+
+// minPool is the smallest pool Open accepts: the config watcher's LISTEN,
+// one holder (holders) and one connection for that holder's calls.
+const minPool = 3
+
+// hold takes one of the holders' places, waiting for one until ctx ends.
+func (s *Store) hold(ctx context.Context) (func(), error) {
+	select {
+	case s.holders <- struct{}{}:
+		return func() { <-s.holders }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// tryHold takes one of the holders' places when one is free now.
+func (s *Store) tryHold() (func(), bool) {
+	select {
+	case s.holders <- struct{}{}:
+		return func() { <-s.holders }, true
+	default:
+		return nil, false
+	}
 }
 
 var _ store.Store = (*Store)(nil)
@@ -49,7 +79,7 @@ type Options struct {
 	// URL is a Postgres connection string.
 	URL string
 	// MaxConns is the pool's size: pgx's default (or the URL's
-	// pool_max_conns) when 0. It must be at least 2.
+	// pool_max_conns) when 0. It must be at least 3.
 	MaxConns int
 	Logger   *slog.Logger
 }
@@ -63,9 +93,10 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if o.MaxConns > 0 {
 		cfg.MaxConns = int32(o.MaxConns)
 	}
-	if cfg.MaxConns < 2 {
-		// A campaign update holds a connection while it calls the store.
-		return nil, fmt.Errorf("postgres: the connection pool needs at least 2 connections, not %d", cfg.MaxConns)
+	if cfg.MaxConns < minPool {
+		return nil, fmt.Errorf("postgres: the connection pool needs at least %d connections, not %d: "+
+			"the config watcher holds one, and a lead, a campaign update or a login update holds one while its calls need another",
+			minPool, cfg.MaxConns)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -75,8 +106,9 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1),
-		loginSlots: make(chan struct{}, max(1, cfg.MaxConns/2))}
+	budget := int(cfg.MaxConns) - 2
+	s := &Store{pool: pool, log: log, holders: make(chan struct{}, budget),
+		loginSlots: make(chan struct{}, max(1, budget/2))}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -1732,22 +1764,33 @@ func (s *Store) PutScheduleState(ctx context.Context, st store.ScheduleState) er
 // TryLead implements store.Store with a session-level advisory lock held on
 // a dedicated connection. If that connection dies Postgres frees the lock,
 // so two replicas never lead at once for longer than a failed tick.
+//
+// The leader calls the store while it holds that connection, so a lead takes
+// one of the holders' places first; when none is free this process is not
+// the leader this time, as when another replica leads.
 func (s *Store) TryLead(ctx context.Context, name string) (func(), bool, error) {
+	unhold, ok := s.tryHold()
+	if !ok {
+		return nil, false, nil
+	}
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
+		unhold()
 		return nil, false, err
 	}
-	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, "kojo_lead_"+name).Scan(&ok); err != nil {
 		conn.Release()
+		unhold()
 		return nil, false, err
 	}
 	if !ok {
 		conn.Release()
+		unhold()
 		return nil, false, nil
 	}
 	return func() {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext($1))`, "kojo_lead_"+name)
 		conn.Release()
+		unhold()
 	}, true, nil
 }

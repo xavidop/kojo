@@ -629,13 +629,14 @@ type pooled struct {
 
 func (p pooled) PoolSize() int { return p.n }
 
-// A Postgres pool of fewer than 4 connections is a warning: the config
-// watcher, the scheduler and a login's refresh each hold one at times. The
-// memory store, and doctor without a store, say nothing of a pool.
+// A Postgres pool of fewer than 4 connections (Open refuses fewer than 3)
+// is a warning: the config watcher holds one, a lead, a campaign update or
+// a login update another, and one is left for everything else. The memory
+// store, and doctor without a store, say nothing of a pool.
 func TestDoctorWarnsForASmallDatabasePool(t *testing.T) {
 	r := doctor.Run(context.Background(), doctor.Deps{Store: pooled{memory.New(), 3}})
 	assert.Equal(t, doctor.Warn, status(r, "database pool"))
-	assert.Equal(t, "the database pool holds 3 connections: with fewer than 4, the config watcher, the scheduler and a login's refresh can leave none for sessions; set database.max_conns to 4 or more",
+	assert.Equal(t, "the database pool holds 3 connections: with fewer than 4, the scheduler, self-improvement, the curator, campaign updates and login refreshes run one at a time, and while one runs, sessions share one connection with it; set database.max_conns to 4 or more",
 		detail(r, "database pool"))
 	for _, d := range []doctor.Deps{{Store: pooled{memory.New(), 4}}, {Store: memory.New()}, {}} {
 		r = doctor.Run(context.Background(), d)

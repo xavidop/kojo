@@ -9,12 +9,16 @@ import (
 	"github.com/xavidop/kojo/internal/store/postgres"
 )
 
-// A campaign update holds a connection while its function calls the store,
-// so a pool of one would hang it: Open refuses one before connecting.
-func TestOpenRefusesAPoolOfOne(t *testing.T) {
+// The config watcher holds one connection for good, and a lead, a campaign
+// update or a login update holds one while its calls need another, so a
+// pool under 3 can run dry: Open refuses one before connecting.
+func TestOpenRefusesAPoolUnderThree(t *testing.T) {
 	ctx := context.Background()
-	_, err := postgres.Open(ctx, postgres.Options{URL: "postgres://kojo@127.0.0.1:1/kojo", MaxConns: 1})
-	require.ErrorContains(t, err, "at least 2 connections")
-	_, err = postgres.Open(ctx, postgres.Options{URL: "postgres://kojo@127.0.0.1:1/kojo?pool_max_conns=1"})
-	require.ErrorContains(t, err, "at least 2 connections", "the URL's pool size counts too")
+	for _, n := range []string{"1", "2"} {
+		_, err := postgres.Open(ctx, postgres.Options{URL: "postgres://kojo@127.0.0.1:1/kojo?pool_max_conns=" + n})
+		require.ErrorContains(t, err, "at least 3 connections, not "+n, "the URL's pool size counts")
+	}
+	_, err := postgres.Open(ctx, postgres.Options{URL: "postgres://kojo@127.0.0.1:1/kojo", MaxConns: 2})
+	require.ErrorContains(t, err, "at least 3 connections, not 2")
+	require.ErrorContains(t, err, "the config watcher holds one")
 }
