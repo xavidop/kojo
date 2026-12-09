@@ -898,6 +898,47 @@ func TestEmbeddingsComeAfter(t *testing.T) {
 	}
 }
 
+// Memories left without an embedding (the embedder failed when they were
+// written) are embedded at the knowledge loop's next tick, in one call,
+// whether or not a curator runs: those an approval wrote and any other.
+// A note on a source is never searched and is not embedded.
+func TestEmbeddingsAreCaughtUp(t *testing.T) {
+	h, _ := applyHarness(t, curateNothing)
+	ctx := context.Background()
+	h.putLinear()
+	h.remember(&store.Memory{ID: "mem_a", Repo: repoID, Kind: store.MemoryFact, Content: "Run the tests with make test."},
+		&store.Memory{ID: "mem_saved", Repo: repoID, Kind: store.MemoryFact, Content: "Saved when the embedder was down."})
+	c := h.readyCuration([]string{"mem_a"}, nil,
+		store.CurationOp{Op: store.OpRewrite, IDs: []string{"mem_a"}, Kind: store.MemoryFact, Content: "Run the tests with sh test.sh.",
+			Evidence: []string{"M1"}},
+		store.CurationOp{Op: store.OpNote, Kind: store.MemorySource, Server: "linear", Content: "Linear: the API team.",
+			Evidence: []string{"M1"}})
+	w := &embedWatch{Gateway: h.engine.Models, h: h, curation: c.ID, fail: true}
+	h.engine.Models = w
+	out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
+	require.NoError(t, err)
+	written := operation(t, out, "O1").New[0]
+	note := operation(t, out, "O2").New[0]
+	assert.Empty(t, h.memory(written).Embedding)
+
+	// The curator is off: the loop's tick embeds them all the same.
+	_, err = h.cfg.Put(ctx, store.ScopeOrg, config.ObjKnowledge, config.KnowledgeSettings{}, "test", "")
+	require.NoError(t, err)
+	require.Empty(t, h.engine.Config.CurateScopes())
+	w.fail = false
+	h.tick(time.Now())
+	require.Len(t, w.texts, 2, "the approval's call, then one call at the tick")
+	assert.ElementsMatch(t, []string{"Run the tests with sh test.sh.", "Saved when the embedder was down."}, w.texts[1])
+	for _, id := range []string{written, "mem_saved"} {
+		assert.NotEmpty(t, h.memory(id).Embedding, id)
+	}
+	assert.Empty(t, h.memory(note).Embedding, "a note is not embedded")
+	assert.Empty(t, h.memory("mem_a").Embedding, "a retired memory is not embedded")
+
+	h.tick(time.Now())
+	assert.Len(t, w.texts, 2, "nothing left to embed: no call")
+}
+
 // A person dismisses an open flag, with their reason; a flag that is not
 // open is refused.
 func TestDismissFlag(t *testing.T) {

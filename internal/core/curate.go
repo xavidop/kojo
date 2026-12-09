@@ -50,7 +50,8 @@ const (
 )
 
 // CurateTick is the curator's periodic check. It expires the flags open for
-// longer than flagTTL, ends the approved proposals whose pull requests
+// longer than flagTTL, embeds memories left without an embedding
+// (embedMissing), ends the approved proposals whose pull requests
 // merged or closed (reconcileKnowledgePRs), and closes what is over
 // (reapCurations) in every
 // scope that holds an open proposal, whether or not the curator still runs
@@ -76,6 +77,9 @@ func (e *Engine) CurateTick(ctx context.Context, now time.Time) (int, error) {
 	} else if n > 0 {
 		e.Log.Info("knowledge flags expired", "flags", n)
 	}
+	// So are memories that were left without an embedding: on Postgres
+	// with pgvector a search finds them only when it finds nothing else.
+	e.embedMissing(ctx)
 	// A proposal's pull request that merged or closed while its event was
 	// lost (curate_git.go): before the scopes are read, so the scope it
 	// held can have its next pass now.

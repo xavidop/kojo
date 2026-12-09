@@ -641,8 +641,9 @@ func nonNil(s []string) []string {
 
 // embedCurated embeds the memories an approval wrote, once they are
 // stored, in one call, within embedDeadline. A failure, the deadline
-// included, is logged: a memory without an embedding is still found by its
-// words.
+// included, is logged, and the knowledge loop's next tick embeds them
+// (embedMissing): until then, on Postgres with pgvector, a search finds a
+// memory without an embedding only when the vector search finds nothing.
 func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 	if len(ids) == 0 {
 		return
@@ -650,34 +651,64 @@ func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 	// The approval waits for this: bounded, whatever the gateway does.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.embedDeadline())
 	defer cancel()
-	texts := make([]string, 0, len(ids))
-	kept := make([]string, 0, len(ids))
+	ms := make([]store.Memory, 0, len(ids))
 	for _, id := range ids {
 		m, err := e.Store.GetMemory(ctx, id)
 		if err != nil {
 			e.Log.Warn("read a memory the curator wrote to embed it", "memory", id, "err", err)
 			continue
 		}
-		texts = append(texts, m.Content)
-		kept = append(kept, id)
+		ms = append(ms, *m)
 	}
-	if len(texts) == 0 {
+	e.embedMemories(ctx, ms, "embed the memories the curator wrote")
+}
+
+// embedCatchUp is how many memories without an embedding one tick of the
+// knowledge loop embeds, in one call: below the 100 texts Gemini's batch
+// call takes.
+const embedCatchUp = 50
+
+// embedMissing embeds, in one call within embedDeadline, up to embedCatchUp
+// live memories that have no embedding: those whose embedding failed when
+// they were saved (memory_save, the dashboard, a review lesson) or after an
+// approval (embedCurated), or that a crash left without one. A failure is
+// logged and the next tick tries again. Without an embedder it does
+// nothing.
+func (e *Engine) embedMissing(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, e.embedDeadline())
+	defer cancel()
+	ms, err := e.Store.MemoriesToEmbed(ctx, embedCatchUp)
+	if err != nil {
+		e.Log.Warn("list the memories without an embedding", "err", err)
 		return
+	}
+	e.embedMemories(ctx, ms, "embed the memories without an embedding")
+}
+
+// embedMemories embeds the contents of ms in one call and stores each
+// embedding. A failure is logged with what, never returned.
+func (e *Engine) embedMemories(ctx context.Context, ms []store.Memory, what string) {
+	if len(ms) == 0 {
+		return
+	}
+	texts := make([]string, len(ms))
+	for i, m := range ms {
+		texts[i] = m.Content
 	}
 	vecs, err := e.Models.Embed(ctx, texts)
 	switch {
 	case errors.Is(err, models.ErrNoEmbedder):
 		return
 	case err != nil:
-		e.Log.Warn("embed the memories the curator wrote", "memories", len(texts), "err", err)
+		e.Log.Warn(what, "memories", len(texts), "err", err)
 		return
 	case len(vecs) != len(texts):
-		e.Log.Warn("embed the memories the curator wrote", "memories", len(texts), "embeddings", len(vecs))
+		e.Log.Warn(what, "memories", len(texts), "embeddings", len(vecs))
 		return
 	}
-	for i, id := range kept {
-		if err := e.Store.SetMemoryEmbedding(ctx, id, vecs[i]); err != nil {
-			e.Log.Warn("store a memory's embedding", "memory", id, "err", err)
+	for i, m := range ms {
+		if err := e.Store.SetMemoryEmbedding(ctx, m.ID, vecs[i]); err != nil {
+			e.Log.Warn("store a memory's embedding", "memory", m.ID, "err", err)
 		}
 	}
 }

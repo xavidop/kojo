@@ -308,6 +308,40 @@ func testKnowledgeMemory(t *testing.T, s store.Store) {
 	assert.NotContains(t, searchIDs(t, s, query), plain.ID, "a retired memory is no vector hit")
 }
 
+// testMemoriesToEmbed: the live memories without an embedding, team and
+// personal, newest first, notes on sources left out; one given its
+// embedding leaves the list. A store without vector search lists none.
+func testMemoriesToEmbed(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	api := "forgejo/acme/api"
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+	older := &store.Memory{Repo: api, Kind: store.MemoryFact, Content: "Older.", CreatedAt: at}
+	newer := &store.Memory{Repo: api, Kind: store.MemoryFact, Content: "Newer.", CreatedAt: at.Add(time.Minute)}
+	mine := &store.Memory{Person: "email:ana@acme.test", Content: "Mine.", CreatedAt: at.Add(2 * time.Minute)}
+	embedded := &store.Memory{Repo: api, Content: "Embedded.", Embedding: []float32{1, 0, 0}, CreatedAt: at.Add(3 * time.Minute)}
+	note := &store.Memory{Repo: api, Kind: store.MemorySource, Server: "linear", Content: "A note.", CreatedAt: at.Add(4 * time.Minute)}
+	gone := &store.Memory{Repo: api, Content: "Gone.", CreatedAt: at.Add(5 * time.Minute)}
+	addMemories(t, s, older, newer, mine, embedded, note, gone)
+	require.NoError(t, s.RetireMemory(ctx, gone.ID, ""))
+	toEmbed := func(limit int) []string {
+		t.Helper()
+		list, err := s.MemoriesToEmbed(ctx, limit)
+		require.NoError(t, err)
+		for _, m := range list {
+			assert.NotEmpty(t, m.Content, "a memory comes with the text to embed")
+		}
+		return memoryIDs(list)
+	}
+	if v, ok := s.(interface{ HasVector() bool }); ok && !v.HasVector() {
+		assert.Empty(t, toEmbed(10), "no vector search: nothing to embed")
+		return
+	}
+	assert.Equal(t, []string{mine.ID, newer.ID, older.ID}, toEmbed(10))
+	assert.Equal(t, []string{mine.ID, newer.ID}, toEmbed(2))
+	require.NoError(t, s.SetMemoryEmbedding(ctx, newer.ID, []float32{0, 1, 0}))
+	assert.Equal(t, []string{mine.ID, older.ID}, toEmbed(10))
+}
+
 func flagIDs(list []store.Flag) []string {
 	out := make([]string, 0, len(list))
 	for _, f := range list {

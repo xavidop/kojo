@@ -6,7 +6,7 @@ description: Team memory, per-person memory and the lessons kōjō learns from m
 
 # Memory
 
-kōjō remembers three kinds of things between sessions. All three are rows of one table in Postgres, and all three are searched the same way: by meaning when an [embedding model](/docs/models/) is configured and pgvector is available, by words otherwise.
+kōjō remembers three kinds of things between sessions. All three are rows of one table in Postgres, and all three are searched the same way: by meaning when an [embedding model](/docs/models/) is configured and pgvector is available, by words otherwise. A memory saved while the embedding model did not answer is embedded later: every 15 minutes one server embeds up to 50 memories that have no embedding yet.
 
 | Kind | Belongs to | Comes from | Read by |
 |---|---|---|---|
