@@ -209,7 +209,10 @@ func TestMCPServersListsLiveToolsAndFailuresApart(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &merged))
 	assert.Len(t, merged, 4)
 	assert.NotContains(t, string(raw), "docs-secret")
-	assert.False(t, strings.Contains(string(raw), `"credential"`))
+	// No row has a credential key; "credential" is only how docs signs in.
+	assert.False(t, strings.Contains(string(raw), `"credential":`))
+	assert.Equal(t, 1, strings.Count(string(raw), `"credential"`))
+	assert.Contains(t, string(raw), `"login":{"kind":"credential","status":""}`)
 
 	assert.Equal(t, 400, e.call(adminTok, "GET", "/api/v1/mcp/servers?scope=nonsense", nil, nil))
 	assert.Equal(t, 400, e.call(adminTok, "GET", "/api/v1/mcp/servers?scope=repo:x", nil, nil))

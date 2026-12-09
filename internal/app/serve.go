@@ -226,6 +226,38 @@ func (a *App) setupTracing(ctx context.Context) (func(context.Context) error, er
 	return tp.Shutdown, nil
 }
 
+// resealLogins seals again under secrets.key's current key every stored
+// login of an MCP server that a previous key sealed
+// (mcplogin.Resolver.Reseal), once per start, by the one kōjō server that
+// takes the lead "secrets": rows are compared before each is written, so
+// two servers could not undo each other, and the lead keeps them from
+// doing the work twice. Without a key it does nothing and takes no lead. A
+// failure is logged with fixed words and the count sealed again, and never
+// stops the start: a row left under a previous key still opens while that
+// key is listed in secrets.previous_keys.
+func (a *App) resealLogins(ctx context.Context) error {
+	if a.Engine == nil || !a.Engine.Logins.HasKey() {
+		return nil
+	}
+	release, ok, err := a.Store.TryLead(ctx, "secrets")
+	if err != nil {
+		a.Log.Error("mcp logins: could not take the lead to seal the logins of MCP servers again under the current key", "err", err)
+		return nil
+	}
+	if !ok {
+		a.Log.Info("mcp logins: another kōjō server seals the logins of MCP servers again under the current key")
+		return nil
+	}
+	defer release()
+	n, err := a.Engine.Logins.Reseal(ctx)
+	if err != nil {
+		a.Log.Error("mcp logins: some logins of MCP servers could not be sealed again under the current key, and stay under their key", "sealed_again", n)
+		return nil
+	}
+	a.Log.Info("mcp logins: logins of MCP servers sealed again under the current key", "sealed_again", n)
+	return nil
+}
+
 // Serve runs everything until ctx ends: the HTTP server, the workers, the
 // scheduler, the config watcher, the chat connections, the embedded proxy
 // or the re-sending of a remote proxy's policies, and the sandbox reaper.
@@ -285,6 +317,7 @@ func (a *App) Serve(ctx context.Context) error {
 	run("scheduler", a.Engine.RunScheduler)
 	run("campaigns", a.Engine.RunCampaigns)
 	run("reaper", a.Engine.RunReaper)
+	run("secrets", a.resealLogins)
 	if a.Proxy != nil {
 		run("proxy", a.Proxy.Run)
 	}

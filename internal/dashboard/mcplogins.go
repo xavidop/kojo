@@ -212,3 +212,132 @@ func (s *Server) mcpClientDocument(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write(doc)
 }
+
+// loginsAnswer is the answer of GET /api/v1/mcp/logins.
+type loginsAnswer struct {
+	// SecretsKey says whether kojo.yaml sets secrets.key, without which no
+	// login is kept.
+	SecretsKey bool                `json:"secrets_key"`
+	Logins     []mcplogin.State    `json:"logins"`
+	Leftovers  []mcplogin.Leftover `json:"leftovers"`
+}
+
+// mcpLogins is GET /api/v1/mcp/logins[?scope=org|repo:<id>]: the login of
+// each server of the scope (a repository's settings/mcp merged over the
+// org's) that signs in with OAuth or client credentials, each under the
+// scope whose entry it signs in with, sorted by server; the stored logins
+// that no entry signs in with any more (the scope's own, or every scope's
+// when scope is left out, when the logins are the org's); and whether
+// secrets.key is set. It reads the stored rows and the configuration, and
+// dials nothing: no token, secret or sealed part is in the answer.
+func (s *Server) mcpLogins(w http.ResponseWriter, r *http.Request) {
+	if s.d.Config == nil {
+		writeError(w, http.StatusServiceUnavailable, "no config: MCP servers' logins are not available")
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	leftScope := scope
+	if scope == "" {
+		scope = store.ScopeOrg
+	}
+	if !validScope(scope) {
+		s.fail(w, r, bad("scope must be org or repo:<forge/owner/name>"))
+		return
+	}
+	repo := ""
+	if scope != store.ScopeOrg {
+		repo = scope[len("repo:"):]
+	}
+	mcp := s.d.Config.Snapshot(repo).MCP
+	names := make([]string, 0, len(mcp.Servers))
+	for n, srv := range mcp.Servers {
+		if k := srv.LoginKind(); k == "oauth" || k == "client_credentials" {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	out := loginsAnswer{SecretsKey: s.d.Logins.HasKey(), Logins: make([]mcplogin.State, 0, len(names))}
+	for _, n := range names {
+		st, err := s.d.Logins.State(r.Context(), mcp.LoginScope(n, repo), n, mcp.Servers[n])
+		if err != nil {
+			s.loginFailed(w, r, err)
+			return
+		}
+		out.Logins = append(out.Logins, st)
+	}
+	left, err := s.d.Logins.Leftovers(r.Context(), leftScope, s.ownMCPServers)
+	if err != nil {
+		s.loginFailed(w, r, err)
+		return
+	}
+	out.Leftovers = left
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ownMCPServers are the servers of scope's own settings/mcp as it is now,
+// and false when the scope has no such object (or it does not decode):
+// every login stored under the scope is then one without a server.
+func (s *Server) ownMCPServers(scope string) (map[string]config.MCPServer, bool) {
+	rev, ok := s.d.Config.Active(scope, config.ObjMCP)
+	if !ok {
+		return nil, false
+	}
+	var v config.MCPSettings
+	if json.Unmarshal(rev.Content, &v) != nil {
+		return nil, false
+	}
+	return v.Servers, true
+}
+
+// logoutMCP is DELETE /api/v1/mcp/logins?scope=&server=: the login of the
+// server called server in scope (org by default) is removed, and its
+// tokens revoked where the authorization server has a revocation endpoint,
+// best effort (mcplogin.Resolver.Disconnect). An admin's API token may do
+// it, as a person may. It answers {removed: true, revoked}; no login is
+// 404, and the other errors are loginFailed's.
+func (s *Server) logoutMCP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	scope, server := q.Get("scope"), q.Get("server")
+	if scope == "" {
+		scope = store.ScopeOrg
+	}
+	switch {
+	case !validScope(scope):
+		s.fail(w, r, bad("scope must be org or repo:<forge/owner/name>"))
+		return
+	case !config.MCPNameRE.MatchString(server):
+		s.fail(w, r, bad("server must be the name of an MCP server of settings/mcp"))
+		return
+	}
+	revoked, err := s.d.Logins.Disconnect(r.Context(), scope, server, identity(r).Actor())
+	if err != nil {
+		s.loginFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"removed": true, "revoked": revoked})
+}
+
+// credentialRow is one credential of kojo.yaml as GET /api/v1/credentials
+// shows it.
+type credentialRow struct {
+	Name  string   `json:"name"`
+	Type  string   `json:"type"`
+	Hosts []string `json:"hosts"`
+}
+
+// credentials is GET /api/v1/credentials: the name, type and hosts of each
+// credential of kojo.yaml, sorted by name, for the settings page's
+// credential select. Nothing else of a credential is shown: no value,
+// username, file path, client ID or token host.
+func (s *Server) credentials(w http.ResponseWriter, _ *http.Request) {
+	var creds map[string]config.NamedCredential
+	if s.d.Boot != nil {
+		creds = s.d.Boot.Credentials
+	}
+	rows := make([]credentialRow, 0, len(creds))
+	for n, c := range creds {
+		rows = append(rows, credentialRow{Name: n, Type: c.Kind(), Hosts: nonNil(slices.Clone(c.Hosts))})
+	}
+	slices.SortFunc(rows, func(a, b credentialRow) int { return strings.Compare(a.Name, b.Name) })
+	writeJSON(w, http.StatusOK, rows)
+}

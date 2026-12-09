@@ -55,6 +55,10 @@ var routeRoles = map[string]string{
 	"GET /api/v1/mcp/servers": admin,
 	// Its handler also needs a person: an API token gets 403.
 	"POST /api/v1/mcp/logins/connect": admin,
+	"GET /api/v1/mcp/logins":          admin,
+	// An admin's API token may disconnect a login.
+	"DELETE /api/v1/mcp/logins": admin,
+	"GET /api/v1/credentials":   admin,
 
 	"GET /api/v1/sessions":                    viewer,
 	"POST /api/v1/sessions":                   operator,

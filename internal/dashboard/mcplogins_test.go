@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -275,4 +276,267 @@ func TestConnectWhenTheDatabaseFails(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	assert.Equal(t, map[string]string{"error": "internal error"}, body)
 	assert.Positive(t, fake.Requests().Discovery, "the failure is the write after discovery")
+}
+
+// connectTracker connects the org's tracker as dev mode's local admin,
+// through Connect, the fake's sign-in and the callback.
+func connectTracker(t *testing.T, e *env, fake *mcplogintest.Server) {
+	t.Helper()
+	resp, out := connectAs(t, e, "", map[string]string{"scope": "org", "server": "tracker"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out["error"])
+	cb, err := fake.Approve(context.Background(), out["authorize_url"])
+	require.NoError(t, err)
+	resp = callback(t, e, cb.RawQuery, cookieNamed(resp, flowCookie))
+	require.Equal(t, "/settings/mcp?scope=org&login=tracker&result=connected", resp.Header.Get("Location"))
+}
+
+// rawGet is a GET of the API with token, and its status and body.
+func rawGet(t *testing.T, e *env, token, path string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, e.srv.URL+path, nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := noRedirects.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, raw
+}
+
+// loginsAnswer is the answer of GET /api/v1/mcp/logins.
+type loginsAnswer struct {
+	SecretsKey bool                `json:"secrets_key"`
+	Logins     []mcplogin.State    `json:"logins"`
+	Leftovers  []mcplogin.Leftover `json:"leftovers"`
+}
+
+// orgServers puts the org's settings/mcp: tracker (OAuth sign-in), static
+// (no login), keyed (a credential) and billing (client credentials), all
+// at the fake, or the subset names lists.
+func orgServers(t *testing.T, e *env, fake *mcplogintest.Server, names ...string) {
+	t.Helper()
+	all := map[string]config.MCPServer{
+		"tracker": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+		"static":  {URL: fake.URL, Tools: []string{"*"}},
+		"keyed":   {URL: fake.URL, Credential: "docs-key", Tools: []string{"*"}},
+		"billing": {URL: fake.URL, OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: "billing-app"}, Tools: []string{"*"}},
+	}
+	servers := map[string]config.MCPServer{}
+	for n, s := range all {
+		if len(names) == 0 || slices.Contains(names, n) {
+			servers[n] = s
+		}
+	}
+	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: servers})
+}
+
+// TestMCPLoginsAPI: the logins of a scope's servers that sign in with
+// OAuth or client credentials, as their rows and entries say, the logins
+// no entry signs in with, and whether secrets.key is set. Nothing in the
+// answer is a token, a secret or a sealed part.
+func TestMCPLoginsAPI(t *testing.T) {
+	e, fake := loginEnv(t, true)
+	orgServers(t, e, fake)
+	put(t, e, "repo:forgejo/acme/api", config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"wiki": {URL: fake.URL, OAuth: &config.MCPOAuth{}, Tools: []string{"*"}},
+	}})
+	connectTracker(t, e, fake)
+	// A sign-in to the repository's wiki begun and not finished.
+	resp, out := connectAs(t, e, "", map[string]string{"scope": "repo:forgejo/acme/api", "server": "wiki"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, out["error"])
+	counts := fake.Requests()
+
+	read := func(path string) (loginsAnswer, []byte) {
+		t.Helper()
+		code, raw := rawGet(t, e, adminTok, path)
+		require.Equal(t, http.StatusOK, code, string(raw))
+		var got loginsAnswer
+		require.NoError(t, json.Unmarshal(raw, &got))
+		for _, w := range []string{"sealed", "pending", "access_token", "refresh_token", "client_secret"} {
+			assert.NotContains(t, string(raw), w, path)
+		}
+		for _, tok := range fake.Tokens() {
+			assert.NotContains(t, string(raw), tok, path)
+		}
+		return got, raw
+	}
+
+	got, raw := read("/api/v1/mcp/logins?scope=org")
+	assert.True(t, got.SecretsKey)
+	require.Len(t, got.Logins, 2, "static and keyed keep no login")
+	assert.Equal(t, mcplogin.State{Scope: "org", Server: "billing", Kind: "client_credentials", Status: "connected"}, got.Logins[0])
+	tr := got.Logins[1]
+	assert.Equal(t, "tracker", tr.Server)
+	assert.Equal(t, "org", tr.Scope)
+	assert.Equal(t, "oauth", tr.Kind)
+	assert.Equal(t, "connected", tr.Status)
+	assert.Equal(t, "dev@localhost", tr.ConnectedBy)
+	assert.Equal(t, fake.Issuer, tr.Issuer)
+	assert.True(t, tr.Refreshable)
+	assert.False(t, tr.ConnectedAt.IsZero())
+	assert.NotNil(t, got.Leftovers)
+	assert.Empty(t, got.Leftovers)
+	assert.Contains(t, string(raw), `"leftovers":[]`)
+
+	got, _ = read("/api/v1/mcp/logins?scope=repo:forgejo/acme/api")
+	require.Len(t, got.Logins, 3)
+	scopes := map[string]string{}
+	statuses := map[string]string{}
+	for _, l := range got.Logins {
+		scopes[l.Server], statuses[l.Server] = l.Scope, l.Status
+	}
+	assert.Equal(t, map[string]string{"billing": "org", "tracker": "org", "wiki": "repo:forgejo/acme/api"}, scopes,
+		"an inherited server signs in with the org's login")
+	assert.Equal(t, map[string]string{"billing": "connected", "tracker": "connected", "wiki": "not_connected"}, statuses)
+
+	// The tracker's and the wiki's entries removed: their logins are kept,
+	// as leftovers.
+	orgServers(t, e, fake, "static", "billing")
+	put(t, e, "repo:forgejo/acme/api", config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
+		"notes": {URL: fake.URL, Tools: []string{"*"}},
+	}})
+	got, _ = read("/api/v1/mcp/logins?scope=org")
+	require.Len(t, got.Logins, 1)
+	require.Len(t, got.Leftovers, 1)
+	assert.Equal(t, mcplogin.Leftover{Scope: "org", Server: "tracker", Resource: fake.URL, Issuer: fake.Issuer,
+		ConnectedBy: "dev@localhost", ConnectedAt: tr.ConnectedAt, Reason: "no server of this name"}, got.Leftovers[0])
+	got, _ = read("/api/v1/mcp/logins")
+	left := map[string]string{}
+	for _, l := range got.Leftovers {
+		left[l.Scope+"/"+l.Server] = l.Reason
+	}
+	assert.Equal(t, map[string]string{"org/tracker": "no server of this name", "repo:forgejo/acme/api/wiki": "no server of this name"}, left,
+		"without a scope, every scope's leftovers")
+	got, _ = read("/api/v1/mcp/logins?scope=repo:forgejo/acme/api")
+	require.Len(t, got.Leftovers, 1, "a repository's own leftovers")
+	assert.Equal(t, "wiki", got.Leftovers[0].Server)
+	assert.Equal(t, counts, fake.Requests(), "nothing is dialled")
+
+	code, _ := rawGet(t, e, adminTok, "/api/v1/mcp/logins?scope=team:x")
+	assert.Equal(t, http.StatusBadRequest, code)
+
+	e2, fake2 := loginEnv(t, false)
+	got = loginsAnswer{}
+	require.Equal(t, http.StatusOK, e2.call(adminTok, "GET", "/api/v1/mcp/logins", nil, &got))
+	assert.False(t, got.SecretsKey)
+	require.Len(t, got.Logins, 1)
+	assert.Equal(t, mcplogin.State{Scope: "org", Server: "tracker", Kind: "oauth", Status: "no_key"}, got.Logins[0])
+	assert.Equal(t, mcplogintest.Counts{}, fake2.Requests())
+}
+
+// TestMCPLogoutWithAToken: an admin, a person or an API token, disconnects
+// a login: the row is deleted, its tokens revoked, mcp.logout audited.
+// Below admin the router refuses; no login is 404.
+func TestMCPLogoutWithAToken(t *testing.T) {
+	ctx := context.Background()
+	e, fake := loginEnv(t, true)
+	connectTracker(t, e, fake)
+	const path = "/api/v1/mcp/logins?scope=org&server=tracker"
+
+	code, msg := e.answer(operatorTok, http.MethodDelete, path, nil)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Equal(t, roleRefusal(admin), msg)
+	_, err := e.store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	require.NoError(t, err, "the operator removed nothing")
+
+	var out map[string]any
+	require.Equal(t, http.StatusOK, e.call(adminTok, http.MethodDelete, path, nil, &out))
+	assert.Equal(t, map[string]any{"removed": true, "revoked": true}, out)
+	assert.Equal(t, 2, fake.Requests().Revocation)
+	_, err = e.store.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	audit := e.auditOf("mcp.logout")
+	require.Len(t, audit, 1)
+	assert.Equal(t, "token:admin", audit[0].Actor)
+	assert.Equal(t, "org/tracker", audit[0].Target)
+
+	code, msg = e.answer(adminTok, http.MethodDelete, path, nil)
+	assert.Equal(t, http.StatusNotFound, code)
+	assert.Equal(t, "no login of tracker in org", msg)
+	code, msg = e.answer(adminTok, http.MethodDelete, "/api/v1/mcp/logins?server=billing", nil)
+	assert.Equal(t, http.StatusNotFound, code, "the scope defaults to org")
+	assert.Equal(t, "no login of billing in org", msg)
+	for _, bad := range []string{"/api/v1/mcp/logins", "/api/v1/mcp/logins?server=no%20such", "/api/v1/mcp/logins?scope=team:x&server=tracker"} {
+		code, _ = e.answer(adminTok, http.MethodDelete, bad, nil)
+		assert.Equal(t, http.StatusBadRequest, code, bad)
+	}
+	assert.Len(t, e.auditOf("mcp.logout"), 1)
+}
+
+// TestCredentialsAPIShowsNoValue: the names, types and hosts of kojo.yaml's
+// credentials, for an admin, and nothing else of them.
+func TestCredentialsAPIShowsNoValue(t *testing.T) {
+	never := []string{"docs-value-0123456789", "kojo-wiki-user", "wiki-password-0123456789", "/etc/kojo/tls/tls.crt",
+		"/etc/kojo/tls/tls.key", "crm-client-id-abc", "crm-secret-0123456789", "auth.crm.example"}
+	e := newEnv(t, func(b *config.Boot) {
+		b.Credentials = map[string]config.NamedCredential{
+			"docs-key": {Value: never[0], Hosts: []string{"mcp.docs.example"}},
+			"wiki":     {Type: config.CredentialBasic, Username: never[1], Value: never[2], Hosts: []string{"wiki.example"}},
+			"internal": {Type: config.CredentialClientCert, CertFile: never[3], KeyFile: never[4], Hosts: []string{"mcp.internal.example"}},
+			"crm-app": {Type: config.CredentialOAuthClient, ClientID: never[5], Value: never[6], TokenHosts: []string{never[7]},
+				Hosts: []string{"mcp.crm.example"}},
+		}
+	})
+	code, raw := rawGet(t, e, adminTok, "/api/v1/credentials")
+	require.Equal(t, http.StatusOK, code, string(raw))
+	for _, v := range never {
+		assert.NotContains(t, string(raw), v)
+	}
+	var list []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &list))
+	require.Len(t, list, 4)
+	var names []string
+	for _, c := range list {
+		keys := make([]string, 0, len(c))
+		for k := range c {
+			keys = append(keys, k)
+		}
+		assert.ElementsMatch(t, []string{"name", "type", "hosts"}, keys)
+		names = append(names, c["name"].(string))
+	}
+	assert.Equal(t, []string{"crm-app", "docs-key", "internal", "wiki"}, names)
+	assert.Equal(t, map[string]any{"name": "wiki", "type": "basic", "hosts": []any{"wiki.example"}}, list[3])
+
+	code, msg := e.answer(operatorTok, http.MethodGet, "/api/v1/credentials", nil)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Equal(t, roleRefusal(admin), msg)
+
+	e = newEnv(t, nil)
+	code, raw = rawGet(t, e, adminTok, "/api/v1/credentials")
+	assert.Equal(t, http.StatusOK, code)
+	assert.JSONEq(t, `[]`, string(raw))
+}
+
+// TestMCPServersRowsCarryLogin: each row of GET /api/v1/mcp/servers says
+// how the server signs in and, for a login kōjō keeps, its status.
+func TestMCPServersRowsCarryLogin(t *testing.T) {
+	e, fake := loginEnv(t, true)
+	orgServers(t, e, fake)
+	type login struct {
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+	}
+	logins := func() map[string]login {
+		t.Helper()
+		var rows []struct {
+			Name  string `json:"name"`
+			Login *login `json:"login"`
+		}
+		require.Equal(t, http.StatusOK, e.call(adminTok, "GET", "/api/v1/mcp/servers", nil, &rows))
+		out := map[string]login{}
+		for _, r := range rows {
+			require.NotNil(t, r.Login, r.Name)
+			out[r.Name] = *r.Login
+		}
+		return out
+	}
+	assert.Equal(t, map[string]login{
+		"tracker": {Kind: "oauth", Status: "not_connected"},
+		"static":  {Kind: "none"},
+		"keyed":   {Kind: "credential"},
+		"billing": {Kind: "client_credentials", Status: "connected"},
+	}, logins())
+	connectTracker(t, e, fake)
+	assert.Equal(t, login{Kind: "oauth", Status: "connected"}, logins()["tracker"])
 }

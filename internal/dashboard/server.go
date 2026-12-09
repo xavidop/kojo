@@ -154,6 +154,9 @@ func (s *Server) routes() {
 	api("GET", "/agents", operator, s.agents)
 	api("GET", "/mcp/servers", admin, s.mcpServers)
 	api("POST", "/mcp/logins/connect", admin, s.connectMCP)
+	api("GET", "/mcp/logins", admin, s.mcpLogins)
+	api("DELETE", "/mcp/logins", admin, s.logoutMCP)
+	api("GET", "/credentials", admin, s.credentials)
 
 	api("GET", "/sessions", viewer, s.listSessions)
 	api("POST", "/sessions", operator, s.createSession)
