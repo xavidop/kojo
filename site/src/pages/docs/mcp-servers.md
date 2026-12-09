@@ -142,7 +142,7 @@ A tool list says what a server can do, not what lives behind it: which Linear te
 
 ## Sources the curator reads
 
-`curate.sources` in [`settings/knowledge`](/docs/knowledge/#sources-the-curator-may-read) names `url` servers of this object that the [curator](/docs/knowledge/#the-curator) may call to check what a flag or a memory says, with the tools it may use. Naming a server there is a grant to the curator alone: the server's `skills` list is not consulted, and no skill gains the server by it. Each of the curator's calls is a step and an `mcp.call` audit entry, like a skill's, and a pass makes at most 40.
+`curate.sources` in [`settings/knowledge`](/docs/knowledge/#sources-the-curator-may-read) names `url` servers of this object that the [curator](/docs/knowledge/#the-curator) may call to check what a flag or a memory says, with the tools it may use. Naming a server there is a grant to the curator alone: the server's `skills` list is not consulted, and no skill gains the server by it. The curator signs in to a source with the server's [login](/docs/mcp-servers/logins/), as a session does; a source whose login does not resolve is not called. Each of the curator's calls is a step and an `mcp.call` audit entry, like a skill's, and a pass makes at most 40.
 
 ## Look at them
 
