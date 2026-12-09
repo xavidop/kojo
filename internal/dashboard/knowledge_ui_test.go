@@ -323,8 +323,11 @@ console.log(JSON.stringify([
 // answer's own fields: an approval in git mode is decided_by at
 // updated_at; a pull request that merged or closed is closed_at, with the
 // approver beside it and no time of approval (which the answer no longer
-// has); a person's rejection is decided_by at closed_at with the reason;
-// an expiry names nobody.
+// has); a git-mode approval that chose no file was applied at once and is
+// worded as one, pull request record or not; a close leaves undone what
+// waited for the merge and says what the approval applied; a person's
+// rejection is decided_by at closed_at with the reason; an expiry names
+// nobody.
 func TestKnowledgeUIOutcomeWordsNameWhoDidWhatAndWhen(t *testing.T) {
 	type banner struct {
 		Kind  string `json:"kind"`
@@ -357,18 +360,40 @@ console.log(JSON.stringify({
   bare: words({ status: 'rejected', git: false, decided_by: 'bo@acme.test', reason: 'They differ on purpose', closed_at: 'T8', operations: [] }),
   expired: words({ status: 'expired', closed_at: 'T7', note: 'Nobody decided it within 336h0m0s: nothing was applied.', operations: [{ id: 'O1', op: 'merge' }] }),
   ready: words({ status: 'ready', operations: [] }),
+  // In git mode an approval that chose no file is applied at once: no pull
+  // request merged, whether or not an earlier attempt left a record.
+  gitStore: words({ status: 'applied', git: true, decided_by: 'bob', updated_at: 'T9', closed_at: 'T9',
+    operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'merge', decision: 'applied' }] }),
+  earlier: words({ status: 'partly_applied', git: true, decided_by: 'bob', updated_at: 'T10', closed_at: 'T10',
+    pull_request: { number: 7, url: 'https://github.test/acme/api/pull/7' },
+    operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
+  // What the approval applied at once stays applied when the pull request
+  // closes, and is said beside what waits for it.
+  closedSome: words({ status: 'rejected', git: true, decided_by: 'ana@acme.test', reason: 'its pull request was closed without merging',
+    closed_at: 'T5', pull_request: pr, operations: [{ id: 'O1', op: 'file', decision: 'declined' }, { id: 'O2', op: 'dismiss', decision: 'applied' }] }),
+  waitingSome: words({ status: 'approved', git: true, decided_by: 'ana@acme.test', updated_at: 'T1', pull_request: pr,
+    operations: [{ id: 'O1', op: 'file', decision: 'approved' }, { id: 'O2', op: 'retire', decision: 'approved' },
+      { id: 'O3', op: 'for_people', decision: 'applied' }, { id: 'O4', op: 'dismiss', decision: 'applied' }] }),
 }));`, &got)
 	assert.Equal(t, banner{Title: "Approved: it waits for its pull request",
-		Text: "ana@acme.test approved it <T1>. It is applied when <pr> merges into the default branch; closing it unmerged applies nothing."}, got["waiting"])
-	assert.Equal(t, "A person approved it <T1>. It is applied when <pr> merges into the default branch; closing it unmerged applies nothing.", got["nobody"].Text)
+		Text: "ana@acme.test approved it <T1>. Its changes to files wait for <pr>: they take effect when it merges into the default branch, and closing it unmerged leaves them undone."}, got["waiting"])
+	assert.Equal(t, "A person approved it <T1>. Its changes to files wait for <pr>: they take effect when it merges into the default branch, and closing it unmerged leaves them undone.", got["nobody"].Text)
+	assert.Equal(t, "ana@acme.test approved it <T1>. Its changes to files, and the memories it retires, wait for <pr>: they take effect when it merges into the default branch, and closing it unmerged leaves them undone. The operations marked applied or handed over below took effect at the approval.", got["waitingSome"].Text)
 	assert.Equal(t, banner{Kind: "ok", Title: "Applied", Text: "ana@acme.test approved it <T2>, and it was applied then."}, got["store"])
 	assert.Equal(t, banner{Kind: "ok", Title: "Applied", Text: "Applied <T3>, when <pr> merged. ana@acme.test approved it."}, got["merged"],
 		"the merge's time is not the approval's")
 	assert.Equal(t, banner{Kind: "ok", Title: "Partly applied",
 		Text: "Applied in part <T4>, when <pr> merged. ana@acme.test approved it. The operations that were not applied are struck through below, each with the reason."}, got["part"])
 	assert.Equal(t, banner{Title: "Its pull request was closed without merging",
-		Text: "ana@acme.test approved it; <pr> was then closed without merging <T5>, so nothing was applied."}, got["closed"],
+		Text: "ana@acme.test approved it; <pr> was then closed without merging <T5>, so the changes to files and any memories it was to retire were not applied."}, got["closed"],
 		"the approver did not turn it down")
+	assert.Equal(t, "ana@acme.test approved it; <pr> was then closed without merging <T5>, so the changes to files and any memories it was to retire were not applied. The operations marked applied below took effect at the approval.", got["closedSome"].Text,
+		"the dismiss applied at the approval is not contradicted")
+	assert.Equal(t, banner{Kind: "ok", Title: "Applied", Text: "bob approved it <T9>, and it was applied then."}, got["gitStore"],
+		"applied at the approval, not by a merge")
+	assert.Equal(t, banner{Kind: "ok", Title: "Partly applied",
+		Text: "bob approved it <T10>, and it was applied in part then. The operations that were not applied are struck through below, each with the reason."}, got["earlier"],
+		"an earlier attempt's pull request did not merge")
 	assert.Equal(t, banner{Title: "Rejected",
 		Text: "bo@acme.test turned it down <T6>: <q:The two memories differ on purpose.> The next pass reads the reason."}, got["rejected"])
 	assert.Equal(t, "bo@acme.test turned it down <T8>: <q:They differ on purpose>. The next pass reads the reason.", got["bare"].Text)
@@ -401,12 +426,16 @@ console.log(JSON.stringify([
   selection(p, ['O1', 'O3'], { O1: { content: '' } }),
   selection(p, ['O1', 'O2', 'O3', 'O4'], { O3: { content: ' ' } }),
   selection(p, ['O1', 'O3'], { O1: { content: 'Releases are cut every Tuesday.' } }),
+  approvalProblems(p, ['O2'], { O2: { content: '', topic: '' } }),
 ]));`, &got)
-	require.Len(t, got, 11)
-	assert.Equal(t, map[string]any{"O1": "The text is empty: write it, or untick the operation. An empty box would store kōjō’s text, which this page no longer shows."}, got[0])
-	assert.Equal(t, map[string]any{"O1": "The topic is empty, and a topic cannot be removed here: write one, or untick the operation."}, got[1])
+	require.Len(t, got, 12)
+	textEmpty := func(untick string) map[string]any {
+		return map[string]any{"field": "content", "message": "The text is empty: write it, or " + untick + ". An empty box would store kōjō’s text, which this page no longer shows."}
+	}
+	assert.Equal(t, map[string]any{"O1": textEmpty("untick the operation")}, got[0])
+	assert.Equal(t, map[string]any{"O1": map[string]any{"field": "topic", "message": "The topic is empty, and a topic cannot be removed here: write one, or untick the operation."}}, got[1])
 	assert.Equal(t, map[string]any{}, got[2], "a topic kōjō left empty and the box left empty is no change")
-	assert.Equal(t, map[string]any{"O3": "The text is empty: write it, or untick “Handed over”. An empty box would store kōjō’s text, which this page no longer shows."}, got[3])
+	assert.Equal(t, map[string]any{"O3": textEmpty("untick “Handed over”")}, got[3])
 	assert.Equal(t, map[string]any{}, got[4], "an operation that is not ticked is not approved")
 	assert.Equal(t, map[string]any{}, got[5], "a retire has no box")
 	assert.Equal(t, map[string]any{}, got[6], "in git mode a note has no box here")
@@ -415,6 +444,8 @@ console.log(JSON.stringify([
 	assert.Nil(t, got[9], "approving all sends nothing either")
 	assert.Equal(t, map[string]any{"operations": []any{"O1", "O3"},
 		"edits": map[string]any{"O1": map[string]any{"content": "Releases are cut every Tuesday."}}}, got[10])
+	assert.Equal(t, map[string]any{"O2": textEmpty("untick the operation")}, got[11],
+		"the emptied text is the problem, not the topic kōjō left empty in the box before it")
 }
 
 // One rule says which clicks on a link the router follows in place, for

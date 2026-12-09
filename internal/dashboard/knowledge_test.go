@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/xavidop/kojo/internal/cli"
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/store"
@@ -311,7 +312,7 @@ func TestKnowledgeProposalView(t *testing.T) {
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_mine", "mem_missing"}, Reason: "Forged.", Evidence: []string{"M1"}},
 		store.CurationOp{Op: store.OpDismiss, Flag: "flag_op", Reason: "Covered.", Evidence: []string{"F1"}})
 	c.BaseFiles = map[string]string{"conventions.md": "Wrap errors with %w.\n"}
-	c.Approving = &store.CurationClaim{By: "cy@acme.test", Token: claimToken, At: time.Now().Add(-time.Hour).UTC()}
+	c.Approving = &store.CurationClaim{By: "cy@acme.test", Token: claimToken, At: time.Now().UTC()}
 	require.NoError(t, e.store.PutCuration(context.Background(), c))
 
 	for _, tok := range []string{viewerTok, adminTok} {
@@ -457,6 +458,83 @@ func TestKnowledgeConflictsKeepTheEnginesWords(t *testing.T) {
 		assert.NotContains(t, body, `"token"`, path)
 		assert.Contains(t, body, `"pull_request"`, path)
 	}
+}
+
+// A claim is shown as an approval at work only while the engine counts it
+// as holding the proposal. One that ran out (an approval that died) stops
+// no decision, and showing it would hide Approve and Reject on the page
+// until the proposal expired. The API, MCP and `kojo knowledge proposals
+// <id>` read the same answer. The engine's bound is a few minutes after
+// the claim's last write: a minute old holds, an hour old does not.
+func TestOnlyALiveClaimIsShownAsApproving(t *testing.T) {
+	e, p := knowledgeEnv(t)
+	ctx := context.Background()
+	e.remember(&store.Memory{ID: "mem_x", Kind: store.MemoryFact, Content: "Releases are cut by hand."})
+	c := e.readyCuration(store.ScopeOrg, []string{"mem_x"}, nil,
+		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_x"}, Reason: "Releases are automated now.", Evidence: []string{"M1"}})
+	claimed := func(age time.Duration) {
+		t.Helper()
+		cur := e.curationOf(c.ID)
+		cur.Approving = &store.CurationClaim{By: "cy@acme.test", Token: claimToken, At: time.Now().Add(-age).UTC()}
+		require.NoError(t, e.store.PutCuration(ctx, cur))
+	}
+	// Who each reader says is approving, "" for nobody.
+	shown := func() map[string]string {
+		t.Helper()
+		by := func(v any) string {
+			a, _ := v.(map[string]any)
+			s, _ := a["by"].(string)
+			return s
+		}
+		out := map[string]string{}
+		var page map[string]any
+		require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/knowledge/proposals/"+c.ID, nil, &page))
+		out["api"] = by(page["proposal"].(map[string]any)["approving"])
+		var list map[string]any
+		require.Equal(t, http.StatusOK, e.call(viewerTok, "GET", "/api/v1/knowledge/proposals", nil, &list))
+		out["api list"] = by(list["proposals"].([]any)[0].(map[string]any)["approving"])
+		viewer := mcpSession(t, e, viewerTok)
+		got, text, failed := tool(t, viewer, "kojo_knowledge_proposal", map[string]any{"id": c.ID})
+		require.False(t, failed, text)
+		out["mcp"] = by(got["proposal"].(map[string]any)["approving"])
+		listed, text, failed := tool(t, viewer, "kojo_knowledge_proposals", nil)
+		require.False(t, failed, text)
+		out["mcp list"] = by(listed["proposals"].([]any)[0].(map[string]any)["approving"])
+		var o, eo bytes.Buffer
+		require.Equal(t, cli.ExitOK, cli.Main([]string{"--server", e.srv.URL, "--token", viewerTok, "knowledge", "proposals", c.ID}, &o, &eo), eo.String())
+		if strings.Contains(o.String(), "It is being approved by cy@acme.test") {
+			out["cli"] = "cy@acme.test"
+		} else {
+			out["cli"] = ""
+		}
+		return out
+	}
+	everywhere := func(who string) map[string]string {
+		return map[string]string{"api": who, "api list": who, "mcp": who, "mcp list": who, "cli": who}
+	}
+	bo, _ := p.signIn(t, e, "bo@acme.test")
+	approve := func(out any) (int, string) {
+		return send(t, bo, "POST", e.srv.URL+"/api/v1/knowledge/proposals/"+c.ID+"/approve", map[string]any{"all": true}, out)
+	}
+
+	// A minute old, the claim holds: it is shown, and an approval is
+	// refused in its words.
+	claimed(time.Minute)
+	assert.Equal(t, everywhere("cy@acme.test"), shown())
+	code, body := approve(nil)
+	require.Equal(t, http.StatusConflict, code, body)
+	assert.Contains(t, body, "cy@acme.test is approving this proposal")
+
+	// An hour old, it ran out: nobody is shown approving, and the proposal
+	// is approved through the API.
+	claimed(time.Hour)
+	assert.Equal(t, everywhere(""), shown())
+	var approved store.Curation
+	code, body = approve(&approved)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, store.CurationApplied, approved.Status)
+	assert.Equal(t, "bo@acme.test", approved.DecidedBy)
+	assert.True(t, e.memory("mem_x").Retired())
 }
 
 // In git mode, an approval with a file opens a pull request: 202, the

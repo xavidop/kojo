@@ -45,14 +45,19 @@ type curationView struct {
 	Approving *claimView `json:"approving,omitempty"`
 }
 
-// viewCuration is c as the API shows it: without the claim's token, and
-// without the files it was written against unless files is set (a listing
-// leaves them out; the proposal's page has them).
-func viewCuration(c store.Curation, files bool) curationView {
+// viewCuration is c as the API shows it: without the claim's token, with
+// the claim only while the engine counts it as holding the proposal
+// (core's LiveClaim: a claim that ran out, left by an approval that died,
+// stops no decision, so the page must not hide Approve and Reject behind
+// it), and without the files it was written against unless files is set
+// (a listing leaves them out; the proposal's page has them).
+func (s *Server) viewCuration(c store.Curation, files bool) curationView {
 	v := curationView{Curation: c}
 	v.Curation.Approving = nil
-	if c.Approving != nil {
-		v.Approving = &claimView{By: c.Approving.By, At: c.Approving.At}
+	if s.d.Engine != nil {
+		if cl := s.d.Engine.LiveClaim(&c); cl != nil {
+			v.Approving = &claimView{By: cl.By, At: cl.At}
+		}
 	}
 	if !files {
 		v.BaseFiles = nil
@@ -147,7 +152,7 @@ func (s *Server) listCurations(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]curationView, len(list))
 	for i, c := range list {
-		out[i] = viewCuration(c, false)
+		out[i] = s.viewCuration(c, false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"proposals": out})
 }
@@ -212,7 +217,7 @@ func (s *Server) getCuration(w http.ResponseWriter, r *http.Request) {
 		}
 		flags[id] = *f
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"proposal": viewCuration(*c, true), "memories": memories, "flags": flags})
+	writeJSON(w, http.StatusOK, map[string]any{"proposal": s.viewCuration(*c, true), "memories": memories, "flags": flags})
 }
 
 // approveCuration approves a ready proposal: every operation (all), or
@@ -248,7 +253,7 @@ func (s *Server) approveCuration(w http.ResponseWriter, r *http.Request) {
 	if c.Status == store.CurationApproved {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, viewCuration(*c, true))
+	writeJSON(w, status, s.viewCuration(*c, true))
 }
 
 // rejectCuration rejects a ready proposal, with the person's reason, which
@@ -273,7 +278,7 @@ func (s *Server) rejectCuration(w http.ResponseWriter, r *http.Request) {
 		s.failKnowledge(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewCuration(*c, true))
+	writeJSON(w, http.StatusOK, s.viewCuration(*c, true))
 }
 
 // startCuration starts a curator's pass over a scope's team memory now. It
@@ -309,5 +314,5 @@ func (s *Server) startCuration(w http.ResponseWriter, r *http.Request) {
 		s.failKnowledge(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"proposal": viewCuration(*c, true), "session": ses})
+	writeJSON(w, http.StatusAccepted, map[string]any{"proposal": s.viewCuration(*c, true), "session": ses})
 }

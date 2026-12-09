@@ -101,7 +101,9 @@ function facts(p) {
     fact('Why it ran', whyWords(p), { text: true }),
     fact('Operations', String((p.operations || []).length)),
     fact('Flags read', String((p.flags || []).length)),
-    p.git && fact('Pull request', pr?.number ? externalLink(pr.url, `#${pr.number}`) : 'none yet', { text: true }),
+    // A decided proposal without one never gets one: in git mode an
+    // approval that chose no file is applied at once.
+    p.git && fact('Pull request', pr?.number ? externalLink(pr.url, `#${pr.number}`) : p.status === 'ready' || p.status === 'proposing' ? 'none yet' : 'none', { text: true }),
     fact('Created', shortDateTime(p.created_at), { text: true }));
 }
 
@@ -252,8 +254,8 @@ function proposed(ctx, op) {
     label('Proposed'),
     canEdit
       ? [
-        hasTopic(op) && field('Topic', textInput({ value: edit.topic ?? op.topic ?? '', onChange: write('topic') })),
-        field('Text', textArea({ value: edit.content ?? op.content ?? '', rows: Math.min(10, 3 + Math.ceil((op.content || '').length / 90)), onChange: write('content') }),
+        hasTopic(op) && field('Topic', textInput({ value: edit.topic ?? op.topic ?? '', data: { field: 'topic' }, onChange: write('topic') })),
+        field('Text', textArea({ value: edit.content ?? op.content ?? '', rows: Math.min(10, 3 + Math.ceil((op.content || '').length / 90)), data: { field: 'content' }, onChange: write('content') }),
           { hint: 'What you write here is stored instead of kōjō’s text. Leave it as it is to keep kōjō’s.' }),
       ]
       : [
@@ -293,7 +295,7 @@ function forPeople(ctx, op) {
       click: () => {
         editBtn.hidden = true;
         set(area, field('Text', textArea({
-          value: text(), rows: 6,
+          value: text(), rows: 6, data: { field: 'content' },
           onChange: (v) => { choice.edits[op.id] = { content: v }; block.textContent = v; },
         }), { hint: 'Kept with the decision, as what was handed over.' }));
       },
@@ -449,7 +451,7 @@ function decision(ctx) {
     // keep kōjō's text there, which the page no longer shows.
     const problems = approvalProblems(p, ticks, choice.edits);
     for (const [id, el] of ctx.problems || []) {
-      el.textContent = problems[id] || '';
+      el.textContent = problems[id]?.message || '';
       el.hidden = !problems[id];
     }
     const first = Object.keys(problems)[0];
@@ -457,7 +459,9 @@ function decision(ctx) {
       set(refusal, banner('error', 'Not approved', h('p', null, 'An operation you approve has an empty box. Nothing was sent.')));
       const card = document.getElementById(`op-${first}`);
       card?.scrollIntoView({ block: 'center' });
-      [...(card?.querySelectorAll('textarea, input:not([type="checkbox"])') || [])].find((el) => !el.value.trim())?.focus({ preventScroll: true });
+      // The box approvalProblems names, not the first empty one: the
+      // Topic box comes first and is empty on an operation with no topic.
+      card?.querySelector(`[data-field="${problems[first].field}"]`)?.focus({ preventScroll: true });
       return;
     }
     const body = selection(p, ticks, choice.edits);
@@ -481,7 +485,7 @@ function decision(ctx) {
 
   return h('div', null, refusal,
     h('div', { class: 'savebar' }, selected, all, reject, count,
-      h('span', { class: 'faint' }, p.git ? 'In a repository that keeps its knowledge in git, approving opens a pull request.' : 'Only the operations approved are applied.')));
+      h('span', { class: 'faint' }, p.git ? 'In a repository that keeps its knowledge in git, approving a change to a file opens a pull request; without one, what is approved is applied at once.' : 'Only the operations approved are applied.')));
 }
 
 function rejectDialog(p, reload) {

@@ -38,27 +38,40 @@ function href(tab, params = {}) {
   return `/memory${s ? `?${s}` : ''}`;
 }
 
-// The page reads its filters from the address once it knows the enabled
-// repositories, and keeps only what it offers itself (memoryFilters): a
-// hand-written address cannot make it ask the API for what it would never
-// ask, such as a search among notes.
+// The page reads its filters from the address and keeps only what it
+// offers itself (memoryFilters): a hand-written address cannot make it ask
+// the API for what it would never ask, such as a search among notes. A
+// repository in the address is kept only when it is an enabled one, so
+// then, and only then, the page waits for that list (which asks each
+// forge); otherwise it draws at once and its select fills itself.
 export default function memory({ query }) {
+  const named = (query.get('repo') || '').trim();
+  if (!named) return memoryPage(query, null, '');
   const root = h('div', null, loadingState('Loading memory…'));
   let disposed = false;
   onLeave(() => { disposed = true; });
   enabledRepoIds().catch(() => null).then((ids) => {
     if (disposed) return;
-    const f = memoryFilters(query, ids);
-    const tab = TABS.find((t) => t.id === f.tab) || TABS[0];
-    const shown = { memories: memoriesTab, sources: sourcesTab, flags: flagsTab, proposals: proposalsTab }[tab.id](f);
-    set(root, page({ title: 'Memory', sub: shown.sub, actions: shown.actions },
-      h('nav', { class: 'tabs', 'aria-label': 'Memory' }, TABS.map((t) => h('a', {
-        class: 'tab', href: href(t.id), 'aria-current': t.id === tab.id ? 'page' : null,
-      }, t.label))),
-      shown.node));
+    set(root, memoryPage(query, ids, named));
     landed();
   });
   return root;
+}
+
+// The page for the filters of query, given the enabled repositories (null
+// when they could not be read). named is the repository the address
+// names, said to be left out when the list could not be read.
+function memoryPage(query, ids, named) {
+  const f = memoryFilters(query, ids);
+  const tab = TABS.find((t) => t.id === f.tab) || TABS[0];
+  const shown = { memories: memoriesTab, sources: sourcesTab, flags: flagsTab, proposals: proposalsTab }[tab.id](f);
+  return page({ title: 'Memory', sub: shown.sub, actions: shown.actions },
+    named && ids === null && banner('warn', null,
+      h('p', null, `The repository in the address, ${named}, was not applied: the repositories could not be read.`)),
+    h('nav', { class: 'tabs', 'aria-label': 'Memory' }, TABS.map((t) => h('a', {
+      class: 'tab', href: href(t.id), 'aria-current': t.id === tab.id ? 'page' : null,
+    }, t.label))),
+    shown.node);
 }
 
 // A select of the enabled repositories that replaces its placeholder once

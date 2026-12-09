@@ -80,6 +80,14 @@ func liveClaim(c *store.Curation, token string, now time.Time) *store.CurationCl
 	return nil
 }
 
+// LiveClaim is the claim of an approval that holds c now, as a rejection
+// reads it: nil when c has none, or when its claim ran out (claimTTL after
+// its last write), so it no longer stops an approval or a rejection. The
+// API shows a claim only while it holds.
+func (e *Engine) LiveClaim(c *store.Curation) *store.CurationClaim {
+	return liveClaim(c, "", e.now())
+}
+
 // approvingNow refuses a decision while an approval holds the proposal.
 func approvingNow(cl *store.CurationClaim) error {
 	return fmt.Errorf("%w: %s is approving this proposal: try again in a few minutes", store.ErrConflict, plainLine(cl.By, 200))

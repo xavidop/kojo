@@ -71,9 +71,11 @@ const editOf = (edits, op) => (edits && Object.hasOwn(edits, op.id) ? edits[op.i
 
 /**
  * What stops the approval of the operations ticked, by operation ID: a box
- * a person emptied. The server keeps the curator's text or topic for a
- * field an edit leaves empty, and cannot remove a topic, so approving then
- * would store what the page no longer shows. Empty when nothing stops it.
+ * a person emptied, as { field, message } where field is the box
+ * ('content' or 'topic', the edit's own key). The server keeps the
+ * curator's text or topic for a field an edit leaves empty, and cannot
+ * remove a topic, so approving then would store what the page no longer
+ * shows. Empty when nothing stops it.
  */
 export function approvalProblems(proposal, ticks, edits) {
   const ticked = new Set(ticks || []);
@@ -83,9 +85,9 @@ export function approvalProblems(proposal, ticks, edits) {
     if (!ticked.has(op.id) || !e || !editable(proposal, op)) continue;
     const untick = op.op === 'for_people' ? 'untick “Handed over”' : 'untick the operation';
     if (typeof e.content === 'string' && !e.content.trim() && trimmed(op.content)) {
-      out[op.id] = `The text is empty: write it, or ${untick}. An empty box would store kōjō’s text, which this page no longer shows.`;
+      out[op.id] = { field: 'content', message: `The text is empty: write it, or ${untick}. An empty box would store kōjō’s text, which this page no longer shows.` };
     } else if (hasTopic(op) && typeof e.topic === 'string' && !e.topic.trim() && trimmed(op.topic)) {
-      out[op.id] = `The topic is empty, and a topic cannot be removed here: write one, or ${untick}.`;
+      out[op.id] = { field: 'topic', message: `The topic is empty, and a topic cannot be removed here: write one, or ${untick}.` };
     }
   }
   return out;
@@ -257,17 +259,42 @@ export function closedUnmerged(p) {
   return p?.status === 'rejected' && !!p.git && operationsOf(p).some((op) => op.decision);
 }
 
+const FILE_OPS = new Set(['file', 'remove_file']);
+
+/**
+ * Whether an applied proposal was applied by its pull request's merge.
+ * Only a merge applies a change to a file: an approval that chooses one
+ * opens a pull request and waits for it, and an approval that chooses none
+ * is applied at once and declines every file. A pull request record alone
+ * says nothing: an earlier attempt that failed leaves one.
+ */
+export function mergedPullRequest(p) {
+  return (p?.status === 'applied' || p?.status === 'partly_applied')
+    && operationsOf(p).some((op) => FILE_OPS.has(op.op) && op.decision === 'applied');
+}
+
+// What a git-mode approval applied at once, while the rest waited for its
+// pull request: the operations it marks applied or handed over.
+function tookEffect(p) {
+  const applied = operationsOf(p).filter((op) => op.decision === 'applied');
+  if (applied.length === 0) return '';
+  const handed = applied.some((op) => op.op === 'for_people');
+  const other = applied.some((op) => op.op !== 'for_people');
+  const marks = handed && other ? 'applied or handed over' : handed ? 'handed over' : 'applied';
+  return ` The operations marked ${marks} below took effect at the approval.`;
+}
+
 /**
  * The banner of a curator's proposal, worded from the answer's fields:
  * { kind, title, parts } where parts are strings and the page's own
  * tokens: { time } a moment, shown relative; { pr: true } the proposal's
  * pull request; { quote } a person's words. Null when there is nothing to
  * say. Who approved is decided_by, kept when its pull request later
- * merges or closes; when is the decision's own time: closed_at in a
- * scope whose approval applies at once, updated_at while an approval
- * waits for its pull request (nothing writes the proposal in between),
- * and no time once that pull request merged or closed, which is then
- * closed_at.
+ * merges or closes; when is the decision's own time: closed_at for an
+ * approval applied at once (in a scope that keeps its knowledge in git
+ * too, when it chose no file), updated_at while an approval waits for its
+ * pull request (nothing writes the proposal in between), and no time once
+ * that pull request merged or closed, which is then closed_at.
  */
 export function outcomeWords(p) {
   if (!p) return null;
@@ -287,22 +314,30 @@ export function outcomeWords(p) {
         };
       }
       return p.note ? { kind: '', title: null, parts: [p.note] } : null;
-    case 'approved':
+    case 'approved': {
+      // A retire waits for the pull request with the files; everything
+      // else the approval chose was applied then.
+      const retires = operationsOf(p).some((op) => op.op === 'retire' && op.decision === 'approved');
       return {
         kind: '', title: 'Approved: it waits for its pull request',
-        parts: [`${Who} approved it`, ...at(p.updated_at), '. It is applied when ', pr, ' merges into the default branch; closing it unmerged applies nothing.'],
+        parts: [`${Who} approved it`, ...at(p.updated_at), `. Its changes to files${retires ? ', and the memories it retires,' : ''} wait for `, pr,
+          `: they take effect when it merges into the default branch, and closing it unmerged leaves them undone.${tookEffect(p)}`],
       };
+    }
     case 'applied':
-      if (p.git) return { kind: 'ok', title: 'Applied', parts: ['Applied', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.`] };
+      if (mergedPullRequest(p)) return { kind: 'ok', title: 'Applied', parts: ['Applied', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.`] };
       return { kind: 'ok', title: 'Applied', parts: [`${Who} approved it`, ...at(p.closed_at), ', and it was applied then.', ...(p.note ? [` ${p.note}`] : [])] };
     case 'partly_applied':
-      if (p.git) return { kind: 'ok', title: 'Partly applied', parts: ['Applied in part', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.${notApplied}`] };
+      if (mergedPullRequest(p)) return { kind: 'ok', title: 'Partly applied', parts: ['Applied in part', ...at(p.closed_at), ', when ', pr, ` merged. ${Who} approved it.${notApplied}`] };
       return { kind: 'ok', title: 'Partly applied', parts: [`${Who} approved it`, ...at(p.closed_at), `, and it was applied in part then.${notApplied}`] };
     case 'rejected':
       if (closedUnmerged(p)) {
+        // Closing declines what waited for the merge; what the approval
+        // applied at once stays applied.
         return {
           kind: '', title: 'Its pull request was closed without merging',
-          parts: [`${Who} approved it; `, pr, ' was then closed without merging', ...at(p.closed_at), ', so nothing was applied.'],
+          parts: [`${Who} approved it; `, pr, ' was then closed without merging', ...at(p.closed_at),
+            `, so the changes to files and any memories it was to retire were not applied.${tookEffect(p)}`],
         };
       }
       return {
