@@ -30,9 +30,9 @@ func TestDoctorWarnsForALoginWithoutASkillsList(t *testing.T) {
 		}
 		put(store.ScopeOrg, config.ObjRepos, config.Repos{Repos: map[string]config.RepoEntry{api: {Enabled: true}, off: {Enabled: false}}})
 		org := map[string]config.MCPServer{
-			"tracker": signIn(),                        // no list
-			"wiki":    signIn("triage", "*"),           // every skill
-			"issues":  signIn("triage"),                // a limit
+			"tracker": signIn(),              // no list
+			"wiki":    signIn("triage", "*"), // every skill
+			"issues":  signIn("triage"),      // a limit
 			"docs":    {URL: "https://docs.test/mcp", Credential: "docs", Tools: []string{"*"}},
 			"billing": {URL: "https://billing.test/mcp", OAuth: &config.MCPOAuth{Grant: config.GrantClientCredentials, Client: "billing"}, Tools: []string{"*"}},
 		}
