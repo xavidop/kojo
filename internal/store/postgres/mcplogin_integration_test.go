@@ -146,13 +146,15 @@ func TestMigrationNine(t *testing.T) {
 		_ = admin.Close(ctx)
 	})
 
-	// On a new database every migration is pending: that is len(migrations).
+	// mcp_logins is the last migration, 9, and on a new database every
+	// migration is pending.
+	require.Equal(t, 9, postgres.Migrations, "mcp_logins is migration 9, the last")
 	pending, err := s.PendingMigrations(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 9, pending, "len(migrations)")
+	require.Equal(t, postgres.Migrations, pending)
 	applied, err := s.Migrate(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 9, applied)
+	require.Equal(t, postgres.Migrations, applied)
 
 	// Take the database back to version 8.
 	for _, stmt := range []string{
