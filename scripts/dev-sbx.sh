@@ -40,7 +40,9 @@
 # deploy/compose/.env.dev, which the script writes anew at every start, also
 # keeps the key kōjō seals the logins of MCP servers with (KOJO_SECRETS_KEY):
 # made at the first start and kept until --down, which deletes the database
-# the logins are in. The script never prints it.
+# the logins are in. The script never prints it. In the docker mode only the
+# kojo container gets it: docker-compose.dev.yml gives kojo-proxy, which reads
+# .env.dev too, a placeholder in its place.
 #
 # Needs docker (running), curl and jq; go for the sbx mode and to build the image.
 set -euo pipefail

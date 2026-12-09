@@ -3,11 +3,12 @@
 // sandbox network has no way out and no address of the host, kojo-proxy is
 // the only service on it, and the proxy's admin API does not listen there.
 // It also checks the secrets key of the stack and of the single-VM install:
-// both kojo.yaml files name it, and scripts/dev-sbx.sh keeps the stack's
-// across starts without printing it.
+// both kojo.yaml files name it, scripts/dev-sbx.sh keeps the stack's across
+// starts without printing it, and kojo-proxy gets a placeholder instead.
 package compose_test
 
 import (
+	"fmt"
 	"maps"
 	"net"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/secrets"
 )
 
 // composeFiles are the stack as scripts/dev-sbx.sh runs it:
@@ -301,8 +303,6 @@ func TestDevConfigNamesTheSecretsKey(t *testing.T) {
 	b, err := config.Parse(raw, lookupIn(env))
 	require.NoError(t, err)
 	assert.True(t, b.Secrets.Key == fakeKey, "secrets.key is the key of .env.dev")
-	_, err = config.ParseProxy(raw, lookupIn(env))
-	require.NoError(t, err, "kojo-proxy reads the same file and environment")
 
 	raw, err = os.ReadFile("../../deploy/compose/kojo.yaml")
 	require.NoError(t, err)
@@ -434,7 +434,8 @@ func TestDevScriptNeverShowsTheSecretsKey(t *testing.T) {
 }
 
 // The kōjō and kojo-proxy containers of the docker mode read .env.dev, where
-// the script keeps the key.
+// the script keeps the key; TestDevProxyGetsNoSecretsKey checks that the
+// proxy's environment puts a placeholder in its place.
 func TestDevContainersReadTheGeneratedEnv(t *testing.T) {
 	b, err := os.ReadFile(composeFiles[1])
 	require.NoError(t, err)
@@ -453,4 +454,79 @@ func TestDevContainersReadTheGeneratedEnv(t *testing.T) {
 		}
 		assert.Contains(t, paths, ".env.dev", "%s reads .env.dev", name)
 	}
+}
+
+// serviceEnvironment is the environment entries of a service of
+// docker-compose.dev.yml, merge keys applied, as written (before compose
+// substitutes its variables).
+func serviceEnvironment(t *testing.T, service string) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(composeFiles[1])
+	require.NoError(t, err)
+	var c struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &c))
+	svc, ok := c.Services[service]
+	require.True(t, ok, "docker-compose.dev.yml has the service %s", service)
+	return svc.Environment
+}
+
+var composeVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
+
+// containerEnv is the environment compose gives a container of the stack:
+// dev.env, then .env.dev (stand-ins for what scripts/dev-sbx.sh writes, the
+// key included), then the service's environment entries, which win, with
+// ${NAME} and ${NAME:-default} taken from the two env files as the script's
+// --env-file flags give them to compose.
+func containerEnv(t *testing.T, service string) map[string]string {
+	t.Helper()
+	env := envFile(t, "../../deploy/compose/dev.env")
+	env["FORGEJO_TOKEN"] = "placeholder-0123456789"
+	env["SENTRY_CLIENT_SECRET"] = "placeholder-0123456789abcdef0123456789abcdef"
+	env["KOJO_SECRETS_KEY"] = fakeKey
+	files := maps.Clone(env)
+	for name, value := range serviceEnvironment(t, service) {
+		env[name] = composeVar.ReplaceAllStringFunc(value, func(ref string) string {
+			m := composeVar.FindStringSubmatch(ref)
+			if v := files[m[1]]; v != "" {
+				return v
+			}
+			return m[3]
+		})
+	}
+	return env
+}
+
+// TestDevProxyGetsNoSecretsKey: kojo-proxy reads .env.dev, where the
+// stack's secrets key is, and the same kojo.dev.yaml as the server, which
+// names the variable. Its own environment entry, which compose takes over
+// env_file, replaces the key with a placeholder that is too short to be one:
+// the proxy's loader takes the file with it (it reads sandbox.proxy only),
+// and the server's refuses it for its length, so the placeholder can never
+// serve as a key. The server keeps the key of .env.dev.
+func TestDevProxyGetsNoSecretsKey(t *testing.T) {
+	placeholder, ok := serviceEnvironment(t, proxy)["KOJO_SECRETS_KEY"]
+	require.True(t, ok, "the proxy's environment replaces KOJO_SECRETS_KEY")
+	assert.NotEmpty(t, placeholder, "an empty value counts as unset, and the proxy would not start")
+	assert.Less(t, len(placeholder), secrets.MinKeyBytes, "the placeholder is too short to be a key")
+	_, ok = serviceEnvironment(t, "kojo")["KOJO_SECRETS_KEY"]
+	assert.False(t, ok, "the server's environment does not replace the key")
+
+	raw, err := os.ReadFile(configFile)
+	require.NoError(t, err)
+	env := containerEnv(t, proxy)
+	require.True(t, env["KOJO_SECRETS_KEY"] == placeholder, "the proxy's container gets the placeholder, not the key of .env.dev")
+	_, err = config.ParseProxy(raw, lookupIn(env))
+	require.NoError(t, err, "kojo-proxy starts with the placeholder")
+
+	_, err = config.Parse(raw, lookupIn(env))
+	require.Error(t, err, "the server's loader refuses the placeholder")
+	assert.Contains(t, err.Error(), fmt.Sprintf("secrets.key is %d bytes: it must be at least %d bytes", len(placeholder), secrets.MinKeyBytes))
+
+	b, err := config.Parse(raw, lookupIn(containerEnv(t, "kojo")))
+	require.NoError(t, err)
+	assert.True(t, b.Secrets.Key == fakeKey, "the server's container gets the key of .env.dev")
 }
