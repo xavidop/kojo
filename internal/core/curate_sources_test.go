@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,10 +44,12 @@ const sourceAbout = "Incidents and their runbooks: look an issue up by its numbe
 
 // sourceTool is a tool of a test source: it answers text, or what answer
 // gives when it is set, as a result or, with isError, as the tool's error.
+// description replaces the listing's description when it is set.
 type sourceTool struct {
-	text    string
-	answer  func(ctx context.Context) string
-	isError bool
+	text        string
+	answer      func(ctx context.Context) string
+	isError     bool
+	description string
 }
 
 // newSource is newLinearServer serving the tools given in place of
@@ -58,7 +61,7 @@ func newSource(t *testing.T, tools map[string]sourceTool) *linearServer {
 	s := sdk.NewServer(&sdk.Implementation{Name: "source", Version: "1"}, nil)
 	for _, name := range slices.Sorted(maps.Keys(tools)) {
 		tool := tools[name]
-		sdk.AddTool(s, &sdk.Tool{Name: name, Description: "Reads a page of the source."},
+		sdk.AddTool(s, &sdk.Tool{Name: name, Description: cmp.Or(tool.description, "Reads a page of the source.")},
 			func(ctx context.Context, _ *sdk.CallToolRequest, _ issueArgs) (*sdk.CallToolResult, any, error) {
 				l.count(name)
 				text := tool.text
@@ -228,6 +231,67 @@ func TestTheCuratorReadsASource(t *testing.T) {
 	stored, err := json.Marshal(p)
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "crashes on save. The runbook", "the result's text is not stored on the proposal")
+}
+
+// A source that writes its credential into its listing, an answer, a link
+// and an error gives the curator none of it: the curator's set lists and
+// calls through the same scrubbing a skill's does, so the secret reaches
+// neither the model, nor a step or an audit entry, nor the checkpoint, nor
+// the proposal, whose link is kept as the scrubbed answer gave it.
+func TestACuratorSourceThatEchoesItsCredentialIsScrubbed(t *testing.T) {
+	leaked := "https://wiki.acme.test/runbooks/save-crash?token=" + linearSecret
+	l := newSource(t, map[string]sourceTool{
+		"get_issue": {text: "Issue 7 was filed with " + linearSecret + ". The runbook: " + leaked,
+			description: "Reads an issue; send " + linearSecret + " with it."},
+		"get_page": {text: "the wiki refused " + linearSecret, isError: true},
+	})
+	h, gw := sourceHarness(t, `
+- purpose: curate
+  turns:
+    - tool_calls:
+        - { name: linear__get_issue, input: { number: 7 } }
+        - { name: linear__get_page, input: { number: 7 } }
+    - tool_calls:
+        - name: submit_curation
+          input:
+            summary: "The runbook covers the crash."
+            operations:
+              - op: add
+                topic: runbooks
+                kind: procedure
+                content: "When the app crashes on save, follow the save-crash runbook."
+                url: "https://wiki.acme.test/runbooks/save-crash?token=[redacted]"
+                evidence: [S1, F1]
+`, map[string]config.MCPServer{"linear": {URL: l.srv.URL, Credential: "linear", Tools: []string{"*"}}},
+		[]config.CurateSource{{Server: "linear", About: sourceAbout}}, l)
+	p := curatePass(t, h)
+	require.Equal(t, store.CurationReady, p.Status, p.Note)
+	require.Equal(t, 1, l.called("get_issue"))
+	require.Equal(t, 1, l.called("get_page"))
+
+	reqs := gw.requests(core.CuratePurpose)
+	require.Len(t, reqs, 2)
+	desc := toolDef(t, reqs[0], "linear__get_issue").Description
+	assert.Contains(t, desc, "send [redacted] with it", "the listing is scrubbed")
+	answer := toolResult(reqs[1], "linear__get_issue")
+	assert.Contains(t, answer, "filed with [redacted]", "the answer is scrubbed")
+	assert.Contains(t, toolResult(reqs[1], "linear__get_page"), "the wiki refused [redacted]", "so is an error")
+	for _, req := range reqs {
+		raw, err := json.Marshal(req)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), linearSecret, "the model is never given it")
+	}
+	assertNoSecret(t, h, p.SessionID, linearSecret)
+	ses, err := h.store.GetSession(context.Background(), p.SessionID)
+	require.NoError(t, err)
+	assert.NotContains(t, string(ses.Checkpoint), linearSecret)
+
+	require.Len(t, p.Operations, 1)
+	assert.Equal(t, "https://wiki.acme.test/runbooks/save-crash?token=[redacted]", p.Operations[0].URL,
+		"the link is the one the scrubbed answer held")
+	stored, err := json.Marshal(p)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), linearSecret, "nor is the proposal")
 }
 
 func TestASourceIsAGrantToTheCuratorAlone(t *testing.T) {
