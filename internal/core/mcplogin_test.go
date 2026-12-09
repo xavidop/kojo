@@ -519,10 +519,13 @@ func TestACloudIdentityThatFailsAtACall(t *testing.T) {
 			}
 			_ = json.Unmarshal(body, &msg)
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			next.ServeHTTP(w, r)
+			// Before the answer: the listing's own token was fetched when
+			// it was sent, and a call made as soon as the answer arrives
+			// finds the identity failing.
 			if msg.Method == "tools/list" {
 				listed.Store(true)
 			}
+			next.ServeHTTP(w, r)
 		})
 	}
 	l := newLoginServer(t, func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+coreCloudToken }, mark)
