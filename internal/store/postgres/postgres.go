@@ -35,6 +35,11 @@ type Store struct {
 	// updates hold at once (campaign.go).
 	campaignLocks store.IDLocks
 	campaignSlots chan struct{}
+	// loginLocks and loginSlots do the same for MCP logins (mcplogin.go),
+	// with half the pool's connections as slots, so updates waiting on an
+	// authorization server never hold every connection.
+	loginLocks store.IDLocks
+	loginSlots chan struct{}
 }
 
 var _ store.Store = (*Store)(nil)
@@ -70,7 +75,8 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1)}
+	s := &Store{pool: pool, log: log, campaignSlots: make(chan struct{}, cfg.MaxConns-1),
+		loginSlots: make(chan struct{}, max(1, cfg.MaxConns/2))}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -144,6 +150,11 @@ func (s *Store) PendingMigrations(ctx context.Context) (int, error) {
 
 // HasVector reports whether team memory can store embeddings (pgvector).
 func (s *Store) HasVector() bool { return s.vector }
+
+// PoolSize is how many connections the pool holds at most: Options'
+// MaxConns, else the URL's pool_max_conns, else pgx's default. Doctor
+// warns below 4.
+func (s *Store) PoolSize() int { return int(s.pool.Config().MaxConns) }
 
 func (s *Store) hasVector(ctx context.Context) bool {
 	var ok bool

@@ -168,7 +168,7 @@ func TestGuardFollowsRedirects(t *testing.T) {
 	// the local test server; the redirect names 127.0.0.1 itself.
 	o := Options{
 		resolver: func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("93.184.216.34")}, nil },
-		dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, pu.Host)
 		},
 	}

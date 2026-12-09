@@ -6,6 +6,8 @@ import { api } from '../api.js';
 import { panel, tag } from '../components/bits.js';
 import { banner } from '../components/states.js';
 import { checkbox, checklist, field, listEditor, numberInput, selectInput, textInput } from '../components/form.js';
+import { stableJson } from '../components/json.js';
+import { announceResult, loadLogins, loginChoice, loginEditor, loginProblem, loginsView, oneLine } from './mcplogin.js';
 import { noteLine } from './mcpnotes.js';
 
 export const meta = {
@@ -18,15 +20,17 @@ export const meta = {
   // kōjō does not seed this object: until someone saves it there is none,
   // and the page opens empty. The value is the role a save needs.
   unseeded: 'admin',
-  intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that may use the server. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
+  intro: 'A skill may call the tools of the servers listed here, as <server>__<tool>. A server is a URL kōjō connects to, or a command run in the skill’s sandbox. List the tools you offer, and the skills that may use the server. A URL server can be signed in to with a credential of kojo.yaml or with OAuth. A repository’s servers are added to the organisation’s, a server of the same name replacing it whole.',
 };
 
 const NAME = /^[a-z0-9-]{1,20}$/;
 
-// The saved servers with the tools each offers right now. Reading them
-// connects to every server, which needs the admin role; without it the page
-// still works and the tool list is typed by hand.
+// The saved servers with the tools each offers right now, their logins and
+// kojo.yaml's credential names. Reading them connects to every server,
+// which needs the admin role; without it the page still works, the tool
+// list is typed by hand and a credential's name too.
 export async function load(scope) {
+  const logins = loadLogins(scope);
   // A repository's servers are added to the organisation's: list those too.
   // The object is not seeded, so an organisation that never saved one has
   // none (404): that is empty. Null when the object could not be read,
@@ -39,9 +43,9 @@ export async function load(scope) {
     const list = await api.get('/mcp/servers', { scope: scope || 'org' });
     const byName = new Map();
     for (const s of Array.isArray(list) ? list : []) if (s && typeof s.name === 'string') byName.set(s.name, s);
-    return { byName, error: '', org };
+    return { byName, error: '', org, ...(await logins) };
   } catch (err) {
-    return { byName: new Map(), error: err?.message || 'The servers could not be read.', org };
+    return { byName: new Map(), error: err?.message || 'The servers could not be read.', org, ...(await logins) };
   }
 }
 
@@ -58,6 +62,8 @@ const blank = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 
 export function problems(state) {
   for (const [name, s] of Object.entries(state || {})) {
     if ((s.envRows || []).some((r) => !r.name)) return `Server ${name} has a variable with no name: name it or remove it.`;
+    const login = loginProblem(name, s);
+    if (login) return login;
   }
   return '';
 }
@@ -79,6 +85,10 @@ export function cleanServer(s) {
   if (s.url !== undefined) {
     out.url = s.url || '';
     if (s.credential) out.credential = s.credential;
+    // An oauth block with no field set is an admin's sign-in, so it is
+    // written {}; a key the form does not know is kept.
+    if (s.oauth && typeof s.oauth === 'object') out.oauth = Object.fromEntries(Object.entries(s.oauth).filter(([, v]) => !blank(v)));
+    if (s.client_cert) out.client_cert = s.client_cert;
   } else {
     out.command = s.command || [];
     const env = {};
@@ -96,6 +106,15 @@ export function cleanServer(s) {
   return out;
 }
 
+/**
+ * Why a server's live tool list failed, as one plain line. The text is
+ * doctor's, which bounds it at 512 characters on purpose (the remedy is
+ * often at its end), so it is cut there and not before.
+ */
+export function failureLine(error) {
+  return oneLine(error, 512);
+}
+
 // What the server lists as a tool, in text: name, flags and a clipped
 // description. All of it comes from the MCP server, so it is text only.
 function toolHint(t) {
@@ -105,7 +124,7 @@ function toolHint(t) {
     clip(t.description));
 }
 
-export function form(content, { readOnly, changed, extra, scope, inherited }) {
+export function form(content, { readOnly, changed: frameChanged, extra, scope, inherited }) {
   const inRepo = !!scope && scope !== 'org';
   // A repository with no object of its own starts with no servers of its own:
   // what it shows as content is the organisation's, listed below.
@@ -116,6 +135,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   for (const [name, srv] of Object.entries(own.servers || {})) {
     const s = { ...srv, tools: [...(srv.tools || [])] };
     if (s.url === undefined && !s.command) s.url = '';
+    if (s.url !== undefined) s.choice = loginChoice(srv);
     if (s.url === undefined) {
       s.envRows = Object.entries(srv.env || {}).map(([n, v]) => (typeof v === 'string'
         ? { name: n, mode: 'value', value: v }
@@ -124,6 +144,20 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
     state[name] = s;
   }
   const live = (name) => extra?.byName?.get(name);
+  const valueOf = () => {
+    const servers = {};
+    for (const [n, s] of Object.entries(state)) servers[n] = cleanServer(s);
+    return Object.keys(servers).length ? { servers } : {};
+  };
+  // The logins' lines and buttons are about the saved entries: Connect
+  // waits while the form differs from what it opened with.
+  const saved = stableJson(valueOf());
+  const logins = loginsView({ scope, extra, readOnly, dirty: () => stableJson(valueOf()) !== saved });
+  const changed = () => {
+    frameChanged();
+    logins.refresh();
+  };
+  announceResult(extra?.logins, scope);
 
   const box = h('div', { class: 'formgrid' });
 
@@ -193,7 +227,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
         !all && (options
           ? checklist('Tools offered', options, s.tools, { disabled: readOnly, onChange: (v) => { s.tools = v; changed(); } })
           : [
-            info?.error && h('p', { class: 'field__hint' }, `Live tools could not be listed: ${clip(info.error)}`),
+            info?.error && h('p', { class: 'field__hint' }, `Live tools could not be listed: ${failureLine(info.error)}`),
             s.url !== undefined && !info && name && h('p', { class: 'field__hint' }, 'Live tools are listed once the server is saved.'),
             s.url === undefined && h('p', { class: 'field__hint' }, 'A command server runs only in a sandbox, so kōjō cannot list its tools here: type their names.'),
             listEditor('Tools offered', s.tools, {
@@ -220,13 +254,14 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           class: 'btn btn--quiet btn--small', type: 'button',
           on: { click: () => { delete state[name]; draw(); changed(); } },
         }, 'Remove server')),
-      info?.error && h('p', { class: 'field__hint' }, `kōjō could not read its tools: ${clip(info.error)}`),
+      info?.error && h('p', { class: 'field__hint' }, `kōjō could not read its tools: ${failureLine(info.error)}`),
       noteLine(name),
       remote
-        ? h('div', { class: 'fields' },
-          field('URL', textInput({ value: s.url || '', mono: true, readOnly, required: true, placeholder: 'https://mcp.linear.app/mcp', onChange: (v) => { s.url = v.trim(); changed(); } })),
-          field('Credential', textInput({ value: s.credential || '', mono: true, readOnly, placeholder: 'none', onChange: (v) => { s.credential = v.trim(); changed(); } }),
-            { hint: 'A credential name, from kojo.yaml. kōjō adds its header to the requests; the key is never entered here.' }))
+        ? h('div', { class: 'formgrid' },
+          h('div', { class: 'fields' },
+            field('URL', textInput({ value: s.url || '', mono: true, readOnly, required: true, placeholder: 'https://mcp.linear.app/mcp', onChange: (v) => { s.url = v.trim(); changed(); } }))),
+          loginEditor(s, { readOnly, changed, credentials: extra?.credentials ?? null }),
+          logins.row(name, s))
         : h('div', { class: 'formgrid' },
           listEditor('Command', s.command || [], {
             placeholder: 'npx', disabled: readOnly, addLabel: 'Add argument',
@@ -256,6 +291,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
   let drawOrg = () => {};
   function draw() {
     const names = Object.keys(state).sort();
+    logins.reset();
     set(box, ...names.map(serverBlock), names.length === 0 && h('p', { class: 'faint' }, !inRepo ? 'No server is declared: skills have only kōjō’s own tools.'
       : orgUnread ? 'This repository declares none of its own.'
       : Object.keys(orgServers).length ? 'This repository declares none of its own: the organisation’s servers apply.'
@@ -276,7 +312,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
     problem.hidden = !bad;
     problem.textContent = bad;
     if (bad) return;
-    state[newName] = newKind === 'url' ? { url: '', tools: [] } : { command: [], envRows: [], tools: [] };
+    state[newName] = newKind === 'url' ? { url: '', tools: [], choice: 'none' } : { command: [], envRows: [], tools: [] };
     nameInput.value = '';
     newName = '';
     draw();
@@ -300,7 +336,7 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           const t = Array.isArray(o.tools) ? o.tools : [];
           return h('li', null, h('span', { class: 'mono' }, n), ' ', tag('the organisation’s', 'line'), ' ',
             h('span', { class: 'faint' }, `${o.url ? 'a URL' : 'a command'}, ${t.includes('*') ? 'every tool' : `${t.length} tool${t.length === 1 ? '' : 's'}`}`),
-            state[n] ? [' ', tag('replaced here', 'warn')] : null);
+            state[n] ? [' ', tag('replaced here', 'warn')] : logins.orgLine(n));
         })));
   };
 
@@ -317,15 +353,12 @@ export function form(content, { readOnly, changed, extra, scope, inherited }) {
           'aria-label': 'Kind of server', onChange: (v) => { newKind = v; },
         }),
         h('button', { class: 'btn', type: 'button', on: { click: add } }, 'Add server')),
-      problem));
+      problem),
+    logins.leftovers());
 
   return {
     node,
     check: () => problems(state),
-    value: () => {
-      const servers = {};
-      for (const [n, s] of Object.entries(state)) servers[n] = cleanServer(s);
-      return Object.keys(servers).length ? { servers } : {};
-    },
+    value: valueOf,
   };
 }

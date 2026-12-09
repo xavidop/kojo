@@ -209,7 +209,8 @@ telemetry:
 | `chat` | object |  |
 | `trackers` | object | Trackers are the issue trackers kōjō takes work from: Linear, Jira Cloud and Asana. |
 | `alerts` | object | Alerts are the sources of production alerts kōjō takes work from: Sentry and Datadog Error Tracking. |
-| `credentials` | map of objects | Credentials are API keys by name, for kits and agent engines to name. kojo-proxy sets them on the way out; a sandbox sees a placeholder. A name may not be a configured forge's. |
+| `secrets` | object | Secrets is the key kōjō seals stored secrets with: the tokens an OAuth sign-in to an MCP server gives. Only that sign-in needs it. |
+| `credentials` | map of objects | Credentials are named secrets, or ways to get one, for kits, agent engines, plugins and MCP servers to name. A credential's type says which of them may: a header credential goes to any of them and a basic one to all but an engine, and kojo-proxy sets those on a sandbox's requests, where the sandbox sees a placeholder; the other types are for url MCP servers, which kōjō dials from its own process. A name may not be a configured forge's. |
 | `mcp` | object | MCP is what the deployment allows MCP servers to reach. |
 | `models` | object |  |
 | `sandbox` | object |  |
@@ -611,16 +612,45 @@ alerts:
 | `webhook_secret` | string | WebhookSecret is what the webhook sends in its X-Kojo-Webhook-Secret header, at least 32 bytes. Datadog does not sign webhooks: a delivery without this value is refused. |
 | `base_url` | string | BaseURL replaces https://api.<site>, for a proxy or a test. |
 
+### `secrets`
+
+| Key | Type | Description |
+|---|---|---|
+| `key` | string | Key is at least 32 bytes, such as the output of `openssl rand -hex 32`, usually "${KOJO_SECRETS_KEY}". It is a key of its own, not derived from server.auth.session_secret, so that changing the session secret signs people out without disconnecting MCP servers. |
+| `previous_keys` | list of strings | PreviousKeys are earlier values of key, still accepted for reading what was sealed with them. Each is at least 32 bytes and differs from key, which they need. |
+
+The key kōjō seals stored secrets with. It is needed only for OAuth sign-in to MCP servers. `key` is at least 32 bytes, such as the output of `openssl rand -hex 32`. When it changes, the old key goes into `previous_keys`, which are still accepted for reading.
+
+```yaml
+secrets:
+  key: "${KOJO_SECRETS_KEY}"
+  # previous_keys:
+  #   - "${KOJO_SECRETS_PREVIOUS_KEY}"
+```
+
 ### `credentials`
 
 | Key | Type | Description |
 |---|---|---|
-| `value` | string | Value is the secret, usually "${ANTHROPIC_API_KEY}". At least 8 bytes: kōjō takes the value out of what an MCP server answers, and a shorter one cannot be kept out of a text. **Required.** |
-| `header` | string | Header is the request header the value goes in. Default "Authorization". |
-| `format` | string | Format is a printf format with one %s that turns the value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
-| `hosts` | list of strings | Hosts are the only hosts the credential may be sent to, written as egress entries: a hostname or "*.domain" for ports 443 and 80, or either with ":port" for that port only. An engine, an MCP server, a plugin or a kit that names the credential for another host is refused. Empty means any host the day-2 objects name. |
+| `type` | string | Type says what a request gets from the credential and which fields it takes besides hosts: header (the default; value, header, format), basic (username, value), query (param, value), client_cert (cert_file, key_file), aws (region, service, role_arn), google (audience or scopes), azure (scope) or oauth_client (client_id, value, token_hosts). A field of another type is refused. |
+| `value` | string | Value is the secret: a header's value, usually "${ANTHROPIC_API_KEY}", a basic password, a query key or an oauth_client's client secret. At least 8 bytes: kōjō takes the value out of what an MCP server answers, and a shorter one cannot be kept out of a text. The other types have none. |
+| `header` | string | Header is the request header a header credential's value goes in. Default "Authorization". |
+| `format` | string | Format is a printf format with one %s that turns a header credential's value into the header's value. Default "Bearer %s"; "%s" sends the value as it is. |
+| `hosts` | list of strings | Hosts are the only hosts what the credential yields may be sent to, written as egress entries: a hostname or "*.domain" for ports 443 and 80, or either with ":port" for that port only. An engine, an MCP server, a plugin or a kit that names the credential for another host is refused. Required for every type but header; a header credential without hosts goes to any host the day-2 objects name. |
+| `username` | string | Username is a basic credential's user. It may not hold a colon, which ends the username in Basic auth. |
+| `param` | string | Param is the query parameter a query credential's value is sent in: 1 to 64 letters, digits, "_", ".", "~" or "-". |
+| `cert_file` | string | CertFile is the absolute path of a client_cert's PEM certificate. Loading kojo.yaml does not read it. |
+| `key_file` | string | KeyFile is the absolute path of a client_cert's PEM private key. Loading kojo.yaml does not read it. |
+| `region` | string | Region is the AWS region an aws credential signs for, such as "us-east-1". |
+| `service` | string | Service is the AWS service name an aws credential signs for, such as "execute-api". |
+| `role_arn` | string | RoleARN is an IAM role an aws credential assumes, from the default credential chain's identity. Optional. |
+| `audience` | string | Audience makes a google credential an identity token for this audience, such as a Cloud Run service's URL. Exactly one of audience and scopes. |
+| `scopes` | list of strings | Scopes make a google credential an access token with these scopes. Exactly one of audience and scopes. |
+| `scope` | string | Scope is the scope an azure credential's Entra ID token is for, such as "api://<app>/.default". |
+| `client_id` | string | ClientID is an oauth_client's client ID; Value is its secret. |
+| `token_hosts` | list of strings | TokenHosts are the only hosts an oauth_client's secret may be sent to (its token and revocation endpoints), written as hosts are. Required for that type. Hosts are then the MCP servers its tokens may go to. |
 
-API keys by name. A kit, an agent engine or an MCP server names one, and kojo-proxy sets it on requests to the hosts that kit, engine or server names; the sandbox sees a placeholder, never the key. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it the key goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
+API keys by name: credentials of type `header`, the default (the other types are in the next example). A kit, an agent engine, a plugin or an MCP server names one. kojo-proxy sets it on a sandbox's requests to the hosts that kit, engine, plugin or local MCP server names, and the sandbox sees a placeholder, never the key; kōjō sets it itself on a `url` MCP server's requests. `header` defaults to `Authorization` and `format` to `Bearer %s`. `hosts` lists the only hosts the key may be sent to, as egress entries (`host`, `*.domain`, or either with `:port`); without it a `header` credential goes to whatever host the day-2 objects name, and `kojo doctor` warns. A name is lowercase letters, digits and `-`, and may not be a forge's. A kit may name only the credentials `settings/egress` approves (`allowed_credentials`).
 
 ```yaml
 credentials:
@@ -632,6 +662,20 @@ credentials:
   openai:
     value: "${OPENAI_API_KEY}"          # sent as `Authorization: Bearer <key>`
     hosts: [api.openai.com]
+```
+
+Credential types. `type` (default `header`) says which fields a credential takes besides `hosts`: `basic` a `username` and its password in `value`; `query` the query parameter `param` and its `value`; `client_cert` the absolute paths of a PEM certificate and key, which loading `kojo.yaml` does not read; `aws` a `region`, a `service` and an optional `role_arn`; `google` an `audience` or `scopes`, not both; `azure` a `scope`; `oauth_client` a `client_id`, its secret in `value`, and `token_hosts`, the only hosts that secret may be sent to. A field of another type is refused. `hosts` is required for every type but `header`. Every type but `header` and `basic` is for `url` MCP servers.
+
+```yaml
+credentials:
+  docs-key:  {value: "${DOCS_KEY}", hosts: [mcp.docs.example, mcp.internal.example]}   # type: header
+  wiki:      {type: basic, username: kojo, value: "${WIKI_PASSWORD}", hosts: [wiki.example]}
+  maps:      {type: query, param: key, value: "${MAPS_KEY}", hosts: [maps.example]}
+  internal:  {type: client_cert, cert_file: /etc/kojo/tls/tls.crt, key_file: /etc/kojo/tls/tls.key, hosts: [mcp.internal.example]}
+  gateway:   {type: aws, region: us-east-1, service: bedrock-agentcore, hosts: [gw.example]}
+  tools:     {type: google, audience: "https://tools-abc.a.run.app", hosts: [tools-abc.a.run.app]}
+  graph:     {type: azure, scope: "api://0000/.default", hosts: [mcp.graph.example]}
+  crm-app:   {type: oauth_client, client_id: abc, value: "${CRM_CLIENT_SECRET}", token_hosts: [auth.crm.example], hosts: [mcp.crm.example, mcp.billing.example]}
 ```
 
 ### `mcp`

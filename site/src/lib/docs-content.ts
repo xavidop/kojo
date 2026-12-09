@@ -110,6 +110,7 @@ const ORDER = [
   "/docs/agents/grok",
   "/docs/agents/agy",
   "/docs/mcp-servers",
+  "/docs/mcp-servers/logins",
   "/docs/surfaces/github",
   "/docs/surfaces/gitlab",
   "/docs/surfaces/forgejo",

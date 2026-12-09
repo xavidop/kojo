@@ -635,8 +635,16 @@ A server's name is 1 to 20 lowercase letters, digits and dashes, and `kojo` is r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the `credential`'s header is sent only to the configured address. Configure the server at its final address. |
-| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml`, whose header kōjō adds to each request. Only the name's shape is checked when the object is saved. When the entry lists `hosts`, the server's host (with its port when that is not 443 or 80) must be one of them, or the server is not dialed. |
+| `url` | None | A remote server, reached over Streamable HTTP from kōjō's own process. `https://` or `http://`; the core refuses `http://` outside dev mode. A redirect is followed only to the same scheme, host and port; any other redirect is an error, and the login is sent only to the configured address. Configure the server at its final address. With `oauth`, the address without its query and fragment is what a sign-in is for: at most 512 bytes, and no user name or password. |
+| `credential` | None | With `url`: the name of an entry of `credentials` in `kojo.yaml` of type `header`, `basic`, `query`, `aws`, `google` or `azure`, which kōjō puts on each request to the server ([Logins](/docs/mcp-servers/logins/)). Exclusive with `oauth`. Only the name's shape is checked when the object is saved. The server's host (with its port when that is not 443 or 80) must be on the entry's `hosts`, which every type but `header` requires, or the server is not dialed. |
+| `client_cert` | None | With `url`: the name of a `kojo.yaml` credential of type `client_cert`, a certificate and key kōjō presents in the TLS handshake to the server's own origin. It may stand beside `credential` or `oauth`. The same rule on `hosts` applies. |
+| `oauth` | None | With `url`: the server signs in with OAuth. The key's presence chooses that, so a block that sets nothing is written `oauth: {}`; `oauth:` with no value is no block. Exclusive with `credential`. The keys below are its own. |
+| `oauth.grant` | `authorization_code` | `authorization_code`: an admin connects the server once in the dashboard and sessions act as that account. `client_credentials`: kōjō asks for a token with `oauth.client`'s secret, no person involved. |
+| `oauth.client` | None | The name of a `kojo.yaml` credential of type `oauth_client`: a client registered by hand with a secret. Required for `client_credentials`. Exclusive with `client_id`. |
+| `oauth.client_id` | None | A public client registered by hand, with no secret. At most 512 bytes. |
+| `oauth.scopes` | discovered | Exactly the scopes to ask for. Without them kōjō asks for the server's own, and adds `offline_access` to a sign-in when the authorization server lists it. Each is 1 to 128 printable ASCII characters but the space, `"` and `\`. |
+| `oauth.issuer` | discovered | The authorization server, when the server names none or keeps its endpoints on another host: an http(s) address of at most 512 bytes, with no user name, password, query or fragment. |
+| `oauth.registration` | `auto` | Without `client` and `client_id`: how kōjō registers itself. `document` (kōjō's client ID metadata document), `dynamic` (dynamic client registration) or `auto` (the document where the authorization server reads one, else dynamic). |
 | `command` | None | A local server: the argv it runs, inside the session's sandbox, in a directory of its own (`$HOME/.kojo/mcp/<server>`) rather than the workspace, so the repository's files do not shape it and what it writes is not part of the change. Exclusive with `url`, and one of the two is required. |
 | `env` | None | With `command`: the server's environment. A value is a string or `{credential: <name>, hosts: [<host>, …]}`, which the sandbox sees as a placeholder; the object form without a `credential` is refused. `hosts` is required and each entry must be in `egress`, by the same rule as a kit's `credentials[].hosts`: `host` and `host:port` are different entries. kojo-proxy sets the credential's header on those hosts only, on every request there that has none and in place of the placeholder. Names are `A-Z`, `0-9` and `_`, and none starts with `KOJO_`. |
 | `egress` | None | With `command`: hosts the server may reach, as in `settings/egress` (`host`, `*.domain`, optional `:port`). They join the sandbox's allowlist while the server runs. |
@@ -651,7 +659,7 @@ A local server whose `env` names a credential does not start in a session on a f
 
 A sandbox is created knowing the credentials of the local servers its session's skills may use, as it knows their kits' credentials, because some drivers (`sbx`) cannot add a credential to a sandbox later. Until a server starts, its hosts stay off the allowlist.
 
-See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, `notion` (the engineering handbook) to `docs-sync`, and a local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
+See [External MCP servers](/docs/mcp-servers/) for what skills get and how calls are recorded. In this example the org's `linear` server is available to `triage` and `fix-bug`, and `notion` (the engineering handbook) to `docs-sync`. `tracker` signs in with OAuth: an admin connects it in Settings › MCP, and `triage` acts as that account. `billing` gets its tokens with the client credentials of the `kojo.yaml` credential `billing-app` and presents the client certificate `billing-tls`. A local server runs in the sandbox with a token it sees only as a placeholder. kojo-proxy sets the token on `api.github.com` only: the server also fetches from `registry.npmjs.org`, which never gets it. `github/acme/api` replaces `linear` with a narrower tool list.
 
 ```yaml
 version: 1
@@ -672,6 +680,20 @@ objects:
           credential: notion
           tools: [search, fetch]
           skills: [docs-sync]
+        tracker:
+          url: https://mcp.tracker.example.com/mcp
+          oauth: {}
+          tools: [search_issues, get_issue]
+          skills: [triage]
+        billing:
+          url: https://mcp.billing.example.com/mcp
+          oauth:
+            grant: client_credentials
+            client: billing-app
+            scopes: [invoices.read]
+          client_cert: billing-tls
+          tools: [list_invoices]
+          skills: [daily-digest]
         github-tools:
           command: [npx, -y, "@acme/github-mcp@1.4.2"]
           env:

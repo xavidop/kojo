@@ -38,9 +38,10 @@ for values in "" "$chart"/ci/*-values.yaml "$chart"/ci/render/*-values.yaml; do
 			>"$work/kojo.yaml"
 	[ -s "$work/kojo.yaml" ] || die "$name: the chart rendered no kojo.yaml"
 	# A placeholder for each variable the file names; kōjō refuses unset ones.
+	# 44 bytes: secrets.key (KOJO_SECRETS_KEY) needs at least 32.
 	env=()
 	while IFS= read -r var; do
-		env+=("$var=placeholder-0123456789abcdef")
+		env+=("$var=placeholder-0123456789abcdef0123456789abcdef")
 	done < <(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*' "$work/kojo.yaml" | cut -c3- | sort -u)
 	if out="$(env "${env[@]}" "$bin" config validate -f "$work/kojo.yaml" 2>&1)"; then
 		echo "ok    $name"

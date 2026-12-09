@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,12 +19,14 @@ import (
 // text, so a tool can never do more than the API lets the caller's token do,
 // and its result is exactly what the HTTP API documents.
 
-// call is one request to kōjō's API.
+// call is one request to kōjō's API. A call with refused set is not made:
+// the tool answers with that error.
 type call struct {
-	method string
-	path   string
-	query  url.Values
-	body   any
+	method  string
+	path    string
+	query   url.Values
+	body    any
+	refused error
 }
 
 // effect says what a tool does to the factory, for the hints MCP clients
@@ -59,6 +62,9 @@ func add[In any](s *sdk.Server, c *client.Client, name, title, description strin
 	sdk.AddTool(s, &sdk.Tool{Name: name, Title: title, Description: description, Annotations: annotations(title, e)},
 		func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
 			rq := build(in)
+			if rq.refused != nil {
+				return nil, nil, rq.refused
+			}
 			raw, err := c.Call(ctx, rq.method, rq.path, rq.query, rq.body)
 			if err != nil {
 				return nil, nil, err
@@ -143,6 +149,17 @@ type SchemaInput struct {
 // ScopeInput optionally names a scope.
 type ScopeInput struct {
 	Scope string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists every scope"`
+}
+
+// MCPLoginsInput names the scope whose MCP servers' logins are listed.
+type MCPLoginsInput struct {
+	Scope string `json:"scope,omitempty" jsonschema:"org or repo:forge/owner/name; empty lists the org's logins and the logins without a server of every scope"`
+}
+
+// MCPLoginRemoveInput names one login of an MCP server.
+type MCPLoginRemoveInput struct {
+	Scope  string `json:"scope,omitempty" jsonschema:"the scope the login is kept under, as kojo_mcp_logins lists it: org (the default) or repo:forge/owner/name"`
+	Server string `json:"server" jsonschema:"the MCP server's name, as kojo_mcp_logins lists it"`
 }
 
 // DraftCreateInput starts a skill draft.
@@ -386,6 +403,22 @@ func addAPITools(s *sdk.Server, c *client.Client) {
 		func(in ScopeInput) call {
 			return call{method: "GET", path: "/mcp/servers", query: query("scope", in.Scope)}
 		})
+	// Logins of MCP servers. Connecting a server is not a tool: the
+	// sign-in happens in the browser of an admin signed in to the
+	// dashboard, and comes back to that browser.
+	add(s, c, "kojo_mcp_logins", "List MCP servers' logins", "List the login of each MCP server of a scope that signs in with OAuth or client credentials (org by default; a repository's settings/mcp merged over the org's): its status (connected, not_connected, needs_login or no_key), and for a stored login the issuer, the account, who connected it and when, when its token expires and whether it can be refreshed. Also lists the stored logins no server signs in with any more, with the reason, and whether kojo.yaml sets secrets.key. It reads what kōjō stored and asks no server. No token or secret is shown. Needs the admin role.", reads,
+		func(in MCPLoginsInput) call {
+			return call{method: "GET", path: "/mcp/logins", query: query("scope", in.Scope)}
+		})
+	add(s, c, "kojo_mcp_login_remove", "Remove an MCP server's login", "Remove the login of an MCP server kept under a scope (org by default), a login without a server included, and revoke its tokens at the provider where it has a revocation endpoint. The answer says whether they were revoked. Sessions then cannot call the server until an admin connects it again in the dashboard. Needs the admin role.", changes,
+		func(in MCPLoginRemoveInput) call {
+			if in.Server == "" {
+				return call{refused: errors.New("server is required: the MCP server's name, as kojo_mcp_logins lists it")}
+			}
+			return call{method: "DELETE", path: "/mcp/logins", query: query("scope", scopeOr(in.Scope), "server", in.Server)}
+		})
+	add(s, c, "kojo_credentials", "List credential names", "List the names, types and hosts of kojo.yaml's credentials, never a value, for naming one in settings/mcp. Needs the admin role.", reads,
+		func(NoInput) call { return call{method: "GET", path: "/credentials"} })
 	add(s, c, "kojo_doctor", "Run doctor", "Run kōjō's deployment checks on the server and return the report: database, sandbox isolation and egress, forges, branch protection, budgets, model tiers. Needs the operator role.", reads,
 		func(NoInput) call { return call{method: "GET", path: "/doctor"} })
 	add(s, c, "kojo_repos", "List repositories", "List the repositories kōjō is configured for and the ones its forges can reach, with whether each is enabled.", reads,

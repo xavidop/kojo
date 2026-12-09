@@ -10,11 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/xavidop/kojo/internal/config"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/sandbox"
 	"github.com/xavidop/kojo/internal/skills"
@@ -53,6 +55,17 @@ type Migrations interface {
 	HasVector() bool
 }
 
+// Pool is implemented by a store with a pool of connections (Postgres).
+type Pool interface {
+	// PoolSize is how many connections the pool holds at most.
+	PoolSize() int
+}
+
+// minPool is the smallest pool doctor does not warn about: the config
+// watcher, the scheduler and an MCP login's refresh can each hold a
+// connection while sessions need theirs.
+const minPool = 4
+
 // SkillResolver resolves the skills of a scope ("" for the org); the
 // skills package's Resolver is one.
 type SkillResolver interface {
@@ -83,6 +96,32 @@ type Deps struct {
 	// check of skills an MCP server's list leaves out; nil leaves the names
 	// of settings/limits skills unchecked and that check out.
 	Skills SkillResolver
+	// Logins resolves kojo.yaml's named credentials for whoever names them
+	// (internal/mcplogin); nil is the resolver of Boot.
+	Logins *mcplogin.Resolver
+}
+
+// logins is d.Logins, or the resolver of d.Boot and d.Store.
+func (d Deps) logins() *mcplogin.Resolver {
+	if d.Logins != nil {
+		return d.Logins
+	}
+	return bootLogins(d.Boot, d.Store)
+}
+
+// bootLogins is the resolver of boot, for Deps without one and for the
+// checks the dashboard calls with the boot configuration alone
+// (CheckEngine, ListMCPTools). It logs where doctor's probes log
+// (slog.Default). A secrets.key that makes no keyring, which the loader
+// refuses, leaves it without keys: the credentials resolve all the same.
+func bootLogins(boot *config.Boot, st store.Store) *mcplogin.Resolver {
+	r, err := mcplogin.FromBoot(boot, st, slog.Default())
+	if err != nil {
+		noKey := *boot
+		noKey.Secrets = config.Secrets{}
+		r, _ = mcplogin.FromBoot(&noKey, st, slog.Default())
+	}
+	return r
 }
 
 // Run runs every check. It never stops at the first failure: the report is
@@ -108,8 +147,9 @@ func Run(ctx context.Context, d Deps) *Report {
 	if d.Store == nil {
 		add("database", Skip, "no database connection")
 	} else {
-		if err := d.Store.Ping(ctx); err != nil {
-			add("database", Fail, "%v", err)
+		pingErr := d.Store.Ping(ctx)
+		if pingErr != nil {
+			add("database", Fail, "%v", pingErr)
 		} else if m, ok := d.Store.(Migrations); ok {
 			pending, err := m.PendingMigrations(ctx)
 			switch {
@@ -127,6 +167,12 @@ func Run(ctx context.Context, d Deps) *Report {
 			}
 		} else {
 			add("database", Warn, "not Postgres: this store does not persist (tests and local evals only)")
+		}
+		if p, ok := d.Store.(Pool); ok && pingErr == nil {
+			if n := p.PoolSize(); n < minPool {
+				add("database pool", Warn, "the database pool holds %d connections: with fewer than %d, the config watcher, the scheduler and a login's refresh can leave none for sessions; set database.max_conns to %d or more",
+					n, minPool, minPool)
+			}
 		}
 	}
 
@@ -337,6 +383,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	// Coding-agent engines and external MCP servers.
 	checkAgents(ctx, d, add)
 	checkMCP(ctx, d, add)
+	checkMCPLogins(ctx, d, add)
 	checkMCPSkills(ctx, d, add)
 	// Knowledge: flags, the curator, its sources.
 	checkKnowledge(ctx, d, add)

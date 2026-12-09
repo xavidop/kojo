@@ -237,8 +237,8 @@ func rows(t *testing.T, f *factory, keep func(store.Memory) bool) string {
 	return string(b)
 }
 
-// lookupSkill is a skill of the organization that may read one MCP server.
-const lookupSkill = `---
+// orgLookupSkill is a skill of the organization that may read one MCP server.
+const orgLookupSkill = `---
 name: lookup
 description: Answers a question from what the team knows.
 model_tier: fast
@@ -343,7 +343,7 @@ func TestAMemoryThatCarriesInstructionsIsFenced(t *testing.T) {
 		ctx := context.Background()
 		clones(t, f)
 		_, err := f.cfg.Put(ctx, store.ScopeOrg, config.ObjSkillPrefix+"lookup",
-			config.SkillFiles{Files: map[string]string{"SKILL.md": lookupSkill, "goals.yaml": "max_attempts: 1\n"}}, "test", "")
+			config.SkillFiles{Files: map[string]string{"SKILL.md": orgLookupSkill, "goals.yaml": "max_attempts: 1\n"}}, "test", "")
 		require.NoError(t, err)
 		_, err = f.cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 			"linear": {URL: tr.srv.URL, Credential: "linear", Tools: []string{"*"}, Skills: []string{"lookup"}}}}, "test", "")
@@ -692,7 +692,7 @@ func TestNothingIsTeamKnowledgeWithoutApproval(t *testing.T) {
 	clones(t, f)
 	repo := f.repo.String()
 	_, err := f.cfg.Put(ctx, store.ScopeOrg, config.ObjSkillPrefix+"lookup",
-		config.SkillFiles{Files: map[string]string{"SKILL.md": lookupSkill, "goals.yaml": "max_attempts: 1\n"}}, "test", "")
+		config.SkillFiles{Files: map[string]string{"SKILL.md": orgLookupSkill, "goals.yaml": "max_attempts: 1\n"}}, "test", "")
 	require.NoError(t, err)
 	_, err = f.cfg.Put(ctx, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"linear": {URL: tr.srv.URL, Credential: "linear", Tools: []string{"*"}, Skills: []string{"lookup"}}}}, "test", "")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -18,8 +19,9 @@ import (
 )
 
 // runJS runs an ES module script in web/js with node and decodes the one
-// JSON line it prints.
-func runJS(t *testing.T, what, script string, into any) {
+// JSON line it prints. env is added to node's environment (TZ=UTC for a
+// script whose dates are in the browser's own time zone).
+func runJS(t *testing.T, what, script string, into any, env ...string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -27,6 +29,9 @@ func runJS(t *testing.T, what, script string, into any) {
 	}
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "web/js"
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(string(out))), into), string(out))
@@ -115,6 +120,31 @@ console.log(JSON.stringify({
 		"TOKEN": map[string]any{"credential": "linear", "hosts": []any{"api.linear.app"}},
 		"MODE":  "ro",
 	}, got.Env)
+}
+
+// What the MCP servers form saves of a url server's login: the oauth block
+// (an empty one is an admin's sign-in, and a key the form does not know is
+// kept) and the client certificate, which it used to drop as keys it did
+// not know, so a save undid them.
+func TestTheMCPFormSavesALoginAndACertificate(t *testing.T) {
+	var got []map[string]any
+	runJS(t, "settings/mcp.js's cleanServer", `const { cleanServer } = await import('./settings/mcp.js');
+const u = 'https://crm.example.com/mcp';
+console.log(JSON.stringify([
+  cleanServer({ url: u, tools: ['*'], oauth: {}, choice: 'oauth' }),
+  cleanServer({ url: u, tools: [], oauth: { client: 'crm-client', scopes: [], issuer: '', registration: '' }, client_cert: 'acme-client', choice: 'oauth' }),
+  cleanServer({ url: u, tools: [], oauth: { grant: 'client_credentials', client: 'crm-client', scopes: ['read'], later: 'kept' }, choice: 'client_credentials' }),
+  cleanServer({ url: u, tools: [], credential: 'linear', client_cert: 'acme-client', choice: 'credential' }),
+  cleanServer({ url: u, tools: [], credential: '', client_cert: '', choice: 'none' }),
+]));`, &got)
+	require.Len(t, got, 5)
+	const u = "https://crm.example.com/mcp"
+	assert.Equal(t, map[string]any{"url": u, "tools": []any{"*"}, "oauth": map[string]any{}}, got[0], "an OAuth sign-in with no field set is written oauth: {}")
+	assert.Equal(t, map[string]any{"url": u, "tools": []any{}, "oauth": map[string]any{"client": "crm-client"}, "client_cert": "acme-client"}, got[1],
+		"empty fields are left out of the block")
+	assert.Equal(t, map[string]any{"url": u, "tools": []any{}, "oauth": map[string]any{"grant": "client_credentials", "client": "crm-client", "scopes": []any{"read"}, "later": "kept"}}, got[2])
+	assert.Equal(t, map[string]any{"url": u, "tools": []any{}, "credential": "linear", "client_cert": "acme-client"}, got[3])
+	assert.Equal(t, map[string]any{"url": u, "tools": []any{}}, got[4], "the form's choice is not saved")
 }
 
 // The Run dialog and the evals dialog look an engine list up again each

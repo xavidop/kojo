@@ -39,6 +39,7 @@ type Metrics struct {
 	knowledgeFlags *prometheus.CounterVec
 	curations      *prometheus.CounterVec
 	knowledgeOps   *prometheus.CounterVec
+	loginRefresh   *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on reg. A nil reg keeps them unregistered
@@ -106,12 +107,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		knowledgeOps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_operations_total",
 			Help: "Operations of the curator's proposals a person decided, by operation (merge, rewrite, retire, add, note, dismiss, for_people, file, remove_file) and decision: applied, or declined (not chosen, changed since the proposal was written, or in a rejected proposal). An operation that waits for a proposal's pull request counts when the pull request merges or closes."},
 			[]string{"op", "decision"}),
+		loginRefresh: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_mcp_login_refresh_total",
+			Help: "Refreshes of the stored logins of MCP servers, by server and outcome (ok, failed, lost)."}, []string{"server", "outcome"}),
 	}
 	if reg != nil {
 		reg.MustRegister(m.sessions, m.sessionSeconds, m.sessionCost, m.requests, m.rejected, m.critic, m.attempts,
 			m.tokens, m.modelCost, m.sandboxStart, m.prs, m.merged, m.prOutcomes, m.lessons, m.proposals, m.proposalEnds,
 			m.budgetWaits, m.budgetStops, m.configProps, m.mcpCalls, m.agentRuns, m.agentSeconds, m.knowledgeFlags, m.curations,
-			m.knowledgeOps)
+			m.knowledgeOps, m.loginRefresh)
 	}
 	return m
 }
@@ -136,6 +139,17 @@ func (m *Metrics) configProposal(object, outcome string) {
 
 // mcpCall counts a call of an MCP server's tool (mcptools.go).
 func (m *Metrics) mcpCall(server, outcome string) { m.mcpCalls.WithLabelValues(server, outcome).Inc() }
+
+// LoginRefresh counts a refresh of an MCP server's stored login, by its
+// outcome: ok, failed (nothing stored, or the provider refused for another
+// reason than invalid_grant) or lost (the login needs a sign-in). It is the
+// login resolver's OnRefresh. A nil Metrics counts nothing.
+func (m *Metrics) LoginRefresh(server, outcome string) {
+	if m == nil {
+		return
+	}
+	m.loginRefresh.WithLabelValues(server, outcome).Inc()
+}
 
 // agentRun counts a coding-agent CLI's run and its duration (agentrun.go).
 func (m *Metrics) agentRun(engine, outcome string, d time.Duration) {

@@ -33,6 +33,7 @@ Some commands start or inspect kōjō on the machine they run on and read `kojo.
 | `kojo skills propose` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo skills proposals` | against a server | `--server`, `--token` (role `viewer`) |
 | `kojo mcp` | against a server | `--server`, `--token` |
+| `kojo mcp servers`, `logins`, `logout` | against a server | `--server`, `--token` (role `admin`) |
 | `kojo doctor` | locally | `kojo.yaml`, Postgres, the sandbox driver |
 | `kojo doctor --remote` | against a server | `--server`, `--token` (role `operator`) |
 | `kojo setup github` | locally | a browser, and access to GitHub |
@@ -699,6 +700,48 @@ kojo mcp [flags]
 ```
 
 The server also serves MCP over HTTP at `/mcp`, with the same token as a Bearer token. See [Manage with MCP](/docs/manage/mcp/).
+
+### kojo mcp servers
+
+Lists the servers of `settings/mcp` that apply in a scope, with the tools each `url` server offers now, read from the server. A `command` server runs in a session's sandbox and is not dialled. Names and descriptions come from the servers: the table drops control characters from them, and `--json` prints them as they came. Needs the `admin` role.
+
+```text
+kojo mcp servers [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--scope` | `org` | `org`, or `repo:<forge>/<owner>/<name>` for a repository's servers merged over the org's. |
+| `--json` | false | Print the server's JSON. |
+
+### kojo mcp logins
+
+Lists the login of each server of `settings/mcp` that signs in with OAuth or client credentials: its status (`connected`, `not_connected`, `needs_login` or `no_key`), the account, who connected it and when, and when its token expires. Under "Logins without a server:" come the stored logins that no server signs in with any more, with the reason: of every scope without `--scope`, of that scope with it. The last line says when `kojo.yaml` has no `secrets.key`. It reads what the server stored and asks no MCP server, and shows no token or secret. A server is connected in the dashboard ([Connect](/docs/mcp-servers/logins/#connect)). Needs the `admin` role.
+
+```text
+kojo mcp logins [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--scope` | empty | `org`, or `repo:<forge>/<owner>/<name>` for a repository's servers merged over the org's. Empty: the org's logins, and the logins without a server of every scope. |
+| `--json` | false | Print the server's JSON. |
+
+### kojo mcp logout
+
+Removes the login of the MCP server called `<server>` kept under `--scope`, a login without a server included, and revokes its tokens at the provider where it has a revocation endpoint. It says whether they were revoked. Sessions then cannot call the server until an admin connects it again in the dashboard. No login of that name exits 1. Needs the `admin` role.
+
+```text
+kojo mcp logout <server> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--scope` | `org` | `org` or `repo:<forge>/<owner>/<name>`. |
+
+```sh
+kojo mcp logout tracker --scope repo:github/acme/api
+```
 
 ## kojo doctor
 

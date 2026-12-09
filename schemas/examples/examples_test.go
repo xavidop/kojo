@@ -39,11 +39,15 @@ sandbox:
 `
 
 // env gives every variable an example references a value, so the examples
-// load without an environment: a URL for the names that end in _URL, a
-// string long enough to be an API token for the rest.
+// load without an environment: a URL for the names that end in _URL, 64
+// characters for the secrets key (at least 32 bytes), a string long enough
+// to be an API token for the rest.
 func env(name string) (string, bool) {
-	if strings.HasSuffix(name, "_URL") {
+	switch {
+	case strings.HasSuffix(name, "_URL"):
 		return "https://" + strings.ToLower(strings.ReplaceAll(name, "_", "-")) + ".example.com", true
+	case name == "KOJO_SECRETS_KEY":
+		return strings.Repeat("0123456789abcdef", 4), true
 	}
 	return "value-of-" + name, true
 }

@@ -239,7 +239,7 @@ func TestProxyGetsNoneOfKojosSecrets(t *testing.T) {
 					assert.Equal(t, "KOJO_PROXY_ADMIN_TOKEN", get(e, "name"), "the admin token is the one secret: %v", e)
 				}
 			}
-			for _, secret := range []string{"DATABASE_URL", "KOJO_POSTGRES_PASSWORD", "KOJO_SESSION_SECRET", "KOJO_BOOTSTRAP_TOKEN", "SERVER_ONLY"} {
+			for _, secret := range []string{"DATABASE_URL", "KOJO_POSTGRES_PASSWORD", "KOJO_SESSION_SECRET", "KOJO_BOOTSTRAP_TOKEN", "KOJO_SECRETS_KEY", "SERVER_ONLY"} {
 				assert.NotContains(t, names, secret)
 			}
 			assert.Contains(t, names, "KOJO_PROXY_ADMIN_TOKEN")
@@ -261,6 +261,8 @@ func TestProxyGetsNoneOfKojosSecrets(t *testing.T) {
 			require.NoError(t, yaml.Unmarshal([]byte(raw), &doc))
 			assert.Len(t, doc, 1, "sandbox only: %v", doc)
 			assert.Len(t, get(doc, "sandbox").(map[string]any), 1, "sandbox.proxy only")
+			_, ok := doc["secrets"]
+			assert.False(t, ok, "no secrets section: the proxy seals nothing")
 			b, err := config.ParseProxy([]byte(raw), func(k string) (string, bool) {
 				return "0123456789abcdef0123", k == "KOJO_PROXY_ADMIN_TOKEN"
 			})

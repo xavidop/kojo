@@ -377,63 +377,22 @@ func (e *Engine) addSchedule(ctx context.Context, ap *store.Approval, who string
 	return err
 }
 
-// namedCredential resolves a named API key of kojo.yaml for the hosts the
-// reference lists. It needs hosts: a key with no host to set it on would be
-// of no use, and naming none is more likely a mistake than a wish. A host
-// outside the credential's own hosts, when kojo.yaml lists some, is refused
-// (config.NamedCredential.AllowsHost). A
-// reference with a header of its own (an engine's key) is sent in that
-// header and format instead of the credential's; one marked GitFetch (a
-// CLI plugin's) is set on git's fetch only.
-func namedCredential(ref sandbox.CredentialRef, nc config.NamedCredential) ([]sandbox.HostCredential, error) {
-	if len(ref.Hosts) == 0 {
-		return nil, fmt.Errorf("credential %s: the reference names no hosts to set it on", ref.Name)
-	}
-	// kojo.yaml may list the only hosts the credential is for. Every use
-	// in the core comes through here, an engine's key, a url MCP server's
-	// header, a command server's, a plugin's and a kit's alike, so a day-2
-	// object cannot send it anywhere else.
-	for _, h := range ref.Hosts {
-		if !nc.AllowsHost(h) {
-			return nil, nc.HostsError(ref.Name, h)
-		}
-	}
-	if ref.Header != "" {
-		// The reference says how the value is sent: an engine's key goes in
-		// the header its CLI sends (engineCredential), whatever the
-		// credential's own header says, which kits and MCP servers use.
-		nc.Header, nc.Format = ref.Header, ref.Format
-	}
-	out := make([]sandbox.HostCredential, 0, len(ref.Hosts))
-	for _, h := range ref.Hosts {
-		out = append(out, sandbox.HostCredential{
-			Name: ref.Name, Host: h, Header: nc.HeaderName(), Value: nc.HeaderValue(),
-			Placeholder: sandbox.Placeholder(ref.Name),
-			// A plugin's credential (agentplugins.go) only fetches.
-			ReadOnly: ref.GitFetch, GitFetch: ref.GitFetch,
-		})
-	}
-	return out, nil
-}
-
 // Credentials returns the engine as the sandbox drivers' credential source.
 // A credential named after a forge resolves to clone credentials for the
 // session's own repository, or for one of its reference or linked
 // repositories while the core clones that one (credentialRepo). The proxy only sets them on
 // requests that cannot write (HostCredential.ReadOnly). On GitHub they are
 // also short-lived and scoped to that repository; on GitLab and Forgejo they
-// are the configured token. A name from kojo.yaml's `credentials` resolves to its key for the
-// hosts the reference lists, in its own header or, for an engine's key, the
-// header the engine's CLI sends (namedCredential). Nothing else resolves, so a kit cannot name its
-// way to another secret.
+// are the configured token. A name from kojo.yaml's `credentials` resolves through the
+// resolver of named credentials (logins, internal/mcplogin) for the hosts the reference lists,
+// when its type is for the reference's use (a reference with none is a kit's), in its own header
+// or, for an engine's key, the header the engine's CLI sends. Nothing else resolves, so a kit
+// cannot name its way to another secret.
 func (e *Engine) Credentials() sandbox.CredentialSource {
 	return sandbox.CredentialSourceFunc(func(ctx context.Context, sessionID string, ref sandbox.CredentialRef) ([]sandbox.HostCredential, error) {
 		f, ok := e.Forges[ref.Name]
 		if !ok {
-			if nc, named := e.NamedCredentials[ref.Name]; named {
-				return namedCredential(ref, nc)
-			}
-			return nil, fmt.Errorf("credential %q is not known to this deployment", ref.Name)
+			return e.logins().HostCredentials(ref)
 		}
 		ses, err := e.Store.GetSession(ctx, sessionID)
 		if err != nil {

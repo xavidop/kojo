@@ -24,6 +24,7 @@ import (
 	"github.com/xavidop/kojo/internal/core"
 	"github.com/xavidop/kojo/internal/doctor"
 	"github.com/xavidop/kojo/internal/eval"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/proxy"
 	"github.com/xavidop/kojo/internal/report"
@@ -208,12 +209,23 @@ func Build(ctx context.Context, boot *config.Boot, o Options) (app *App, err err
 	if fixtures == nil {
 		fixtures = evals.FS
 	}
+	// The one resolver of named credentials, for the core and doctor. A
+	// secrets.key that makes no keyring is a config error already. It
+	// counts the refreshes of stored logins in the core's metrics.
+	metrics := core.NewMetrics(a.Registry)
+	ld, err := mcplogin.BootDeps(boot, a.Store, log)
+	if err != nil {
+		return nil, err
+	}
+	ld.OnRefresh = metrics.LoginRefresh
+	logins := mcplogin.New(ld)
 	a.Engine = &core.Engine{
 		Store: a.Store, Config: a.Config, Skills: a.Skills, Models: a.Models, Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, NamedCredentials: boot.Credentials,
+		Logins:   logins,
 		Fixtures: eval.Fixture(fixtures), FixtureForge: eval.FixtureForge(fixtures), FixtureMCP: eval.FixtureMCP(fixtures),
 		MCPPrivateHosts: boot.MCP.PrivateHosts, Dev: boot.Dev,
 		DefaultImage: a.Image, SandboxTTL: boot.Sandbox.TTL.D(),
-		PublicURL: boot.Server.PublicURL, Workers: boot.Server.Workers, Log: log, Metrics: core.NewMetrics(a.Registry),
+		PublicURL: boot.Server.PublicURL, Workers: boot.Server.Workers, Log: log, Metrics: metrics,
 	}
 	// The drivers resolve credentials through the engine, which holds the
 	// forge clients: nothing else ever sees a token.
@@ -491,9 +503,13 @@ func (a *App) Doctor(ctx context.Context, skipProbe bool) *doctor.Report {
 	if a.Skills != nil {
 		resolver = a.Skills
 	}
+	var logins *mcplogin.Resolver
+	if a.Engine != nil {
+		logins = a.Engine.Logins
+	}
 	return doctor.Run(ctx, doctor.Deps{Boot: a.Boot, Store: a.Store, Config: a.Config, Models: a.Models, Driver: a.Driver,
 		Forges: a.Forges, Chats: a.Chats, Trackers: a.Trackers, Alerts: a.Alerts, Proxy: replicas, DefaultImage: a.Image, SkipProbe: skipProbe,
-		Skills: resolver})
+		Skills: resolver, Logins: logins})
 }
 
 // FixturesFS exposes the embedded eval fixtures.

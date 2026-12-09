@@ -90,12 +90,24 @@ Tools are offered as `<server>__<tool>` (`linear__get_issue`). A name over 64 ch
 
 ## Remote servers
 
-A `url` server uses Streamable HTTP. kōjō connects from its own process with the credential's header, so the secret never enters a sandbox. The credential's `header` and `format` apply here (default `Authorization: Bearer <value>`). When the credential lists `hosts` in `kojo.yaml`, the server's host must be one of them (`host:port` for a port other than 443 and 80); otherwise the server is not dialed. A local server's `env` credential is checked the same way against the hosts it names. See [Named credentials](/docs/security/#named-credentials).
+A `url` server uses Streamable HTTP. kōjō connects from its own process, so the server's login is used there and never enters a sandbox. The entry chooses one login, and may add a client certificate beside it:
+
+| Login | In the entry | Where the secret is |
+|---|---|---|
+| A header (default `Authorization: Bearer <value>`) | `credential` | `kojo.yaml` |
+| Basic auth | `credential` | `kojo.yaml` |
+| A key in the query string | `credential` | `kojo.yaml` |
+| An AWS, Google or Azure identity | `credential` | kōjō's own cloud identity |
+| An OAuth sign-in, which an admin connects in Settings › MCP | `oauth: {}` | Postgres, sealed under `secrets.key` |
+| OAuth client credentials | `oauth: {grant: client_credentials, client: <name>}` | `kojo.yaml`; the token in kōjō's memory |
+| A client certificate, beside any of these | `client_cert` | the files `kojo.yaml` names |
+
+[Logins for MCP servers](/docs/mcp-servers/logins/) describes each, with an example, and what to do when one stops working. The server's host (`host:port` for a port other than 443 and 80) must be on the `hosts` of each credential the entry names, which every type but a `header` credential requires; otherwise the server is not dialed. A local server's `env` credential is checked the same way against the hosts it names. A server's `url` is written in ASCII, an internationalized name in its `xn--` form: a host with any other character or a percent-escape is refused, and nothing is sent to it. See [Named credentials](/docs/security/#named-credentials).
 
 - **https.** `http://` is accepted only in dev mode, and dev mode also lets a server resolve to a private address (except the always-refused ones below).
 - **Private addresses.** An address that is not public is refused unless its host is in `kojo.yaml`'s `mcp.private_hosts` (names only, no port). kōjō's network guard, shared with kojo-proxy, always refuses link-local and metadata addresses, whatever `private_hosts` or `allow_private` say.
 - **No proxy.** kōjō dials the server itself: `HTTPS_PROXY` and the other proxy variables of kōjō's environment are not used, because the guard checks the address kōjō connects to, and through a proxy that would be the proxy's. A kōjō that reaches the internet only through such a proxy cannot use `url` servers.
-- **Redirects.** A redirect is followed only to the same scheme, host and port. Another redirect is an error, and the credential's header is sent only on requests to the configured address. Configure the server at its final address.
+- **Redirects.** A redirect is followed only to the same scheme, host and port. Another redirect is an error, and the login is sent only on requests to the configured address. Configure the server at its final address.
 - **Connection.** Connected when the run first lists or calls the server's tools, and kept until the subagent's run ends.
 
 ## Local servers
@@ -135,8 +147,8 @@ A tool list says what a server can do, not what lives behind it: which Linear te
 ## Look at them
 
 <figure>
-  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers for the organization: the form of the docs server, a command run in the sandbox, with the team's note on this source shown read-only and a link to edit it under Memory, Sources, then its command and arguments and the start of its environment variables, and the object's history on the right." width="2000" height="1265" loading="lazy" />
-  <figcaption>Settings, MCP servers.</figcaption>
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: the tracker server with its URL, the Login select set to OAuth sign-in, the Client and Client ID fields, a client certificate select, and a state line saying connected as kojo-bot, by ana@acme.test, with the buttons Connect again and Disconnect, above a checklist of the tools the server offers and the skills that may use it." width="2000" height="1265" loading="lazy" />
+  <figcaption>Settings, MCP servers: a server that signs in with OAuth, connected.</figcaption>
 </figure>
 
-Settings, MCP servers edits `settings/mcp`. Each of the scope's own servers shows the team's note on it, read-only, with a link to Memory, Sources, where it is written and edited. For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).
+Settings, MCP servers edits `settings/mcp`. Each of the scope's own servers shows the team's note on it, read-only, with a link to Memory, Sources, where it is written and edited. Each `url` server has a Login select (None, A credential, OAuth sign-in, OAuth client credentials) and a client certificate; a server that signs in with OAuth shows whether it is connected, with Connect and Disconnect ([Logins](/docs/mcp-servers/logins/#connect)). For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list, and `kojo mcp logins` and `GET /api/v1/mcp/logins` the logins (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).

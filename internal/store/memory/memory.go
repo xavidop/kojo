@@ -55,6 +55,11 @@ type Store struct {
 	campMu    sync.Mutex
 	campaigns map[string]*store.Campaign
 	campLocks store.IDLocks
+
+	// MCP logins are kept under mu, with a lock per login that
+	// UpdateMCPLogin holds while its function runs (mcplogin.go).
+	logins     map[string]*store.MCPLogin // scope + "\x00" + server
+	loginLocks store.IDLocks
 }
 
 var _ store.Store = (*Store)(nil)
@@ -82,6 +87,7 @@ func New() *Store {
 		leaders:   map[string]bool{},
 		flags:     map[string]*store.Flag{},
 		curations: map[string]*store.Curation{},
+		logins:    map[string]*store.MCPLogin{},
 	}
 }
 

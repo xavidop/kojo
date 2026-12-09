@@ -91,8 +91,11 @@ type credential struct {
 }
 
 // parseEntry parses a host or "*.suffix" pattern with an optional ":port".
+// A to Z are lower-cased and nothing else changes (netguard.LowerASCII): an
+// entry written outside ASCII keeps its bytes, and no request's host
+// matches it (netguard.MatchHost).
 func parseEntry(s string) (entry, error) {
-	h := strings.ToLower(strings.TrimSpace(s))
+	h := netguard.LowerASCII(strings.TrimSpace(s))
 	var port string
 	if host, p, err := net.SplitHostPort(h); err == nil {
 		n, err := strconv.Atoi(p)
@@ -128,12 +131,12 @@ func (e entry) matches(host, port string) bool {
 	return port == e.port
 }
 
-// normalizePattern lower-cases a host or "*.suffix" pattern and drops a
-// port (private hosts are names, not ports; an allowlist keeps its ports
-// through parseEntry). Anything else (a URL, a path, a wildcard elsewhere)
-// is an error.
+// normalizePattern lower-cases the letters A to Z of a host or "*.suffix"
+// pattern (netguard.LowerASCII) and drops a port (private hosts are names,
+// not ports; an allowlist keeps its ports through parseEntry). Anything
+// else (a URL, a path, a wildcard elsewhere) is an error.
 func normalizePattern(entry string) (string, error) {
-	h := strings.ToLower(strings.TrimSpace(entry))
+	h := netguard.LowerASCII(strings.TrimSpace(entry))
 	if strings.ContainsAny(h, "/@?# \t") {
 		return "", fmt.Errorf("%q is not a hostname", entry)
 	}
@@ -151,11 +154,16 @@ func normalizePattern(entry string) (string, error) {
 	return h, nil
 }
 
-// normalizeHost prepares a request's host for matching.
+// normalizeHost prepares a request's host for matching: A to Z lower-cased
+// and nothing else changed.
 func normalizeHost(host string) string { return netguard.NormalizeHost(host) }
 
 // matchHost reports whether host (normalized) matches pattern: the same
-// name, or any subdomain of example.com for "*.example.com".
+// name, or any subdomain of example.com for "*.example.com". A host that
+// holds a byte outside ASCII or a '%' matches nothing, so a sandbox that
+// names one in a CONNECT or an absolute URL is denied (denied_host) and
+// nothing is resolved: net/http's transport would dial what IDNA makes of
+// it, another name than the one matched.
 func matchHost(pattern, host string) bool { return netguard.MatchHost(pattern, host) }
 
 // allows reports whether the sandbox may reach host on port. An empty

@@ -881,6 +881,6 @@ Bearer token.`,
 			return nil
 		},
 	}
-	cmd.AddCommand(mcpServersCmd(g))
+	cmd.AddCommand(mcpServersCmd(g), mcpLoginsCmd(g), mcpLogoutCmd(g))
 	return cmd
 }

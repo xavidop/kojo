@@ -175,7 +175,7 @@ func (r *run) fetchPlugins(ctx context.Context, parent string, a *agent, ch engi
 	}
 	for _, f := range fetches {
 		if c := f.plugin.Credential; c != "" {
-			if _, ok := r.e.NamedCredentials[c]; !ok {
+			if !r.e.logins().Has(c) {
 				return nil, permanent("plugin %s of %s names the credential %s, which kojo.yaml's credentials do not hold", f.plugin.Name, ch.Name, c)
 			}
 		}
@@ -231,7 +231,8 @@ func (r *run) fetchPlugin(ctx context.Context, parent string, a *agent, ch engin
 	}
 	pol := sandbox.Policy{EgressAllow: []string{f.host}}
 	if p.Credential != "" {
-		pol.Credentials = []sandbox.CredentialRef{{Name: p.Credential, Hosts: []string{f.host}, Scope: "contents:read", GitFetch: true}}
+		pol.Credentials = []sandbox.CredentialRef{{Name: p.Credential, Hosts: []string{f.host}, Scope: "contents:read", GitFetch: true,
+			Use: sandbox.UsePlugin}}
 	}
 	if err := a.sb.ApplyPolicy(ctx, pol); err != nil {
 		if errors.Is(err, sandbox.ErrCredentialFixed) {

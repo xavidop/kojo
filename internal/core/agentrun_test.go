@@ -145,6 +145,10 @@ type cliSetup struct {
 	// org's (agents).
 	repoAgents *config.AgentSettings
 	recordings string // kōjō's own agent; default cliRecordings
+	// unvalidated stores agents as an object saved before a validation
+	// rule refused it: a revision written to the store and activated by
+	// a rollback, which does not validate.
+	unvalidated bool
 }
 
 type cliFixture struct {
@@ -208,8 +212,17 @@ func newCLIFixture(t *testing.T, s cliSetup) *cliFixture {
 	if s.agents != nil {
 		agents = *s.agents
 	}
-	_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjAgents, agents, "test", "")
-	require.NoError(t, err)
+	if s.unvalidated {
+		content, err := json.Marshal(agents)
+		require.NoError(t, err)
+		rev, err := h.store.PutRevision(context.Background(), store.Revision{Scope: store.ScopeOrg, Object: config.ObjAgents, Content: content, Author: "test"}, false)
+		require.NoError(t, err)
+		_, err = h.cfg.Rollback(context.Background(), rev.ID, "test")
+		require.NoError(t, err)
+	} else {
+		_, err := h.cfg.Put(context.Background(), store.ScopeOrg, config.ObjAgents, agents, "test", "")
+		require.NoError(t, err)
+	}
 	if s.repoAgents != nil {
 		_, err := h.cfg.Put(context.Background(), store.RepoScope(fuRepoID), config.ObjAgents, *s.repoAgents, "test", "")
 		require.NoError(t, err)
@@ -1027,7 +1040,7 @@ func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
 	got := x.h.session(id)
 	require.Equal(t, store.SessionSucceeded, got.Status, got.Error)
 
-	want := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s"}
+	want := sandbox.CredentialRef{Name: "anthropic", Hosts: []string{"api.anthropic.com"}, Header: "x-api-key", Format: "%s", Use: sandbox.UseEngine}
 	pols := x.h.driver.Policies()
 	require.NotEmpty(t, pols)
 	created := pols[0].Policy
@@ -1065,7 +1078,7 @@ func TestEngineKeyUsesTheAdaptersHeader(t *testing.T) {
 		ad, _ := agents.Get(name)
 		k := ad.Key("")
 		ref := core.EngineCredential(config.EngineConfig{Credential: "key"}, ad)
-		assert.Equal(t, sandbox.CredentialRef{Name: "key", Hosts: []string{k.Host}, Header: k.Header, Format: k.Format}, ref, name)
+		assert.Equal(t, sandbox.CredentialRef{Name: "key", Hosts: []string{k.Host}, Header: k.Header, Format: k.Format, Use: sandbox.UseEngine}, ref, name)
 		hcs, err := e.Credentials().Resolve(context.Background(), "s1", ref)
 		require.NoError(t, err, name)
 		require.Len(t, hcs, 1, name)

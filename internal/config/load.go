@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/xavidop/kojo/internal/netguard"
 )
 
 // Sandbox driver names.
@@ -389,6 +391,23 @@ func (b *Boot) Validate() error {
 	if f := b.Forges.Forgejo; f != nil && (f.BaseURL == "" || f.Token == "" || f.WebhookSecret == "") {
 		bad("forges.forgejo needs base_url, token and webhook_secret")
 	}
+	// A forge's host becomes the sandbox's allowlist entry and the host of
+	// its clone credential, matched as written (asciiURLHost).
+	forgeURLs := map[string]string{}
+	if g := b.Forges.GitHub; g != nil {
+		forgeURLs["github"] = g.BaseURL
+	}
+	if g := b.Forges.GitLab; g != nil {
+		forgeURLs["gitlab"] = g.BaseURL
+	}
+	if f := b.Forges.Forgejo; f != nil {
+		forgeURLs["forgejo"] = f.BaseURL
+	}
+	for _, name := range []string{"github", "gitlab", "forgejo"} {
+		if err := asciiURLHost(forgeURLs[name]); err != nil {
+			bad("forges.%s.base_url: %w", name, err)
+		}
+	}
 	if f := b.Forges.Bitbucket; f != nil {
 		if f.Workspace == "" || f.Token == "" || f.WebhookSecret == "" {
 			bad("forges.bitbucket needs workspace, token and webhook_secret")
@@ -498,6 +517,7 @@ func (b *Boot) Validate() error {
 	errs = append(errs, b.validateTrackers()...)
 	errs = append(errs, b.validateAlerts()...)
 	errs = append(errs, b.validateCredentials()...)
+	errs = append(errs, b.validateSecrets()...)
 
 	if b.Models.Gateway != "embedded" {
 		if u, err := url.Parse(b.Models.Gateway); err != nil || u.Host == "" {
@@ -720,8 +740,10 @@ func ProviderURL(raw string) error {
 	return nil
 }
 
+// loopbackHost reports whether host is localhost, in any case of A to Z
+// (netguard.LowerASCII: "localhoſt" is not it), or a loopback address.
 func loopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
+	if netguard.LowerASCII(host) == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -782,6 +804,11 @@ func (b *Boot) Redacted() *Boot {
 		mask(&c.Server.Auth.Tokens[i].Token)
 	}
 	mask(&c.Server.Auth.SessionSecret)
+	mask(&c.Secrets.Key)
+	c.Secrets.PreviousKeys = slices.Clone(b.Secrets.PreviousKeys)
+	for i := range c.Secrets.PreviousKeys {
+		mask(&c.Secrets.PreviousKeys[i])
+	}
 	if b.Server.Auth.OIDC != nil {
 		o := *b.Server.Auth.OIDC
 		mask(&o.ClientSecret)

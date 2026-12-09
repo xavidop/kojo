@@ -244,6 +244,19 @@ curl -X POST "$KOJO_SERVER/api/v1/knowledge/proposals/$PROPOSAL_ID/approve" \
 
 The times in `since` and `until` are RFC 3339. `before` is the ID of the last row of the previous page.
 
+## MCP servers' logins
+
+kōjō signs in to an [MCP server](/docs/mcp-servers/) whose entry in `settings/mcp` has an `oauth` block; a login an admin connects is kept sealed with `secrets.key` ([Logins for MCP servers](/docs/mcp-servers/logins/)). These six routes connect, list and remove those logins and name the credentials of `kojo.yaml`.
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `POST` | `/api/v1/mcp/logins/connect` | `admin`, signed in to the dashboard | Starts an admin's OAuth sign-in to an MCP server. Body: `server`, and `scope` (`org`, the default, or `repo:<id>`), whose own `settings/mcp` holds the server's entry. Sets a flow cookie and answers `issuer`, `authorize_url` and `host`; the page sends the browser to `authorize_url`. Only a person signed in to the dashboard can connect: an API token gets `403`, because the sign-in comes back to the browser that started it. A server whose entry is in another scope's object is `400`, one in no object `404`, and without `secrets.key` it is `503` |
+| `GET` | `/mcp/oauth/callback` | None | Where the authorization server sends the browser back. It finishes the sign-in with the flow cookie and the admin signed in to that browser, clears the cookie, and redirects to `/settings/mcp` with `result`: `connected`, `denied`, `expired`, `state`, `issuer`, `other_admin`, `replaced`, `exchange` or `no_key` |
+| `GET` | `/mcp/oauth/client.json` | None | kōjō's client ID metadata document, which an authorization server fetches when kōjō names this address as its client ID. `404` without `server.public_url` |
+| `GET` | `/api/v1/mcp/logins` | `admin` | The logins. Query: `scope` (`org` or `repo:<id>`; `400` when malformed). Answers `secrets_key` (whether `kojo.yaml` sets it); `logins`, one per server of the scope (a repository's `settings/mcp` merged over the org's) that signs in with OAuth or client credentials, with `scope`, `server`, `kind`, `status` (`connected`, `not_connected`, `needs_login` or `no_key`) and, for a stored login, `issuer`, `account`, `connected_by`, `connected_at`, `expiry`, `refreshable`, `scopes` and `last_failure`; and `leftovers`, the stored logins no server signs in with any more (`scope`, `server`, `resource`, `issuer`, `connected_by`, `connected_at` and `reason`), of the scope, or of every scope when `scope` is left out. Without `scope` the logins are the org's. It reads what kōjō stored and asks no server; no token, secret or sealed part is in it |
+| `DELETE` | `/api/v1/mcp/logins?scope=<scope>&server=<name>` | `admin` | Removes the login of `server` kept under `scope` (`org` by default), or a login without a server, then revokes its tokens at the provider when the provider has a revocation endpoint, best effort. An admin's API token may do it. Answers `removed` and `revoked`; no such login is `404`, a malformed scope or name `400`. Audited as `mcp.logout` |
+| `GET` | `/api/v1/credentials` | `admin` | The `name`, `type` and `hosts` of each credential of `kojo.yaml`, sorted by name, for choosing one in `settings/mcp`. No value, username, file path, client ID or token host |
+
 ## Change one object
 
 `PUT /api/v1/config/object` writes a new revision of one object and activates it:

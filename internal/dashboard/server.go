@@ -18,6 +18,7 @@ import (
 
 	"github.com/xavidop/kojo/internal/config"
 	"github.com/xavidop/kojo/internal/core"
+	"github.com/xavidop/kojo/internal/mcplogin"
 	"github.com/xavidop/kojo/internal/models"
 	"github.com/xavidop/kojo/internal/report"
 	"github.com/xavidop/kojo/internal/skills"
@@ -64,6 +65,11 @@ type Deps struct {
 	// Reports serves shareable session reports. Nil builds one from the
 	// rest of the deps.
 	Reports *report.Service
+	// Logins resolves named credentials and MCP servers' logins: the
+	// engine's resolver in a running server, so that sessions, doctor and
+	// the dashboard share one. Nil builds one from Boot and Store
+	// (mcplogin.FromBoot).
+	Logins *mcplogin.Resolver
 }
 
 // Server is the dashboard: the web UI and the JSON API under /api/v1.
@@ -102,6 +108,13 @@ func New(ctx context.Context, d Deps) (*Server, error) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	if d.Logins == nil {
+		logins, err := mcplogin.FromBoot(d.Boot, d.Store, d.Log)
+		if err != nil {
+			return nil, err
+		}
+		d.Logins = logins
+	}
 	s := &Server{d: d, mux: http.NewServeMux(), reports: d.Reports}
 	if s.reports == nil {
 		s.reports = newReports(d)
@@ -129,12 +142,21 @@ func (s *Server) routes() {
 	public("GET /auth/callback", s.auth.callback)
 	public("GET /auth/logout", s.auth.logout)
 	public("GET /api/v1/auth", s.authInfo)
+	// An admin's OAuth sign-in to an MCP server (mcplogins.go): the
+	// authorization server sends the browser back to the callback, and
+	// reads kōjō's client ID metadata document.
+	public("GET /mcp/oauth/callback", s.mcpCallback)
+	public("GET /mcp/oauth/client.json", s.mcpClientDocument)
 
 	api("GET", "/me", viewer, s.me)
 	api("GET", "/stats", viewer, s.stats)
 	api("GET", "/limits", viewer, s.limits)
 	api("GET", "/agents", operator, s.agents)
 	api("GET", "/mcp/servers", admin, s.mcpServers)
+	api("POST", "/mcp/logins/connect", admin, s.connectMCP)
+	api("GET", "/mcp/logins", admin, s.mcpLogins)
+	api("DELETE", "/mcp/logins", admin, s.logoutMCP)
+	api("GET", "/credentials", admin, s.credentials)
 
 	api("GET", "/sessions", viewer, s.listSessions)
 	api("POST", "/sessions", operator, s.createSession)

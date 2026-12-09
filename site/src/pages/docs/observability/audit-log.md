@@ -36,6 +36,7 @@ Written by the engine:
 | `agent.fallback` | Skill name | `engine`, `skill`, `reason`, and for `unverified_tools` the `tools` the run listed that it should not have (none when it listed no tools at all). A skill that was set to run on a CLI ran on kōjō's agent instead. The reasons are listed in [Coding-agent CLIs](/docs/agents/#when-a-skill-runs-on-kōjōs-agent-instead). |
 | `mcp.call` | `<server>__<tool>` | `server`, `tool`, `skill`, `outcome` (`ok`, `tool_error`, `failed`, `refused`, `dry_run`). A call of an [external MCP server](/docs/mcp-servers/)'s tool; the arguments are not recorded. |
 | `mcp.skip` | Server name | `server`, `skill`, `reason` (`fork`). A local MCP server that names a credential was not offered because the workspace holds a fork's code. |
+| `mcp.login.lost` | `<scope>/<server>` | `scope`, `server`, `reason`. A login lost its grant (the provider refused the refresh token, or a login without one expired), by `kojo`; an admin connects the server again. |
 | `sandbox.create` | Sandbox ID | `image`, `skill` |
 | `sandbox.destroy` | Sandbox ID | none |
 | `skill.run` | Skill name | `passed`, `attempts`, `changed_files` |
@@ -104,6 +105,8 @@ Written by the dashboard and the API:
 | `campaign.retry` | Campaign ID | `repos`: the repositories that run again. |
 
 A session is marked over last. When it ends, its sandboxes are destroyed (`sandbox.destroy`) and `session.end` is written before the terminal status is stored. Once a session shows `succeeded` or `failed`, its `session.end` entry exists and nothing of it is still running.
+| `mcp.login` | `<scope>/<server>` | `scope`, `server`, `issuer`, `scopes` (those granted). An admin connected an [MCP server's OAuth login](/docs/mcp-servers/logins/); the actor is that admin. |
+| `mcp.logout` | `<scope>/<server>` | `scope`, `server`, `issuer`, `revoked` (whether the tokens were revoked at the provider). An MCP server's login was removed, by Disconnect, `kojo mcp logout`, the MCP tool `kojo_mcp_login_remove` or the API; the actor is the person or the API token. |
 
 Two limits to keep in mind:
 

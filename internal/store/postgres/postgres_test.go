@@ -305,6 +305,7 @@ func TestUpgradeToPerPersonMemoryAndPullRequests(t *testing.T) {
 
 	// Take the database back to version 1.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
 		"DROP TABLE " + schema + ".knowledge_proposals",
 		"DROP TABLE " + schema + ".knowledge_flags",
 		"DROP INDEX " + schema + ".memories_source_note",
@@ -380,6 +381,7 @@ func TestUpgradeToKnowledge(t *testing.T) {
 
 	// Take the database back to version 7.
 	for _, stmt := range []string{
+		"DROP TABLE " + schema + ".mcp_logins",
 		"DROP TABLE " + schema + ".knowledge_proposals",
 		"DROP TABLE " + schema + ".knowledge_flags",
 		"DROP INDEX " + schema + ".memories_source_note",
@@ -403,10 +405,10 @@ func TestUpgradeToKnowledge(t *testing.T) {
 	}
 	pending, err := s.PendingMigrations(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, pending)
+	require.Equal(t, 2, pending)
 	applied, err := s.Migrate(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, applied)
+	require.Equal(t, 2, applied)
 
 	got, err := s.GetMemory(ctx, lesson)
 	require.NoError(t, err)
@@ -433,4 +435,20 @@ func TestUpgradeToKnowledge(t *testing.T) {
 	require.ErrorAs(t, err, &pgErr)
 	assert.Equal(t, "23505", pgErr.Code)
 	assert.Equal(t, "knowledge_proposals_open", pgErr.ConstraintName)
+}
+
+// PoolSize is the pool's size as Open set it, from Options' MaxConns or
+// else from the URL's pool_max_conns: what doctor compares with 4.
+func TestPoolSize(t *testing.T) {
+	a, _ := openTwo(t, 3)
+	assert.Equal(t, 3, a.PoolSize())
+	url := os.Getenv("KOJO_TEST_DATABASE_URL")
+	sep := "?"
+	if containsQuery(url) {
+		sep = "&"
+	}
+	s, err := postgres.Open(context.Background(), postgres.Options{URL: url + sep + "pool_max_conns=5"})
+	require.NoError(t, err)
+	defer s.Close()
+	assert.Equal(t, 5, s.PoolSize())
 }

@@ -1,9 +1,17 @@
 // Package netguard is what kojo-proxy and the MCP client share to keep
 // their outgoing connections off the host's own network: which addresses
 // are public, which are never allowed, and how a host matches a pattern.
+// It also holds what kōjō uses to take a host as it is written: LowerASCII
+// lower-cases A to Z and nothing else; ASCIIHost tells a host that holds a
+// byte outside ASCII or a '%', which kojo-proxy, the MCP client and the
+// resolver of named credentials match against no list and send no
+// credential; Printable shows such a host escaped; and XNForm ends the
+// refusals of one that validation, the resolver of named credentials and
+// the MCP client give.
 package netguard
 
 import (
+	"fmt"
 	"net"
 	"strings"
 )
@@ -96,15 +104,89 @@ func Allowed(ip net.IP, private bool) bool {
 	return private || Public(ip)
 }
 
-// NormalizeHost prepares a host for matching: lower case, no brackets, no
-// trailing dot.
+// LowerASCII lower-cases the letters A to Z of s and changes nothing else.
+// A host is compared as it is written: strings.ToLower would also apply
+// Unicode's case rules, which take U+0130 for "i" and the Kelvin sign
+// (U+212A) for "k", so a host that names another domain once net/http has
+// mapped it to its xn-- form would match an entry written in ASCII.
+func LowerASCII(s string) string {
+	i := 0
+	for i < len(s) && (s[i] < 'A' || s[i] > 'Z') {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	b := []byte(s)
+	for ; i < len(b); i++ {
+		if c := b[i]; c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// ASCIIHost reports whether host, as url.Parse gives it (escapes decoded),
+// is one kōjō matches against a list or sends a credential to: it holds no
+// byte outside ASCII and no '%'. net/http maps a host outside ASCII to its
+// xn-- form before it dials, so such a host is not the name it is written
+// as; an internationalized name is written in its xn-- form.
+func ASCIIHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 || host[i] == '%' {
+			return false
+		}
+	}
+	return true
+}
+
+// XNForm ends the refusal of a host written outside ASCII that validation
+// (internal/config), the resolver of named credentials (internal/mcplogin)
+// and the MCP client (internal/mcpclient) give. kojo-proxy's 403 does not
+// end in it, and a history eval drops such an egress entry with no
+// message.
+const XNForm = "write an internationalized name in its xn-- form"
+
+// Printable is s with each byte that is a control character, a space or
+// outside ASCII written as %XX, and every other byte as it is: what a
+// message, a log line or an audit entry shows of a host, or a name,
+// kōjō did not choose, so that one written outside ASCII never reads like
+// an ASCII one (U+0130 beside an ASCII host) and cannot turn the text
+// around (U+202E). A '%' is left as it is, so a host that holds one reads
+// like one escaped here.
+func Printable(s string) string {
+	if !strings.ContainsFunc(s, notPrintable) {
+		return s
+	}
+	var b strings.Builder
+	for i := range len(s) {
+		if c := s[i]; c <= ' ' || c >= 0x7f {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// notPrintable is a character Printable escapes: a control character, a
+// space, or anything outside ASCII (a byte that is not UTF-8 reads as
+// U+FFFD).
+func notPrintable(c rune) bool { return c <= ' ' || c >= 0x7f }
+
+// NormalizeHost prepares a host for matching: A to Z lower-cased (nothing
+// else), no brackets, no trailing dot.
 func NormalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	return strings.TrimSuffix(LowerASCII(strings.Trim(host, "[]")), ".")
 }
 
 // MatchHost reports whether host (normalized) matches pattern (normalized):
-// the same name, or any subdomain of example.com for "*.example.com".
+// the same name, or any subdomain of example.com for "*.example.com". A host
+// that holds a byte outside ASCII or a '%' matches nothing (ASCIIHost).
 func MatchHost(pattern, host string) bool {
+	if !ASCIIHost(host) {
+		return false
+	}
 	if pattern == host {
 		return true
 	}

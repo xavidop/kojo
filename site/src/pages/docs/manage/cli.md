@@ -211,11 +211,19 @@ Both commands talk to a running server (`--server` or `KOJO_SERVER`) and need a 
 kojo agents
 kojo agents --repo github/acme/api
 kojo mcp servers --scope repo:github/acme/api
+kojo mcp logins
+kojo mcp logout tracker --scope org
 ```
 
 `kojo agents` lists the coding-agent engines that apply: `kojo` (kōjō's own agent) and each CLI in `settings/agents`, with the model, the skills that run on it, whether it is the default, and doctor's verdict. It needs the `operator` role and exits 0 whatever doctor says of an engine. `--repo` adds the repository's own settings to the org's. A verdict is kept for 60 seconds on the server. `--json` prints the server's answer as it came.
 
 `kojo mcp servers` lists the servers of `settings/mcp` that apply in `--scope` (`org` by default, or `repo:<forge>/<owner>/<name>`), with the tools each `url` server offers now. It needs the `admin` role. A server that cannot be reached shows an error and no tools. The table drops control characters from names and descriptions that servers supply; `--json` prints them as they came. `kojo mcp` without a subcommand serves MCP on stdio.
+
+`kojo mcp logins` lists the login of each server that signs in with OAuth or client credentials, with the columns `SERVER`, `SCOPE`, `STATUS` (`connected`, `not_connected`, `needs_login` or `no_key`), `ACCOUNT`, `BY` (who connected it), `SINCE` and `EXPIRES` (when its token expires), times in UTC. `--scope` is `org` or `repo:<forge>/<owner>/<name>`; without it the command lists the org's logins. Under `Logins without a server:` come the stored logins that no server signs in with any more, with the reason: of every scope without `--scope`, of that scope with it. When `kojo.yaml` has no `secrets.key`, without which no login is kept, the last line says `no secrets key: set secrets.key in kojo.yaml`. The command reads what the server stored and asks no MCP server; it shows no token or secret. `--json` prints the server's answer as it came.
+
+`kojo mcp logout <server>` removes the login of that server kept under `--scope` (`org` by default), or a login without a server, and revokes its tokens at the provider when the provider has a revocation endpoint. It prints whether they were revoked; a login that does not exist exits 1. After that, sessions cannot call the server until an admin connects it again.
+
+Both need the `admin` role. Connecting a server that signs in with OAuth is done in the [dashboard](/docs/manage/dashboard/#coding-agent-engines-and-mcp-servers) (Settings › MCP): the sign-in happens in the admin's browser.
 
 ## Check the deployment
 

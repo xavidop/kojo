@@ -114,7 +114,7 @@ The bundled Postgres image: repository:tag, with @digest when one is set.
 {{- include "kojo.componentName" (dict "root" . "suffix" "secrets") }}
 {{- end }}
 
-{{/* What the chart generates once: session secret, bootstrap token, proxy admin token. */}}
+{{/* What the chart generates once: session secret, bootstrap token, proxy admin token, secrets key. */}}
 {{- define "kojo.generatedSecretName" -}}
 {{- include "kojo.componentName" (dict "root" . "suffix" "generated") }}
 {{- end }}
@@ -305,7 +305,10 @@ The chart's defaults for kojo.yaml, which `config` overrides: a public URL,
 the generated session secret, the bootstrap token, the two model tiers the
 built-in skills need and spend caps. The tiers carry no price (kōjō ships no
 price table): set `config.models.tiers.<tier>.price` for the caps to bound
-anything, as `kojo doctor` says.
+anything, as `kojo doctor` says. secrets.key reads KOJO_SECRETS_KEY with an
+empty default, whether or not the chart generates the variable: without
+secretsKey.generate it can come from secrets.existingSecret, and kōjō starts
+without a key when nothing sets it.
 */}}
 {{- define "kojo.defaultConfig" -}}
 {{- $bootstrap := include "kojo.usesBootstrapToken" . }}
@@ -323,6 +326,8 @@ server:
         role: admin
     {{- end }}
   {{- end }}
+secrets:
+  key: ${KOJO_SECRETS_KEY:-}
 models:
   gateway: embedded
   tiers:
@@ -438,6 +443,13 @@ kojo.yaml of its own (kojo.proxyConfigYaml).
       name: {{ include "kojo.generatedSecretName" . }}
       key: KOJO_BOOTSTRAP_TOKEN
 {{- end }}
+{{- if .Values.secretsKey.generate }}
+- name: KOJO_SECRETS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "kojo.generatedSecretName" . }}
+      key: KOJO_SECRETS_KEY
+{{- end }}
 {{- if .Values.proxy.enabled }}
 - name: KOJO_PROXY_ADMIN_TOKEN
   valueFrom:
@@ -541,6 +553,13 @@ Fails on values that would render a broken release.
 {{- end }}
 {{- if and $v.postgresql.auth.password $v.postgresql.auth.existingSecret }}
 {{- fail "postgresql.auth.password and postgresql.auth.existingSecret are both set: use one of them" }}
+{{- end }}
+
+{{- /* The secrets key: one source. The generated key reaches the pods as an
+env entry, which wins over the envFrom that loads secrets.create, so a key
+there would be ignored without a word. */}}
+{{- if and $v.secretsKey.generate (kindIs "map" $v.secrets.create) (hasKey $v.secrets.create "KOJO_SECRETS_KEY") }}
+{{- fail "secrets.create holds KOJO_SECRETS_KEY while secretsKey.generate is true: the pods would get the generated key, not yours. To use yours, set secretsKey.generate=false; to keep the generated one, remove KOJO_SECRETS_KEY from secrets.create" }}
 {{- end }}
 
 {{- /* The sandbox driver and what it needs. */}}

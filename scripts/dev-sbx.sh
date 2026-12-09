@@ -37,6 +37,13 @@
 # kōjō checks alert deliveries with, which the script generates at every
 # start: a throwaway value of this stack, never a real Sentry secret.
 #
+# deploy/compose/.env.dev, which the script writes anew at every start, also
+# keeps the key kōjō seals the logins of MCP servers with (KOJO_SECRETS_KEY):
+# made at the first start and kept until --down, which deletes the database
+# the logins are in. The script never prints it. In the docker mode only the
+# kojo container gets it: docker-compose.dev.yml gives kojo-proxy, which reads
+# .env.dev too, a placeholder in its place.
+#
 # Needs docker (running), curl and jq; go for the sbx mode and to build the image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -67,6 +74,24 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not running"
 
 # The generated file must exist before compose reads it.
 [ -f "$generated" ] || : >"$generated"
+
+# write_generated writes .env.dev anew: the lines in $1, then the key kōjō
+# seals the logins of MCP servers with (secrets.key), which it sets in
+# secrets_key. Unlike the lines, that key is made once per stack and kept: it
+# is read from the file before the file is written, and made (32 random bytes
+# in hex) only when the file has none, because a new key would leave every
+# login stored in the stack's Postgres unreadable. --down deletes both. Only
+# the owner reads the file, and nothing here prints the key.
+write_generated() {
+	secrets_key="$(sed -n 's/^KOJO_SECRETS_KEY=//p' "$generated" | tail -n 1)"
+	if [ -z "$secrets_key" ]; then
+		secrets_key="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+		[ ${#secrets_key} -eq 64 ] || die "could not generate the secrets key"
+	fi
+	chmod 600 "$generated"
+	printf '%s\nKOJO_SECRETS_KEY=%s\n' "$1" "$secrets_key" >"$generated"
+}
+
 dc() {
 	docker compose --project-directory "$compose_dir" \
 		--env-file "$compose_dir/dev.env" --env-file "$generated" \
@@ -155,7 +180,7 @@ tokens="$(FORGEJO_EXEC="docker compose --project-directory $compose_dir --env-fi
 # new at every start, like the Forgejo tokens.
 sentry_secret="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 [ ${#sentry_secret} -eq 64 ] || die "could not generate the Sentry client secret"
-printf '%s\nSENTRY_CLIENT_SECRET=%s\n' "$tokens" "$sentry_secret" >"$generated"
+write_generated "$(printf '%s\nSENTRY_CLIENT_SECRET=%s' "$tokens" "$sentry_secret")"
 bot_token="$(sed -n 's/^FORGEJO_TOKEN=//p' <<<"$tokens")"
 maintainer_token="$(sed -n 's/^FORGEJO_MAINTAINER_TOKEN=//p' <<<"$tokens")"
 [ -n "$bot_token" ] && [ -n "$maintainer_token" ] || die "the seed script printed no tokens"
@@ -225,6 +250,7 @@ export KOJO_DEV_FORGEJO_URL="$forgejo_url"
 export KOJO_DEV_SLACK_API_URL="$slackmock_url/api/"
 export KOJO_DEV_SENTRY_URL="$sentrymock_url"
 export SENTRY_CLIENT_SECRET="$sentry_secret"
+export KOJO_SECRETS_KEY="$secrets_key"
 export KOJO_DEV_RECORDINGS="$root/testdata/recordings/dev"
 # sbx needs an image that meets its contract (bash, git, an `agent` user with
 # uid 1000): the toolchain image, not the bare one of the docker mode.

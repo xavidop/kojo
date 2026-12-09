@@ -29,9 +29,10 @@ const (
 )
 
 // The checks behind the two routes, as variables so that a test can put a
-// check that panics in their place.
+// check that panics in their place. Both resolve credentials and logins
+// with Deps.Logins, the server's one resolver.
 var (
-	checkEngine  = doctor.CheckEngine
+	checkEngine  = doctor.CheckEngineWith
 	listMCPTools = doctor.ListMCPTools
 )
 
@@ -189,7 +190,7 @@ func (s *Server) engineVerdict(ctx context.Context, name string, cfg config.Engi
 		// has its own time limit.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
 		defer cancel()
-		st, det := checkEngine(ctx, s.d.Boot, name, cfg)
+		st, det := checkEngine(ctx, s.d.Boot, s.d.Logins, name, cfg)
 		return verdict{Status: st, Detail: det}
 	})
 }
@@ -253,11 +254,25 @@ type serverRow struct {
 	Skills       []string   `json:"skills"`
 	Live         []liveTool `json:"live"`
 	Error        string     `json:"error,omitempty"`
+	// Login says how kōjō signs in to the server.
+	Login serverLogin `json:"login"`
+}
+
+// serverLogin is how kōjō signs in to an MCP server: Kind is none,
+// credential, oauth or client_credentials (config.MCPServer.LoginKind),
+// and Status, for a login kōjō keeps (oauth and client_credentials),
+// mcplogin.State's: connected, not_connected, needs_login or no_key.
+// Status is empty for the other kinds, and when the login could not be
+// read (logged).
+type serverLogin struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
 }
 
 // mcpServers is GET /api/v1/mcp/servers[?scope=org|repo:<id>]: the servers
 // that apply in the scope (a repository's merged over the org's), with the
-// tools each url server offers now. Credentials are not shown.
+// tools each url server offers now and how each signs in (serverLogin).
+// Credentials are not shown.
 func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 	if s.d.Config == nil {
 		writeError(w, http.StatusServiceUnavailable, "no config: servers are not available")
@@ -275,7 +290,8 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 	if scope != store.ScopeOrg {
 		repo = scope[len("repo:"):]
 	}
-	servers := s.d.Config.Snapshot(repo).MCP.Servers
+	mcp := s.d.Config.Snapshot(repo).MCP
+	servers := mcp.Servers
 	names := make([]string, 0, len(servers))
 	for n := range servers {
 		names = append(names, n)
@@ -286,16 +302,26 @@ func (s *Server) mcpServers(w http.ResponseWriter, r *http.Request) {
 		n := names[i]
 		srv := servers[n]
 		return serverRow{Name: n, URL: srv.URL, Command: srv.Command,
-			ToolsAllowed: nonNil(srv.Tools), Skills: nonNil(srv.Skills)}
+			ToolsAllowed: nonNil(srv.Tools), Skills: nonNil(srv.Skills), Login: serverLogin{Kind: srv.LoginKind()}}
 	}
 	s.forEach(len(names), func(i int) {
 		n := names[i]
 		srv := servers[n]
 		row := base(i)
+		if k := row.Login.Kind; k == "oauth" || k == "client_credentials" {
+			// The stored row and the entry, compared: nothing is dialled
+			// for it. Its error was logged by mcplogin.
+			if st, err := s.d.Logins.State(r.Context(), mcp.LoginScope(n, repo), n, srv); err == nil {
+				row.Login.Status = st.Status
+			}
+		}
 		if srv.URL != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
-			tools, failed := listMCPTools(ctx, s.d.Boot, n, srv)
+			// The login of the scope the entry signs in with, resolved by
+			// the server's one resolver, as sessions and doctor resolve it.
+			p := doctor.MCPProbe{Boot: s.d.Boot, Logins: s.d.Logins, Scope: mcp.LoginScope(n, repo)}
+			tools, failed := listMCPTools(ctx, p, n, srv)
 			if failed != "" {
 				row.Error = failed
 			} else {
