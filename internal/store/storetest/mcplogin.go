@@ -352,8 +352,13 @@ func testMCPLoginDeleteWaits(t *testing.T, s store.Store) {
 		l, err := s.DeleteMCPLogin(cctx, store.ScopeOrg, "tracker")
 		deleted <- result{l, err}
 	}()
-	// Give the delete time to reach the row before the update lets go.
-	time.Sleep(50 * time.Millisecond)
+	// The delete waits for the row while the update holds it: one that
+	// went past it would be back before the update lets go.
+	select {
+	case r := <-deleted:
+		t.Fatalf("the delete did not wait for the row the update holds (err %v)", r.err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	close(release)
 	require.NoError(t, <-held)
 	r := <-deleted
