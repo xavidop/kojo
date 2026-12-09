@@ -633,7 +633,7 @@ See [Prometheus metrics](/docs/observability/metrics/) for the metrics and [Obse
 
 `openrouter` and `ollama` have no embedder in kōjō: their Genkit plugins register none by name, so an embedder on either fails and memory search uses full-text search.
 
-Changing the embedder needs no migration. A vector search compares only embeddings with as many dimensions as the query's, so a memory the previous embedder embedded is found by its words until it is embedded again. kōjō does that in the background, up to 50 memories every 15 minutes, after the memories that have no embedding, once the new embedder has answered a call and so shown its number of dimensions. A new embedder with the same number of dimensions as the old one is not noticed: its embeddings and the old ones are compared as they are.
+Changing the embedder needs no migration. A vector search compares only embeddings with as many dimensions as the query's, so a memory the previous embedder embedded is left out of a vector search, and found by its words only when that search finds nothing, until it is embedded again. kōjō does that in the background, up to 50 memories every 15 minutes, after the memories that have no embedding, once the new embedder has answered a call and so shown its number of dimensions. A new embedder with the same number of dimensions as the old one is not noticed: its embeddings and the old ones are compared as they are.
 
 ```yaml
 models:
