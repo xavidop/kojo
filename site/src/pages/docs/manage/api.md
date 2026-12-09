@@ -1,7 +1,7 @@
 ---
 layout: ../../../layouts/DocsLayout.astro
 title: HTTP API
-description: "The JSON API under /api/v1: authentication, CSRF, and every endpoint for sessions, skills and drafts, skill proposals, config objects, revisions and rollback, schedules, audit, evals and memory."
+description: "The JSON API under /api/v1: authentication, CSRF, and every endpoint for sessions, skills and drafts, skill proposals, team knowledge, config objects, revisions and rollback, schedules, audit, evals and memory."
 ---
 
 # HTTP API
@@ -182,6 +182,29 @@ curl -X POST "$KOJO_SERVER/api/v1/proposals" \
 curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROPOSAL_ID"
 ```
 
+## Team knowledge
+
+The flags sessions raise and the curator's proposals for team memory. See [Knowledge kept current](/docs/knowledge/).
+
+| Method | Path | Role | Does |
+|---|---|---|---|
+| `GET` | `/api/v1/knowledge/flags` | `viewer` | Lists flags, newest first, as `flags`. Query: `scope` (`org` or `repo:<forge/owner/name>`: whose flag it is), `repo` (the repository of the session that raised it), `skill`, `status` (`open`, `used`, `dismissed`, `expired`), `about` (`skill`, `memory`, `repository`, `source`, `other`), `before` (a flag ID: the flags older than it), `limit` (default 100, at most 500) |
+| `POST` | `/api/v1/knowledge/flags/{id}/dismiss` | `operator` | Dismisses an open flag. Body: `reason`, 1 to 600 characters, required. Answers with the flag; 400 for a flag that is not open |
+| `GET` | `/api/v1/knowledge/proposals` | `viewer` | Lists the curator's proposals, newest first, as `proposals`, without the files a proposal in git mode was written against. Query: `scope`, `status` (`proposing`, `ready`, `approved`, `applied`, `partly_applied`, `rejected`, `nothing_to_propose`, `failed`, `expired`), `open=true` (only `proposing`, `ready` and `approved`), `limit` (default 100, at most 500) |
+| `GET` | `/api/v1/knowledge/proposals/{id}` | `viewer` | One proposal as `proposal`, with `memories` and `flags`: every team memory and flag its operations and evidence name, by ID, retired memories and decided flags included. `approving` (`by`, `at`) is set while an approval holds the proposal, which is at most 5 minutes |
+| `POST` | `/api/v1/knowledge/proposals/{id}/approve` | `operator`, a person | Approves a `ready` proposal. Body: `all: true`, or `operations` (the IDs to approve, such as `["O1", "O3"]`), not both; and `edits`, by operation ID, each with `content` and `topic` to store in place of the curator's (an empty field keeps it). Answers 200 when applied, or 202 with status `approved` when it opened a pull request (knowledge in git). Refused with 403 for an API token, whatever its role; 400 for a proposal that is not `ready`, a scope whose curator is off or whose repository is not enabled, an operation or edit the proposal does not allow, and in git mode a choice that leaves `.factory/memory` over 24 KiB; 409 while another approval holds it (the answer names who), when it was decided in the meantime, and for the git conflicts [Knowledge in git](/docs/knowledge/#knowledge-in-git) lists; 503 when the forge does not answer |
+| `POST` | `/api/v1/knowledge/proposals/{id}/reject` | `operator`, a person | Rejects a `ready` proposal; nothing of it is applied. Body: `reason`, 1 to 600 characters, required. Refused with 403 for an API token; 400 for a proposal that waits for its pull request ("close its pull request to reject it") |
+| `POST` | `/api/v1/knowledge/curate` | `operator` | Starts a curator's pass over one scope now. Body: `scope` (default `org`). Refused (400) when the curator is off for the scope, its repository is not enabled, or it has an open proposal. Answers 202 with the `proposal` and its `session` |
+
+Approve two operations of a proposal, the first with a changed text:
+
+```sh
+curl -X POST "$KOJO_SERVER/api/v1/knowledge/proposals/$PROPOSAL_ID/approve" \
+  -H "Cookie: $KOJO_SESSION_COOKIE" -H "X-Kojo-Csrf: $KOJO_CSRF" \
+  -H "Content-Type: application/json" \
+  -d '{"operations": ["O1", "O3"], "edits": {"O1": {"content": "Releases are cut from main every Tuesday, once the changelog is reviewed."}}}'
+```
+
 ## Config and revisions
 
 | Method | Path | Role | Does |
@@ -212,8 +235,9 @@ curl -H "Authorization: Bearer $KOJO_TOKEN" "$KOJO_SERVER/api/v1/proposals/$PROP
 | `GET` | `/api/v1/evals/{id}` | `viewer` | One eval run |
 | `POST` | `/api/v1/evals/history` | `operator` | Starts an [eval from a repository's history](/docs/evals/#evals-from-your-own-history). Body: `skill`, `repo`, `test_cmd`, `limit` (1 to 50, required), `since` (a date or an RFC 3339 time; default 90 days ago), `engine`. It mines and checks the cases without a model and stops as `validated`; answers `202` with the run's `id` |
 | `POST` | `/api/v1/evals/{id}/confirm` | `operator` | Runs the valid cases of a validated history eval on live models. Body: `max_cost_usd`, the bound the run reported (`history.estimate.max_cost_usd`); refused when the bound is now higher, when it cannot be bounded, or while the daily budget is spent. Answers `202` with the run |
-| `GET` | `/api/v1/memory` | `viewer` | [Memory](/docs/memory/). Query: `q` to search, `repo`, `limit`, `scope` (`team`, the default; `mine`, your personal memory; `all`, both), `skill`, `source` (exact, or a prefix when it ends with `:`; `review:` lists the lessons learned from reviews), and `person` (a person's key: your own, or anyone's with the `admin` role, which is audited) |
-| `POST` | `/api/v1/memory` | `viewer` | Adds a memory. Body: `content`, `topic`, `repo`, and `scope`: `team` (the default, needs `operator`) or `personal` (your own memory, any role) |
+| `GET` | `/api/v1/memory` | `viewer` | [Memory](/docs/memory/). Query: `q` to search, `repo`, `limit`, `scope` (`team`, the default; `mine`, your personal memory; `all`, both), `skill`, `source` (exact, or a prefix when it ends with `:`; `review:` lists the lessons learned from reviews), `person` (a person's key: your own, or anyone's with the `admin` role, which is audited), `kind` (`fact`, `procedure`, `lesson` or `source`; a memory without a kind is listed only when `kind` is left out), `server` (the notes on one MCP server; it implies `kind=source`, and another kind with it is 400) and `retired=true` (retired memories only). Notes on sources are listed only with `kind=source` or `server`. A search leaves out retired memories and notes, so `q` with `retired=true`, `kind=source` or `server` is 400. A repository's notes come with `files`, the notes it keeps in `.factory/memory/sources/` by server, or `files_error` when they could not be read |
+| `POST` | `/api/v1/memory` | `viewer` | Adds a memory. Body: `content`, `topic`, `repo`, `scope` (`team`, the default, needs `operator`; or `personal`, your own memory, any role), and `kind` (`fact`, `procedure` or `source`; without it the memory has none; `lesson` is refused). With `kind: source` it is the team's [note](/docs/knowledge/#notes-on-sources) on `server`, a server of the scope's `settings/mcp`, at most 2,000 bytes, with the `operator` role: it replaces the scope's live note on that server, which is retired, and is 409 for a repository that keeps that note in `.factory/memory/sources/<server>.md` |
+| `POST` | `/api/v1/memory/{id}/restore` | `operator` | Makes a retired team memory live again. 400 for a personal memory or one that is not retired; 409 for a note on a server that has another live note in its scope |
 | `DELETE` | `/api/v1/memory/{id}` | `viewer` | Deletes a memory. A team memory needs `operator`; a personal one is deleted by its owner or by an `admin`, and is `404` to anyone else |
 | `DELETE` | `/api/v1/memory?person=<key>` | `viewer` | Deletes every personal memory of one person: your own, or anyone's with the `admin` role. Answers with the number deleted |
 | `GET` | `/api/v1/doctor` | `operator` | Runs the doctor checks on the server and returns the report |

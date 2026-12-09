@@ -36,7 +36,7 @@ The plan comes after the orchestrator chose a skill that changes code and before
 
 ## What the plan holds
 
-One model call on the `strong` tier reads the repository and writes the plan. It has only tools that read: `read_file`, `list_files`, `search`, `memory_search`, `get_issue`, and `get_pr` and `get_pr_diff` for a pull request. It sees the request (inside the same fence as any text from outside), the task the orchestrator wrote for the skill, the skill's instructions and the names of its checks, the repository's `AGENTS.md` and team memory. It hands in:
+One model call on the `strong` tier reads the repository and writes the plan. It has only tools that read: `read_file`, `list_files`, `search`, `memory_search`, `get_issue`, and `get_pr` and `get_pr_diff` for a pull request; and, where the core offers [flags](/docs/knowledge/#flags), `flag_knowledge`, which records a note on knowledge it found missing or wrong and changes nothing. It sees the request (inside the same fence as any text from outside), the task the orchestrator wrote for the skill, the skill's instructions and the names of its checks, the repository's `AGENTS.md` and team memory. It hands in:
 
 | Part | What it says |
 |---|---|

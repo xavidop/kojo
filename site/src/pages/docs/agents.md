@@ -85,7 +85,7 @@ The prompt is the same text kōjō's agent gets: the skill's instructions, goals
 
 ## The bridge
 
-kōjō is the only MCP client in a run. The CLI's MCP configuration names one server, `kojo`, which is a small script in the agent's home (`relay.sh`). Through it the CLI gets kōjō's tools the skill lists that are not workspace tools (`set_output`, `memory_search`, `memory_save`, the forge tools, and the follow-up tools on a follow-up), and the listed tools of every [MCP server](/docs/mcp-servers/) the skill may use, as `<server>__<tool>`. The CLI's own tools replace `read_file`, `list_files`, `search`, `write_file`, `edit_file`, `exec` and `git_diff`.
+kōjō is the only MCP client in a run. The CLI's MCP configuration names one server, `kojo`, which is a small script in the agent's home (`relay.sh`). Through it the CLI gets kōjō's tools the skill lists that are not workspace tools (`set_output`, `memory_search`, `memory_save`, the forge tools, and the follow-up tools on a follow-up), `flag_knowledge` where the core offers [flags](/docs/knowledge/#flags), and the listed tools of every [MCP server](/docs/mcp-servers/) the skill may use, as `<server>__<tool>`. The CLI's own tools replace `read_file`, `list_files`, `search`, `write_file`, `edit_file`, `exec` and `git_diff`.
 
 ```mermaid
 flowchart LR

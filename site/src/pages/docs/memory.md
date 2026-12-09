@@ -34,7 +34,7 @@ It is written in three ways:
 - An operator adds a memory by hand, on the dashboard's Memory screen, with `POST /api/v1/memory` or with the MCP tool `kojo_memory_add`.
 - kōjō learns a [lesson from a review](#lessons-learned-from-reviews).
 
-It is read in two ways. Every subagent starts with up to five team memories that match its task, and the orchestrator and any skill that lists `memory_search` can search for more.
+It is read in two ways. Every subagent starts with up to five team memories that match its task, and the orchestrator and any skill that lists `memory_search` can search for more. Each hit carries the memory's ID, which a session names when it [flags](/docs/knowledge/#flags) a memory as wrong or out of date.
 
 Each memory records where it came from:
 
@@ -43,11 +43,33 @@ Each memory records where it came from:
 | `session:<id>` | A skill saved it in that session |
 | `user:<email or token>` | Someone added it by hand |
 | `review:<number>:<reviewer>` | A lesson learned from that reviewer's feedback on pull request `<number>` |
+| `curator:<proposal ID>` | Written by a [curator's proposal](/docs/knowledge/#the-curator) a person approved |
+
+### Kinds
+
+A team memory has a kind:
+
+| Kind | What it is | Written by |
+|---|---|---|
+| `fact` | Something that is true of the repository or the org | An operator, or a curator's proposal |
+| `procedure` | How to do something: the commands, in order | An operator, or a curator's proposal |
+| `lesson` | What a maintainer taught a skill in a review | kōjō, from a [review](#lessons-learned-from-reviews), and a curator's merge or rewrite of lessons of one skill |
+| `source` | A [note on an MCP server](/docs/knowledge/#notes-on-sources): what it holds and how to query it | An operator, or a curator's proposal |
+
+A memory saved by a skill's `memory_save`, one added without a kind, and one saved before kinds existed have none. A lesson cannot be added by hand. Notes on sources are not memories a session searches: `memory_search` never returns one, and listings hold them only when they ask for kind `source`. They reach a skill through its MCP servers instead.
 
 <figure>
-  <img src="/screenshots/dashboard-memory.webp" alt="The Memory screen of the dashboard on its Team tab: a search box with a repository filter, and three team memories with their topic, the repository they apply to, where each came from and when it was saved." width="2000" height="1265" loading="lazy" />
-  <figcaption>Team memory in the dashboard: the Came from column turns the source into a link to the session or the review, or the name of the person who added it.</figcaption>
+  <img src="/screenshots/dashboard-memory.webp" alt="The Memory page on its Memories tab, Team view: tabs for Memories, Sources, Flags and Proposals, a search box with repository and kind filters and a Show retired box, and a table of team memories, each with its text and ID, topic, kind (fact, procedure or lesson), skill, the repository it applies to, where it came from (a curator's proposal, a session, a review, a person) and when it was saved, with a Delete button." width="2000" height="1265" loading="lazy" />
+  <figcaption>Team memory in the dashboard: the Came from column turns the source into a link to the session, the review or the curator's proposal, or the name of the person who added it.</figcaption>
 </figure>
+
+### Retired and restored memories
+
+A memory is retired, not deleted, when a curator's proposal a person approved merges it into another, rewrites it, retires it or folds it into a `.factory/memory` file, and when a new note on a source replaces the old one. A retired memory is kept with what replaced it (`superseded_by`: the new memory's ID, or `git:<path>` for a file), and is left out of search, of what sessions are given, and of every listing that does not ask for it (**Show retired** on the dashboard, `retired=true` in the API). An operator restores one with **Restore**, `POST /api/v1/memory/{id}/restore` or MCP `kojo_memory_restore`: sessions see it again at once, and what replaced it stays until someone retires or deletes it. A note on a source is not restored while its scope has another live note on that server, and a memory folded into a file comes back as a row beside the file. Restoring is audited as `memory.restore`.
+
+### Kept current
+
+A memory can stop being true, or say what another already says. Sessions [flag](/docs/knowledge/#flags) memory they find missing, wrong or out of date, and, once an admin turns it on, a curator reads those flags with one scope's team memory and proposes merges, rewrites, retirements and additions, which a person approves before anything changes. See [Knowledge kept current](/docs/knowledge/).
 
 ## Per-person memory
 
@@ -193,7 +215,7 @@ A skill that runs on the repository starts with the lessons learned for it there
 
 ### Finding and deleting a bad lesson
 
-On the dashboard's Memory screen, "Learned from reviews" lists every lesson with its skill, its repository, and the review it came from, as a link to the comment. An operator deletes one there; sessions stop seeing it at once.
+On the dashboard's Memory screen, "Learned from reviews" lists every memory of kind `lesson`, those a curator's proposal wrote from lessons included, with its skill, its repository, and the review it came from, as a link to the comment. An operator deletes one there; sessions stop seeing it at once.
 
 The same through the API:
 
@@ -241,7 +263,7 @@ Lessons and the fate of pull requests are also the evidence of [self-improvement
 
 | | See | Add | Delete |
 |---|---|---|---|
-| Team memory, lessons included | Everyone with a role | `operator`; skills in a trusted session; kōjō, from a review | `operator` |
+| Team memory, lessons and notes on sources included | Everyone with a role | `operator`; skills in a trusted session; kōjō, from a review; a curator's proposal a person approved | `operator`, who also restores a retired one |
 | Your personal memory | You | You, and sessions you start | You |
 | Someone else's personal memory | `admin`, by naming the person; audited | Nobody | `admin`; audited |
 

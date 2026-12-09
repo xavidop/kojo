@@ -52,6 +52,16 @@ Written by the engine:
 | `memory.save` | Memory ID | `scope` (`team` or `personal`), `topic`, `skill`, and `person` for a personal memory |
 | `memory.learn` | Memory ID | `pull_request`, `reviewer`, `skill`, `topic`, `kind`, `url`. A lesson learned from a review. |
 | `schedule.propose` | Schedule name | The proposed schedule |
+| `knowledge.flag` | Skill name, or `orchestrator` | `kind`, `about`, `subject`. A session [flagged knowledge](/docs/knowledge/#flags) as wrong, missing or out of date. The actor is `kojo`, with the session's ID. |
+| `knowledge.flag.dismiss` | Flag ID | `scope`. The actor is the person who dismissed it. |
+| `knowledge.curate.start` | Scope (`org` or `repo:<forge/owner/name>`) | `curation` (the proposal's ID), `trigger` (`schedule` or `manual`), `why` (`flag`, `unreviewed`, `time` or `manual`). The actor is who asked, or `kojo` for the periodic check. |
+| `knowledge.curate.ready` | Scope | `curation`, `operations` (how many of each kind). The [curator](/docs/knowledge/#the-curator)'s proposal waits for a person. |
+| `knowledge.curate.approve` | Scope | `curation`, `approved` and `declined` (each operation's `id` and `op`), `edited` (the IDs of the operations a person changed), and `pull_request` when the approval opened one. The actor is the person who approved it. |
+| `knowledge.curate.reject` | Scope | `curation`, `operations`. The actor is the person who rejected it; when the proposal's pull request was closed without merging, the actor is `kojo` and the detail adds `reason` and `pull_request`. |
+| `knowledge.curate.expire` | Scope | `curation`, `ready_at`. Nobody decided the proposal in time; the actor is `kojo`. |
+| `knowledge.curate.merge` | Scope | `curation`, `pull_request`, `operations` (applied), `declined` when some were, and `merged_by` (who merged it) when kōjō learned of the merge from the forge's event rather than its periodic check. The actor is `kojo`. |
+| `memory.curate` | Scope | `curation`, `op`, `ids` (the memories it retired), `new` (the memories it wrote), and `flag` or `path` when the operation has one. One entry per operation applied; the actor is the person who approved the proposal. |
+| `memory.restore` | Memory ID | `repo`, `kind`, `superseded_by`. A retired memory [made live again](/docs/memory/#retired-and-restored-memories); the actor is the person who restored it. |
 | `skill.proposal.start` | `scope/skill` | `proposal`, `trigger`, `evidence` (how many items). The actor is who asked, or `kojo` for the periodic check. |
 | `skill.proposal.create` | `scope/skill` | `proposal`, `draft`, `evidence`, `loosens`, `eval`, `baseline`. The proposal passed the checks and became a draft. |
 | `skill.proposal.validate` | `scope/skill` | `proposal`, `outcome` (`ready` or `did_not_hold_up`), `measured`, and when measured `pass_rate`, `baseline_pass_rate`, `min_eval_pass_rate`, `eval`, `baseline`, `cases` |
@@ -80,7 +90,7 @@ Written by the dashboard and the API:
 | `skill.activate` | Skill | `draft`, `via` (`git` or `dashboard`), `pull_request` or `revision`, and `proposal` when the draft was a proposal |
 | `skill.delete` | `scope/name` | `revision` |
 | `eval.start` | Skill name | `run` |
-| `memory.save` | Memory ID | `repo`, `topic`, `scope`, and `person` for a personal memory |
+| `memory.save` | Memory ID | `repo`, `topic`, `scope`, and `person` for a personal memory; `kind` when the memory has one, and for a [note on a source](/docs/knowledge/#notes-on-sources) `server`, and `replaces` with the ID of the note it retired |
 | `memory.delete` | Memory ID | `scope`, `repo`, `topic`, `source`, and for a personal memory `person`, with `by_admin` when an admin deleted someone else's |
 | `memory.read` | Person | An admin listed another person's memories |
 | `memory.erase` | Person | `deleted` (how many), `by_admin`. Every memory of one person was deleted. |

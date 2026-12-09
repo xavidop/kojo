@@ -124,11 +124,19 @@ A call is a `tool` step named `<server>__<tool>` with its input and output clipp
 
 A dry run (an eval, a skill test, an eval from history) never reaches a real server. An eval case can give canned answers in its `case.yaml`: `mcp: {linear: {get_issue: {text: "…"}}}`. Any other call answers "not available in a dry run".
 
+## Notes on sources
+
+A tool list says what a server can do, not what lives behind it: which Linear team holds the bugs, which of two wikis is current, which field holds the priority. The team writes that down as a note on the server, one per server and scope, of at most 2,000 bytes, under **Memory**, **Sources** in the dashboard (or `POST /api/v1/memory` and MCP `kojo_memory_add` with `kind: source`). A skill offered a server's tools is given the organization's note on it, then the repository's, inside a fence of its own with a line that says the notes are data; kōjō's agent at the end of its system text, a coding-agent CLI in its task. A skill whose server's `skills` list leaves it out gets neither the tools nor the notes. A repository that keeps its knowledge in git keeps its notes as `.factory/memory/sources/<server>.md`. Bounds, and how a curator proposes notes, are in [Knowledge kept current](/docs/knowledge/#notes-on-sources).
+
+## Sources the curator reads
+
+`curate.sources` in [`settings/knowledge`](/docs/knowledge/#sources-the-curator-may-read) names `url` servers of this object that the [curator](/docs/knowledge/#the-curator) may call to check what a flag or a memory says, with the tools it may use. Naming a server there is a grant to the curator alone: the server's `skills` list is not consulted, and no skill gains the server by it. Each of the curator's calls is a step and an `mcp.call` audit entry, like a skill's, and a pass makes at most 40.
+
 ## Look at them
 
 <figure>
-  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: a form for each server with its URL or command, the credential by name, the tools offered, the skills that use it, a timeout and a result limit." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers for the organization: the form of the docs server, a command run in the sandbox, with the team's note on this source shown read-only and a link to edit it under Memory, Sources, then its command and arguments and the start of its environment variables, and the object's history on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Settings, MCP servers.</figcaption>
 </figure>
 
-Settings, MCP servers edits `settings/mcp`. For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).
+Settings, MCP servers edits `settings/mcp`. Each of the scope's own servers shows the team's note on it, read-only, with a link to Memory, Sources, where it is written and edited. For a `url` server it lists the tools the server offers now with their read-only and destructive hints, so an admin picks from real names; for a `command` server it asks for names, since the server only runs in a sandbox. `kojo mcp servers` and `GET /api/v1/mcp/servers` give the same list (admin). `kojo doctor` checks each server (see [Security](/docs/security/#what-kojo-doctor-checks)).

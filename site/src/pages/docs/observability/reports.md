@@ -50,6 +50,7 @@ The page shows a field only when the report knows it is safe to show. Credential
 |---|---|
 | Prompts and their instructions, the orchestrator's and subagents' own text, and the task the orchestrator gave each subagent | A model's text can repeat its instructions, and the conversation holds team memory and the messages people sent. The tool calls and their `purpose` say what each step did. |
 | What `memory_search` found and what `memory_save` stored | Team and personal memory is internal. |
+| What a `flag_knowledge` call said and was answered: the step shows its name and "A knowledge flag is not shown." | A [flag](/docs/knowledge/#flags) is a note for the people who keep the team's knowledge, about that knowledge. |
 | Messages people sent the session, and their authors | They were written to maintainers, not to readers of the repository. |
 | The request's text and who asked when it came from chat, the dashboard, the CLI, MCP or a schedule, and a title that came from there (the page says `Session <id>` unless the session opened a pull request) | That text was written in a private place, and a dashboard login is an email. |
 | On GitLab, the output of `get_issue`, `list_issues`, `get_pr` and `get_review_comments` (their arguments and `purpose` stay) | GitLab returns confidential issues and internal notes to kōjō's bot even on a public project. |
@@ -78,7 +79,7 @@ Whatever the mode, a session never has a report when:
 
 - its request was confidential: a GitLab confidential issue or internal note (the `Confidential Issue Hook` and `Confidential Note Hook` deliveries);
 - it ran a skill marked [`confidential`](/docs/skills/skill-md/), such as `security-audit`. The core records this when the skill starts, so a session that stops inside the skill counts too, and a skill with the name of a confidential built-in skill counts whatever a repository's copy of it says;
-- it is a self-improvement session, or it is about no repository.
+- it is a self-improvement session or a [curator's pass](/docs/knowledge/#the-curator), whose evidence and proposal stay in the dashboard, or it is about no repository.
 
 The rules apply when a link is made and again each time one is opened, against the settings of that moment. Turning `settings/reports` off for a repository stops every link to its sessions at once, and a link of a session that later runs a confidential skill stops working.
 

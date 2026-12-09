@@ -220,6 +220,7 @@ The orchestrator has no shell and no file access. Its tools are:
 | `memory_save` | Saves a preference to the personal memory of whoever asked | The request was made by a person (a mention, a chat message, a manual run, a campaign) and is not a dry run |
 | `reply` | Posts a short interim message to whoever asked | The request has a thread, issue or pull request to answer in, and is not a dry run |
 | `propose_schedule` | Proposes a recurring job, shown in chat for confirmation | The request came from chat and its actor is trusted |
+| `flag_knowledge` | Records a [flag](/docs/knowledge/#flags): knowledge found missing, wrong or outdated, for the people and the curator who keep it | The request is trusted, not a dry run and not confidential, no confidential skill has run in the session, and `settings/knowledge` has `flags` on |
 
 The orchestrator's last answer without a tool call is the session's summary.
 
@@ -229,7 +230,7 @@ When the request names a skill (a schedule, an automatic forge event, `kojo run 
 
 A subagent is one run of one skill. It starts with a fresh context: the skill's instructions, a description of its environment, the repository's `AGENTS.md` and `.factory/memory` knowledge, what kōjō [remembers](/docs/memory/) (the asker's own preferences, the lessons maintainers taught the skill in reviews, matching team memory), and the task the orchestrator wrote. It does not see the orchestrator's conversation.
 
-A subagent has exactly the tools its skill lists, and in a [follow-up](/docs/surfaces/triggers/#follow-ups) on one of kōjō's pull requests the two that read that pull request's review and checks. The limit is enforced when a tool call is dispatched, not only in what the model is shown.
+A subagent has exactly the tools its skill lists, in a [follow-up](/docs/surfaces/triggers/#follow-ups) on one of kōjō's pull requests the two that read that pull request's review and checks, and `flag_knowledge` wherever the core offers [flags](/docs/knowledge/#who-gets-the-tool), whether the skill lists it or not. The limit is enforced when a tool call is dispatched, not only in what the model is shown.
 
 | Tool | What it does | Runs in the sandbox | Changes the workspace |
 |---|---|---|---|
@@ -251,6 +252,7 @@ A subagent has exactly the tools its skill lists, and in a [follow-up](/docs/sur
 | `comment` | Posts a comment on the issue or pull request the session is about | No | No |
 | `get_review_comments` | Reads the review of a pull request: comments on lines and the text of each review | No | No |
 | `get_check_runs` | Reads the checks of a commit, with their output where the forge keeps it | No | No |
+| `flag_knowledge` | Records a flag on knowledge that is missing, wrong or outdated | No | No |
 
 The tools that read the forge, and `comment`, go through the core's own forge client. The sandbox is not involved.
 

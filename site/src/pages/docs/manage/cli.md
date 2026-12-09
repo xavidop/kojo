@@ -67,7 +67,7 @@ A campaign with a pilot pauses after its first repositories; look at their pull 
 
 ## Knowledge
 
-Sessions flag team [memory](/docs/memory/) that is wrong or missing, and a curator proposes changes to it; a person approves them in the dashboard. The CLI reads both and starts a pass:
+Sessions flag knowledge they found missing, wrong or outdated, and a curator proposes changes to team memory; a person approves them in the dashboard ([Knowledge kept current](/docs/knowledge/)). The CLI reads both and starts a pass:
 
 ```sh
 kojo knowledge flags --status open --skill fix-bug
@@ -80,7 +80,7 @@ kojo knowledge curate --scope repo:github/acme/api
 - `proposals` lists the curator's proposals. With an ID it shows that proposal: its operations with the decision on each, and, for a repository that keeps its memory in git, its pull request (or that it is not opened yet, with its branch) and who is approving it now. `--scope` and `--open` (only proposals that are not final) narrow the list.
 - `curate` starts a pass over one scope (`--scope`, default `org`) and prints the proposal's ID, its session and the session's address. It needs the `operator` role. The proposal waits for a person.
 
-Text a session or a memory wrote is cleaned before it is printed: escape sequences are dropped and any other control or format character becomes a space. In the lists it is one line, cut to 80 characters for a flag's text or a proposal's summary. `proposals <id>` prints each operation's whole text, one cleaned line per line of the original, indented under the operation, with what the operation touches (memories, flag, file, skill or server) and its reason. `--json` prints the server's answer as it came. There is no command to approve or reject a proposal: that is for a person signed in to the dashboard, and an API token is refused.
+Text a session or a memory wrote is cleaned before it is printed: escape sequences are dropped and any other control or format character becomes a space. In the lists it is one line, cut to 80 characters for a flag's text or a proposal's summary. `proposals <id>` prints each operation's whole text, one cleaned line per non-empty line of the original, indented under the operation, with what the operation touches (memories, flag, file, skill or server) and its reason; when a person edited the text before approving it, the curator's own text follows as "Curator's text". `--json` prints the server's answer as it came. There is no command to approve or reject a proposal: that is for a person signed in to the dashboard, and an API token is refused.
 
 ## Limits
 

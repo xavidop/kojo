@@ -209,7 +209,7 @@ With [self-improvement](/docs/self-improvement/) on, **Skills** has a section "P
 A proposal's page (`/skills/proposals/<id>`) is where it is decided. It shows, from the top: what it loosens, in a box that is never folded away; the rationale, each change with the evidence it cites; the evidence, each item linked to its session, pull request or review; the diff against the version in use now; and the eval, case by case, for the version in use and the proposal. **Approve and activate** runs the activation above, for a person signed in only, and **Reject** takes an optional reason. To change the proposal first, or to test it, open it in the studio: the studio shows that kōjō proposed it, and saving refuses anything that would widen the skill.
 
 <figure>
-  <img src="/screenshots/dashboard-proposal.webp" alt="A proposal page for fix-bug, ready for review: a box saying it loosens the bar in one way (max_attempts raised from 3 to 4), its pass rate of 100% against 75% for the version in use, the rationale with the evidence each change answers, and the start of the evidence list." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-proposal.webp" alt="A proposal page for fix-bug, ready for review: the pass rates, 100% for the proposal against 75% for the version in use, a box saying it loosens the bar in one way (max_attempts raised from 3 to 4), its facts with 9 pieces of evidence, the rationale with two changes and the evidence references each answers, and the first four evidence items: two goal critic results, a lesson and a pull request." width="2000" height="1265" loading="lazy" />
   <figcaption>A change kōjō proposed to fix-bug; what it loosens stays at the top, above the numbers and the rationale.</figcaption>
 </figure>
 
@@ -237,12 +237,23 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 
 ## Memory
 
-**Memory** has three tabs: the team's memories, the lessons learned from reviews of kōjō's pull requests, and your own. Each memory shows the repository it applies to and where it came from. Search a tab, narrow it to one repository, add a memory for the team or only for yourself, and delete one. Who may see and delete which memories is described in [Memory](/docs/memory/#who-can-see-and-delete-what).
+**Memory** has four tabs:
+
+- **Memories**, in three views: the team's, what was learned from reviews (every memory of kind `lesson`) and your own. Each memory shows its ID, topic, kind, skill, the repository it applies to and where it came from. Search a view, narrow it to one repository and, for the team's, one kind; add a memory for the team or only for yourself; delete one. **Show retired** lists the memories a curator's proposal retired or replaced, with what became of each, and an operator's **Restore** makes one live again.
+- **Sources**: each MCP server of the organization or one repository with the team's [note on it](/docs/knowledge/#notes-on-sources). An operator writes or edits a note there; a repository that keeps its knowledge in git shows the note's file read-only, with its path.
+- **Flags**: the [flags](/docs/knowledge/#flags) sessions raised, the open ones unless another status is chosen, filtered by repository and skill, each linked to the step that raised it. An operator dismisses one with a reason.
+- **Proposals**: the curator's proposals, newest first, with their scope, status, why each ran and how many operations it holds.
+
+On Flags and Proposals an operator has **Curate now**, which starts a curator's pass over the organization or one enabled repository and opens its proposal. Who may see and delete which memories is described in [Memory](/docs/memory/#who-can-see-and-delete-what).
 
 <figure>
-  <img src="/screenshots/dashboard-memory.webp" alt="The Memory screen on its Team tab: a search box with a repository filter, and three team memories with their topic, the repository they apply to, where each came from and when it was saved." width="2000" height="1265" loading="lazy" />
-  <figcaption>The Team tab; the other two tabs hold what was learned from reviews and your own memories.</figcaption>
+  <img src="/screenshots/dashboard-memory.webp" alt="The Memory page on its Memories tab, Team view: tabs for Memories, Sources, Flags and Proposals, a search box with repository and kind filters and a Show retired box, and a table of team memories, each with its text and ID, topic, kind (fact, procedure or lesson), skill, the repository it applies to, where it came from (a curator's proposal, a session, a review, a person) and when it was saved, with a Delete button." width="2000" height="1265" loading="lazy" />
+  <figcaption>The Memories tab, Team view; the Sources, Flags and Proposals tabs are next to it.</figcaption>
 </figure>
+
+A curator's proposal has a page of its own (`/memory/proposals/<id>`): its status, scope, why it ran and how many flags it read; what it proposes; its operations in four sections (memory changes, files, flags dismissed, for people), each with what it replaces beside what it proposes and the evidence it cites; and the decision. An operator signed in to the dashboard ticks operations, may change their text and topic first, and presses **Approve selected** or **Approve all**, or rejects the proposal with a reason. An emptied box on a ticked operation stops the approval before anything is sent. In a repository that keeps its knowledge in git, approving a change to a file opens a pull request, and the page says the proposal waits for it. [Approving](/docs/knowledge/#approving) says what each choice does.
+
+A link inside a dialog that opens another page of the dashboard closes the dialog once that page is shown.
 
 ## Campaigns
 
@@ -264,9 +275,9 @@ With the `operator` role, **Run an eval** can also run a skill on issues a repos
 
 ## Settings
 
-There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, limits, merge policy, egress and credentials, activation, skills source, access, memory, self-improvement, plan first and reports. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
+There is one settings page per [runtime config object](/docs/manage/objects/): repositories, models and budgets, limits, merge policy, egress and credentials, activation, skills source, access, memory, self-improvement, knowledge, plan first and reports. Each page shows the role the object needs and is read-only without it. Saving takes an optional message and writes a new revision.
 
-Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
+Next to the form is the object's history: its revisions, a diff for the selected one, and **rollback**, which makes an earlier revision the active one. The merge policy, egress, memory, self-improvement, knowledge, plan first and reports pages have a selector for the org or one repository. A repository without its own value shows the org's, and saving creates an override. Self-improvement is the exception: a repository does not inherit the org's value, so without one of its own it is off there.
 
 Each repository on the Repositories page has its automatic triggers, the skills it is limited to, its linked repositories and, under **Follow-ups and failed checks**, follow-up rounds on failed checks, the rounds per pull request, the label that lets kōjō commit to a person's pull request, and **Fix a red default branch** (see [Fixing red CI](/docs/red-ci/)). A repository's row says when it follows up failed checks and when it fixes a red default branch.
 
@@ -299,11 +310,11 @@ On **Repositories**, an admin sees **Move to the repository** on a configured re
 **Agents** edits [`settings/agents`](/docs/manage/objects/#settingsagents). A table at the top lists the engines that apply in the scope with their model, version, the skills that run on them and doctor's check of each (the same list as `kojo agents`); below it are the default engine, the skills that run on another one, and a block for each [coding-agent CLI](/docs/agents/): its credential by name (never a key), model, version, timeout, `base_url`, whether it may search the web, the extra hosts and flags, and its plugins pinned to a commit. In a repository the page shows the org's entries read-only and edits the repository's own, with `repository_plugins`; a repository with no entries of its own has nothing to save until one is added. The page says what it will not save before it asks the server: an engine without its credential name, its model or one of its three prices, and a skill listed on two rows.
 
 <figure>
-  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers: a form for each server with its URL or command, the credential by name, the tools offered, the skills that may use it, a timeout and a result limit." width="2000" height="1265" loading="lazy" />
+  <img src="/screenshots/dashboard-settings-mcp.webp" alt="Settings, MCP servers for the organization: the form of the docs server, a command run in the sandbox, with the team's note on this source shown read-only and a link to edit it under Memory, Sources, then its command and arguments and the start of its environment variables, and the object's history on the right." width="2000" height="1265" loading="lazy" />
   <figcaption>Settings, MCP servers, with demo data.</figcaption>
 </figure>
 
-**MCP servers** edits [`settings/mcp`](/docs/manage/objects/#settingsmcp). Each server shows its URL or command, credential, environment, hosts, the tools offered, the skills that may use it, the timeout and the result limit. For a remote server the tools are a checklist of what the server offers now, with its read-only and destructive hints; for a local one, which only runs in a sandbox, tool names are typed. Ticking "Offer every tool the server lists" keeps the tools chosen until then, so unticking it brings them back, and a variable with no name is refused, not left out. Both pages need the `admin` role to change and show the list of engines to the `operator` role.
+**MCP servers** edits [`settings/mcp`](/docs/manage/objects/#settingsmcp). Each server shows its URL or command, credential, environment, hosts, the tools offered, the skills that may use it, the timeout and the result limit, and each of the scope's own servers the team's [note on it](/docs/knowledge/#notes-on-sources), read-only, with a link to Memory, Sources, where it is written and edited. For a remote server the tools are a checklist of what the server offers now, with its read-only and destructive hints; for a local one, which only runs in a sandbox, tool names are typed. Ticking "Offer every tool the server lists" keeps the tools chosen until then, so unticking it brings them back, and a variable with no name is refused, not left out. Both pages need the `admin` role to change and show the list of engines to the `operator` role.
 
 On a session's page, **Engine per skill** says where each skill's subagent ran, with the reason when a CLI was set but the skill ran on kōjō's agent, and **Request** shows the engine the request asked for. The replay shows a CLI's run as one step with its engine, version, model, turns, the cost by kōjō's price and the cost the CLI reported, and under it the CLI's tool calls and the calls it made through kōjō. The Run dialog has an **Engine** field that lists the CLI engines `settings/agents` sets up for the chosen repository ("Default" is what the settings say for each skill), the evals dialog has one, for fixture runs and for runs on a repository's history, for the operator role, once a CLI is set up, and the Skills screen shows each skill's engine and MCP servers. A server the skill's front matter names is marked there when its `skills` list leaves the skill out, and when no scope declares it: the skill gets neither.
 
@@ -346,7 +357,8 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/skills/drafts/<id>` | The Skills studio for one draft |
 | `/skills/proposals/<id>` | A change kōjō proposed to one of its skills: rationale, evidence, diff, eval comparison, approve and reject |
 | `/evals` | Eval runs per skill with their cases; start a run |
-| `/memory` | Memory: the team's, what was learned from reviews with a link to each review, and your own; search, add, delete |
+| `/memory` | Memory: the team's memories, what was learned from reviews with a link to each review, and your own, with search, add, delete, retired memories and restore; the notes on MCP servers; the flags sessions raised; the curator's proposals and Curate now |
+| `/memory/proposals/<id>` | A curator's proposal for team memory: its operations with the evidence each cites, approve all or some, with their text edited, and reject |
 | `/settings/repos` | Repositories |
 | `/settings/models` | Models and budgets |
 | `/settings/agents` | Which engine runs each skill, and how each coding-agent CLI is set up, for the org or one repository |
@@ -358,6 +370,7 @@ The web UI is a single-page app embedded in the binary, written as plain ES modu
 | `/settings/skills-source` | The skills source |
 | `/settings/memory` | Learning from reviews, per-person memory, and links between a person's logins |
 | `/settings/self-improvement` | Whether kōjō proposes changes to the skills of the org or one repository |
+| `/settings/knowledge` | Whether sessions may flag knowledge, when the curator reviews team memory and which MCP servers it may read, for the org or one repository, and whether a repository's curated knowledge goes to git |
 | `/settings/plan` | When sessions write a plan and wait for the go-ahead before changing code, for the org or one repository |
 | `/settings/reports` | Which sessions may have a shareable report, and how long a link works, for the org or one repository |
 | `/settings/access` | Users, teams, the repositories each team owns, and roles |

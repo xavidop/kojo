@@ -88,6 +88,7 @@ const ORDER = [
   "/docs/evals",
   "/docs/memory",
   "/docs/self-improvement",
+  "/docs/knowledge",
   "/docs/config-reference",
   "/docs/models",
   "/docs/sandboxes",

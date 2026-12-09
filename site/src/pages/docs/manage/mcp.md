@@ -142,7 +142,7 @@ The flags skill runs raise about the knowledge they were given, and the curator'
 | `kojo_knowledge_flag_dismiss` | `id`, `reason` (both required) | Closes an open flag without changing team memory. The reason is kept with the flag. | `operator` |
 | `kojo_knowledge_proposals` | `scope`, `status`, `open`, `limit` | Lists the curator's proposals, newest first, with their status and operations. | `viewer` |
 | `kojo_knowledge_proposal` | `id` (required) | Gets one proposal with every team memory and flag its operations and evidence name, retired ones included. | `viewer` |
-| `kojo_knowledge_curate` | `scope` (default `org`) | Asks the curator for a proposal on one scope now. Refused when the curator is off for the scope or the scope has an open proposal. | `operator` |
+| `kojo_knowledge_curate` | `scope` (default `org`) | Asks the curator for a proposal on one scope now. Refused when the curator is off for the scope, its repository is not enabled, or the scope has an open proposal. | `operator` |
 
 ### Runtime config
 
