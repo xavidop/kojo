@@ -371,10 +371,7 @@ func Start(o Options) (*Server, error) {
 	o.Clients = maps.Clone(o.Clients)
 	o.PublicClients = slices.Clone(o.PublicClients)
 	o.IDToken = maps.Clone(o.IDToken)
-	if o.AccessTTL <= 0 {
-		o.AccessTTL = time.Hour
-	}
-	o.AccessTTL = (o.AccessTTL + time.Second - 1).Truncate(time.Second)
+	o.AccessTTL = accessTTL(o.AccessTTL)
 
 	s := &Server{
 		o:         o,
@@ -621,6 +618,23 @@ func (s *Server) ExpireAll() {
 	for _, a := range s.access {
 		a.expired = true
 	}
+}
+
+// SetAccessTTL sets how long the access tokens issued from now on live, as
+// Options.AccessTTL does: rounded up to whole seconds, an hour for 0 or
+// less. Tokens issued before keep the lifetime they were issued with.
+func (s *Server) SetAccessTTL(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.o.AccessTTL = accessTTL(d)
+}
+
+// accessTTL is Options.AccessTTL as the fake uses it.
+func accessTTL(d time.Duration) time.Duration {
+	if d <= 0 {
+		d = time.Hour
+	}
+	return (d + time.Second - 1).Truncate(time.Second)
 }
 
 // Revoked is whether a refresh token was used twice, which killed its grant:

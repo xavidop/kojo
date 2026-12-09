@@ -254,6 +254,9 @@ func TestMCPLoginAcrossTwoServers(t *testing.T) {
 	// every dial's first request renews it first.
 	time.Sleep(2 * time.Second)
 	require.Less(t, time.Until(expiry), time.Minute, "the access token is due for a refresh")
+	// The refresh gives a token of an hour, which is not due again however
+	// long the twenty dials take: one refresh is ever due.
+	fake.SetAccessTTL(time.Hour)
 	before := fake.Requests()
 	// The token answer waits a quarter of a second, so the first refresh is
 	// still at the fake while the other server's dials read the row: what
