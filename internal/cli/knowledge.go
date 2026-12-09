@@ -168,8 +168,8 @@ func printProposal(g *globals, p *store.Curation) {
 		g.printf("It is being approved by %s since %s.\n", cell(p.Approving.By, 80), p.Approving.At.Local().Format(time.DateTime))
 	}
 	if pr := p.PullRequest; pr != nil {
-		switch {
-		case pr.Number == 0:
+		switch pr.Number {
+		case 0:
 			// An approval that did not finish: the branch exists, the
 			// pull request is not open.
 			g.printf("Pull request not opened yet")

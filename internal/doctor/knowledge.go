@@ -109,7 +109,7 @@ func checkKnowledge(ctx context.Context, d Deps, add func(name, status, format s
 		}
 		// The curate keys a repository takes from the org were said at the
 		// install's line.
-		if k.Curate.On() && !(orgK.Curate.On() && orgK.Curate.Notify == k.Curate.Notify) {
+		if k.Curate.On() && (!orgK.Curate.On() || orgK.Curate.Notify != k.Curate.Notify) {
 			curateWarnings(d, name, k.Curate, add)
 		}
 		if k.GitPR() {
