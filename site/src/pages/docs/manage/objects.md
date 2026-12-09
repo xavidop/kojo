@@ -753,7 +753,7 @@ A repository takes the organization's `curate` keys one by one: turning the cura
 |---|---|---|
 | `flags` | `true` | Offers the `flag_knowledge` tool, with which a session of a trusted request reports team knowledge it found missing, wrong or out of date. `false` withholds it everywhere. The organization's object only. |
 | `curate.enabled` | `false` | Runs the curator for the scope. A repository's `false` turns it off under an organization that has it on. |
-| `curate.every` | `168h` | A pass starts once this long has passed since the last one and a memory was added since. An open flag not about a skill that no pass has read, or 10 memories no pass has reviewed, start one sooner. From `24h` to `720h`. |
+| `curate.every` | `168h` | A pass starts once this long has passed since the last pass that did not fail and a memory was added since. An open flag not about a skill that no pass has read, or 10 memories no pass has reviewed, start one sooner. From `24h` to `720h`. |
 | `curate.cooldown` | `24h` | The least time between two passes of the scope, counted from the last pass, a failed one included. A pass someone asks for by hand does not wait for it. From `1h` to `168h`. |
 | `curate.expire` | `336h` | How long a proposal waits for a person. One nobody answers expires, and nothing of it is applied. From `24h` to `2160h`. |
 | `curate.notify` | None | The chat channel told when a proposal is ready: a channel ID for the only chat surface, or `surface:channel` |
