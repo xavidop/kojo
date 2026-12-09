@@ -28,5 +28,5 @@ func DialSandbox(ctx context.Context, sb sandbox.Sandbox, dir string, command []
 		_ = p.Close()
 		return nil, fmt.Errorf("mcp connect: %w", err)
 	}
-	return &Client{session: cs, pipe: p, timeout: o.Timeout, maxResult: o.MaxResult}, nil
+	return &Client{session: cs, pipe: p, timeout: o.Timeout, maxResult: o.MaxResult, redact: o.Redact}, nil
 }

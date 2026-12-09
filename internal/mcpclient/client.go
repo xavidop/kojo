@@ -86,6 +86,10 @@ type Options struct {
 	Timeout time.Duration
 	// MaxResult bounds the text of a result in bytes (default 65536).
 	MaxResult int
+	// Redact, when set, takes what must not be shown out of a result's
+	// text before Call cuts it to MaxResult, so a secret the cut would
+	// split is taken out whole rather than leaving its first part.
+	Redact func(string) string
 	// TLSConfig replaces the default TLS configuration, which trusts the
 	// system's roots. Only tests set it, to trust a test server.
 	TLSConfig *tls.Config
@@ -121,6 +125,7 @@ type Client struct {
 	pipe      *Pipe
 	timeout   time.Duration
 	maxResult int
+	redact    func(string) string
 
 	mu    sync.Mutex
 	tools []Tool
@@ -364,7 +369,7 @@ func DialURL(ctx context.Context, rawURL string, o Options) (*Client, error) {
 		tr.CloseIdleConnections()
 		return nil, failed(note, "mcp connect", err)
 	}
-	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult}, nil
+	return &Client{session: cs, transport: tr, timeout: o.Timeout, maxResult: o.MaxResult, redact: o.Redact}, nil
 }
 
 // isObject reports whether raw is one JSON object and nothing else.
@@ -455,6 +460,9 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (R
 		}
 	}
 	out := Result{Text: strings.Join(parts, "\n"), IsError: res.IsError}
+	if c.redact != nil {
+		out.Text = c.redact(out.Text)
+	}
 	if len(out.Text) > c.maxResult {
 		cut := c.maxResult - len(truncationMarker)
 		if cut < 0 {

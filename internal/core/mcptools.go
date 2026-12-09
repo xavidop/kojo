@@ -723,7 +723,10 @@ func (m *mcpSet) redial(ctx context.Context, name string, dead *mcpclient.Client
 func (m *mcpSet) dial(ctx context.Context, c *mcpConn, srv config.NamedMCPServer) (*mcpclient.Client, error) {
 	e := m.r.e
 	logins := e.logins()
-	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult()}
+	// A result is scrubbed before the client cuts it, so the cut does not
+	// split a secret and leave its first part (call scrubs it again).
+	o := mcpclient.Options{Timeout: srv.TimeoutOrDefault(), MaxResult: srv.MaxResult(),
+		Redact: func(s string) string { return m.redact(srv, s) }}
 	if srv.URL != "" {
 		o.PrivateHosts, o.Dev = e.MCPPrivateHosts, e.Dev
 		// The login is resolved in one place (internal/mcplogin), for the

@@ -124,6 +124,21 @@ func TestResultIsCapped(t *testing.T) {
 	assert.True(t, strings.HasSuffix(strings.TrimSuffix(res.Text, truncationMarker), "é"))
 }
 
+// Redact runs on the whole text, before the cut: a secret the cut would
+// split is taken out whole, and the cut falls on what replaced it.
+func TestRedactRunsBeforeTheCut(t *testing.T) {
+	srv := newServer(t, nil)
+	const secret = "SECRET-0123456789"
+	text := strings.Repeat("a", 30) + secret + strings.Repeat("b", 30)
+	c := dialTest(t, srv, Options{MaxResult: 30 + 8 + len(truncationMarker),
+		Redact: func(s string) string { return strings.ReplaceAll(s, secret, "[redacted]") }})
+	res, err := c.Call(context.Background(), "echo", json.RawMessage(`{"text":"`+text+`"}`))
+	require.NoError(t, err)
+	assert.True(t, res.Truncated)
+	assert.Equal(t, strings.Repeat("a", 30)+"[redacte"+truncationMarker, res.Text)
+	assert.NotContains(t, res.Text, secret[:8])
+}
+
 func TestCallTimesOut(t *testing.T) {
 	srv := newServer(t, nil)
 	c := dialTest(t, srv, Options{Timeout: 100 * time.Millisecond})
