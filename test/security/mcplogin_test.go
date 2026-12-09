@@ -28,6 +28,7 @@ import (
 	"github.com/xavidop/kojo/internal/mcplogin/mcplogintest"
 	sandboxfake "github.com/xavidop/kojo/internal/sandbox/fake"
 	"github.com/xavidop/kojo/internal/store"
+	"github.com/xavidop/kojo/internal/surfaces/chat"
 	"github.com/xavidop/kojo/internal/surfaces/forge"
 	kojomcp "github.com/xavidop/kojo/internal/surfaces/mcp"
 )
@@ -78,22 +79,31 @@ func hostileMCP(origin, authServer, tokenEndpoint string) http.Handler {
 // The hostile server is reached by name (localhost, which mcp.private_hosts
 // lists, outside dev mode), so 127.0.0.1 written as an address is a
 // private address of kōjō's own host that nothing lists: a listener there
-// counts every connection, so for it "no connection is tried" is read off
-// a socket. The other two addresses are not this machine's: kōjō refuses
-// them before any request, the SDK's metadata readers and the address
-// guard refuse them too, and the hostile server's recorder shows the flow
-// went no further than its own metadata.
+// counts every connection. Every socket the install opens goes through its
+// recording dial (mcplogin.Deps.Dial), under the address guard, which
+// opens loopback addresses only: whatever a check let through, the test
+// stays on the machine. For each hostile address the test reads kōjō's own
+// refusal, naming it, and no dial at it on that recorder; the positive
+// control is the dial to the hostile server on the same recorder. That the
+// address guard refuses by itself, before the dial, is shown by
+// TestTheFlowsDialUnderTheGuard in internal/mcplogin: here kōjō's own
+// check refuses first.
 func TestHostileMetadataNamingAPrivateAddress(t *testing.T) {
 	const (
 		// A host on a private network the attacker wants kōjō to reach.
 		privateNetwork = "https://10.0.0.5"
-		// The cloud's metadata service, which hands out the host's keys.
-		metadataService = "http://169.254.169.254"
+		// The cloud's metadata service, which hands out the host's keys,
+		// over plain http (as it serves) and over https.
+		metadataService      = "http://169.254.169.254"
+		metadataServiceHTTPS = "https://169.254.169.254"
+		// The IPv6 address of a cloud's metadata service.
+		metadataServiceIPv6 = "https://[fd00:ec2::254]"
 	)
 	ca := newTestCA(t)
 	// A private address of kōjō's own host: 127.0.0.1, which only
 	// "localhost" is listed for. It counts every connection.
 	ownHost := newRecorder(t, ca, "", nil)
+	ownPort := portOf(ownHost.URL)
 
 	for name, tc := range map[string]struct {
 		authServer    string // what the resource metadata names
@@ -104,12 +114,20 @@ func TestHostileMetadataNamingAPrivateAddress(t *testing.T) {
 			authServer: privateNetwork, words: []string{"10.0.0.5", "not public"}},
 		"the resource metadata names the cloud metadata service": {
 			authServer: metadataService, words: []string{"169.254.169.254", "plain http"}},
+		"the resource metadata names the cloud metadata service over https": {
+			authServer: metadataServiceHTTPS, words: []string{"169.254.169.254", "not public"}},
+		"the resource metadata names the IPv6 cloud metadata address": {
+			authServer: metadataServiceIPv6, words: []string{"fd00:ec2::254", "not public"}},
 		"the resource metadata names a loopback address nothing lists": {
 			authServer: ownHost.URL, words: []string{"127.0.0.1", "loopback"}},
 		"the issuer's metadata names a token endpoint on a private network": {
 			tokenEndpoint: privateNetwork + "/token", words: []string{"token endpoint", "10.0.0.5", "not public"}},
 		"the issuer's metadata names a token endpoint at the cloud metadata service": {
 			tokenEndpoint: metadataService + "/token", words: []string{"token endpoint", "169.254.169.254", "plain http"}},
+		"the issuer's metadata names a token endpoint at the cloud metadata service over https": {
+			tokenEndpoint: metadataServiceHTTPS + "/token", words: []string{"token endpoint", "169.254.169.254", "not public"}},
+		"the issuer's metadata names a token endpoint at the IPv6 cloud metadata address": {
+			tokenEndpoint: metadataServiceIPv6 + "/token", words: []string{"token endpoint", "fd00:ec2::254", "not public"}},
 		"the issuer's metadata names a token endpoint at a loopback address nothing lists": {
 			tokenEndpoint: ownHost.URL + "/token", words: []string{"token endpoint", "127.0.0.1", "loopback"}},
 	} {
@@ -149,16 +167,35 @@ func TestHostileMetadataNamingAPrivateAddress(t *testing.T) {
 			assert.Zero(t, ownHost.connections(), "no connection reached the loopback address")
 			_, err = i.store.GetMCPLogin(context.Background(), store.ScopeOrg, "hostile")
 			assert.True(t, errors.Is(err, store.ErrNotFound), "nothing of the sign-in is stored")
+
+			// No socket was asked for at any hostile address, and the
+			// same recorder saw the ones to the hostile server.
+			for _, ip := range []string{"10.0.0.5", "169.254.169.254", "fd00:ec2::254"} {
+				assert.Zero(t, i.dials.to(ip, ""), "no dial at %s", ip)
+			}
+			assert.Zero(t, i.dials.to("127.0.0.1", ownPort), "no dial at the loopback address nothing lists")
+			assert.Positive(t, i.dials.toPort(portOf(hostile.URL)), "the recorder saw the dials to the hostile server")
 		})
 	}
 
-	// The positive control of the loopback listener: with 127.0.0.1 listed
-	// in mcp.private_hosts the same metadata is followed, and the listener
-	// counts kōjō's connection.
+	// The positive control of the loopback listener and of the recorder at
+	// an address the hostile metadata names: with 127.0.0.1 listed in
+	// mcp.private_hosts the same metadata is followed, the recorder sees
+	// the dial and the listener counts kōjō's connection.
 	hostile := newRecorder(t, ca, "localhost", func(origin string) http.Handler { return hostileMCP(origin, ownHost.URL, "") })
-	r := tlsInstall(ca.pool, "localhost", "127.0.0.1").resolver(t)
-	_, _ = r.Begin(context.Background(), store.ScopeOrg, "hostile", config.MCPServer{URL: hostile.URL + "/mcp", OAuth: &config.MCPOAuth{}, Tools: []string{"*"}}, admin)
+	i := tlsInstall(ca.pool, "localhost", "127.0.0.1")
+	_, _ = i.resolver(t).Begin(context.Background(), store.ScopeOrg, "hostile", config.MCPServer{URL: hostile.URL + "/mcp", OAuth: &config.MCPOAuth{}, Tools: []string{"*"}}, admin)
+	assert.Positive(t, i.dials.to("127.0.0.1", ownPort), "the recorder sees a dial at an address the metadata names")
 	assert.Positive(t, ownHost.connections(), "the loopback listener counts a connection kōjō makes")
+}
+
+// portOf is the port of an address.
+func portOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		panic(err)
+	}
+	return u.Port()
 }
 
 // crmClient is the oauth_client credential crm-app of kojo.yaml, for the
@@ -868,23 +905,32 @@ func TestASessionNeverWaitsForAPerson(t *testing.T) {
 	issue := f.forge.AddIssue(f.repo, forge.Issue{Title: "Ask the servers", Body: "what do they get?", Author: "ana"})
 	require.NoError(t, f.engine.HandleForgeEvent(ctx, f.engine.Forges["forgejo"], &forge.Event{Kind: forge.EventMention, Repo: f.repo,
 		Actor: "ana", Number: issue, Title: "Ask the servers", Text: "@kojo-bot run lookup", DeliveryID: "never-waits"}))
-	// The queue runs beside the test, so a session that waits is seen as
-	// one still running past the deadline, whatever it waits on.
+	// The queue runs beside the test until it is empty or the test's 30
+	// seconds end, so a session that waits fails the test with what was
+	// seen of it, whatever it waits on.
+	statusAt := func() string {
+		list, err := f.store.ListSessions(context.Background(), store.SessionFilter{})
+		if err != nil || len(list) != 1 {
+			return fmt.Sprintf("not readable (%d sessions, %v)", len(list), err)
+		}
+		return string(list[0].Status)
+	}
 	ended := make(chan error, 1)
 	go func() {
-		for {
+		for ctx.Err() == nil {
 			ran, err := f.engine.RunOne(ctx)
 			if err != nil || !ran {
 				ended <- err
 				return
 			}
 		}
+		ended <- ctx.Err()
 	}()
 	select {
 	case err := <-ended:
-		require.NoError(t, err)
+		require.NoError(t, err, "the queue did not empty within the test's 30 seconds: the session was %s at the deadline", statusAt())
 	case <-time.After(35 * time.Second):
-		t.Fatal("the session was still running 5 seconds after the test's 30: it waits")
+		t.Fatalf("the queue did not return 5 seconds after the test's 30: the session was %s", statusAt())
 	}
 	require.NoError(t, ctx.Err(), "the session ended within the test's time")
 
@@ -905,9 +951,17 @@ func TestASessionNeverWaitsForAPerson(t *testing.T) {
 	statuses, approvals := watched.seen()
 	assert.NotContains(t, statuses, store.SessionWaiting, "no waiting status was written")
 	assert.Empty(t, approvals, "no approval was asked for")
-	assert.Empty(t, f.engine.Chats["slack"].(*noChat).posts, "no question was posted in chat")
-	// The positive control: the same recorder saw the session's end.
+	slack := f.engine.Chats["slack"].(*noChat)
+	assert.Empty(t, slack.posts, "no question was posted in chat")
+	// The positive controls: the same recorder saw the session's end, and
+	// it and the chat keep an approval and a post made through them.
 	assert.Contains(t, statuses, ses.Status, "the recorder keeps the statuses the engine writes")
+	require.NoError(t, watched.PutApproval(context.Background(), &store.Approval{SessionID: ses.ID, Kind: "open_pr", Title: "control"}))
+	_, approvals = watched.seen()
+	assert.Len(t, approvals, 1, "the recorder keeps an approval put through it")
+	_, err = slack.Post(context.Background(), chat.Thread{Surface: "slack", Channel: "control"}, chat.Outgoing{Text: "control"})
+	require.NoError(t, err)
+	assert.Len(t, slack.posts, 1, "the chat keeps a post made through it")
 	assert.Zero(t, fake.Requests().Authorize+fake.Requests().Token, "no sign-in was started at tracker's authorization server")
 }
 
@@ -1051,6 +1105,11 @@ func TestNoSecretAnywhere(t *testing.T) {
 	}
 	audit, err := f.store.ListAudit(ctx, store.AuditFilter{Limit: 10000})
 	require.NoError(t, err)
+	var actions []string
+	for _, a := range audit {
+		actions = append(actions, a.Action)
+	}
+	require.Contains(t, actions, "mcp.login", "the audit log searched holds the connect")
 	places["the audit log"] = jsonText(t, audit)
 	ses, err := f.store.GetSession(ctx, id)
 	require.NoError(t, err)

@@ -72,7 +72,9 @@ var admin = mcplogin.Person{Subject: "sub-ana", Actor: "ana@acme.test", Label: "
 // loginsInstall is what kojo.yaml says about MCP logins, for one test: dev
 // mode or not, mcp.private_hosts, the credentials, and the test CAs it
 // trusts (a real install trusts the system's roots; only tests set
-// TLSConfig). Its log is kept whole, at debug level.
+// TLSConfig). Its log is kept whole, at debug level. Every socket its
+// sign-ins and its dials open goes through dials, under the address
+// guard.
 type loginsInstall struct {
 	dev          bool
 	privateHosts []string
@@ -82,13 +84,67 @@ type loginsInstall struct {
 	clock        *testClock
 	log          *lockedBuffer
 	cloud        cloudid.Sources
+	dials        *dialRecorder
 }
 
 // devInstall is an install in dev mode, which reaches plain http servers
 // on loopback: what a real install has for servers on its own host.
 func devInstall() *loginsInstall {
 	return &loginsInstall{dev: true, creds: map[string]config.NamedCredential{}, store: memory.New(),
-		clock: newTestClock(), log: &lockedBuffer{}, cloud: noCloud()}
+		clock: newTestClock(), log: &lockedBuffer{}, cloud: noCloud(), dials: &dialRecorder{}}
+}
+
+// dialRecorder opens the sockets of an install (mcplogin.Deps.Dial,
+// mcpclient.Options.Dial): the address guard has checked each address
+// before it is asked. It records every address it is asked for, opens
+// those on loopback and refuses every other, so no flow of these tests
+// connects off the machine, whatever a check lets through.
+type dialRecorder struct {
+	mu    sync.Mutex
+	addrs []string
+}
+
+func (d *dialRecorder) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d.mu.Lock()
+	d.addrs = append(d.addrs, addr)
+	d.mu.Unlock()
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("the test opens no connection off the machine: %s", addr)
+	}
+	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+}
+
+// to is how many sockets were asked for at the IP address host, on port,
+// or on any port when port is "".
+func (d *dialRecorder) to(host, port string) int {
+	want := net.ParseIP(host)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, a := range d.addrs {
+		h, p, err := net.SplitHostPort(a)
+		if err == nil && net.ParseIP(h).Equal(want) && (port == "" || p == port) {
+			n++
+		}
+	}
+	return n
+}
+
+// toPort is how many sockets were asked for on port, at any address.
+func (d *dialRecorder) toPort(port string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, a := range d.addrs {
+		if _, p, err := net.SplitHostPort(a); err == nil && p == port {
+			n++
+		}
+	}
+	return n
 }
 
 // tlsInstall is an install outside dev mode that reaches the https
@@ -115,13 +171,14 @@ func (i *loginsInstall) tlsConfig() *tls.Config {
 }
 
 // resolver is the install's resolver, as mcplogin.FromBoot makes it, with
-// the test's clock and cloud identities.
+// the test's clock, cloud identities and dials.
 func (i *loginsInstall) resolver(t *testing.T) *mcplogin.Resolver {
 	t.Helper()
 	keys, err := secrets.New(loginsSecretsKey, nil)
 	require.NoError(t, err)
 	return mcplogin.New(mcplogin.Deps{Credentials: i.creds, Store: i.store, Keys: keys, PublicURL: loginsPublicURL,
-		PrivateHosts: i.privateHosts, Dev: i.dev, TLSConfig: i.tlsConfig(), Log: i.logger(), Now: i.clock.Now, Cloud: i.cloud})
+		PrivateHosts: i.privateHosts, Dev: i.dev, TLSConfig: i.tlsConfig(), Log: i.logger(), Now: i.clock.Now, Cloud: i.cloud,
+		Dial: i.dials.dial})
 }
 
 // boot is the install's kojo.yaml, for doctor and the dashboard.
@@ -136,13 +193,14 @@ func (i *loginsInstall) boot() *config.Boot {
 // dial connects to the url server name as a session's dial does (mcpSet.dial
 // in internal/core): the login the resolver gives for the org's entry, put
 // on options with the install's address guard, then mcpclient.DialURL.
-// Only TLSConfig is the test's, to trust its CAs.
+// Only TLSConfig and Dial are the test's, to trust its CAs and keep the
+// sockets on the machine.
 func (i *loginsInstall) dial(ctx context.Context, r *mcplogin.Resolver, name string, srv config.MCPServer) (*mcpclient.Client, error) {
 	login, err := r.Server(ctx, store.ScopeOrg, name, srv)
 	if err != nil {
 		return nil, err
 	}
-	o := mcpclient.Options{Timeout: 10 * time.Second, PrivateHosts: i.privateHosts, Dev: i.dev, TLSConfig: i.tlsConfig()}
+	o := mcpclient.Options{Timeout: 10 * time.Second, PrivateHosts: i.privateHosts, Dev: i.dev, TLSConfig: i.tlsConfig(), Dial: i.dials.dial}
 	return mcpclient.DialURL(ctx, srv.URL, login.Apply(o))
 }
 
@@ -583,7 +641,8 @@ func lookupSkill(servers ...string) string {
 
 // loginsFactory is the suite's factory with logins: the engine resolves
 // MCP logins with i's resolver, which shares the factory's store, and
-// reaches what i reaches (mcp.private_hosts, dev mode). The repository
+// reaches what i reaches (mcp.private_hosts, dev mode), through i's dials.
+// The repository
 // holds the lookup skill naming servers, and lookup's subagent makes the
 // calls of each turn: calls[0] at its first turn, and so on, each turn's
 // before run first (a test's moment between two calls).
@@ -609,6 +668,12 @@ func loginsFactory(t *testing.T, i *loginsInstall, calls [][]string, before map[
 	f.engine.Log = i.logger()
 	f.engine.Logins = i.resolver(t)
 	f.engine.Dev, f.engine.MCPPrivateHosts, f.engine.NamedCredentials = i.dev, i.privateHosts, i.creds
+	// A session's url dial is mcpclient.DialURL, as in production, with its
+	// sockets opened by i's dials.
+	f.engine.MCPDial = func(ctx context.Context, u string, o mcpclient.Options) (*mcpclient.Client, error) {
+		o.Dial = i.dials.dial
+		return mcpclient.DialURL(ctx, u, o)
+	}
 	f.forge.SeedCommit(f.repo, "main", "add the lookup skill", []forge.FileChange{
 		{Path: ".factory/skills/lookup/SKILL.md", Content: []byte(lookupSkill(servers...))},
 		{Path: ".factory/skills/lookup/goals.yaml", Content: []byte("max_attempts: 1\n")}})
