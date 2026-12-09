@@ -231,6 +231,9 @@ func TestSealedValuesOpenWithTheDerivedKey(t *testing.T) {
 	}
 	k := keyring(t, key1)
 	assert.Equal(t, hex.EncodeToString(derive("kojo/secrets/v1/id")[:8]), k.KeyID())
+	// Worked out apart from Go's HKDF, so a change of the derivation fails
+	// here even if the test's own derivation changed with it.
+	assert.Equal(t, "80d5c1efaed6e473", k.KeyID(), "key1's ID, as rows sealed under it carry it")
 
 	aad := secrets.AAD("org", "tracker", "https://a")
 	sealed, _, err := k.Seal(plain, aad)
