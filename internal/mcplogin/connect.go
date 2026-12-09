@@ -216,9 +216,13 @@ func noKey() error {
 // Refused, as is a server.public_url that is not https (outside dev mode)
 // and a resource, issuer or client ID over 512 bytes (those the entry
 // names, before any request; the client ID a registration gives, after
-// it). kōjō's own failures (its database, its random source, sealing, a
-// wait for another Begin that ended) are an Error of no Kind, whose cause
-// is logged.
+// it). A client that names a credential of kojo.yaml gets Check's error
+// before any request (namedClient: a credential kojo.yaml does not hold,
+// one of another type, or one whose hosts do not list the server's host);
+// its token_hosts are checked after discovery, which gives the token
+// endpoint. kōjō's own failures (its database, its random source,
+// sealing, a wait for another Begin that ended) are an Error of no Kind,
+// whose cause is logged.
 func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCPServer, who Person) (*Started, error) {
 	if r.d.Keys == nil {
 		return nil, noKey()
@@ -236,6 +240,9 @@ func (r *Resolver) Begin(ctx context.Context, scope, name string, srv config.MCP
 		return nil, refused("kōjō has no database to keep the sign-in of the MCP server %s in", name)
 	case !r.callbackAddress():
 		return nil, refused("server.public_url is not set or not https: the authorization server sends the sign-in's code back to kōjō there, so kōjō connects the MCP server %s only with an https one (or http in dev mode)", name)
+	}
+	if err := r.namedClient(name, srv); err != nil {
+		return nil, err
 	}
 	known := [][2]string{{"address", srv.Resource()}, {"issuer", srv.OAuth.Issuer}, {"client ID", srv.OAuth.ClientID}}
 	if c := srv.OAuth.Client; c != "" {

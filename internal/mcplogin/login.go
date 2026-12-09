@@ -99,11 +99,12 @@ func Message(err error) string {
 
 // Server resolves the login of the url server called name in scope: the
 // one place a session's dial and doctor's probe get it. Every name the
-// entry gives as credential or client_cert must be one of kojo.yaml's
-// credentials, of a type that may be named there, whose hosts list the
-// server's host: otherwise nothing is looked up or sent. An oauth block's
-// login is storedLogin's or clientCredentials'. A command server, and a
-// url server that names no login, give Kind none.
+// entry gives as credential, client_cert or oauth client must be one of
+// kojo.yaml's credentials, of a type that may be named there, whose hosts
+// list the server's host: otherwise nothing is looked up or sent, and a
+// stored login is not read. An oauth block's login is storedLogin's or
+// clientCredentials'. A command server, and a url server that names no
+// login, give Kind none.
 //
 // A cloud identity is looked up once per credential and its token kept
 // until it is due. When it does not resolve, at the lookup here or at a
@@ -129,7 +130,13 @@ func (r *Resolver) Server(ctx context.Context, scope, name string, srv config.MC
 	)
 	switch srv.LoginKind() {
 	case "oauth":
-		l, err = r.storedLogin(ctx, scope, name, srv)
+		// A client that names a credential is checked as Check checks it
+		// before the stored login is read, so a login obtained with a
+		// client whose hosts no longer list the server's host is not
+		// opened, and its token not sent, until kojo.yaml lists it again.
+		if err = r.namedClient(name, srv); err == nil {
+			l, err = r.storedLogin(ctx, scope, name, srv)
+		}
 	case "client_credentials":
 		l, err = r.clientCredentials(ctx, name, srv)
 	case "credential":
@@ -241,12 +248,21 @@ func (r *Resolver) Check(name string, srv config.MCPServer) error {
 			return err
 		}
 	}
-	if client != "" {
-		if _, err := r.checkClient(name, srv, client); err != nil {
-			return err
-		}
+	return r.namedClient(name, srv)
+}
+
+// namedClient checks the oauth block's client, when it names a credential
+// of kojo.yaml, as checkClient does with no discovery: Check, Server
+// before it reads a stored login, and Begin before it sends anything, so
+// all three refuse it in the same words. An oauth block with no client
+// (client_id, or the client document or dynamic registration kōjō makes)
+// names no credential: nil.
+func (r *Resolver) namedClient(name string, srv config.MCPServer) error {
+	if srv.OAuth == nil || srv.OAuth.Client == "" {
+		return nil
 	}
-	return nil
+	_, err := r.checkClient(name, srv, srv.OAuth.Client)
+	return err
 }
 
 // clientCert is the certificate of the credential the entry names as its

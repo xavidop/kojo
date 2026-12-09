@@ -304,7 +304,13 @@ func TestALoginThatNoLongerMatchesIsNotUsed(t *testing.T) {
 		// due, and be refreshed once it is.
 		for _, due := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, due %t", tc.name, due), func(t *testing.T) {
-				e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+				creds := map[string]config.NamedCredential{}
+				e, rec := newRefresh(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{Credentials: creds})
+				// The client an entry may name, for the server's host, so
+				// that what refuses the login is the row, not kojo.yaml.
+				host := hostOf(t, e.fake.URL)
+				creds["tracker-app"] = config.NamedCredential{Type: config.CredentialOAuthClient, ClientID: "kojo-app",
+					Value: "tracker-app-secret-0123456789", Hosts: []string{host}, TokenHosts: []string{host}}
 				if due {
 					e.pastExpiry(t)
 				}
@@ -933,6 +939,56 @@ func TestAClientSecretIsCheckedAgainAtRefresh(t *testing.T) {
 	assert.Equal(t, counts.Token, e.fake.Requests().Token, "the secret is not sent")
 	assert.Equal(t, *before, *e.row(t), "nothing is written")
 	assert.Equal(t, []string{"tracker ok"}, rec.list(), "a refusal of kōjō's own is not a refresh")
+}
+
+// A connected login whose client is a credential of kojo.yaml whose hosts
+// no longer list the server's host is refused when a session or doctor
+// resolves it, in the words doctor's Check gives, before the stored login
+// is read: the token is not opened, and neither the MCP server nor the
+// token endpoint gets a request, though the token has not expired.
+func TestAStoredLoginWhoseClientNoLongerListsTheServerIsRefused(t *testing.T) {
+	const secret = "tracker-app-secret-0123456789"
+	creds := map[string]config.NamedCredential{}
+	e := newConnect(t, mcplogintest.Options{Clients: map[string]string{"kojo-app": secret}},
+		config.MCPOAuth{Client: "tracker-app"}, Deps{Credentials: creds})
+	host := hostOf(t, e.fake.URL)
+	client := func(hosts ...string) config.NamedCredential {
+		return config.NamedCredential{Type: config.CredentialOAuthClient, ClientID: "kojo-app", Value: secret,
+			Hosts: hosts, TokenHosts: []string{host}}
+	}
+	creds["tracker-app"] = client(host)
+	e.connect(t)
+	require.Equal(t, store.MCPRegClient, e.row(t).Registration)
+
+	// The positive control: while the client lists the server's host, the
+	// stored token goes to the server, and the fake's recorder counts it.
+	from := len(e.fake.Seen())
+	c, _ := e.works(t, "the client lists the server's host")
+	whoami(t, c)
+	require.NoError(t, c.Close())
+	require.NotEmpty(t, e.bearers(from), "the server got the stored token")
+
+	creds["tracker-app"] = client("mcp.other.example")
+	want := e.r.Check("tracker", e.srv())
+	require.Error(t, want)
+	require.Equal(t, Refused, KindOf(want))
+	before, seen := e.row(t), len(e.fake.Seen())
+	var reads atomic.Int32
+	e.st.setGet(func() { reads.Add(1) })
+
+	l, err := e.r.Server(context.Background(), store.ScopeOrg, "tracker", e.srv())
+	require.Error(t, err)
+	assert.Nil(t, l)
+	assert.Equal(t, Refused, KindOf(err))
+	assert.Equal(t, Message(want), Message(err), "a session is refused in doctor's words")
+	assert.Contains(t, Message(err), "credentials.tracker-app.hosts")
+	assert.NotContains(t, Message(err), secret)
+	_, _, err = e.dial(context.Background(), t)
+	assert.Equal(t, Message(want), Message(err), "the session's dial stops there")
+	assert.Zero(t, reads.Load(), "the stored login is not read")
+	e.st.setGet(nil)
+	assert.Len(t, e.fake.Seen(), seen, "neither the server nor the token endpoint got a request")
+	assert.Equal(t, *before, *e.row(t), "nothing is written")
 }
 
 // A login's secrets are the tokens it was given before and after a

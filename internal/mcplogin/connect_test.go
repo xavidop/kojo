@@ -123,6 +123,55 @@ func (e *connectEnv) finish(s *Started, q url.Values, who Person) Finished {
 	return e.r.Finish(context.Background(), s.Cookie, q, who, e.entry)
 }
 
+// Connect with a client that names a credential of kojo.yaml is refused
+// before discovery when the credential is not one doctor's Check accepts
+// for the server: unknown, of another type, or whose hosts do not list
+// the server's host. The words are Check's, and the fake gets no request.
+// The positive control: with the host listed, Connect reads the metadata.
+func TestConnectChecksANamedClientBeforeDiscovery(t *testing.T) {
+	const secret = "tracker-app-secret-0123456789"
+	for _, c := range []struct {
+		name  string
+		cred  *config.NamedCredential
+		kind  Kind
+		words string
+	}{
+		{"not in kojo.yaml", nil, NotFound, "tracker-app"},
+		{"of another type", &config.NamedCredential{Value: secret}, Refused, "of type header"},
+		{"for other hosts", &config.NamedCredential{Type: config.CredentialOAuthClient, ClientID: "kojo-app", Value: secret,
+			Hosts: []string{"mcp.other.example"}}, Refused, "credentials.tracker-app.hosts"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			creds := map[string]config.NamedCredential{}
+			e := newConnect(t, mcplogintest.Options{Clients: map[string]string{"kojo-app": secret}},
+				config.MCPOAuth{Client: "tracker-app"}, Deps{Credentials: creds})
+			host := hostOf(t, e.fake.URL)
+			if c.cred != nil {
+				cred := *c.cred
+				cred.TokenHosts = []string{host}
+				creds["tracker-app"] = cred
+			}
+			want := e.r.Check("tracker", e.srv())
+			require.Error(t, want)
+
+			_, err := e.r.Begin(context.Background(), store.ScopeOrg, "tracker", e.srv(), ana)
+			require.Error(t, err)
+			assert.Equal(t, c.kind, KindOf(err))
+			assert.Equal(t, Message(want), Message(err), "Connect is refused in doctor's words")
+			assert.Contains(t, Message(err), c.words)
+			assert.NotContains(t, Message(err), secret)
+			assert.Empty(t, e.fake.Seen(), "no request left, discovery included")
+			_, err = e.st.GetMCPLogin(context.Background(), store.ScopeOrg, "tracker")
+			assert.ErrorIs(t, err, store.ErrNotFound, "nothing is written")
+
+			creds["tracker-app"] = config.NamedCredential{Type: config.CredentialOAuthClient, ClientID: "kojo-app", Value: secret,
+				Hosts: []string{host}, TokenHosts: []string{host}}
+			e.begin(t)
+			assert.Positive(t, e.fake.Requests().Discovery, "with the client right, Connect reads the metadata")
+		})
+	}
+}
+
 // connect is a whole sign-in that succeeds.
 func (e *connectEnv) connect(t *testing.T) {
 	t.Helper()

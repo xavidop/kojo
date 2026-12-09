@@ -291,6 +291,10 @@ func TestAServerOnAHostItsCredentialDoesNotList(t *testing.T) {
 		{"google", config.NamedCredential{Type: config.CredentialGoogle, Audience: "https://tools.example"}, config.MCPServer{Credential: "id"}},
 		{"client certificate", config.NamedCredential{Type: config.CredentialClientCert, CertFile: "/nonexistent/tls.crt", KeyFile: "/nonexistent/tls.key"},
 			config.MCPServer{ClientCert: "id"}},
+		// An oauth block's client: refused before the store is asked
+		// whether the server is connected.
+		{"oauth client", config.NamedCredential{Type: config.CredentialOAuthClient, ClientID: "kojo-app", Value: "tracker-app-secret-0123456789",
+			TokenHosts: []string{"auth.example.com"}}, config.MCPServer{OAuth: &config.MCPOAuth{Client: "id"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l := newLoginServer(t, nil, nil)

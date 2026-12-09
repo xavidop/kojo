@@ -897,6 +897,55 @@ func TestAnIdentityIsNotPresentedToAnUnlistedHost(t *testing.T) {
 	}
 }
 
+// TestATokenIsNotSentWhenItsClientNoLongerListsTheServer: an admin
+// connects crm, whose oauth block's client is the oauth_client crm-app of
+// kojo.yaml, then the deployer narrows crm-app's hosts so that they no
+// longer list crm's host. The stored token was obtained with that client
+// and has not expired; a session's dial and doctor's probe refuse it in
+// the same words, and Connect is refused before discovery. Every socket
+// goes through the install's recording dial: none was asked for at crm's
+// port, and crm and its authorization server got no request.
+func TestATokenIsNotSentWhenItsClientNoLongerListsTheServer(t *testing.T) {
+	const crmSecret = "crm-client-secret-of-the-deployer"
+	ctx := context.Background()
+	fake := mcplogintest.New(t, mcplogintest.Options{Clients: map[string]string{"crm-app": crmSecret}})
+	i := devInstall()
+	i.creds["crm-app"] = crmClient(fake, crmSecret)
+	r := i.resolver(t)
+	entry := config.MCPServer{URL: fake.URL, OAuth: &config.MCPOAuth{Client: "crm-app"}, Tools: []string{"*"}}
+	require.Equal(t, mcplogin.ResultConnected, signIn(t, r, fake, "crm", entry).Result)
+	probe := doctor.MCPProbe{Boot: i.boot(), Logins: r, Scope: store.ScopeOrg}
+
+	// The positive control: while crm-app lists crm's host, a session's
+	// dial sends the token there, through the recording dial.
+	sent, sockets := len(authorizationsOf(fake)), i.dials.toPort(portOf(fake.URL))
+	require.NoError(t, i.dialAndList(ctx, r, "crm", entry))
+	require.Greater(t, len(authorizationsOf(fake)), sent, "crm got the token")
+	require.Greater(t, i.dials.toPort(portOf(fake.URL)), sockets, "the recording dial counts the sockets to crm")
+
+	narrowed := crmClient(fake, crmSecret)
+	narrowed.Hosts = []string{"crm.other.example"}
+	i.creds["crm-app"] = narrowed
+	want := r.Check("crm", entry)
+	require.Error(t, want)
+	seen, sockets := len(fake.Seen()), i.dials.toPort(portOf(fake.URL))
+
+	err := i.dialAndList(ctx, r, "crm", entry)
+	assert.Equal(t, mcplogin.Refused, mcplogin.KindOf(err), "%v", err)
+	assert.Equal(t, mcplogin.Message(want), mcplogin.Message(err), "a session's dial is refused in doctor's words")
+	assert.Contains(t, mcplogin.Message(err), "credentials.crm-app.hosts")
+	status, detail := doctor.CheckMCPServer(ctx, probe, "crm", entry)
+	assert.Equal(t, doctor.Fail, status, detail)
+	assert.Contains(t, detail, "credentials.crm-app.hosts")
+	_, err = r.Begin(ctx, store.ScopeOrg, "crm", entry, admin)
+	assert.Equal(t, mcplogin.Message(want), mcplogin.Message(err), "Connect is refused in the same words")
+	assert.Len(t, fake.Seen(), seen, "crm and its authorization server got no request")
+	assert.Equal(t, sockets, i.dials.toPort(portOf(fake.URL)), "no socket was asked for at crm's port")
+	row, err := i.store.GetMCPLogin(ctx, store.ScopeOrg, "crm")
+	require.NoError(t, err)
+	assert.Equal(t, store.MCPLoginConnected, row.Status, "the login is kept for when kojo.yaml lists the host again")
+}
+
 // TestASessionNeverWaitsForAPerson: a session's skill names two servers,
 // tracker, which signs in with OAuth and nobody has connected, and docs,
 // which needs no sign-in. The session does not stop to ask anyone to
