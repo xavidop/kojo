@@ -6,7 +6,7 @@ description: "How kōjō signs in to a remote MCP server: a header, Basic auth, 
 
 # Logins for MCP servers
 
-A remote (`url`) [MCP server](/docs/mcp-servers/) usually wants to know who is calling. kōjō dials every remote server from its own process, so the login is used there and never reaches a sandbox, a coding-agent CLI or a model. The secrets stay in `kojo.yaml` and its environment, which also lists the hosts each may be sent to; the [`settings/mcp`](/docs/manage/objects/#settingsmcp) object only names them. The one exception is an OAuth sign-in: what it gives kōjō is kept in Postgres, sealed under `secrets.key`.
+A remote (`url`) [MCP server](/docs/mcp-servers/) usually wants to know who is calling. kōjō dials every remote server from its own process, so the login is used there and is never handed to a sandbox, a coding-agent CLI or a model. A server can send a secret back, so what it answers (its tool list, a tool's result, an error) has each secret of its login taken out wherever it appears whole or query-escaped before a model, a CLI, a session's steps or the dashboard's tool list sees it; a secret sent back in another form, encoded or in part, is not recognised. The secrets stay in `kojo.yaml` and its environment, which also lists the hosts each may be sent to; the [`settings/mcp`](/docs/manage/objects/#settingsmcp) object only names them. The one exception is an OAuth sign-in: what it gives kōjō is kept in Postgres, sealed under `secrets.key`.
 
 | Login | What each request to the server gets | In `settings/mcp` | In `kojo.yaml` | Needs `secrets.key` |
 |---|---|---|---|---|
