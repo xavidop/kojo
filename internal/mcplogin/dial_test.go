@@ -3,12 +3,14 @@ package mcplogin
 import (
 	"context"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io/fs"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -105,30 +107,55 @@ func TestTheFlowsDialUnderTheGuard(t *testing.T) {
 
 // TestNothingInProductionSetsADial: the dials a test puts under the
 // address guard (Deps.Dial, mcpclient.Options.Dial, core.Engine.MCPDial)
-// are set by no file a production build is made of, but the one that
-// hands Deps.Dial on to the guard.
+// are set by no file a production build is made of, but for the one
+// setting that hands Deps.Dial on to the flow clients' options. Each
+// non-test file of internal and cmd is parsed: a field named Dial or
+// MCPDial on the left of an assignment (alone or among several, in any
+// position, with any operator) or as the key of a composite literal is a
+// setting. The parse has no types, so a Dial field of another type counts
+// too: production sets none today.
 func TestNothingInProductionSetsADial(t *testing.T) {
-	sets := regexp.MustCompile(`(^|[^\w.])Dial\s*:|\.Dial\s*=[^=]|MCPDial\s*(:|=[^=])`)
-	allowed := map[string]bool{"internal/mcplogin/httpx.go": true}
+	fields := map[string]bool{"Dial": true, "MCPDial": true}
+	// The settings allowed, by file, as written, with how many of each:
+	// the found ones must be exactly these, so the one in httpx.go is the
+	// positive control.
+	allowed := map[string]map[string]int{"internal/mcplogin/httpx.go": {"Dial: r.d.Dial": 1}}
 	root := filepath.Join("..", "..")
-	var found []string
+	found := map[string]map[string]int{}
+	fset := token.NewFileSet()
 	for _, dir := range []string{"internal", "cmd"} {
 		require.NoError(t, filepath.WalkDir(filepath.Join(root, dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err
 			}
-			src, err := os.ReadFile(p)
+			f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
 			if err != nil {
 				return err
 			}
 			rel := filepath.ToSlash(strings.TrimPrefix(p, root+string(filepath.Separator)))
-			if m := sets.Find(src); m != nil {
-				found = append(found, rel)
-				assert.True(t, allowed[rel], "%s sets a dial: %q", rel, m)
+			note := func(setting string) {
+				if found[rel] == nil {
+					found[rel] = map[string]int{}
+				}
+				found[rel][setting]++
 			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					for _, l := range n.Lhs {
+						if s, ok := ast.Unparen(l).(*ast.SelectorExpr); ok && fields[s.Sel.Name] {
+							note(types.ExprString(s) + " " + n.Tok.String())
+						}
+					}
+				case *ast.KeyValueExpr:
+					if k, ok := n.Key.(*ast.Ident); ok && fields[k.Name] {
+						note(k.Name + ": " + types.ExprString(n.Value))
+					}
+				}
+				return true
+			})
 			return nil
 		}))
 	}
-	// The positive control: the pattern finds the one place that does.
-	assert.Contains(t, found, "internal/mcplogin/httpx.go")
+	assert.Equal(t, allowed, found, "the settings of a dial in production files")
 }

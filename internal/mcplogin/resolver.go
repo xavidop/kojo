@@ -41,10 +41,12 @@ type Deps struct {
 	Dev bool
 	// TLSConfig is for tests, as mcpclient.Options.TLSConfig is.
 	TLSConfig *tls.Config
-	// Dial opens the sockets of a sign-in's requests once checkEndpoint and
-	// the address guard have let the address through, as
-	// mcpclient.Options.Dial does a session's. Only tests set it; nil is
-	// the guard's own dialer.
+	// Dial is for tests: it is nil in production. It opens the sockets of a
+	// sign-in's requests, as mcpclient.Options.Dial, which it becomes,
+	// does: checkEndpoint and the address guard's checks of every address
+	// the name resolves to run before it. A set Dial replaces the guard's
+	// own net.Dialer: its re-check of the address on the socket (Control),
+	// its 10 s timeout and its 30 s keep-alive.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Log is where failures are logged; nil discards them.
 	Log *slog.Logger

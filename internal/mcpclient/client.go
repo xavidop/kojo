@@ -88,10 +88,11 @@ type Options struct {
 	// TLSConfig replaces the default TLS configuration, which trusts the
 	// system's roots. Only tests set it, to trust a test server.
 	TLSConfig *tls.Config
-	// Dial opens the connection to an address the guard has checked, in
-	// place of the guard's own dialer (which checks the address once more
-	// on the socket). Only tests set it, to see or refuse what would be
-	// dialled.
+	// Dial is for tests, to see or refuse what would be dialled; it is nil
+	// in production. The guard checks every address the name resolves to
+	// before it calls Dial with one of them. A set Dial replaces the
+	// guard's own net.Dialer: its re-check of the address on the socket
+	// (Control), its 10 s timeout and its 30 s keep-alive.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	// Test hook.
@@ -289,10 +290,11 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 // GuardedTransport is an HTTP transport whose every connection goes through
 // the address guard, as an MCP server's does: for a request kōjō sends with
 // a credential from its own host to an address a day-2 object names
-// (doctor's probe of an engine's API). Only Dev, AllowPrivate, PrivateHosts
-// and TLSConfig of o count: it presents no client certificate, which goes
-// to an MCP server's own origin only. No proxy from the environment is
-// used.
+// (doctor's probe of an engine's API, and mcplogin's sign-in requests).
+// Only Dev, AllowPrivate, PrivateHosts, TLSConfig and Dial of o count: it
+// presents no client certificate, which goes to an MCP server's own origin
+// only (mcplogin sets one on the transport for that origin). No proxy from
+// the environment is used.
 func GuardedTransport(o Options) *http.Transport { return newTransport(o) }
 
 func newTransport(o Options) *http.Transport {

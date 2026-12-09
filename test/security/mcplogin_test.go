@@ -79,15 +79,30 @@ func hostileMCP(origin, authServer, tokenEndpoint string) http.Handler {
 // The hostile server is reached by name (localhost, which mcp.private_hosts
 // lists, outside dev mode), so 127.0.0.1 written as an address is a
 // private address of kōjō's own host that nothing lists: a listener there
-// counts every connection. Every socket the install opens goes through its
-// recording dial (mcplogin.Deps.Dial), under the address guard, which
-// opens loopback addresses only: whatever a check let through, the test
-// stays on the machine. For each hostile address the test reads kōjō's own
-// refusal, naming it, and no dial at it on that recorder; the positive
-// control is the dial to the hostile server on the same recorder. That the
-// address guard refuses by itself, before the dial, is shown by
-// TestTheFlowsDialUnderTheGuard in internal/mcplogin: here kōjō's own
-// check refuses first.
+// counts every connection. Every socket the install's flows open goes
+// through its recording dial (mcplogin.Deps.Dial), under the address
+// guard, which opens loopback addresses only: whatever a check let
+// through, the test stays on the machine.
+//
+// Which check refuses first depends on the address. For the addresses
+// that are not loopback (10.0.0.5, 169.254.169.254 over http and https,
+// fd00:ec2::254), go-sdk's metadata reader refuses the document
+// (oauthex.checkHTTPSOrLoopback, called by its resource and authorization
+// server metadata readers); kōjō then reads the refused document itself,
+// and checkEndpoint gives the words that name the address. For the
+// unlisted 127.0.0.1, which the SDK lets through, kōjō's checkEndpoint
+// refuses first, and the address guard would refuse next.
+//
+// So the test reads kōjō's words, naming the address, and no dial at it on
+// the recorder. At the addresses off the machine the no-dial assertion is
+// a backstop: no change to kōjō's checks makes it fire, since the SDK
+// refuses first; it would fire after a change of the SDK, or if kōjō read
+// the metadata itself. What a change to kōjō's checks moves is the words,
+// the unlisted-loopback assertions (the socket and the recorder), and the
+// positive controls: the dials to the hostile server, and to 127.0.0.1
+// once it is listed, on the same recorder. That the address guard refuses
+// by itself, before the dial, is shown by TestTheFlowsDialUnderTheGuard in
+// internal/mcplogin.
 func TestHostileMetadataNamingAPrivateAddress(t *testing.T) {
 	const (
 		// A host on a private network the attacker wants kōjō to reach.
