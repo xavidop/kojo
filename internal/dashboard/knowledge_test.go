@@ -829,6 +829,7 @@ func TestKnowledgeMCPTools(t *testing.T) {
 	e.curator(store.ScopeOrg, true)
 	put(t, e, store.ScopeOrg, config.ObjMCP, config.MCPSettings{Servers: map[string]config.MCPServer{
 		"linear": {URL: "https://mcp.linear.test/mcp", Tools: []string{"list_issues"}},
+		"sentry": {URL: "https://mcp.sentry.test/mcp", Tools: []string{"get_issue"}},
 	}})
 	e.flag(&store.Flag{ID: "flag_1", Scope: store.ScopeOrg, Skill: "fix-bug"})
 	e.flag(&store.Flag{ID: "flag_2", Scope: knowledgeScope, Repo: knowledgeRepo, Skill: "triage", About: store.FlagAboutSource})
@@ -877,6 +878,11 @@ func TestKnowledgeMCPTools(t *testing.T) {
 	res, err := operator.CallTool(context.Background(), &sdk.CallToolParams{Name: "kojo_knowledge_flag_dismiss", Arguments: map[string]any{"id": "flag_1"}})
 	assert.True(t, err != nil || res.IsError, "a dismissal without a reason is refused")
 	assert.Equal(t, store.FlagOpen, e.flagOf("flag_1").Status)
+	for _, empty := range []string{"", "   "} {
+		_, text, failed := tool(t, operator, "kojo_knowledge_flag_dismiss", map[string]any{"id": "flag_1", "reason": empty})
+		assert.True(t, failed, "an empty reason %q is refused: %s", empty, text)
+		assert.Equal(t, store.FlagOpen, e.flagOf("flag_1").Status)
+	}
 
 	dismissed, text, failed := tool(t, operator, "kojo_knowledge_flag_dismiss", map[string]any{"id": "flag_1", "reason": "Covered by the README."})
 	require.False(t, failed, text)
@@ -892,9 +898,13 @@ func TestKnowledgeMCPTools(t *testing.T) {
 	added, text, failed := tool(t, operator, "kojo_memory_add", map[string]any{"kind": "source", "server": "linear", "topic": "Linear", "content": "Project Adder."})
 	require.False(t, failed, text)
 	assert.Equal(t, "source", added["kind"])
+	_, text, failed = tool(t, operator, "kojo_memory_add", map[string]any{"kind": "source", "server": "sentry", "topic": "Sentry", "content": "Project adder-errors."})
+	require.False(t, failed, text)
+	// The server filter reaches the store through the tool.
 	listed, text, failed := tool(t, operator, "kojo_memory", map[string]any{"kind": "source", "server": "linear"})
 	require.False(t, failed, text)
 	assert.Contains(t, text, "Project Adder.")
+	assert.NotContains(t, text, "adder-errors", "only linear's note")
 	assert.Len(t, listed["memories"], 1)
 	_, text, failed = tool(t, operator, "kojo_memory", map[string]any{"retired": true})
 	require.False(t, failed, text)
