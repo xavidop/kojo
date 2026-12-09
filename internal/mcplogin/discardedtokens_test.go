@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,4 +95,51 @@ func TestTokensASignInCouldNotStoreWithoutARevocationEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Contains(t, string(entries[0].Detail), `"revoked":false`)
+}
+
+// stuckAudit is a store whose AppendAudit of mcp.login.discard answers
+// only when its context ends, or when the test lets it go.
+type stuckAudit struct {
+	*hookStore
+	release chan struct{}
+}
+
+func (s *stuckAudit) AppendAudit(ctx context.Context, a store.AuditEntry) error {
+	if a.Action != "mcp.login.discard" {
+		return s.hookStore.AppendAudit(ctx, a)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.release:
+		return s.hookStore.AppendAudit(ctx, a)
+	}
+}
+
+// The audit entry of discarded tokens is written on a bounded context: a
+// store that does not answer it holds the callback for the flow's timeout
+// and no longer.
+func TestADiscardsAuditEntryIsBounded(t *testing.T) {
+	ctx := context.Background()
+	e := newConnect(t, mcplogintest.Options{}, config.MCPOAuth{}, Deps{})
+	s := e.begin(t)
+	q := e.approve(t, s)
+	e.st.setUpdate(onCall(2, func() {
+		_, err := e.st.DeleteMCPLogin(ctx, store.ScopeOrg, "tracker")
+		require.NoError(t, err)
+	}))
+	stuck := &stuckAudit{hookStore: e.st, release: make(chan struct{})}
+	t.Cleanup(func() { close(stuck.release) })
+	e.r.d.Store = stuck
+	e.r.timeout = time.Second
+
+	done := make(chan Finished, 1)
+	go func() { done <- e.finish(s, q, ana) }()
+	select {
+	case f := <-done:
+		assert.Equal(t, ResultState, f.Result)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the callback waited on the audit entry past the flow's timeout")
+	}
+	assert.Contains(t, e.log.String(), "mcp login: the audit entry could not be written")
 }

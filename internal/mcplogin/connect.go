@@ -820,13 +820,17 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 // effort (revoke), on a context that outlives ctx's cancellation and is
 // bounded by the flow's timeout. Kept by nobody, the grant would stay live
 // at the provider. It audits mcp.login.discard by kojo, with the scope,
-// the server, the issuer and whether the tokens were revoked.
+// the server, the issuer and whether the tokens were revoked, on a
+// context bounded by the flow's timeout too (one of its own, so a
+// revocation that used up its bound does not leave the entry none).
 func (r *Resolver) discard(ctx context.Context, l *store.MCPLogin) {
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
 	defer cancel()
 	revoked := r.revoke(bound, l)
 	detail, _ := json.Marshal(map[string]any{"scope": l.Scope, "server": l.Server, "issuer": l.Issuer, "revoked": revoked})
-	if err := r.d.Store.AppendAudit(context.WithoutCancel(ctx), store.AuditEntry{Actor: "kojo", Action: "mcp.login.discard", Target: l.Scope + "/" + l.Server, Detail: detail}); err != nil {
+	actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
+	defer acancel()
+	if err := r.d.Store.AppendAudit(actx, store.AuditEntry{Actor: "kojo", Action: "mcp.login.discard", Target: l.Scope + "/" + l.Server, Detail: detail}); err != nil {
 		r.d.Log.Warn("mcp login: the audit entry could not be written", "server", l.Server, "scope", l.Scope, "err", err)
 	}
 	r.d.Log.Info("mcp login: the tokens of a sign-in that was not stored were discarded", "server", l.Server, "scope", l.Scope, "revoked", revoked)
