@@ -170,7 +170,11 @@ func (r *Resolver) storedLogin(ctx context.Context, scope, name string, srv conf
 	}
 	a := &storedAuth{r: r, scope: scope, name: name, srv: srv, seen: &seen{}, access: s.AccessToken, expiry: l.Expiry, bare: s.RefreshToken == ""}
 	a.seen.add(s.AccessToken, s.RefreshToken)
-	return newLogin("oauth", a, a.seen.list), nil
+	var regSecret []string
+	if s.Client != nil && s.Client.ClientSecret != "" {
+		regSecret = []string{s.Client.ClientSecret}
+	}
+	return newLogin("oauth", a, func() []string { return append(a.seen.list(), regSecret...) }), nil
 }
 
 // openLogin opens a connected row's sealed part: NoKey when its key is
@@ -330,7 +334,9 @@ func bearerToken(v string) string {
 
 // Forbidden records a 403 that asks for more scope (RFC 6750's
 // insufficient_scope) as the row's last failure, naming the scope when it
-// is a list of scope tokens. The note is written only to the login the
+// is a list of scope tokens that holds none of the login's secrets
+// (loginSecrets, and the tokens the dial was given): a server can write
+// the bearer token it got there. The note is written only to the login the
 // refused request was sent with: a row that is connected, still matches
 // the entry the dial used, and holds the access token the request carried.
 // Any other row is left as it is: one deleted meanwhile (the update would
@@ -355,18 +361,40 @@ func (a *storedAuth) Forbidden(ctx context.Context, refused *http.Request, chall
 			return errGone
 		}
 		s, err := r.openLogin(l)
-		switch {
-		case err != nil, s.AccessToken != used:
+		if err != nil || s.AccessToken != used {
 			return errGone
-		case l.LastFailure == note:
+		}
+		n := note
+		if Redact(n, r.loginSecrets(a.srv, s, a.seen.list()...)) != n {
+			// The server wrote a secret of the login into the scope it
+			// asked for: the row keeps the fixed words.
+			n = moreScope
+		}
+		if l.LastFailure == n {
 			return errNoWrite
 		}
-		l.LastFailure = note
+		l.LastFailure = n
 		return nil
 	})
 	if err != nil && !errors.Is(err, errNoWrite) && !errors.Is(err, errGone) {
 		r.d.Log.Error("mcp login: the login's last failure could not be stored", "server", a.name, "scope", a.scope, "err", err)
 	}
+}
+
+// loginSecrets is every secret of a stored login that a text a server or
+// an authorization server chose must not hold: its tokens, the secret of
+// its dynamic registration, the kojo.yaml credentials its entry names
+// (the oauth client's, a header's), and extra.
+func (r *Resolver) loginSecrets(srv config.MCPServer, s sealedLogin, extra ...string) []string {
+	out := append([]string{s.AccessToken, s.RefreshToken}, extra...)
+	if s.Client != nil {
+		out = append(out, s.Client.ClientSecret)
+	}
+	names := []string{srv.Credential}
+	if srv.OAuth != nil {
+		names = append(names, srv.OAuth.Client)
+	}
+	return append(out, r.Secrets(names...)...)
 }
 
 // scopeNote is the last failure of a 403 whose challenges ask for more
@@ -705,6 +733,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
 	}
 	c, a := noting(r.tokenClient(srv), maxAnswer)
+	a.carrying(r.loginSecrets(srv, s, secret)...)
 	resp, err := c.Do(req)
 	var body []byte
 	if err == nil {
@@ -725,7 +754,7 @@ func (r *Resolver) refreshAt(ctx context.Context, name string, srv config.MCPSer
 	status, _, terr, redirect := a.result()
 	code := ""
 	if err == nil {
-		code = answerCode(body)
+		code = answerCode(body, a.secrets()...)
 	}
 	f := &refreshFailure{err: ferr}
 	switch {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -531,7 +532,7 @@ func (r *Resolver) Finish(ctx context.Context, cookie string, query url.Values, 
 	if !ok {
 		return done(ResultExchange)
 	}
-	if result := r.storeLogin(ctx, f, p, tok, who); result != "" {
+	if result := r.storeLogin(ctx, f, p, srv, tok, who); result != "" {
 		return done(result)
 	}
 	return done(ResultConnected)
@@ -651,6 +652,7 @@ func (r *Resolver) exchange(ctx context.Context, f flow, p pendingLogin, srv con
 		RedirectURL: r.redirectURL(),
 	}
 	c, a := noting(r.tokenClient(srv), maxAnswer)
+	a.carrying(code, f.Verifier, secret)
 	tok, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, c), code,
 		oauth2.VerifierOption(f.Verifier), oauth2.SetAuthURLParam("resource", f.Resource))
 	if err != nil {
@@ -723,7 +725,7 @@ func (r *Resolver) holds(l *store.MCPLogin, f flow, p pendingLogin) bool {
 // was deleted or its pending part cleared or replaced by another client's
 // while the code was exchanged (UpdateMCPLogin would make a deleted row
 // anew); exchange when the row could not be written.
-func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *oauth2.Token, who Person) string {
+func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv config.MCPServer, tok *oauth2.Token, who Person) string {
 	style := p.AuthStyle
 	if style != oauth2.AuthStyleInHeader {
 		style = oauth2.AuthStyleInParams
@@ -743,14 +745,20 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 		// x/oauth2 counts expires_in from its own clock.
 		expiry = now.Add(time.Until(tok.Expiry))
 	}
+	// What the authorization server wrote of the scope and the account is
+	// kept without what holds a secret of the login: it could write a
+	// token there.
+	secrets := r.loginSecrets(srv, sealedLogin{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, Client: p.Client})
+	holdsNone := func(s string) bool { return Redact(s, secrets) == s }
 	granted := p.Scopes
 	if s, _ := tok.Extra("scope").(string); s != "" {
-		if got := scopeTokens(strings.Fields(s)); len(got) > 0 {
+		if got := slices.DeleteFunc(scopeTokens(strings.Fields(s)), func(s string) bool { return !holdsNone(s) }); len(got) > 0 {
 			granted = got
 		}
 	}
+	granted = slices.DeleteFunc(slices.Clone(granted), func(s string) bool { return !holdsNone(s) })
 	idToken, _ := tok.Extra("id_token").(string)
-	account := accountOf(idToken)
+	account := accountOf(idToken, holdsNone)
 	_, err = r.d.Store.UpdateMCPLogin(ctx, f.Scope, f.Server, func(l *store.MCPLogin) error {
 		if !r.holds(l, f, p) {
 			return errNotHeld
@@ -783,9 +791,11 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, tok *
 
 // accountOf is the account an ID token names, read without verifying the
 // token (it is shown, never trusted): the first of its email,
-// preferred_username, name and sub claims that is not empty, as one plain
-// line of at most maxAccount characters. "" when there is none.
-func accountOf(idToken string) string {
+// preferred_username, name and sub claims that is not empty and that keep
+// takes as it came (a claim that holds a secret of the login is passed
+// over, whatever part of it the cut would show), as one plain line of at
+// most maxAccount characters. "" when there is none.
+func accountOf(idToken string, keep func(string) bool) string {
 	parts := strings.Split(idToken, ".")
 	if len(parts) < 2 {
 		return ""
@@ -799,7 +809,7 @@ func accountOf(idToken string) string {
 		return ""
 	}
 	for _, k := range []string{"email", "preferred_username", "name", "sub"} {
-		if v, ok := claims[k].(string); ok {
+		if v, ok := claims[k].(string); ok && keep(v) {
 			if line := plainLine(v, maxAccount); line != "" {
 				return line
 			}

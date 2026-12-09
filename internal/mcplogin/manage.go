@@ -323,6 +323,7 @@ func (r *Resolver) revokeToken(ctx context.Context, c *http.Client, l *store.MCP
 		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
 	}
 	nc, a := noting(c, maxAnswer)
+	a.carrying(token, secret)
 	resp, err := nc.Do(req)
 	if err == nil {
 		_, err = io.Copy(io.Discard, resp.Body)

@@ -138,7 +138,7 @@ The authorization server must offer PKCE with S256. An authorization endpoint wh
 
 `scopes` in the block are exactly the scopes kōjō asks for. Without them it asks for the scope the server's challenge names, else the `scopes_supported` of its resource metadata, and in those two cases it adds `offline_access` when the authorization server lists it, so the provider gives a refresh token. A scope is 1 to 128 printable ASCII characters, with no space, `"` or `\`.
 
-When the server later answers `403` asking for more scope, that call fails and the login's last failure says `the server asked for more scope`, followed by the scope it named. Nobody is asked while a session runs: add the scope to `scopes` and connect again.
+When the server later answers `403` asking for more scope, that call fails and the login's last failure says `the server asked for more scope`, followed by the scope it named (left out when it holds one of the login's tokens or secrets). Nobody is asked while a session runs: add the scope to `scopes` and connect again.
 
 ### One account per server
 
