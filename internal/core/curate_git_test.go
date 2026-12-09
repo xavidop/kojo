@@ -36,6 +36,7 @@ func (f *knowledgeForge) ListFiles(ctx context.Context, repo forge.Repo, ref, di
 	if !ok {
 		return f.Fake.ListFiles(ctx, repo, ref, dir)
 	}
+	f.Tally("ListFiles")
 	out, err := f.run(d, nil, nil, "ls-tree", "-r", "--name-only", ref, "--", dir)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ref, forge.ErrNotFound)
@@ -44,6 +45,38 @@ func (f *knowledgeForge) ListFiles(ctx context.Context, repo forge.Repo, ref, di
 		return nil, nil
 	}
 	return strings.Split(out, "\n"), nil
+}
+
+// ListPullRequests gives each pull request the head its branch has in git,
+// as GetPR does.
+func (f *knowledgeForge) ListPullRequests(ctx context.Context, repo forge.Repo, opts forge.ListPullRequestsOptions) ([]forge.PullRequest, error) {
+	prs, err := f.Fake.ListPullRequests(ctx, repo, opts)
+	if err != nil {
+		return nil, err
+	}
+	for i := range prs {
+		if h := f.head(repo, prs[i].Head); h != "" {
+			prs[i].HeadSHA = h
+		}
+	}
+	return prs, nil
+}
+
+// branch is a person creating the branch name at the default branch's head
+// and pushing a commit of files there, in git alone, as a push would.
+func (f *knowledgeForge) branch(repo forge.Repo, name string, files map[string]string) string {
+	f.t.Helper()
+	_, err := f.run(f.dirs[repo.Path], nil, nil, "update-ref", "refs/heads/"+name, f.head(repo, "main"))
+	require.NoError(f.t, err)
+	return f.push(repo, name, "a person's commit", files)
+}
+
+// drop is a person removing a file from a branch.
+func (f *knowledgeForge) drop(repo forge.Repo, branch, path string) string {
+	f.t.Helper()
+	sha, err := f.commit(repo, branch, f.head(repo, branch), "remove "+path, []forge.FileChange{{Path: path, Delete: true}})
+	require.NoError(f.t, err)
+	return sha
 }
 
 // merge is a person merging kōjō's pull request: its branch is on top of
@@ -685,6 +718,11 @@ func TestCheckFiles(t *testing.T) {
 		return store.CurationOp{ID: id, Op: store.OpRetire, IDs: []string{"mem_1"}, Path: path, Reason: "Folded."}
 	}
 	const badPath = "its path is not a file under .factory/memory: a clean relative path of letters, digits, '.', '_' and '-' that ends in .md"
+	const (
+		fileInPath  = "a file of .factory/memory or of another operation is in its path, so a forge cannot write it (removing that file in the same proposal does not make room)"
+		isDirectory = "it names a directory of .factory/memory or of another operation, so a forge cannot write it (removing a file there in the same proposal does not make room)"
+		otherCase   = "another file of .factory/memory or of another operation has the same name in another case"
+	)
 	base := map[string]string{"old.md": "Old.\n", "deploy/staging.md": "Staging.\n"}
 	x := func(n int) string { return strings.Repeat("x", n) + "\n" }
 	var eleven []store.CurationOp
@@ -729,6 +767,26 @@ func TestCheckFiles(t *testing.T) {
 			dropped: []string{"O3: the directory would pass the 24 KiB of knowledge a session is given"}},
 		{name: "a directory that just fits", ops: []store.CurationOp{file("O1", "a.md", x(8182)), file("O2", "b.md", x(8181)),
 			file("O3", "c.md", x(8180))}, kept: []string{"O1", "O2", "O3"}},
+		// A forge cannot hold a file and a directory of one name, nor
+		// two names that differ only in case on a checkout that does not
+		// tell them apart; removing the file in the way in the same
+		// proposal does not make room.
+		{name: "a file of the directory in its path", base: base, ops: []store.CurationOp{file("O1", "old.md/x.md", "X.\n")},
+			dropped: []string{"O1: " + fileInPath}},
+		{name: "a file removed in the same proposal in its path", base: base,
+			ops:  []store.CurationOp{remove("O1", "old.md"), file("O2", "old.md/x.md", "X.\n")},
+			kept: []string{"O1"}, dropped: []string{"O2: " + fileInPath}},
+		{name: "another operation's file in its path", ops: []store.CurationOp{file("O1", "n.md", "N.\n"), file("O2", "n.md/x.md", "X.\n")},
+			kept: []string{"O1"}, dropped: []string{"O2: " + fileInPath}},
+		{name: "a directory of the directory", base: map[string]string{"notes.md/a.md": "A.\n"},
+			ops: []store.CurationOp{file("O1", "notes.md", "N.\n")}, dropped: []string{"O1: " + isDirectory}},
+		{name: "another operation's directory", ops: []store.CurationOp{file("O1", "n.md/x.md", "X.\n"), file("O2", "n.md", "N.\n")},
+			kept: []string{"O1"}, dropped: []string{"O2: " + isDirectory}},
+		{name: "a file of the directory in another case", base: base,
+			ops:  []store.CurationOp{file("O1", "Old.md", "New.\n"), file("O2", "DEPLOY/staging.md", "S.\n"), file("O3", "old.md", "Newer.\n")},
+			kept: []string{"O3"}, dropped: []string{"O1: " + otherCase, "O2: " + otherCase}},
+		{name: "another operation's file in another case", ops: []store.CurationOp{file("O1", "a.md", "A.\n"), file("O2", "A.md", "B.\n")},
+			kept: []string{"O1"}, dropped: []string{"O2: " + otherCase}},
 		{name: "a retire names a file of the directory after the proposal", base: base,
 			ops:  []store.CurationOp{file("O1", "new.md", "New.\n"), retire("O2", "new.md"), retire("O3", "deploy/staging.md"), remove("O4", "old.md"), retire("O5", "old.md"), retire("O6", "nowhere.md"), retire("O7", "../x.md"), retire("O8", "")},
 			kept: []string{"O1", "O2", "O3", "O4", "O8"},

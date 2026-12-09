@@ -325,7 +325,8 @@ func (s *Store) ApplyCuration(ctx context.Context, a store.CurationApply) (*stor
 		}
 	}
 
-	c.Status = a.Status
+	// A decision ends the claim of the approval at work.
+	c.Status, c.Approving = a.Status, nil
 	if a.Operations != nil {
 		c.Operations = a.Operations
 	}

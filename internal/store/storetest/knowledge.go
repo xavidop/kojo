@@ -668,8 +668,15 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	assert.Equal(t, c2.ID, getFlag(t, s, f3.ID).UsedBy)
 	assert.Equal(t, store.FlagOpen, getFlag(t, s, f4.ID).Status, "a flag the apply does not name stays open")
 
-	// An open status (approved, its pull request open) has no closing time.
+	// An open status (approved, its pull request open) has no closing time,
+	// and the decision ends the claim of the approval that made it.
 	c3 := ready()
+	c3.Approving = &store.CurationClaim{By: "ana@acme.test", Token: "apv_1", At: time.Now().UTC().Truncate(time.Second), BaseSHA: "abc"}
+	require.NoError(t, s.PutCuration(ctx, c3))
+	claimed, err := s.GetCuration(ctx, c3.ID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed.Approving)
+	assert.Equal(t, c3.Approving.At, claimed.Approving.At.UTC())
 	pr := &store.CurationPR{Number: 7, URL: "https://forge.example/acme/api/pulls/7", Branch: "kojo/knowledge-c3", HeadSHA: "abc"}
 	open, err := s.ApplyCuration(ctx, store.CurationApply{ID: c3.ID, Version: c3.Version, Status: store.CurationApproved,
 		DecidedBy: "ana@acme.test", PullRequest: pr, FlagsDismissed: []string{f4.ID},
@@ -680,6 +687,8 @@ func testApplyCuration(t *testing.T, s store.Store) {
 	reread, err := s.GetCuration(ctx, c3.ID)
 	require.NoError(t, err)
 	assert.Equal(t, pr, reread.PullRequest)
+	assert.Nil(t, reread.Approving, "a decision ends the claim")
+	assert.Nil(t, open.Approving)
 	assert.True(t, reread.ClosedAt.IsZero())
 	assert.Equal(t, []string{c3.ID}, listCurationIDs(t, s, store.CurationFilter{Scope: scope, Open: true}))
 	assert.Equal(t, "ana@acme.test", getFlag(t, s, f4.ID).DismissedBy)

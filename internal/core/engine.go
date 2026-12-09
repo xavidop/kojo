@@ -144,6 +144,11 @@ type Engine struct {
 	factoryMu      sync.Mutex
 	factoryPending map[string]pendingEntry
 
+	// curations makes the decisions on one curator's proposal in this
+	// process wait for each other; across processes the claim an approval
+	// writes on the proposal does (curate_claim.go).
+	curations store.IDLocks
+
 	// clock is the time approval deadlines, and the sandbox creation times
 	// that cap them, are measured in; nil means time.Now. Tests move it.
 	clock func() time.Time

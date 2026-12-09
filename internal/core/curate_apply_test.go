@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -1148,12 +1149,14 @@ func TestAnApprovalDecidesAgainAfterAConflict(t *testing.T) {
 	assert.Equal(t, "mem_x was retired since the proposal was written", retire.Note)
 	assert.Len(t, h.curated(c.ID), 1, "the add is written once")
 
-	// Decided by someone else in between.
+	// Decided by someone else in between, on another server: on this one
+	// the rejection would wait for the approval.
 	c2 := h.readyCuration([]string{"mem_y"}, nil,
 		store.CurationOp{Op: store.OpRetire, IDs: []string{"mem_y"}, Reason: "Not true any more.", Evidence: []string{"M1"}})
+	other := &core.Engine{Store: h.store, Config: h.cfg, Skills: h.engine.Skills, Forges: h.engine.Forges, Log: slog.New(slog.DiscardHandler)}
 	racing = &racingStore{Store: h.store, before: func(call int) {
 		if call == 1 {
-			_, err := h.engine.RejectCuration(ctx, c2.ID, "bo@acme.test", "Hotfixes still need one.")
+			_, err := other.RejectCuration(ctx, c2.ID, "bo@acme.test", "Hotfixes still need one.")
 			require.NoError(t, err)
 		}
 	}}

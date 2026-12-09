@@ -703,6 +703,31 @@ func TestSetError(t *testing.T) {
 	}
 }
 
+// Every forge.Forge call is counted, reads and failed calls included, and
+// a wrapper that answers a method itself counts it with Tally.
+func TestCallCount(t *testing.T) {
+	t.Parallel()
+	f, repo := seeded(t)
+	ctx := t.Context()
+	f.ResetCalls()
+	assert.Zero(t, f.CallCount(""))
+	_, err := f.GetRepo(ctx, repo)
+	require.NoError(t, err)
+	_, err = f.ListPullRequests(ctx, repo, forge.ListPullRequestsOptions{})
+	require.NoError(t, err)
+	f.SetError("GetFile", errors.New("boom"))
+	_, err = f.GetFile(ctx, repo, "", "README.md")
+	require.Error(t, err)
+	f.Tally("ListFiles")
+	assert.Equal(t, 4, f.CallCount(""))
+	assert.Equal(t, 1, f.CallCount("GetFile"))
+	assert.Equal(t, 1, f.CallCount("ListFiles"))
+	assert.Zero(t, f.CallCount("CommitFiles"))
+	assert.Empty(t, f.Calls(), "reads are counted, not recorded")
+	f.ResetCalls()
+	assert.Zero(t, f.CallCount(""))
+}
+
 func TestSeedingAnUnknownRepositoryPanics(t *testing.T) {
 	t.Parallel()
 	f := forgetest.New("github")

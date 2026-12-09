@@ -142,7 +142,7 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 	case ev.Kind == forge.EventPRClosed:
 		// The pull request of a curator's proposal decides the proposal
 		// (curate_git.go).
-		if handled, err := e.knowledgePullRequestClosed(ctx, repoID, ev.Number, ev.Merged); handled || err != nil {
+		if handled, err := e.knowledgePullRequestClosed(ctx, repoID, ev.Number, ev.Merged, ev.Actor); handled || err != nil {
 			return err
 		}
 		return e.pullRequestClosed(ctx, repoID, ev.Number, ev.Merged, ev.Actor)

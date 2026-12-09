@@ -186,6 +186,18 @@ type CurationPR struct {
 	HeadSHA string `json:"head_sha,omitempty"`
 }
 
+// CurationClaim is an approval at work on a git-mode proposal: kōjō writes
+// to the forge for an approval only while it holds the proposal's claim
+// (core's curate_claim.go). Token tells the approval that wrote it from
+// any other; BaseSHA is the default branch's head the approval branches
+// from, once it has read it.
+type CurationClaim struct {
+	By      string    `json:"by"`
+	Token   string    `json:"token"`
+	At      time.Time `json:"at"`
+	BaseSHA string    `json:"base_sha,omitempty"`
+}
+
 // Curation is a curator's proposal for one scope's team memory: the record
 // of the whole pass, from the moment it is queued to a person's decision.
 type Curation struct {
@@ -219,13 +231,20 @@ type Curation struct {
 	Operations []CurationOp `json:"operations,omitempty"`
 	// BaseSHA and BaseFiles are the default branch's commit and
 	// .factory/memory files a git-mode proposal was written against.
-	BaseSHA     string            `json:"base_sha,omitempty"`
-	BaseFiles   map[string]string `json:"base_files,omitempty"`
-	PullRequest *CurationPR       `json:"pull_request,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
-	ReadyAt     time.Time         `json:"ready_at,omitzero"`
-	ClosedAt    time.Time         `json:"closed_at,omitzero"`
+	BaseSHA   string            `json:"base_sha,omitempty"`
+	BaseFiles map[string]string `json:"base_files,omitempty"`
+	// Approving is the claim of an approval at work, while the proposal is
+	// ready; a decision clears it.
+	Approving *CurationClaim `json:"approving,omitempty"`
+	// PullRequest is a git-mode proposal's pull request. While the
+	// proposal is ready it is what an approval that did not finish
+	// recorded: the branch and kōjō's head on it, and the number once the
+	// pull request opened.
+	PullRequest *CurationPR `json:"pull_request,omitempty"`
+	CreatedAt   time.Time   `json:"created_at"`
+	UpdatedAt   time.Time   `json:"updated_at"`
+	ReadyAt     time.Time   `json:"ready_at,omitzero"`
+	ClosedAt    time.Time   `json:"closed_at,omitzero"`
 }
 
 // CurationFilter narrows ListCurations.

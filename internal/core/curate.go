@@ -324,6 +324,7 @@ func (e *Engine) reapCurations(ctx context.Context, scope string, now time.Time)
 			}
 			if done {
 				e.auditCuration(ctx, "", closed.SessionID, "knowledge.curate.expire", closed, map[string]any{"ready_at": from})
+				e.knowledgeEnded(ctx, closed, "expired")
 			}
 			list[i] = *closed
 		}
@@ -394,7 +395,9 @@ func (e *Engine) moveCuration(ctx context.Context, id, was, status string, fill 
 			fill(c)
 		}
 		if !store.CurationOpen(status) {
-			c.ClosedAt = e.now().UTC()
+			// A closed proposal is nobody's to approve: an approval at
+			// work finds its claim gone and stops.
+			c.ClosedAt, c.Approving = e.now().UTC(), nil
 		}
 		moved = true
 		return true

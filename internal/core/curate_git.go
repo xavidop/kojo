@@ -140,8 +140,9 @@ func knowledgeSize(files map[string]string) int {
 
 // checkFiles checks the file operations of a proposal in git mode against
 // base, the files it was written against, in their order: a path under
-// .factory/memory (memoryPathWhy); one operation per path; at most
-// skills.MaxMemoryFiles of them; a file's content of 1 byte to
+// .factory/memory (memoryPathWhy); one operation per path; a file a forge
+// can hold beside the directory's and the kept operations' (pathClash);
+// at most skills.MaxMemoryFiles of them; a file's content of 1 byte to
 // skills.MaxMemoryFile, which changes the file; a remove_file of a file the
 // directory has. An operation that fails is dropped. Then the directory the
 // operations leave must be within skills.MaxKnowledge of knowledge
@@ -167,6 +168,10 @@ func checkFiles(base map[string]string, ops []store.CurationOp) (kept []store.Cu
 		}
 		if changed[op.Path] {
 			drop(op, "another operation of the proposal changes the same file")
+			continue
+		}
+		if why := pathClash(op, base, kept); why != "" {
+			drop(op, why)
 			continue
 		}
 		if len(changed) == skills.MaxMemoryFiles {
@@ -228,6 +233,36 @@ func checkFiles(base map[string]string, ops []store.CurationOp) (kept []store.Cu
 	return out, dropped
 }
 
+// pathClash says why a forge cannot write the file of op beside the files
+// of base and of the operations kept so far, or "" when it can: one of
+// them is a directory of its path, its path is a directory of one of them,
+// or one differs from it only in case (a checkout that does not tell case
+// apart holds one of the two). Removing the file in the way in the same
+// proposal does not make room, since not every forge writes a removal and
+// a file in its place in one commit. A remove_file passes: it takes a
+// clash away.
+func pathClash(op store.CurationOp, base map[string]string, kept []store.CurationOp) string {
+	if op.Op != store.OpFile {
+		return ""
+	}
+	names := slices.Sorted(maps.Keys(base))
+	for _, k := range kept {
+		if k.Op == store.OpFile || k.Op == store.OpRemoveFile {
+			names = append(names, k.Path)
+		}
+	}
+	p := op.Path
+	switch {
+	case slices.ContainsFunc(names, func(q string) bool { return strings.HasPrefix(p, q+"/") }):
+		return "a file of .factory/memory or of another operation is in its path, so a forge cannot write it (removing that file in the same proposal does not make room)"
+	case slices.ContainsFunc(names, func(q string) bool { return strings.HasPrefix(q, p+"/") }):
+		return "it names a directory of .factory/memory or of another operation, so a forge cannot write it (removing a file there in the same proposal does not make room)"
+	case slices.ContainsFunc(names, func(q string) bool { return q != p && strings.EqualFold(q, p) }):
+		return "another file of .factory/memory or of another operation has the same name in another case"
+	}
+	return ""
+}
+
 // noteFile is the file a note on a source is in a repository that keeps
 // its knowledge in git.
 func noteFile(server string) string { return skills.SourceNotesDir + "/" + server + ".md" }
@@ -286,13 +321,23 @@ func approvedOps(ops []store.CurationOp) []store.CurationOp {
 }
 
 // openKnowledgePR opens the pull request of an approval of c that chose
-// the operations chosen, or brings an earlier attempt's branch and pull
-// request to this selection (an approval that failed after a forge write
-// leaves the proposal ready). It refuses (ErrFactoryConflict) when a file
-// a chosen operation writes or removes changed on the default branch since
-// the proposal was written, and writes nothing then. A forge that fails to
-// answer is ErrFactoryUnavailable; the forge's words go to the log.
-func (e *Engine) openKnowledgePR(ctx context.Context, c *store.Curation, chosen []store.CurationOp, by string) (*store.CurationPR, error) {
+// the operations chosen, or brings what an earlier approval left (an
+// approval that failed after a forge write leaves the proposal ready) to
+// this selection. The approval holds the proposal's claim cl, and records
+// there what it writes: the branch once created, kōjō's head after each
+// commit, the pull request's number once opened (curate_claim.go). Every
+// commit is pinned to the head kōjō recorded, or to the base head for the
+// first one, so a branch with commits kōjō did not make is refused
+// (ErrFactoryConflict) before anything is written on it, as is a pull
+// request whose head is not the one recorded.
+//
+// Before writing it refuses (ErrFactoryConflict) a chosen operation on a
+// file that changed on the default branch since the proposal was written,
+// or that kōjō does not read whole, and (ErrRejected) a choice that leaves
+// .factory/memory over the knowledge sessions are given (knowledgeWant).
+// A forge that fails to answer is ErrFactoryUnavailable; the forge's
+// words go to the log.
+func (e *Engine) openKnowledgePR(ctx context.Context, cl *claim, c *store.Curation, chosen []store.CurationOp, by string) (*store.CurationPR, error) {
 	repoID := scopeRepo(c.Scope)
 	src, err := e.factorySource(ctx, repoID)
 	if err != nil {
@@ -301,9 +346,142 @@ func (e *Engine) openKnowledgePR(ctx context.Context, c *store.Curation, chosen 
 	if src == nil {
 		return nil, fmt.Errorf("%w: kōjō cannot read %s on its forge, so the proposal's pull request cannot be opened", ErrRejected, repoID)
 	}
-	// want is, for every path a file operation of the proposal names, the
-	// state the branch must have: the operation's when it is chosen, the
-	// default branch's now when it is not; nil is absent.
+	want, err := e.knowledgeWant(ctx, src, c, chosen)
+	if err != nil {
+		return nil, err
+	}
+	// The head the branch is made from: what a claim this one took over
+	// read, else the default branch's head now. It is on the claim before
+	// the first write.
+	base := cl.c.Approving.BaseSHA
+	if base == "" {
+		base = src.layer.SHA
+		if err := cl.base(ctx, base); err != nil {
+			return nil, err
+		}
+	}
+	branch := knowledgeBranch + c.ID
+	rec := cl.c.PullRequest
+	if rec != nil && rec.Branch != branch {
+		rec = nil
+	}
+	expected := base
+	if rec != nil && rec.HeadSHA != "" {
+		expected = rec.HeadSHA
+	}
+	foreign := fmt.Errorf("%w: the branch %s has commits kōjō did not make: delete it and approve again", ErrFactoryConflict, branch)
+	message := knowledgeCommit + "\n\nThe operations of kōjō's curator proposal " + c.ID + " approved in kōjō."
+	body := e.knowledgeDescription(c, chosen, by)
+
+	pr, err := e.knowledgePR(ctx, src, branch, rec)
+	if err != nil {
+		return nil, err
+	}
+	if pr != nil && pr.HeadSHA != "" && pr.HeadSHA != expected {
+		e.Log.Warn("knowledge: the proposal's pull request is not at the head kōjō recorded", "curation", c.ID, "pr", pr.Number,
+			"head", pr.HeadSHA, "recorded", expected)
+		return nil, foreign
+	}
+	created := false
+	if pr == nil {
+		if err := src.f.CreateBranch(ctx, src.repo, branch, base); err != nil {
+			// The branch of an earlier attempt, someone else's, or a forge
+			// that is down: the pinned commit below, or the head of the
+			// pull request opened, tells which.
+			e.Log.Info("knowledge: did not create the proposal's branch", "repo", repoID, "branch", branch, "err", err)
+		} else {
+			created, expected, rec = true, base, nil
+			if err := cl.record(ctx, store.CurationPR{Branch: branch, HeadSHA: base}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// The changes: on a branch made now, the chosen files; on one that was
+	// there, whatever differs from this selection on the branch as it is,
+	// so a commit someone else made on one of these files makes a change
+	// that the pin below refuses before anything is written.
+	var changes []forge.FileChange
+	for _, p := range slices.Sorted(maps.Keys(want)) {
+		if created {
+			if slices.ContainsFunc(chosen, func(op store.CurationOp) bool { return op.Path == p && op.Op != store.OpRetire }) {
+				changes = append(changes, memoryChange(p, want[p]))
+			}
+			continue
+		}
+		has, err := e.memoryFile(ctx, src, branch, p)
+		if err != nil {
+			return nil, err
+		}
+		if (has == nil) != (want[p] == nil) || (has != nil && *has != *want[p]) {
+			changes = append(changes, memoryChange(p, want[p]))
+		}
+	}
+	committed := false
+	switch {
+	case len(changes) > 0:
+		head, err := src.f.CommitFiles(forge.WithExpectedHead(ctx, expected), src.repo, branch, message, changes)
+		if errors.Is(err, forge.ErrHeadMoved) {
+			e.Log.Warn("knowledge: the proposal's branch is not at the head kōjō recorded", "curation", c.ID, "branch", branch,
+				"recorded", expected, "err", err)
+			return nil, foreign
+		}
+		if err != nil {
+			return nil, e.writeFailed(repoID, "commit", err)
+		}
+		expected, committed = head, true
+		next := store.CurationPR{Branch: branch, HeadSHA: head}
+		if pr != nil {
+			next.Number, next.URL = pr.Number, pr.HTMLURL
+		}
+		if err := cl.record(ctx, next); err != nil {
+			return nil, err
+		}
+	case !created && rec == nil && pr == nil:
+		// A branch kōjō did not record, already as this selection wants
+		// it, can only have been made by someone else.
+		return nil, foreign
+	}
+	switch {
+	case pr == nil:
+		opened, err := src.f.OpenPR(ctx, src.repo, forge.PRRequest{Head: branch, Base: src.info.DefaultBranch, Title: knowledgeTitle, Body: body})
+		if err != nil {
+			return nil, e.writeFailed(repoID, "open pull request", err)
+		}
+		if err := cl.record(ctx, store.CurationPR{Number: opened.Number, URL: opened.HTMLURL, Branch: branch, HeadSHA: expected}); err != nil {
+			return nil, err
+		}
+		if opened.HeadSHA != "" && opened.HeadSHA != expected {
+			// Someone else's commit is on the branch, though none of the
+			// files kōjō writes changed: the pull request says kōjō does
+			// not stand behind it.
+			e.Log.Warn("knowledge: the proposal's pull request opened at a head kōjō did not make", "curation", c.ID, "pr", opened.Number,
+				"head", opened.HeadSHA, "recorded", expected)
+			if err := src.f.UpdatePR(ctx, src.repo, opened.Number, "", e.knowledgeDisowned(c, branch)); err != nil {
+				e.Log.Warn("knowledge: could not say on the pull request that kōjō does not stand behind it", "curation", c.ID,
+					"pr", opened.Number, "err", err)
+			}
+			return nil, foreign
+		}
+		pr = opened
+	case committed || pr.Body != body:
+		if err := src.f.UpdatePR(ctx, src.repo, pr.Number, "", body); err != nil {
+			return nil, e.writeFailed(repoID, "update pull request", err)
+		}
+	}
+	return &store.CurationPR{Number: pr.Number, URL: pr.HTMLURL, Branch: branch, HeadSHA: expected}, nil
+}
+
+// knowledgeWant is, for every path a file operation of c names, the state
+// the proposal's branch must have: the chosen operation's when one is
+// chosen, the default branch's now when none is; nil is absent. It refuses
+// (ErrFactoryConflict) a chosen operation on a file that changed on the
+// default branch since the proposal was written, or that kōjō does not
+// read whole (a file past what the resolver reads, which the pass was not
+// shown), and (ErrRejected) a choice with a file that leaves
+// .factory/memory, as the resolver reads it now, over the knowledge
+// sessions are given: an approval that leaves out the removals that made
+// room.
+func (e *Engine) knowledgeWant(ctx context.Context, src *factorySource, c *store.Curation, chosen []store.CurationOp) (map[string]*string, error) {
 	want := map[string]*string{}
 	for _, op := range chosen {
 		switch op.Op {
@@ -319,10 +497,33 @@ func (e *Engine) openKnowledgePR(ctx context.Context, c *store.Curation, chosen 
 			return nil, err
 		}
 		was, had := c.BaseFiles[p]
-		if (now != nil) != had || (now != nil && *now != was) {
-			return nil, fmt.Errorf("%w: %s changed on the default branch since the proposal was written: approve without the operations on it, or reject the proposal",
+		if (now != nil) == had && (now == nil || *now == was) {
+			continue
+		}
+		if read, has := src.layer.MemoryFiles[p]; has == had && read == was {
+			// The file is as the resolver read it then, which is not what
+			// it holds.
+			return nil, fmt.Errorf("%w: %s is not read whole by kōjō (.factory/memory is over 24 KiB): a proposal cannot change it; approve without the operations on it, or reject the proposal",
 				ErrFactoryConflict, p)
 		}
+		return nil, fmt.Errorf("%w: %s changed on the default branch since the proposal was written: approve without the operations on it, or reject the proposal",
+			ErrFactoryConflict, p)
+	}
+	files := maps.Clone(src.layer.MemoryFiles)
+	if files == nil {
+		files = map[string]string{}
+	}
+	writes := false
+	for p, content := range want {
+		if content == nil {
+			delete(files, p)
+			continue
+		}
+		files[p], writes = *content, true
+	}
+	if writes && knowledgeSize(files) > skills.MaxKnowledge {
+		return nil, fmt.Errorf("%w: the operations chosen leave .factory/memory over 24 KiB, more than sessions are given: choose the removals too, or fewer files",
+			ErrRejected)
 	}
 	for _, op := range c.Operations {
 		if _, ok := want[op.Path]; ok || (op.Op != store.OpFile && op.Op != store.OpRemoveFile) {
@@ -334,66 +535,57 @@ func (e *Engine) openKnowledgePR(ctx context.Context, c *store.Curation, chosen 
 		}
 		want[op.Path] = now
 	}
+	return want, nil
+}
 
-	branch := knowledgeBranch + c.ID
-	message := knowledgeCommit + "\n\nThe operations of kōjō's curator proposal " + c.ID + " approved in kōjō."
-	body := e.knowledgeDescription(c, chosen, by)
-	pr, err := e.knowledgePR(ctx, src, branch)
+// knowledgeEnded says on the pull request an approval of c left open, when
+// c ended without being approved (how: "was rejected", "expired"), that the
+// proposal ended and the pull request is to be closed, not merged: an
+// approval that failed after opening it leaves the proposal ready with its
+// pull request open. The pull request is the one recorded by its number,
+// else kōjō's open one on the proposal's branch. The forge's failures are
+// logged: they undo nothing.
+func (e *Engine) knowledgeEnded(ctx context.Context, c *store.Curation, how string) {
+	if !c.Git || c.PullRequest == nil || c.PullRequest.Branch == "" {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	repoID := scopeRepo(c.Scope)
+	repo, err := skills.ParseRepoID(repoID)
 	if err != nil {
-		return nil, err
+		return
 	}
-	head, created := "", false
-	if pr == nil {
-		if err := src.f.CreateBranch(ctx, src.repo, branch, src.layer.SHA); err != nil {
-			// The branch of an earlier attempt, or a forge that is down,
-			// which the reads below find.
-			e.Log.Warn("knowledge: could not create the proposal's branch", "repo", repoID, "branch", branch, "err", err)
-		} else {
-			created = true
-			var changes []forge.FileChange
-			for _, p := range slices.Sorted(maps.Keys(want)) {
-				if slices.ContainsFunc(chosen, func(op store.CurationOp) bool { return op.Path == p && op.Op != store.OpRetire }) {
-					changes = append(changes, memoryChange(p, want[p]))
-				}
-			}
-			if head, err = src.f.CommitFiles(forge.WithExpectedHead(ctx, src.layer.SHA), src.repo, branch, message, changes); err != nil {
-				return nil, e.writeFailed(repoID, "commit", err)
-			}
-		}
+	f, ok := e.Forges[repo.Forge]
+	if !ok {
+		return
 	}
-	committed := false
-	if !created {
-		// Bring the branch to this selection: only what differs.
-		var changes []forge.FileChange
-		for _, p := range slices.Sorted(maps.Keys(want)) {
-			has, err := e.memoryFile(ctx, src, branch, p)
-			if err != nil {
-				return nil, err
-			}
-			if (has == nil) != (want[p] == nil) || (has != nil && *has != *want[p]) {
-				changes = append(changes, memoryChange(p, want[p]))
-			}
-		}
-		if len(changes) > 0 {
-			if head, err = src.f.CommitFiles(ctx, src.repo, branch, message, changes); err != nil {
-				return nil, e.writeFailed(repoID, "commit", err)
-			}
-			committed = true
-		}
-	}
-	switch {
-	case pr == nil:
-		opened, err := src.f.OpenPR(ctx, src.repo, forge.PRRequest{Head: branch, Base: src.info.DefaultBranch, Title: knowledgeTitle, Body: body})
+	src := &factorySource{id: repoID, repo: repo, f: f}
+	pr, err := e.knowledgePR(ctx, src, c.PullRequest.Branch, c.PullRequest)
+	if err != nil || pr == nil {
 		if err != nil {
-			return nil, e.writeFailed(repoID, "open pull request", err)
+			e.Log.Warn("knowledge: could not find the pull request of a proposal that ended", "curation", c.ID, "err", err)
 		}
-		pr = opened
-	case committed:
-		if err := src.f.UpdatePR(ctx, src.repo, pr.Number, "", body); err != nil {
-			return nil, e.writeFailed(repoID, "update pull request", err)
-		}
+		return
 	}
-	return &store.CurationPR{Number: pr.Number, URL: pr.HTMLURL, Branch: branch, HeadSHA: cmp.Or(head, pr.HeadSHA)}, nil
+	body := fmt.Sprintf("kōjō's curator proposal %s %s before an approval in kōjō finished, so nothing of it is applied: close this pull request, do not merge it.",
+		c.ID, how)
+	if _, err := f.Comment(ctx, repo, pr.Number, body); err != nil {
+		e.Log.Warn("knowledge: could not comment on the pull request of a proposal that ended", "curation", c.ID, "pr", pr.Number, "err", err)
+	}
+}
+
+// knowledgeDisowned is the description of a pull request kōjō opened on a
+// branch that has commits it did not make.
+func (e *Engine) knowledgeDisowned(c *store.Curation, branch string) string {
+	var b strings.Builder
+	b.WriteString(knowledgeMarker + "\n")
+	fmt.Fprintf(&b, "kōjō opened this pull request for its curator's proposal %s, but the branch `%s` has commits kōjō did not make, "+
+		"so kōjō does not stand behind this pull request: close it without merging, delete the branch, and approve the proposal again in kōjō.\n",
+		c.ID, branch)
+	if u := e.curationURL(c); u != "" {
+		fmt.Fprintf(&b, "\nThe proposal: %s\n", u)
+	}
+	return b.String()
 }
 
 // memoryChange writes a file of .factory/memory, or removes it when
@@ -419,9 +611,25 @@ func (e *Engine) memoryFile(ctx context.Context, src *factorySource, ref, p stri
 	return &s, nil
 }
 
-// knowledgePR is kōjō's open pull request whose head is branch, or nil
-// (botPullRequests: among the 200 most recently updated).
-func (e *Engine) knowledgePR(ctx context.Context, src *factorySource, branch string) (*forge.PullRequest, error) {
+// knowledgePR is the open pull request of the proposal's branch: the one
+// an earlier approval recorded, read by its number, or, when no number was
+// recorded, kōjō's open pull request whose head is branch
+// (botPullRequests: among the 200 most recently updated). It is nil when
+// there is none.
+func (e *Engine) knowledgePR(ctx context.Context, src *factorySource, branch string, rec *store.CurationPR) (*forge.PullRequest, error) {
+	if rec != nil && rec.Number > 0 {
+		pr, err := src.f.GetPR(ctx, src.repo, rec.Number)
+		if errors.Is(err, forge.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, e.unavailable(src.id, "read pull request", err)
+		}
+		if pr.State != forge.PROpen || pr.Merged || pr.Head != branch {
+			return nil, nil
+		}
+		return pr, nil
+	}
 	prs, err := e.botPullRequests(ctx, src)
 	if err != nil {
 		return nil, err
@@ -500,18 +708,25 @@ func knowledgeOpLine(op store.CurationOp) string {
 }
 
 // knowledgePullRequestClosed takes the event of a pull request of repoID
-// that closed: when it is the pull request of the scope's approved
-// proposal, its merge applies the proposal and its closing unmerged
-// rejects it (closeKnowledge), and handled is true.
-func (e *Engine) knowledgePullRequestClosed(ctx context.Context, repoID string, number int, merged bool) (bool, error) {
-	list, err := e.Store.ListCurations(ctx, store.CurationFilter{Scope: store.RepoScope(repoID), Status: store.CurationApproved})
+// that closed, by actor when the event names who closed it: when it is the
+// pull request of one of the scope's proposals (among its newest 200),
+// handled is true. The approved proposal's merge applies it and its
+// closing unmerged rejects it (closeKnowledge); for a proposal decided
+// since (the event delivered again), or one whose approval did not finish,
+// the event changes nothing.
+func (e *Engine) knowledgePullRequestClosed(ctx context.Context, repoID string, number int, merged bool, actor string) (bool, error) {
+	list, err := e.Store.ListCurations(ctx, store.CurationFilter{Scope: store.RepoScope(repoID), Limit: 200})
 	if err != nil {
 		return false, err
 	}
 	for i := range list {
-		if pr := list[i].PullRequest; pr != nil && pr.Number == number {
-			return true, e.closeKnowledge(ctx, list[i].ID, merged)
+		if pr := list[i].PullRequest; pr == nil || pr.Number != number {
+			continue
 		}
+		if list[i].Status != store.CurationApproved {
+			return true, nil
+		}
+		return true, e.closeKnowledge(ctx, list[i].ID, merged, actor)
 	}
 	return false, nil
 }
@@ -546,7 +761,7 @@ func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 		if !merged && pr.State != forge.PRClosed {
 			continue
 		}
-		if err := e.closeKnowledge(ctx, c.ID, merged); err != nil {
+		if err := e.closeKnowledge(ctx, c.ID, merged, ""); err != nil {
 			e.Log.Warn("knowledge: could not close a proposal whose pull request closed", "curation", c.ID, "err", err)
 		}
 	}
@@ -558,8 +773,9 @@ func (e *Engine) reconcileKnowledgePRs(ctx context.Context) {
 // memory gone or retired since is left out), the flags they cite used, the
 // working set reviewed; the proposal is applied, or partly applied when an
 // operation was declined at approval. Closed unmerged, it is rejected and
-// nothing else changes. A proposal no longer approved is left alone.
-func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool) error {
+// nothing else changes. A proposal no longer approved is left alone. actor
+// is who merged it, when the event says.
+func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool, actor string) error {
 	ctx = context.WithoutCancel(ctx)
 	if !merged {
 		// The operations that waited for the pull request are declined
@@ -606,7 +822,7 @@ func (e *Engine) closeKnowledge(ctx context.Context, id string, merged bool) err
 		if err != nil {
 			return fmt.Errorf("apply the merged proposal: %w", err)
 		}
-		e.merged(ctx, c, out, a)
+		e.merged(ctx, c, out, a, actor)
 		return nil
 	}
 }
@@ -617,7 +833,11 @@ func isPullRequestOp(op store.CurationOp) bool {
 	return op.Op == store.OpFile || op.Op == store.OpRemoveFile || op.Op == store.OpRetire
 }
 
-// planMerge builds the decision a merged pull request makes on c.
+// planMerge builds the decision a merged pull request makes on c. A
+// retire folded into a file retires its memories only when the file is on
+// the default branch after the merge, with content (mergedFiles);
+// otherwise it is declined with a note and the proposal is partly
+// applied.
 func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.CurationApply, error) {
 	repo := scopeRepo(c.Scope)
 	a := store.CurationApply{ID: c.ID, Version: c.Version, Status: store.CurationApplied, At: e.now().UTC()}
@@ -643,6 +863,10 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 		return m, nil
 	}
 	live := func(m *store.Memory) bool { return m != nil && !m.Retired() && m.Person == "" && m.Repo == repo }
+	present, err := e.mergedFiles(ctx, c)
+	if err != nil {
+		return a, err
+	}
 	retiring := map[string]bool{}
 	ops := slices.Clone(c.Operations)
 	for i := range ops {
@@ -651,6 +875,13 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 			if op.Decision != store.OpApplied {
 				a.Status = store.CurationPartlyApplied
 			}
+			continue
+		}
+		if op.Op == store.OpRetire && op.Path != "" && !present[op.Path] {
+			// The pull request lost the file before it merged: the
+			// memories folded into it stay.
+			op.Decision, op.Note = store.OpDeclined, op.Path+" was not in what merged"
+			a.Status = store.CurationPartlyApplied
 			continue
 		}
 		op.Decision = store.OpApplied
@@ -690,16 +921,65 @@ func (e *Engine) planMerge(ctx context.Context, c *store.Curation) (store.Curati
 	return a, nil
 }
 
+// mergedFiles says, for each path a retire of c that waits for the pull
+// request folds its memories into, whether the default branch has that
+// file with content after the merge: one read per path. A forge that
+// cannot be read is an error, which the next event or tick tries again.
+func (e *Engine) mergedFiles(ctx context.Context, c *store.Curation) (map[string]bool, error) {
+	var paths []string
+	for _, op := range c.Operations {
+		if op.Decision == store.OpApproved && op.Op == store.OpRetire && op.Path != "" && !slices.Contains(paths, op.Path) {
+			paths = append(paths, op.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	repoID := scopeRepo(c.Scope)
+	repo, err := skills.ParseRepoID(repoID)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := e.Forges[repo.Forge]
+	if !ok {
+		return nil, fmt.Errorf("read the merged files of %s: its forge is not configured", repoID)
+	}
+	info, err := f.GetRepo(ctx, repo)
+	if err != nil {
+		return nil, fmt.Errorf("read %s after the merge: %w", repoID, err)
+	}
+	ref := cmp.Or(info.HeadSHA, info.DefaultBranch)
+	present := map[string]bool{}
+	for _, p := range paths {
+		b, err := f.GetFile(ctx, repo, ref, skills.MemoryDir+"/"+p)
+		if errors.Is(err, forge.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s after the merge: %w", p, err)
+		}
+		present[p] = strings.TrimSpace(string(b)) != ""
+	}
+	return present, nil
+}
+
 // merged records a merge the store wrote: the audit entries and the
-// metrics.
-func (e *Engine) merged(ctx context.Context, before, c *store.Curation, a store.CurationApply) {
+// metrics, with the retires declined because their file was not in what
+// merged. by is who merged the pull request, when the event said.
+func (e *Engine) merged(ctx context.Context, before, c *store.Curation, a store.CurationApply, by string) {
 	number := 0
 	if c.PullRequest != nil {
 		number = c.PullRequest.Number
 	}
-	var applied []map[string]string
+	var applied, declined []map[string]string
 	for i, op := range c.Operations {
 		if before.Operations[i].Decision != store.OpApproved {
+			continue
+		}
+		if op.Decision != store.OpApplied {
+			// A retire whose file was not in what merged.
+			declined = append(declined, map[string]string{"id": op.ID, "op": op.Op})
+			e.Metrics.curationOps(op.Op, store.OpDeclined)
 			continue
 		}
 		applied = append(applied, map[string]string{"id": op.ID, "op": op.Op})
@@ -718,7 +998,14 @@ func (e *Engine) merged(ctx context.Context, before, c *store.Curation, a store.
 		e.auditCuration(ctx, c.DecidedBy, "", "memory.curate", c, detail)
 		e.Metrics.curationOps(op.Op, store.OpApplied)
 	}
-	e.auditCuration(ctx, "", "", "knowledge.curate.merge", c, map[string]any{"pull_request": number, "operations": nonNilOps(applied)})
+	detail := map[string]any{"pull_request": number, "operations": nonNilOps(applied)}
+	if len(declined) > 0 {
+		detail["declined"] = declined
+	}
+	if by != "" {
+		detail["merged_by"] = by
+	}
+	e.auditCuration(ctx, "", "", "knowledge.curate.merge", c, detail)
 	e.Metrics.curationOutcome(c.Status)
 }
 

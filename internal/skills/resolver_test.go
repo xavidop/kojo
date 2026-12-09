@@ -319,7 +319,15 @@ func TestMemoryFilesAreWhatTheKnowledgeWasBuiltFrom(t *testing.T) {
 	assert.LessOrEqual(t, len(set.MemoryFiles["zz-huge.md"]), skills.MaxKnowledge+len("\n[truncated]"), "a file is bounded as the knowledge is")
 	assert.NotContains(t, set.MemoryFiles, "zzz-past-cutoff.md", "a file past the knowledge's cutoff is not read")
 	assert.Equal(t, set.Knowledge, skills.KnowledgeText(set.MemoryFiles, ""), "the knowledge is the files' text, byte for byte")
-	assert.Contains(t, set.Knowledge, "## sources/linear.md")
+	// The text the resolver gave before MemoryFiles existed: each file read,
+	// in order, trimmed under its header, cut at MaxKnowledge.
+	head := "## conventions.md\n\nWrap errors with %w.\n\n" +
+		"## deploy/staging.md\n\nStaging deploys on merge.\n\n" +
+		"## sources/linear.md\n\nTeam keys: ENG, OPS.\n\n" +
+		"## zz-huge.md\n\n"
+	want := head + strings.Repeat("x", skills.MaxKnowledge-len(head)) + "\n[truncated]"
+	assert.Len(t, set.Knowledge, 24588)
+	assert.Equal(t, want, set.Knowledge)
 
 	without := skills.KnowledgeText(set.MemoryFiles, skills.SourceNotesDir)
 	assert.NotContains(t, without, "sources/linear.md")

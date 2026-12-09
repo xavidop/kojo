@@ -75,7 +75,10 @@ type Fake struct {
 	repos    map[string]*repo
 	calls    []Call
 	failures map[string]error
-	tokens   int
+	// counts are the forge.Forge calls by method, failed ones included
+	// (failure, Tally), since New or ResetCalls.
+	counts map[string]int
+	tokens int
 }
 
 // repo is the state of one repository.
@@ -143,6 +146,7 @@ func New(name string) *Fake {
 		now:      time.Now,
 		repos:    map[string]*repo{},
 		failures: map[string]error{},
+		counts:   map[string]int{},
 	}
 }
 
@@ -540,11 +544,36 @@ func (f *Fake) Calls() []Call {
 	return slices.Clone(f.calls)
 }
 
-// ResetCalls forgets the recorded calls. The forge's state stays.
+// ResetCalls forgets the recorded calls and the call counts. The forge's
+// state stays.
 func (f *Fake) ResetCalls() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = nil
+	f.counts = map[string]int{}
+}
+
+// CallCount is how many times the forge.Forge method was called, reads and
+// failed calls included; "" counts every method. Name is not counted.
+func (f *Fake) CallCount(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if method != "" {
+		return f.counts[method]
+	}
+	n := 0
+	for _, c := range f.counts {
+		n += c
+	}
+	return n
+}
+
+// Tally counts a call of the forge.Forge method that a wrapper of the Fake
+// answered itself, so CallCount sees every call made through it.
+func (f *Fake) Tally(method string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counts[method]++
 }
 
 // Branch returns the commit a branch points at.
@@ -599,8 +628,10 @@ func (f *Fake) repo(id forge.Repo) (*repo, error) {
 	return r, nil
 }
 
-// failure returns the error SetError planted for method.
+// failure counts a call of method and returns the error SetError planted
+// for it. The caller holds f.mu.
 func (f *Fake) failure(method string) error {
+	f.counts[method]++
 	return f.failures[method]
 }
 

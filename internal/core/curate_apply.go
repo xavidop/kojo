@@ -65,16 +65,19 @@ type CurationSelection struct {
 // chooses, as by decides them. In a repository that keeps its knowledge in
 // git, a choice with a file operation is approved instead: its files,
 // removals and retires wait for the pull request openKnowledgePR opens
-// (ErrFactoryConflict when a file changed on the default branch since,
-// ErrFactoryUnavailable when the forge fails, the proposal left ready),
-// and its dismiss and for_people operations apply now. It refuses (ErrRejected) a proposal that is
-// not ready, a selection that names no operation or one the proposal does
+// (ErrFactoryConflict when a file changed on the default branch since or
+// the branch has commits kōjō did not make, ErrFactoryUnavailable when the
+// forge fails, the proposal left ready), and its dismiss and for_people
+// operations apply now. It refuses (ErrRejected) a proposal that is not
+// ready, a selection that names no operation or one the proposal does
 // not have, an edit it cannot take, and a proposal of a scope the curator
 // no longer runs for: one whose curator was turned off since, or whose
 // repository was disabled or removed (such a proposal can still be
 // rejected, and expires). It returns store.ErrConflict, with nothing
 // changed, when nothing chosen can be applied any more, and when the
-// proposal was decided by someone else in the meantime.
+// proposal was decided by someone else in the meantime. In git mode it
+// also returns store.ErrConflict, having called no forge method, while
+// another approval holds the proposal (curate_claim.go).
 func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel CurationSelection) (*store.Curation, error) {
 	e.init()
 	ctx = context.WithoutCancel(ctx)
@@ -82,6 +85,24 @@ func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel Curatio
 	if by == "" {
 		return nil, fmt.Errorf("%w: an approval names the person who makes it", ErrRejected)
 	}
+	unlock, err := e.curations.Lock(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var cl *claim
+	out, err := e.approve(ctx, id, by, sel, store.NewID("apv"), &cl)
+	if err != nil && cl != nil {
+		// A failed approval gives the proposal back; what it recorded of
+		// the forge stays for the next one.
+		cl.release(ctx)
+	}
+	return out, err
+}
+
+// approve is ApproveCuration's work. An approval in git mode claims the
+// proposal as token (curate_claim.go) and leaves its claim in *cl.
+func (e *Engine) approve(ctx context.Context, id, by string, sel CurationSelection, token string, cl **claim) (*store.Curation, error) {
 	for try := 0; ; try++ {
 		c, err := e.Store.GetCuration(ctx, id)
 		if err != nil {
@@ -94,6 +115,9 @@ func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel Curatio
 			}
 			return nil, notReady(c)
 		}
+		// read is the proposal as it is stored, which a claim writes:
+		// edits are stored only with the decision.
+		read := cloneCuration(c)
 		chosen, err := chosenOps(c, sel)
 		if err != nil {
 			return nil, err
@@ -112,10 +136,17 @@ func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel Curatio
 		if a.Status == store.CurationApproved {
 			// Knowledge in git: the files go into one pull request, opened
 			// before the store records the approval, so a forge that fails
-			// leaves the proposal ready (curate_git.go).
-			if a.PullRequest, err = e.openKnowledgePR(ctx, c, approvedOps(a.Operations), by); err != nil {
+			// leaves the proposal ready (curate_git.go). Only the approval
+			// that holds the proposal's claim writes to the forge.
+			held, err := e.claimCuration(ctx, read, by, token)
+			if err != nil {
 				return nil, err
 			}
+			*cl = held
+			if a.PullRequest, err = e.openKnowledgePR(ctx, *cl, c, approvedOps(a.Operations), by); err != nil {
+				return nil, err
+			}
+			a.Version = (*cl).c.Version
 		}
 		out, err := e.Store.ApplyCuration(ctx, a)
 		if errors.Is(err, store.ErrConflict) && try == 0 {
@@ -652,6 +683,11 @@ func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*st
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := e.curations.Lock(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	c, err := e.Store.GetCuration(ctx, id)
 	if err != nil {
 		return nil, err
@@ -679,6 +715,7 @@ func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*st
 		e.Metrics.curationOps(op.Op, store.OpDeclined)
 	}
 	e.auditCuration(ctx, by, "", "knowledge.curate.reject", out, map[string]any{"operations": ops})
+	e.knowledgeEnded(ctx, out, "was rejected")
 	return out, nil
 }
 
