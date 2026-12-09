@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -95,9 +96,12 @@ type workingSet struct {
 	// newest first; Notes the scope's notes on its sources.
 	Lessons, Notes []store.Memory
 	Servers        []curateServer
-	// Files are a repository's .factory/memory files by path; nil when
-	// they were not read.
-	Files map[string]string
+	// Files are a repository's .factory/memory files by path, as the
+	// default branch had them at FilesSHA; nil when they were not read
+	// (the organization's pass, no forge has the repository, or the forge
+	// failed to answer).
+	Files    map[string]string
+	FilesSHA string
 	// Evidence are the references a proposal cites: F<n> for the flags,
 	// M<n> the memories, L<n> the lessons and N<n> the notes, in that
 	// order.
@@ -173,6 +177,22 @@ func (e *Engine) curateSet(ctx context.Context, scope string, last time.Time, sn
 			ws.Servers = append(ws.Servers, curateServer{Name: name, URL: s.URL != "", Tools: slices.Clone(s.Tools)})
 		}
 		slices.SortFunc(ws.Servers, func(a, b curateServer) int { return cmp.Compare(a.Name, b.Name) })
+	}
+	if repo != "" {
+		// The files the resolver read from the default branch; a forge that
+		// fails to answer leaves them unread, which a pass in git mode does
+		// not go on without (writeCuration).
+		src, err := e.factorySource(ctx, repo)
+		switch {
+		case err != nil:
+			e.Log.Warn("curate: could not read the repository's .factory/memory files", "repo", repo, "err", err)
+		case src != nil:
+			ws.Files = maps.Clone(src.layer.MemoryFiles)
+			if ws.Files == nil {
+				ws.Files = map[string]string{}
+			}
+			ws.FilesSHA = src.layer.SHA
+		}
 	}
 	ws.number()
 	return ws, nil

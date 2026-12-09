@@ -80,10 +80,16 @@ func (r *run) liveSourceNotes(ctx context.Context, repo string, servers []string
 
 // noteFiles is the text of the session's repository's note files, by
 // server: for a repository that keeps its knowledge in git, each
-// .factory/memory/sources/<server>.md. A server's file is given in place
-// of the repository's row, cut at sourceNoteFileBytes (sourceNotesBlock).
-// Nil until knowledge in git exists.
-func (r *run) noteFiles() map[string]string { return nil }
+// .factory/memory/sources/<server>.md of the default branch the resolver
+// read. A server's file is given in place of the repository's row, cut at
+// sourceNoteFileBytes (sourceNotesBlock). Nil in row mode, in a history
+// eval (knowledgeInGit), and before the skills are resolved.
+func (r *run) noteFiles() map[string]string {
+	if r.set == nil || !r.knowledgeInGit() {
+		return nil
+	}
+	return noteFilesOf(r.set.MemoryFiles)
+}
 
 // sourceNotesBlock is the block for servers, in name order: for each, the
 // organization's note, then the repository's, which a file replaces where

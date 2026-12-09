@@ -140,6 +140,11 @@ func (e *Engine) HandleForgeEvent(ctx context.Context, f forge.Forge, ev *forge.
 	// to learn from. Neither starts a skill.
 	switch {
 	case ev.Kind == forge.EventPRClosed:
+		// The pull request of a curator's proposal decides the proposal
+		// (curate_git.go).
+		if handled, err := e.knowledgePullRequestClosed(ctx, repoID, ev.Number, ev.Merged); handled || err != nil {
+			return err
+		}
 		return e.pullRequestClosed(ctx, repoID, ev.Number, ev.Merged, ev.Actor)
 	case ev.Kind.IsFeedback():
 		return e.handleFeedback(ctx, f, ev, snap)

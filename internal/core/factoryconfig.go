@@ -251,19 +251,12 @@ func (e *Engine) triggerOverride(repoID string) error {
 // listPending lists the open pull requests kōjō opened on .factory/ of a
 // repository, by object, and keeps the list for FactoryState.
 func (e *Engine) listPending(ctx context.Context, src *factorySource) (map[string]forge.PullRequest, error) {
-	bot, err := src.f.BotLogin(ctx)
+	prs, err := e.botPullRequests(ctx, src)
 	if err != nil {
-		return nil, e.unavailable(src.id, "bot login", err)
-	}
-	prs, err := src.f.ListPullRequests(ctx, src.repo, forge.ListPullRequestsOptions{State: forge.PROpen, Limit: 200})
-	if err != nil {
-		return nil, e.unavailable(src.id, "list pull requests", err)
+		return nil, err
 	}
 	out := map[string]forge.PullRequest{}
 	for _, pr := range prs {
-		if !strings.EqualFold(pr.Author, bot) {
-			continue
-		}
 		for _, object := range []string{config.ObjMergePolicy, config.ObjSchedules, objMove} {
 			if _, seen := out[object]; !seen && strings.HasPrefix(pr.Head, branchPrefix(object)) {
 				out[object] = pr
@@ -276,6 +269,27 @@ func (e *Engine) listPending(ctx context.Context, src *factorySource) (map[strin
 	}
 	e.factoryPending[src.id] = pendingEntry{at: e.now(), prs: out}
 	e.factoryMu.Unlock()
+	return out, nil
+}
+
+// botPullRequests is the open pull requests kōjō's own account opened in
+// the repository, among the 200 most recently updated. A forge that fails
+// to answer is ErrFactoryUnavailable.
+func (e *Engine) botPullRequests(ctx context.Context, src *factorySource) ([]forge.PullRequest, error) {
+	bot, err := src.f.BotLogin(ctx)
+	if err != nil {
+		return nil, e.unavailable(src.id, "bot login", err)
+	}
+	prs, err := src.f.ListPullRequests(ctx, src.repo, forge.ListPullRequestsOptions{State: forge.PROpen, Limit: 200})
+	if err != nil {
+		return nil, e.unavailable(src.id, "list pull requests", err)
+	}
+	var out []forge.PullRequest
+	for _, pr := range prs {
+		if strings.EqualFold(pr.Author, bot) {
+			out = append(out, pr)
+		}
+	}
 	return out, nil
 }
 

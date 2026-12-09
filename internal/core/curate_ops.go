@@ -72,7 +72,7 @@ var submitCuration = models.ToolDef{Name: "submit_curation",
 				"skill":    str("add: the skill the memory is about, when it is about one."),
 				"server":   str("note: the MCP server the note is about."),
 				"url":      str("add: the link a source's result gave for what the memory says, when it came from a source."),
-				"path":     str("file and remove_file: the file, relative to .factory/memory."),
+				"path":     str("file and remove_file: the file, relative to .factory/memory. retire, where the knowledge is in files: the file the memory was folded into."),
 				"flag":     str("dismiss and for_people: the reference of the flag decided (F3)."),
 				"reason":   str("retire and dismiss: why, in at most 300 characters."),
 				"text":     str("for_people: the text you suggest a person writes, at most 2,000 bytes."),
@@ -205,11 +205,28 @@ func (e *Engine) checkCuration(ctx context.Context, in curateInput, ops []store.
 		for _, claim := range k.claims {
 			c.claimed[claim] = i + 1
 		}
-		k.op.ID = fmt.Sprintf("O%d", len(kept)+1)
+		// Until the files are checked an operation is known by its label.
+		k.op.ID = label
 		kept = append(kept, k.op)
+		for _, op := range k.extra {
+			op.ID = label
+			kept = append(kept, op)
+		}
 		for _, note := range k.notes {
 			dropped = append(dropped, label+": "+note)
 		}
+	}
+	if in.Git {
+		var base map[string]string
+		if in.Set != nil {
+			base = in.Set.Files
+		}
+		var more []string
+		kept, more = checkFiles(base, kept)
+		dropped = append(dropped, more...)
+	}
+	for i := range kept {
+		kept[i].ID = fmt.Sprintf("O%d", i+1)
 	}
 	return kept, dropped, nil
 }
@@ -233,11 +250,14 @@ type opCheck struct {
 
 // candidate is an operation being checked: what will be kept of it, the
 // memories it names, what it claims and the notes on parts left out.
+// extra are operations kept right after it, which it brings: in git mode,
+// the retire of a row note a note's file replaces.
 type candidate struct {
 	op     store.CurationOp
 	rows   []*store.Memory
 	claims []string
 	notes  []string
+	extra  []store.CurationOp
 }
 
 // check runs the checks on one operation, in their order, and builds the
@@ -255,6 +275,7 @@ func (c *opCheck) check(ctx context.Context, raw store.CurationOp) (*candidate, 
 		return nil, why, err
 	}
 	var why string
+	var err error
 	switch k.op.Op {
 	case store.OpMerge, store.OpRewrite:
 		why = c.replacement(k, raw) // 5 and 6
@@ -262,17 +283,29 @@ func (c *opCheck) check(ctx context.Context, raw store.CurationOp) (*candidate, 
 		why = c.addition(k, raw) // 5 and 9
 	case store.OpNote:
 		why = c.note(k, raw) // 5 and 7
+		if why == "" && c.in.Git {
+			// In git mode a note is the file sources/<server>.md.
+			why, err = c.gitNote(ctx, k)
+		}
 	case store.OpRetire:
 		why = c.retiredNote(k) // 7
+		if c.in.Git {
+			// The file the memory was folded into (checkFiles).
+			k.op.Path = raw.Path
+		}
 	case store.OpDismiss, store.OpForPeople:
 		why = c.decision(k, raw) // 8
 	case store.OpFile:
+		// As written: checkFiles checks the path and the content.
 		k.op.Path, k.op.Content = raw.Path, raw.Content
+		if server, ok := noteServer(raw.Path); ok && c.servers[server] {
+			why, err = c.fileNote(ctx, k, server, true) // 7
+		}
 	case store.OpRemoveFile:
 		k.op.Path = raw.Path
 	}
-	if why != "" {
-		return nil, why, nil
+	if err != nil || why != "" {
+		return nil, why, err
 	}
 	if p := c.declined[opKey(k.op)]; p != "" { // 10
 		return nil, "a person turned the same operation down in proposal " + p, nil

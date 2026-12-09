@@ -50,7 +50,9 @@ const (
 )
 
 // CurateTick is the curator's periodic check. It expires the flags open for
-// longer than flagTTL and closes what is over (reapCurations) in every
+// longer than flagTTL, ends the approved proposals whose pull requests
+// merged or closed (reconcileKnowledgePRs), and closes what is over
+// (reapCurations) in every
 // scope that holds an open proposal, whether or not the curator still runs
 // for it: a repository disabled or removed since, or a switch turned off,
 // leaves its proposal to expire or fail like any other. Then, for each
@@ -74,6 +76,10 @@ func (e *Engine) CurateTick(ctx context.Context, now time.Time) (int, error) {
 	} else if n > 0 {
 		e.Log.Info("knowledge flags expired", "flags", n)
 	}
+	// A proposal's pull request that merged or closed while its event was
+	// lost (curate_git.go): before the scopes are read, so the scope it
+	// held can have its next pass now.
+	e.reconcileKnowledgePRs(ctx)
 	scopes := e.Config.CurateScopes()
 	errs = append(errs, e.reapOtherScopes(ctx, scopes, now)...)
 	queued := 0

@@ -1073,14 +1073,26 @@ func TestApprovalRefusals(t *testing.T) {
 	_, err := h.engine.ApproveCuration(ctx, "cur_missing", approver, core.CurationSelection{All: true})
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	c.Git = true
+	// In git mode a choice without a file operation needs no pull request:
+	// its retire applies now, superseded by the file it names, which must
+	// be in the directory the approval leaves.
+	c.Git, c.BaseFiles = true, map[string]string{"testing.md": "Run the tests with make test.\n"}
+	c.Operations[0].Path = "gone.md"
 	require.NoError(t, h.store.PutCuration(ctx, c))
 	_, err = h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
-	require.ErrorIs(t, err, core.ErrRejected)
-	assert.Contains(t, err.Error(), "keeps its knowledge in git")
+	require.ErrorIs(t, err, store.ErrConflict)
+	assert.Contains(t, err.Error(), "O1: the file gone.md it was folded into is not written by the operations approved")
 	h.unchanged(c)
-	_, err = h.engine.RejectCuration(ctx, c.ID, approver, "Not now.")
+	c.Operations[0].Path = "testing.md"
+	require.NoError(t, h.store.PutCuration(ctx, c))
+	out, err := h.engine.ApproveCuration(ctx, c.ID, approver, core.CurationSelection{All: true})
 	require.NoError(t, err)
+	assert.Equal(t, store.CurationApplied, out.Status)
+	assert.Nil(t, out.PullRequest)
+	assert.Equal(t, store.SupersededGit+"testing.md", h.memory("mem_a").SupersededBy)
+	_, err = h.engine.RejectCuration(ctx, c.ID, approver, "Not now.")
+	require.ErrorIs(t, err, core.ErrRejected)
+	assert.Contains(t, err.Error(), "the proposal is applied, not ready")
 
 	proposing := &store.Curation{Scope: curateScope, Status: store.CurationProposing, Why: "manual"}
 	require.NoError(t, h.store.PutCuration(ctx, proposing))

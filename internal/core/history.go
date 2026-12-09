@@ -323,12 +323,12 @@ done`
 // (readKnowledge).
 func (r *run) forgetLaterKnowledge() {
 	if r.historyOf() != nil && r.set != nil {
-		r.set.AgentsMD, r.set.Knowledge = "", ""
+		r.set.AgentsMD, r.set.Knowledge, r.set.MemoryFiles = "", "", nil
 	}
 }
 
 func (r *run) readKnowledge(ctx context.Context, sb sandbox.Sandbox) {
-	r.set.AgentsMD, r.set.Knowledge = "", ""
+	r.set.AgentsMD, r.set.Knowledge, r.set.MemoryFiles = "", "", nil
 	if b, _, err := readFile(ctx, sb, "AGENTS.md", maxFileBytes); err == nil {
 		r.set.AgentsMD = clip(string(b), 24<<10)
 	}

@@ -195,7 +195,9 @@ func newOpsFixture(t *testing.T) *opsFixture {
 	// The servers the pass was shown are those of the configuration above,
 	// as curateSet reads them from the session's snapshot.
 	ws := &workingSet{Flags: []store.Flag{*f.flag1, *f.flag2}, Lessons: []store.Memory{*f.lessonA1}, Notes: []store.Memory{*f.note},
-		Servers: []curateServer{{Name: "docs", Tools: []string{"*"}}, {Name: "linear", URL: true, Tools: []string{"list_issues"}}}}
+		Servers: []curateServer{{Name: "docs", Tools: []string{"*"}}, {Name: "linear", URL: true, Tools: []string{"list_issues"}}},
+		// The .factory/memory files a pass in git mode was written against.
+		Files: map[string]string{"old.md": "Old notes.\n", "build.md": "# Build\n\nmake\n"}}
 	for _, m := range []*store.Memory{f.fact1, f.fact2, f.proc, f.legacy, f.big, f.lessonA1, f.lessonA2, f.lessonB, f.curated, f.gone,
 		f.skilled, f.oldLesson} {
 		ws.Memories = append(ws.Memories, *m)
@@ -317,6 +319,26 @@ func TestCheckCuration(t *testing.T) {
 		{name: "a file without git",
 			ops:     []store.CurationOp{{Op: store.OpFile, Path: "build.md", Content: "# Build", Evidence: ev("M1")}},
 			dropped: []string{"operation 1 (file): only a repository whose knowledge is in git writes files"}},
+		{name: "a note in git mode is a file", git: true,
+			ops: []store.CurationOp{note("linear", " Issues are in the Adder project. ", "N1"),
+				{Op: store.OpFile, Path: "sources/docs.md", Content: "The docs server has the runbooks.\n", Evidence: ev("M1")},
+				note("docs", "The docs again.", "M1")},
+			kept: numbered(store.CurationOp{Op: store.OpFile, Path: "sources/linear.md", Content: "Issues are in the Adder project.\n",
+				Server: "linear", Kind: store.MemorySource, Evidence: ev("N1")},
+				store.CurationOp{Op: store.OpRetire, IDs: []string{f.note.ID}, Path: "sources/linear.md",
+					Reason: "Its note is now the file sources/linear.md.", Evidence: ev("N1")},
+				store.CurationOp{Op: store.OpFile, Path: "sources/docs.md", Content: "The docs server has the runbooks.\n", Server: "docs",
+					Kind: store.MemorySource, Evidence: ev("M1")}),
+			dropped: []string{"operation 3 (note): operation 2 already changes the note on docs"}},
+		{name: "the files' checks in a pass", git: true,
+			ops: []store.CurationOp{{Op: store.OpFile, Path: "../x.md", Content: "x", Evidence: ev("M1")},
+				retire("M1", "Folded into build.md.", "M1"),
+				with(retire("M2", "Folded.", "M2"), func(op *store.CurationOp) { op.Path = "nowhere.md" }),
+				{Op: store.OpRemoveFile, Path: "build.md", Evidence: ev("M1")}},
+			kept: numbered(store.CurationOp{Op: store.OpRetire, IDs: []string{f.fact1.ID}, Reason: "Folded into build.md.", Evidence: ev("M1")},
+				store.CurationOp{Op: store.OpRemoveFile, Path: "build.md", Evidence: ev("M1")}),
+			dropped: []string{"operation 1 (file): its path is not a file under .factory/memory: a clean relative path of letters, digits, '.', '_' and '-' that ends in .md",
+				"operation 3 (retire): its path names no file the directory has after the proposal"}},
 		{name: "a merge, a rewrite and an add in git mode", git: true,
 			ops: []store.CurationOp{merge("x", ids("M1", "M2"), "M1"), rewrite("M3", "x", "M3"), add("x", "M1"),
 				{Op: store.OpFile, Path: "build.md", Content: "# Build\n", Evidence: ev("M1")},

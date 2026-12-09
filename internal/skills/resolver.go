@@ -20,8 +20,23 @@ import (
 // FactoryDir is where a repository keeps its factory-as-code.
 const FactoryDir = ".factory"
 
-// maxKnowledge caps the seed knowledge and AGENTS.md handed to a subagent.
-const maxKnowledge = 24 << 10
+// MaxKnowledge caps the seed knowledge and AGENTS.md handed to a subagent,
+// and the text of a repository's .factory/memory directory a curator
+// proposal may leave behind.
+const MaxKnowledge = 24 << 10
+
+const (
+	// MemoryDir is where a repository keeps its curated knowledge.
+	MemoryDir = FactoryDir + "/memory"
+	// SourceNotesDir is the directory under MemoryDir that holds the notes
+	// on sources, one sources/<server>.md per MCP server.
+	SourceNotesDir = "sources"
+	// MaxMemoryFile bounds the content a curator proposal writes to one
+	// file of MemoryDir.
+	MaxMemoryFile = 8 << 10
+	// MaxMemoryFiles bounds the files one curator proposal writes.
+	MaxMemoryFiles = 10
+)
 
 // RepoReader is the part of a forge the resolver needs.
 type RepoReader interface {
@@ -47,8 +62,13 @@ type RepoLayer struct {
 	Problems  map[string]string
 	AgentsMD  string
 	Knowledge string
-	Factory   *FactoryFile
-	Schedules *config.Schedules
+	// MemoryFiles are the files under .factory/memory that Knowledge was
+	// built from, by their path under it, each bounded as Knowledge is, so
+	// KnowledgeText(MemoryFiles, "") is Knowledge. A file past Knowledge's
+	// cutoff is not read and not here.
+	MemoryFiles map[string]string
+	Factory     *FactoryFile
+	Schedules   *config.Schedules
 	// Unreadable holds factory.yaml and schedules.yaml when the forge
 	// listed them but reading them failed, with the error. Such a file is
 	// neither present nor removed: SyncRepo changes nothing for it, and the
@@ -183,7 +203,7 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 		return string(b), true
 	}
 	if md, ok := read("AGENTS.md"); ok {
-		layer.AgentsMD = truncate(md, maxKnowledge)
+		layer.AgentsMD = truncate(md, MaxKnowledge)
 	}
 	paths, err := reader.ListFiles(ctx, repo, ref, FactoryDir)
 	if err != nil && !errors.Is(err, forge.ErrNotFound) {
@@ -191,7 +211,8 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 	}
 	sort.Strings(paths)
 	bySkill := map[string]map[string]string{}
-	var knowledge strings.Builder
+	layer.MemoryFiles = map[string]string{}
+	knowledge := 0 // the length of the knowledge's text so far
 	for _, p := range paths {
 		rel := strings.TrimPrefix(p, FactoryDir+"/")
 		switch {
@@ -206,9 +227,11 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 				}
 				bySkill[name][file] = content
 			}
-		case strings.HasPrefix(rel, "memory/") && knowledge.Len() < maxKnowledge:
+		case strings.HasPrefix(rel, "memory/") && knowledge < MaxKnowledge:
 			if content, ok := read(p); ok {
-				fmt.Fprintf(&knowledge, "## %s\n\n%s\n\n", strings.TrimPrefix(rel, "memory/"), strings.TrimSpace(content))
+				name := strings.TrimPrefix(rel, "memory/")
+				knowledge += len(knowledgeEntry(name, content))
+				layer.MemoryFiles[name] = boundMemory(content)
 			}
 		case rel == "factory.yaml":
 			content, err := reader.GetFile(ctx, repo, ref, p)
@@ -236,7 +259,7 @@ func (r *Resolver) ReadRepo(ctx context.Context, repoID string) (*RepoLayer, err
 			}
 		}
 	}
-	layer.Knowledge = truncate(knowledge.String(), maxKnowledge)
+	layer.Knowledge = KnowledgeText(layer.MemoryFiles, "")
 	for name, files := range bySkill {
 		if _, ok := files[FileSkill]; !ok {
 			continue
@@ -285,6 +308,47 @@ func ParseSchedules(b []byte) (*config.Schedules, error) {
 	return &s, nil
 }
 
+// KnowledgeText is the repository knowledge a subagent is shown, made from
+// the files under .factory/memory by their path under it: each file under
+// a "## <path>" header, trimmed, in path order, files under skipDir left
+// out, cut at MaxKnowledge as the resolver cuts it.
+func KnowledgeText(files map[string]string, skipDir string) string {
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		if skipDir != "" && strings.HasPrefix(p, skipDir+"/") {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var b strings.Builder
+	for _, p := range paths {
+		if b.Len() >= MaxKnowledge {
+			break
+		}
+		b.WriteString(knowledgeEntry(p, files[p]))
+	}
+	return truncate(b.String(), MaxKnowledge)
+}
+
+func knowledgeEntry(path, content string) string {
+	return fmt.Sprintf("## %s\n\n%s\n\n", path, strings.TrimSpace(content))
+}
+
+// boundMemory keeps a file of .factory/memory as it was read when it fits
+// the knowledge, and otherwise what of it the knowledge can show, so the
+// layer kept per commit stays bounded and KnowledgeText of the kept files
+// is the knowledge itself.
+func boundMemory(content string) string {
+	if len(content) <= MaxKnowledge {
+		return content
+	}
+	if t := strings.TrimSpace(content); len(t) <= MaxKnowledge {
+		return t
+	}
+	return truncate(strings.TrimSpace(content), MaxKnowledge)
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -309,6 +373,7 @@ func (r *Resolver) Resolve(ctx context.Context, repoID string, snap *config.Snap
 			return nil, err
 		}
 		set.RepoSHA, set.AgentsMD, set.Knowledge = layer.SHA, layer.AgentsMD, layer.Knowledge
+		set.MemoryFiles = layer.MemoryFiles
 		if snap.SkillsSource.Repo != "dashboard" {
 			for n, s := range layer.Skills {
 				repoSkills[n] = s

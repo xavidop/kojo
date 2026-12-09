@@ -610,6 +610,9 @@ type Set struct {
 	AgentsMD string
 	// Knowledge is the seed knowledge under .factory/memory/, concatenated.
 	Knowledge string
+	// MemoryFiles are the files Knowledge was built from, by their path
+	// under .factory/memory (RepoLayer.MemoryFiles).
+	MemoryFiles map[string]string
 	// Problems are skills that failed to load, by "layer/name". A broken
 	// skill is skipped, so the next layer's version is used.
 	Problems map[string]string

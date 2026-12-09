@@ -101,10 +101,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help: "Knowledge flags agents raised (flag_knowledge), by what the knowledge is (skill, memory, repository, source, other) and what is the matter with it (missing, wrong, outdated)."},
 			[]string{"about", "kind"}),
 		curations: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_proposals_total",
-			Help: "What became of the curator's proposals for team memory: ready (left for a person), nothing_to_propose, failed or expired, and what a person decided. A proposal counts under ready and again under how it ended."},
+			Help: "What became of the curator's proposals for team memory: ready (left for a person), nothing_to_propose, failed or expired, and what a person decided. A proposal counts under ready and again under how it ended; one approved through a pull request (knowledge in git) counts under approved and again when its pull request merges (applied, partly_applied) or closes (rejected)."},
 			[]string{"outcome"}),
 		knowledgeOps: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kojo_knowledge_operations_total",
-			Help: "Operations of the curator's proposals a person decided, by operation (merge, rewrite, retire, add, note, dismiss, for_people) and decision: applied, or declined (not chosen, changed since the proposal was written, or in a rejected proposal)."},
+			Help: "Operations of the curator's proposals a person decided, by operation (merge, rewrite, retire, add, note, dismiss, for_people, file, remove_file) and decision: applied, or declined (not chosen, changed since the proposal was written, or in a rejected proposal). An operation that waits for a proposal's pull request counts when the pull request merges or closes."},
 			[]string{"op", "decision"}),
 	}
 	if reg != nil {

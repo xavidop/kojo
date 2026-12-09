@@ -404,7 +404,7 @@ Be concrete and short. Do not write the code. Do not promise what reading the re
 	if md := strings.TrimSpace(r.set.AgentsMD); md != "" {
 		b.WriteString("\n---\nThe repository's AGENTS.md:\n\n" + md + "\n")
 	}
-	if k := strings.TrimSpace(r.set.Knowledge); k != "" {
+	if k := strings.TrimSpace(r.knowledgeBlock()); k != "" {
 		b.WriteString("\n---\nRepository knowledge (.factory/memory):\n\n" + k + "\n")
 	}
 	b.WriteString(r.memoryContext(ctx, sk, task))

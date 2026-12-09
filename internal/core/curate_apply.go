@@ -62,7 +62,12 @@ type CurationSelection struct {
 }
 
 // ApproveCuration applies the operations of a ready proposal that sel
-// chooses, as by decides them. It refuses (ErrRejected) a proposal that is
+// chooses, as by decides them. In a repository that keeps its knowledge in
+// git, a choice with a file operation is approved instead: its files,
+// removals and retires wait for the pull request openKnowledgePR opens
+// (ErrFactoryConflict when a file changed on the default branch since,
+// ErrFactoryUnavailable when the forge fails, the proposal left ready),
+// and its dismiss and for_people operations apply now. It refuses (ErrRejected) a proposal that is
 // not ready, a selection that names no operation or one the proposal does
 // not have, an edit it cannot take, and a proposal of a scope the curator
 // no longer runs for: one whose curator was turned off since, or whose
@@ -100,15 +105,17 @@ func (e *Engine) ApproveCuration(ctx context.Context, id, by string, sel Curatio
 		if err := e.curatorRuns(c); err != nil {
 			return nil, err
 		}
-		if c.Git {
-			// Task 13: a repository that keeps its knowledge in git applies
-			// a proposal through a pull request.
-			return nil, fmt.Errorf("%w: %s keeps its knowledge in git, whose proposals are applied through a pull request, which is not built yet",
-				ErrRejected, c.Scope)
-		}
 		a, err := e.planApply(ctx, c, chosen, by, e.now().UTC())
 		if err != nil {
 			return nil, err
+		}
+		if a.Status == store.CurationApproved {
+			// Knowledge in git: the files go into one pull request, opened
+			// before the store records the approval, so a forge that fails
+			// leaves the proposal ready (curate_git.go).
+			if a.PullRequest, err = e.openKnowledgePR(ctx, c, approvedOps(a.Operations), by); err != nil {
+				return nil, err
+			}
 		}
 		out, err := e.Store.ApplyCuration(ctx, a)
 		if errors.Is(err, store.ErrConflict) && try == 0 {
@@ -258,7 +265,12 @@ func (e *Engine) curatorRuns(c *store.Curation) error {
 }
 
 // planApply builds the decision on c: the operations chosen applied, the
-// others declined, and what the store writes for them. It reads again
+// others declined, and what the store writes for them. In git mode, when a
+// file or remove_file is chosen, the chosen files, removals and retires are
+// approved, not applied: they wait for the pull request, with the flags
+// they cite and the working set (closeKnowledge), and the proposal is
+// approved. A retire applied at once in git mode is superseded by
+// git:<path> when it names the file it was folded into. It reads again
 // every memory, server and flag a chosen operation names: an operation
 // whose memory was deleted, retired or is no longer a team memory of the
 // scope, whose server is no longer in settings/mcp, or whose flag is no
@@ -277,7 +289,13 @@ func (e *Engine) planApply(ctx context.Context, c *store.Curation, chosen map[st
 	}
 	ops := slices.Clone(c.Operations)
 	var used, dismissed, stale []string
-	applied := 0
+	applied, pending := 0, 0
+	pr := c.Git && slices.ContainsFunc(ops, func(op store.CurationOp) bool {
+		return chosen[op.ID] && (op.Op == store.OpFile || op.Op == store.OpRemoveFile)
+	})
+	if c.Git {
+		p.files = filesAfter(c, chosen)
+	}
 	for i := range ops {
 		op := &ops[i]
 		op.New = nil
@@ -292,6 +310,11 @@ func (e *Engine) planApply(ctx context.Context, c *store.Curation, chosen map[st
 		if why != "" {
 			op.Decision, op.Note = store.OpDeclined, why
 			stale = append(stale, op.ID+": "+why)
+			continue
+		}
+		if pr && isPullRequestOp(*op) {
+			op.Decision, op.Note = store.OpApproved, ""
+			pending++
 			continue
 		}
 		op.Decision, op.Note = store.OpApplied, ""
@@ -326,7 +349,11 @@ func (e *Engine) planApply(ctx context.Context, c *store.Curation, chosen map[st
 			}
 		case store.OpRetire:
 			for _, id := range op.IDs {
-				a.Retire = append(a.Retire, store.MemoryRetire{ID: id})
+				r := store.MemoryRetire{ID: id}
+				if c.Git && op.Path != "" {
+					r.SupersededBy = store.SupersededGit + op.Path
+				}
+				a.Retire = append(a.Retire, r)
 				p.retiring[id] = true
 			}
 		case store.OpDismiss:
@@ -340,7 +367,7 @@ func (e *Engine) planApply(ctx context.Context, c *store.Curation, chosen map[st
 			}
 		}
 	}
-	if applied == 0 {
+	if applied+pending == 0 {
 		msg := "nothing in the proposal can be applied any more"
 		if len(stale) > 0 {
 			msg += ": " + strings.Join(stale, "; ")
@@ -354,6 +381,11 @@ func (e *Engine) planApply(ctx context.Context, c *store.Curation, chosen map[st
 		}
 	}
 	a.FlagsDismissed = dismissed
+	if pr {
+		// The working set is reviewed when the pull request merges.
+		a.Operations, a.Status = ops, store.CurationApproved
+		return a, nil
+	}
 	for _, id := range c.WorkingSet {
 		m, err := p.row(ctx, id)
 		if err != nil {
@@ -380,6 +412,29 @@ type applyPlan struct {
 	servers  map[string]config.MCPServer
 	rows     map[string]*store.Memory
 	retiring map[string]bool
+	// files are, in git mode, the paths of .factory/memory once the chosen
+	// operations are made (filesAfter).
+	files map[string]bool
+}
+
+// filesAfter is the paths of c's .factory/memory files once the chosen
+// file and remove_file operations are made: the files the proposal was
+// shown, those written, less those removed.
+func filesAfter(c *store.Curation, chosen map[string]bool) map[string]bool {
+	files := map[string]bool{}
+	for p := range c.BaseFiles {
+		files[p] = true
+	}
+	for _, op := range c.Operations {
+		switch {
+		case !chosen[op.ID]:
+		case op.Op == store.OpFile:
+			files[op.Path] = true
+		case op.Op == store.OpRemoveFile:
+			delete(files, op.Path)
+		}
+	}
+	return files
 }
 
 // stale says why a chosen operation can no longer be applied as it was
@@ -402,6 +457,17 @@ func (p *applyPlan) stale(ctx context.Context, op *store.CurationOp) (string, er
 			case p.retiring[id]:
 				return id + " is retired by another operation of this approval", nil
 			}
+		}
+		if op.Op == store.OpRetire && p.c.Git && op.Path != "" && !p.files[op.Path] {
+			// The path passed memoryPathWhy: letters, digits, '.', '_',
+			// '-' and '/'.
+			return "the file " + op.Path + " it was folded into is not written by the operations approved", nil
+		}
+	case store.OpFile, store.OpRemoveFile:
+		// Checked against the default branch when the pull request is
+		// opened (openKnowledgePR).
+		if !p.c.Git {
+			return "a " + op.Op + " is not applied here", nil
 		}
 	case store.OpNote:
 		if _, ok := p.servers[op.Server]; !ok {
@@ -472,14 +538,17 @@ func (e *Engine) applied(ctx context.Context, c *store.Curation, a store.Curatio
 	approved, declined := []map[string]string{}, []map[string]string{}
 	for _, op := range c.Operations {
 		item := map[string]string{"id": op.ID, "op": op.Op}
-		if op.Decision == store.OpApplied {
+		if op.Decision == store.OpApplied || op.Decision == store.OpApproved {
 			approved = append(approved, item)
 		} else {
 			declined = append(declined, item)
 		}
 	}
-	e.auditCuration(ctx, by, "", "knowledge.curate.approve", c,
-		map[string]any{"approved": approved, "declined": declined, "edited": edited})
+	detail := map[string]any{"approved": approved, "declined": declined, "edited": edited}
+	if c.PullRequest != nil {
+		detail["pull_request"] = c.PullRequest.Number
+	}
+	e.auditCuration(ctx, by, "", "knowledge.curate.approve", c, detail)
 	for _, op := range c.Operations {
 		if op.Decision != store.OpApplied {
 			continue
@@ -501,7 +570,11 @@ func (e *Engine) applied(ctx context.Context, c *store.Curation, a store.Curatio
 
 	e.Metrics.curationOutcome(c.Status)
 	for _, op := range c.Operations {
-		e.Metrics.curationOps(op.Op, opDecision(op.Decision))
+		// An operation that waits for the pull request counts when it
+		// merges or closes (closeKnowledge).
+		if op.Decision != store.OpApproved {
+			e.Metrics.curationOps(op.Op, opDecision(op.Decision))
+		}
 	}
 }
 
@@ -564,7 +637,8 @@ func (e *Engine) embedCurated(ctx context.Context, ids []string) {
 }
 
 // RejectCuration rejects a ready proposal, as by decides with reason (1 to
-// 600 characters). Nothing of it is applied: its flags stay open and its
+// 600 characters). An approved one is refused: closing its pull request
+// rejects it (closeKnowledge). Nothing of it is applied: its flags stay open and its
 // working set is not marked reviewed. Its operations are a person's no,
 // which the next passes read (turnedDown).
 func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*store.Curation, error) {
@@ -581,6 +655,11 @@ func (e *Engine) RejectCuration(ctx context.Context, id, by, reason string) (*st
 	c, err := e.Store.GetCuration(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if c.Status == store.CurationApproved && c.PullRequest != nil {
+		// Its pull request decides it: closing it unmerged rejects it.
+		return nil, fmt.Errorf("%w: the proposal is approved and its pull request #%d is open: close its pull request to reject it",
+			ErrRejected, c.PullRequest.Number)
 	}
 	if c.Status != store.CurationReady {
 		return nil, notReady(c)

@@ -133,7 +133,7 @@ func TestWorkingSetOrder(t *testing.T) {
 		unreviewed1.ID: "unreviewed", unreviewed2.ID: "unreviewed", unreviewed3.ID: "unreviewed",
 		dueFirst.ID: "due for review", dueSecond.ID: "due for review", dueThird.ID: "due for review",
 	}, ws.Why)
-	assert.Nil(t, ws.Files, "the .factory/memory files are not read yet")
+	assert.Nil(t, ws.Files, "no forge has the repository: its .factory/memory files are not read")
 }
 
 // A set holds at most 150 memories, and stops before the memory whose topic

@@ -62,3 +62,13 @@ func (e *Engine) MemorySearch(ctx context.Context, repo, query string) ([]store.
 	r := &run{e: e, ses: &store.Session{Repo: repo}, snap: e.Config.Snapshot(repo)}
 	return r.searchMemory(ctx, query, 5)
 }
+
+// CheckFiles checks the file operations of a proposal in git mode against
+// the files it was written against.
+func CheckFiles(base map[string]string, ops []store.CurationOp) ([]store.CurationOp, []string) {
+	return checkFiles(base, ops)
+}
+
+// CurateSourcesParagraph is what the curator's system text gains when a
+// source's tool is offered.
+func CurateSourcesParagraph() string { return curateSourcesText }

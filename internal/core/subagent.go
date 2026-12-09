@@ -574,7 +574,7 @@ func (a *agent) systemBase(ctx context.Context) string {
 	if md := strings.TrimSpace(r.set.AgentsMD); md != "" {
 		b.WriteString("\n---\nThe repository's AGENTS.md:\n\n" + md + "\n")
 	}
-	if k := strings.TrimSpace(r.set.Knowledge); k != "" {
+	if k := strings.TrimSpace(r.knowledgeBlock()); k != "" {
 		b.WriteString("\n---\nRepository knowledge (.factory/memory):\n\n" + k + "\n")
 	}
 	return b.String()

@@ -44,7 +44,16 @@ const noCallRecordings = `
 // repository's own, from its .factory/skills; otherwise the org's.
 func notesHarness(t *testing.T, recordings string, l *linearServer, list []string, factory bool) (*harness, *watchedModels) {
 	t.Helper()
+	return notesHarnessWith(t, recordings, l, list, factory, nil)
+}
+
+// notesHarnessWith is notesHarness whose repository also has the files
+// extra.
+func notesHarnessWith(t *testing.T, recordings string, l *linearServer, list []string, factory bool,
+	extra map[string]string) (*harness, *watchedModels) {
+	t.Helper()
 	files := map[string]string{"README.md": "The adder.\n"}
+	maps.Copy(files, extra)
 	if factory {
 		maps.Copy(files, factorySkill(readLinearSkill))
 	}
@@ -430,6 +439,53 @@ func TestASourceNoteFileReplacesTheRepositorysRow(t *testing.T) {
 			body, ok := strings.CutSuffix(row, "…")
 			require.True(t, ok, "the cut is marked")
 			assert.True(t, strings.HasPrefix(c.long, body))
+		})
+	}
+}
+
+// In git mode a repository's sources/<server>.md is its note on the
+// server: given with the server's tools in place of the repository's row,
+// and left out of the general knowledge block. Without git mode the file
+// is knowledge like any other, the row is the note, and SourceNoteFile
+// finds no file.
+func TestASourceNoteFileIsGivenInPlaceOfARow(t *testing.T) {
+	ctx := context.Background()
+	extra := map[string]string{
+		".factory/memory/sources/linear.md": "The file says: project Adder, team ENG.\n",
+		".factory/memory/conventions.md":    "Wrap errors with %w.\n",
+	}
+	for _, git := range []bool{true, false} {
+		t.Run(map[bool]string{true: "git mode", false: "rows"}[git], func(t *testing.T) {
+			l := newLinearServer(t)
+			h, mw := notesHarnessWith(t, noCallRecordings, l, []string{"read-linear"}, false, extra)
+			if git {
+				_, err := h.cfg.Put(ctx, store.RepoScope(repoID), config.ObjKnowledge, config.KnowledgeSettings{Git: config.KnowledgeGitPR}, "test", "")
+				require.NoError(t, err)
+			}
+			addNote(t, h, "", "linear", orgNote)
+			addNote(t, h, repoID, "linear", repoNote)
+			submitOnRepo(t, h, true)
+			system := systemOf(t, mw)
+			inside, outside := splitFence(t, system, "source-notes")
+			path, ok, err := h.engine.SourceNoteFile(ctx, repoID, "linear")
+			require.NoError(t, err)
+			assert.Contains(t, outside, "## conventions.md\n\nWrap errors with %w.")
+			if git {
+				assert.Equal(t, "## linear (organisation)\n"+orgNote+"\n\n## linear (this repository)\nThe file says: project Adder, team ENG.", inside)
+				assert.NotContains(t, system, repoNote, "the file replaces the row")
+				assert.NotContains(t, outside, "sources/linear.md")
+				assert.NotContains(t, outside, "The file says")
+				assert.True(t, ok)
+				assert.Equal(t, ".factory/memory/sources/linear.md", path)
+			} else {
+				assert.Equal(t, "## linear (organisation)\n"+orgNote+"\n\n## linear (this repository)\n"+repoNote, inside)
+				assert.Contains(t, outside, "## sources/linear.md\n\nThe file says: project Adder, team ENG.")
+				assert.False(t, ok)
+				assert.Empty(t, path)
+			}
+			_, ok, err = h.engine.SourceNoteFile(ctx, repoID, "sentry")
+			require.NoError(t, err)
+			assert.False(t, ok, "a server without a file")
 		})
 	}
 }

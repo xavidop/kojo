@@ -2,6 +2,7 @@ package skills_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -294,4 +295,43 @@ func TestFromFactory(t *testing.T) {
 
 	// A draft is not a repository's skill: the core gives it the layer "draft".
 	assert.False(t, (&skills.Skill{Layer: "draft", Revision: "draft_1"}).FromFactory())
+}
+
+func TestMemoryFilesAreWhatTheKnowledgeWasBuiltFrom(t *testing.T) {
+	big := strings.Repeat("x", skills.MaxKnowledge+100)
+	r, cfg, _, _, repo := newResolver(t, map[string]string{
+		".factory/memory/conventions.md":     "  Wrap errors with %w.\n\n",
+		".factory/memory/deploy/staging.md":  "Staging deploys on merge.\n",
+		".factory/memory/sources/linear.md":  "Team keys: ENG, OPS.\n",
+		".factory/memory/zz-huge.md":         big,
+		".factory/skills/triage/SKILL.md":    repoSkill,
+		"AGENTS.md":                          "Run make test.",
+		".factory/memory/zzz-past-cutoff.md": "never read",
+	})
+	ctx := context.Background()
+	id := repo.String()
+	set, err := r.Resolve(ctx, id, cfg.Snapshot(id))
+	require.NoError(t, err)
+
+	assert.Equal(t, "  Wrap errors with %w.\n\n", set.MemoryFiles["conventions.md"], "a file is kept as it was read")
+	assert.Equal(t, "Staging deploys on merge.\n", set.MemoryFiles["deploy/staging.md"])
+	assert.Equal(t, "Team keys: ENG, OPS.\n", set.MemoryFiles["sources/linear.md"])
+	assert.LessOrEqual(t, len(set.MemoryFiles["zz-huge.md"]), skills.MaxKnowledge+len("\n[truncated]"), "a file is bounded as the knowledge is")
+	assert.NotContains(t, set.MemoryFiles, "zzz-past-cutoff.md", "a file past the knowledge's cutoff is not read")
+	assert.Equal(t, set.Knowledge, skills.KnowledgeText(set.MemoryFiles, ""), "the knowledge is the files' text, byte for byte")
+	assert.Contains(t, set.Knowledge, "## sources/linear.md")
+
+	without := skills.KnowledgeText(set.MemoryFiles, skills.SourceNotesDir)
+	assert.NotContains(t, without, "sources/linear.md")
+	assert.NotContains(t, without, "Team keys")
+	assert.Contains(t, without, "## deploy/staging.md\n\nStaging deploys on merge.\n\n")
+
+	// Without the big file the whole directory fits, and the text is the
+	// files' in order, trimmed.
+	small := map[string]string{"b.md": " two \n", "a.md": "one\n"}
+	assert.Equal(t, "## a.md\n\none\n\n## b.md\n\ntwo\n\n", skills.KnowledgeText(small, ""))
+	assert.Empty(t, skills.KnowledgeText(nil, ""))
+	assert.Equal(t, skills.MemoryDir, ".factory/memory")
+	assert.Equal(t, 8<<10, skills.MaxMemoryFile)
+	assert.Equal(t, 10, skills.MaxMemoryFiles)
 }
