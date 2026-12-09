@@ -168,3 +168,70 @@ func TestHoldersNeverExceedTheirBudget(t *testing.T) {
 	assert.LessOrEqual(t, mostLogins.Load(), int32((pool-2)/2), "login updates take at most half of it")
 	assert.Positive(t, mostLogins.Load())
 }
+
+// With 4 connections, what pgx's default gives a host with 4 CPUs or fewer,
+// the holders' budget is 2 and login updates take at most one of its places:
+// while one login's update is inside its function, another login's update
+// waits instead of failing, and a campaign update still gets the other
+// place. If login updates could take both, the second would hold it and the
+// campaign update would wait for a place until its deadline.
+func TestAPoolOfFourRunsOneLoginUpdateAtATime(t *testing.T) {
+	s, _ := openTwo(t, 4)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := s.WatchConfig(ctx)
+	require.NoError(t, err)
+	c := &store.Campaign{Title: "has a place", Status: store.CampaignRunning}
+	require.NoError(t, s.CreateCampaign(ctx, c))
+
+	inside, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	// Registered after the store's cleanup, so it runs before the store closes.
+	t.Cleanup(release)
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateMCPLogin(ctx, store.ScopeOrg, "tracker", func(l *store.MCPLogin) error {
+			close(inside)
+			<-gate
+			l.Account = "first"
+			return nil
+		})
+		first <- err
+	}()
+	<-inside
+
+	second := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateMCPLogin(ctx, store.ScopeOrg, "docs", func(l *store.MCPLogin) error {
+			l.Account = "second"
+			return nil
+		})
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("a second login update ran while the first held its place (err %v)", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	cctx, cancelCampaign := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelCampaign()
+	_, err = s.UpdateCampaign(cctx, c.ID, func(c *store.Campaign) error {
+		c.Title = "updated"
+		return nil
+	})
+	require.NoError(t, err, "a campaign update still gets a place while a login update waits")
+
+	release()
+	require.NoError(t, <-first)
+	select {
+	case err := <-second:
+		require.NoError(t, err, "the waiting login update completes once the first is released")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting login update did not complete after the first was released")
+	}
+	got, err := s.GetMCPLogin(ctx, store.ScopeOrg, "docs")
+	require.NoError(t, err)
+	assert.Equal(t, "second", got.Account)
+}

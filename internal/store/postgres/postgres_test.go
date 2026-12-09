@@ -20,6 +20,14 @@ import (
 	"github.com/xavidop/kojo/internal/store/storetest"
 )
 
+// testPool is the pool size the suite opens its stores with. pgx's default is
+// the larger of 4 and the number of CPUs, so a 4-CPU runner gets 4: kōjō then
+// lets one login update run at a time (max(1, (4-2)/2) places), and the
+// shared suite's "another login is not held" case, which needs a second
+// login's update to go through while the first is inside its function,
+// cannot pass. A fixed size keeps the suite from depending on the host.
+const testPool = 8
+
 // TestPostgresStore runs the shared suite against the database named by
 // KOJO_TEST_DATABASE_URL (scripts/integration.sh starts one). Every case gets
 // a schema of its own, dropped afterwards.
@@ -43,7 +51,7 @@ func TestPostgresStore(t *testing.T) {
 		if len(cfg.RuntimeParams) > 0 || containsQuery(url) {
 			sep = "&"
 		}
-		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+		s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: testPool})
 		require.NoError(t, err)
 		applied, err := s.Migrate(ctx)
 		require.NoError(t, err)
@@ -85,7 +93,7 @@ func openTest(t *testing.T) (*postgres.Store, *pgx.Conn, string) {
 	if containsQuery(url) {
 		sep = "&"
 	}
-	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: testPool})
 	require.NoError(t, err)
 	_, err = s.Migrate(ctx)
 	require.NoError(t, err)
@@ -180,17 +188,22 @@ func TestCampaignUpdatesAcrossProcesses(t *testing.T) {
 // campaign's row, the other's TryUpdateCampaign skips it (SKIP LOCKED)
 // instead of waiting.
 func TestCampaignTryUpdateAcrossProcesses(t *testing.T) {
-	a, b := openTwo(t, 0)
+	a, b := openTwo(t, testPool)
 	ctx := context.Background()
 	c := &store.Campaign{Title: "held", Status: store.CampaignRunning}
 	require.NoError(t, a.CreateCampaign(ctx, c))
 
-	inside, release := make(chan struct{}), make(chan struct{})
+	inside, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	// A failed assertion must not leave the holder parked on a connection:
+	// the store's close, which runs after this cleanup, would wait for it.
+	t.Cleanup(release)
 	held := make(chan error, 1)
 	go func() {
 		_, err := a.UpdateCampaign(ctx, c.ID, func(c *store.Campaign) error {
 			close(inside)
-			<-release
+			<-gate
 			c.Title = "held and changed"
 			return nil
 		})
@@ -210,7 +223,7 @@ func TestCampaignTryUpdateAcrossProcesses(t *testing.T) {
 	_, err = b.TryUpdateCampaign(cctx, "cmp_missing", func(*store.Campaign) error { return nil })
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	close(release)
+	release()
 	require.NoError(t, <-held)
 	got, err := b.TryUpdateCampaign(cctx, c.ID, func(c *store.Campaign) error {
 		c.Status = store.CampaignPaused

@@ -77,7 +77,7 @@ func newTwoServers(t *testing.T, dbURL string, fake *mcplogintest.Server) twoSer
 	doc := `
 dev: true
 server: { public_url: "` + sharedPublicURL + `" }
-database: { url: "${KOJO_DATABASE_URL}" }
+database: { url: "${KOJO_DATABASE_URL}", max_conns: 8 }
 secrets: { key: "${KOJO_SECRETS_KEY}" }
 models: { recordings: "` + recordings + `", tiers: { fast: { provider: mock, model: replay }, strong: { provider: mock, model: replay } } }
 sandbox: { driver: fake }

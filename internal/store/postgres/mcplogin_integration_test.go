@@ -138,7 +138,7 @@ func TestMigrationNine(t *testing.T) {
 	if containsQuery(url) {
 		sep = "&"
 	}
-	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public"})
+	s, err := postgres.Open(ctx, postgres.Options{URL: url + sep + "search_path=" + schema + ",public", MaxConns: testPool})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		s.Close()

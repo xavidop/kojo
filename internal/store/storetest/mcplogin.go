@@ -288,12 +288,13 @@ func testMCPLoginUpdateSerializes(t *testing.T, s store.Store) {
 	}
 	assert.Len(t, seen, n)
 
-	inside, release := make(chan struct{}), make(chan struct{})
+	inside, gate := make(chan struct{}), make(chan struct{})
+	release := releaseOnce(t, gate)
 	held := make(chan error, 1)
 	go func() {
 		_, err := s.UpdateMCPLogin(ctx, store.ScopeOrg, "tracker", func(l *store.MCPLogin) error {
 			close(inside)
-			<-release
+			<-gate
 			l.Account = "held"
 			return nil
 		})
@@ -312,7 +313,7 @@ func testMCPLoginUpdateSerializes(t *testing.T, s store.Store) {
 		return nil
 	})
 	require.NoError(t, err, "the same server in another scope is not held")
-	close(release)
+	release()
 	require.NoError(t, <-held)
 	got, err = s.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 	require.NoError(t, err)
@@ -329,12 +330,13 @@ func testMCPLoginDeleteWaits(t *testing.T, s store.Store) {
 	})
 	require.NoError(t, err)
 
-	inside, release := make(chan struct{}), make(chan struct{})
+	inside, gate := make(chan struct{}), make(chan struct{})
+	release := releaseOnce(t, gate)
 	held := make(chan error, 1)
 	go func() {
 		_, err := s.UpdateMCPLogin(ctx, store.ScopeOrg, "tracker", func(l *store.MCPLogin) error {
 			close(inside)
-			<-release
+			<-gate
 			l.Account = "written while held"
 			return nil
 		})
@@ -359,11 +361,25 @@ func testMCPLoginDeleteWaits(t *testing.T, s store.Store) {
 		t.Fatalf("the delete did not wait for the row the update holds (err %v)", r.err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(release)
+	release()
 	require.NoError(t, <-held)
 	r := <-deleted
 	require.NoError(t, r.err)
 	assert.Equal(t, "written while held", r.login.Account, "the delete removes what the update wrote")
 	_, err = s.GetMCPLogin(ctx, store.ScopeOrg, "tracker")
 	require.ErrorIs(t, err, store.ErrNotFound, "the update does not bring the row back")
+}
+
+// releaseOnce returns a function that opens gate, which a function holding a
+// row waits on inside its update. It runs at most once, and again as a
+// cleanup of the test: a failed assertion before the test's own release
+// would otherwise leave the holder parked on a connection, and the store's
+// close (a cleanup registered earlier, so one that runs later) would wait
+// for that connection for ever.
+func releaseOnce(t *testing.T, gate chan struct{}) func() {
+	t.Helper()
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return release
 }
