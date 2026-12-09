@@ -46,7 +46,7 @@ function href(tab, params = {}) {
 // forge); otherwise it draws at once and its select fills itself.
 export default function memory({ query }) {
   const named = (query.get('repo') || '').trim();
-  if (!named) return memoryPage(query, null, '');
+  if (!named) return memoryPage(query, undefined, '');
   const root = h('div', null, loadingState('Loading memory…'));
   let disposed = false;
   onLeave(() => { disposed = true; });
@@ -59,10 +59,11 @@ export default function memory({ query }) {
 }
 
 // The page for the filters of query, given the enabled repositories (null
-// when they could not be read). named is the repository the address
-// names, said to be left out when the list could not be read.
+// when they could not be read, undefined when not read yet). named is the
+// repository the address names, said to be left out when the list could
+// not be read.
 function memoryPage(query, ids, named) {
-  const f = memoryFilters(query, ids);
+  const f = { ...memoryFilters(query, ids), repos: ids };
   const tab = TABS.find((t) => t.id === f.tab) || TABS[0];
   const shown = { memories: memoriesTab, sources: sourcesTab, flags: flagsTab, proposals: proposalsTab }[tab.id](f);
   return page({ title: 'Memory', sub: shown.sub, actions: shown.actions },
@@ -74,13 +75,32 @@ function memoryPage(query, ids, named) {
     shown.node);
 }
 
-// A select of the enabled repositories that replaces its placeholder once
-// they are known, and disappears when they cannot be read.
-function repoSelect(label, value, all, onChange) {
+// Set when a repository select chose a page, so the select of the page
+// drawn next takes focus back from its heading.
+let refocus = false;
+
+// A select of the enabled repositories. known is the list when the page
+// read it already (the address named a repository), null when that read
+// failed, undefined when the select reads it: then it replaces its
+// placeholder once they are known. There is no select when they cannot
+// be read, and a failed read is not asked again.
+function repoSelect(label, value, all, onChange, known) {
+  const draw = (ids) => {
+    const select = selectInput([{ value: '', label: all }, ...ids], value, {
+      name: 'repo',
+      onChange: (v) => {
+        refocus = true;
+        Promise.resolve(onChange(v)).then((shown) => { if (shown === false) refocus = false; });
+      },
+    });
+    // After the page is in place and its heading has taken focus.
+    if (refocus) { refocus = false; queueMicrotask(() => select.focus()); }
+    return field(label, select);
+  };
+  if (known === null) { refocus = false; return null; }
+  if (known) return draw(known);
   const slot = h('span');
-  enabledRepoIds().then((ids) => {
-    slot.replaceWith(field(label, selectInput([{ value: '', label: all }, ...ids], value, { name: 'repo', onChange })));
-  }).catch(() => slot.remove());
+  enabledRepoIds().then((ids) => slot.replaceWith(draw(ids))).catch(() => { refocus = false; slot.remove(); });
   return slot;
 }
 
@@ -177,7 +197,7 @@ function memoriesTab(f) {
     on: { submit: (e) => { e.preventDefault(); go({ q: text.trim() }); } },
   },
   !retired && field('Search', textInput({ type: 'search', value: q, placeholder: 'how do we run integration tests', onChange: (v) => { text = v; } })),
-  repoSelect('Repository', repo, 'All', (v) => go({ repo: v }).then(() => document.querySelector('.filters [name="repo"]')?.focus())),
+  repoSelect('Repository', repo, 'All', (v) => go({ repo: v }), f.repos),
   view.value === 'team' && field('Kind', selectInput(KINDS, kind, { name: 'kind', onChange: (v) => go({ kind: v }) })),
   !retired && h('button', { class: 'btn', type: 'submit' }, 'Search'),
   !mine && checkbox('Show retired', retired, { onChange: (on) => go({ retired: on ? '1' : '', q: '' }) }),
@@ -338,7 +358,7 @@ function sourcesTab(f) {
   });
   return {
     sub: 'What each MCP server holds and how to query it: which of two sources to trust, what a field means, which project to look in. A skill offered a server’s tools is given the organisation’s note and then the repository’s.',
-    node: [h('div', { class: 'filters' }, repoSelect('Scope', repo, 'The organisation', (v) => navigate(href('sources', { repo: v })))), list],
+    node: [h('div', { class: 'filters' }, repoSelect('Scope', repo, 'The organisation', (v) => navigate(href('sources', { repo: v })), f.repos)), list],
   };
 }
 
@@ -453,7 +473,7 @@ function flagsTab(f) {
       },
     },
   },
-  repoSelect('Repository', repo, 'All', (v) => go({ repo: v })),
+  repoSelect('Repository', repo, 'All', (v) => go({ repo: v }), f.repos),
   skillField,
   field('Status', selectInput([...FLAG_STATUSES.map((s) => ({ value: s, label: s })), { value: 'all', label: 'any status' }], status, {
     name: 'status', onChange: (v) => go({ status: v === 'open' ? '' : v }),
