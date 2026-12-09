@@ -202,6 +202,48 @@ func checkMCPSkills(ctx context.Context, d Deps, add func(name, status, format s
 	}
 }
 
+// checkMCPLoginSkills warns about each server that signs in with an
+// admin's OAuth login (LoginKind oauth) and has no skills list, or "*" in
+// it: every skill whose front matter names it (with "*", every skill), a
+// repository's .factory skill included, acts as that account. One line for
+// each of the org's, "mcp <server> skills", then one for each enabled
+// repository's entry that differs from the org's, "mcp <server> skills
+// <repo>". Never a failure: a server open to every skill is allowed.
+func checkMCPLoginSkills(d Deps, add func(name, status, format string, a ...any)) {
+	if d.Config == nil {
+		return
+	}
+	warn := func(name, server string, srv config.MCPServer) {
+		if srv.LoginKind() != "oauth" {
+			return
+		}
+		var how, who string
+		switch {
+		case len(srv.Skills) == 0:
+			how, who = "has no skills list in settings/mcp", "every skill whose front matter names it"
+		case slices.Contains(srv.Skills, "*"):
+			how, who = `has "*" in its skills list in settings/mcp`, "every skill"
+		default:
+			return
+		}
+		add(name, Warn, "the MCP server %s signs in with an admin's OAuth login and %s, so %s acts as that account, a skill from a repository's .factory included: an admin gives the server a skills list that names the skills that need it",
+			server, how, who)
+	}
+	org := d.Config.Snapshot("").MCP.Servers
+	for _, name := range sortedKeys(org) {
+		warn("mcp "+name+" skills", name, org[name])
+	}
+	for _, id := range enabledRepos(d) {
+		servers := d.Config.Snapshot(id).MCP.Servers
+		for _, name := range sortedKeys(servers) {
+			if o, ok := org[name]; ok && reflect.DeepEqual(o, servers[name]) {
+				continue
+			}
+			warn("mcp "+name+" skills "+id, name, servers[name])
+		}
+	}
+}
+
 // certWarning is how long before its certificate expires a server whose
 // entry names a client_cert is a warning.
 const certWarning = 14 * 24 * time.Hour

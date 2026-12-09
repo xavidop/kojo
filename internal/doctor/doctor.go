@@ -387,6 +387,7 @@ func Run(ctx context.Context, d Deps) *Report {
 	checkMCP(ctx, d, add)
 	checkMCPLogins(ctx, d, add)
 	checkMCPSkills(ctx, d, add)
+	checkMCPLoginSkills(d, add)
 	// Knowledge: flags, the curator, its sources.
 	checkKnowledge(ctx, d, add)
 	checkCredentialHosts(d, add)

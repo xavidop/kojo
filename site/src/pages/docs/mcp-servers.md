@@ -82,7 +82,7 @@ objects:
           skills: [release-notes]
 ```
 
-Two kinds of entry are open to a `.factory` skill without that: a server whose list is `["*"]`, which every skill gets, and a server without a `skills` list, which every skill that names it in `mcp:` gets, with the server's credential behind its tools. Give a server a list of names unless that is what you want. A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
+Two kinds of entry are open to a `.factory` skill without that: a server whose list is `["*"]`, which every skill gets, and a server without a `skills` list, which every skill that names it in `mcp:` gets, with the server's credential behind its tools. Give a server a list of names unless that is what you want. For a server that signs in with an admin's OAuth login, that credential is the admin's account at the provider, and `kojo doctor` warns about such a server without a list, or with `"*"` in it (`mcp <server> skills`, and `mcp <server> skills <repo>` for an enabled repository's own entry that differs from the org's). A session sees the org's servers and those of its own repository, so a server defined in one repository's `settings/mcp` object is also out of reach of every other repository's skills.
 
 `tools` is required: it lists the tool names offered, or `"*"`. Nothing outside it is offered or callable. kōjō does not read a tool's `readOnlyHint` or other annotations to decide anything; the dashboard shows them so an admin can choose.
 
