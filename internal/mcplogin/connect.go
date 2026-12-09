@@ -733,10 +733,11 @@ func (r *Resolver) holds(l *store.MCPLogin, f flow, p pendingLogin) bool {
 // its ID token names; the tokens and p's registration sealed with
 // loginAAD. The pending part is left as it is: a newer attempt's stays.
 // Then the audit entry, mcp.login by the person. It returns "" when the
-// login is written; state, with nothing written or audited, when the row
-// was deleted or its pending part cleared or replaced by another client's
-// while the code was exchanged (UpdateMCPLogin would make a deleted row
-// anew); exchange when the row could not be written.
+// login is written; state, with nothing written, when the row was deleted
+// or its pending part cleared or replaced by another client's while the
+// code was exchanged (UpdateMCPLogin would make a deleted row anew): the
+// tokens the exchange gave are then revoked (discard); exchange when the
+// row could not be written.
 func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv config.MCPServer, tok *oauth2.Token, who Person) string {
 	style := p.AuthStyle
 	if style != oauth2.AuthStyleInHeader {
@@ -788,6 +789,9 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 	switch {
 	case errors.Is(err, errNotHeld):
 		r.d.Log.Warn("mcp login: the server's login was disconnected, or its sign-in replaced, while the code was exchanged", "server", f.Server, "scope", f.Scope)
+		discarded := bound
+		discarded.Sealed, discarded.KeyID = sealed, keyID
+		r.discard(ctx, &discarded)
 		return ResultState
 	case err != nil:
 		r.d.Log.Error("mcp login: the login could not be stored", "server", f.Server, "scope", f.Scope, "err", err)
@@ -799,6 +803,23 @@ func (r *Resolver) storeLogin(ctx context.Context, f flow, p pendingLogin, srv c
 	}
 	r.d.Log.Info("mcp login: connected", "server", f.Server, "scope", f.Scope, "host", hostOfAddress(f.Issuer))
 	return ""
+}
+
+// discard revokes the tokens of a sign-in that could not be stored (l, a
+// row that was never written), as Disconnect revokes a login's: best
+// effort (revoke), on a context that outlives ctx's cancellation and is
+// bounded by the flow's timeout. Kept by nobody, the grant would stay live
+// at the provider. It audits mcp.login.discard by kojo, with the scope,
+// the server, the issuer and whether the tokens were revoked.
+func (r *Resolver) discard(ctx context.Context, l *store.MCPLogin) {
+	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flowTimeout())
+	defer cancel()
+	revoked := r.revoke(bound, l)
+	detail, _ := json.Marshal(map[string]any{"scope": l.Scope, "server": l.Server, "issuer": l.Issuer, "revoked": revoked})
+	if err := r.d.Store.AppendAudit(context.WithoutCancel(ctx), store.AuditEntry{Actor: "kojo", Action: "mcp.login.discard", Target: l.Scope + "/" + l.Server, Detail: detail}); err != nil {
+		r.d.Log.Warn("mcp login: the audit entry could not be written", "server", l.Server, "scope", l.Scope, "err", err)
+	}
+	r.d.Log.Info("mcp login: the tokens of a sign-in that was not stored were discarded", "server", l.Server, "scope", l.Scope, "revoked", revoked)
 }
 
 // accountOf is the account an ID token names, read without verifying the
