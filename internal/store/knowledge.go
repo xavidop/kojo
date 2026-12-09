@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -91,6 +92,10 @@ type FlagFilter struct {
 // MaxMessageSessions is the most sessions ListSessionMessagesOf reads in one
 // call.
 const MaxMessageSessions = 500
+
+// ErrTooManySessions is ListSessionMessagesOf's answer to more than
+// MaxMessageSessions sessions.
+var ErrTooManySessions = errors.New("store: too many sessions at once")
 
 // Curation statuses. A curator's proposal is open while it is being
 // written, waits for a person, or (in git mode) waits for its pull request;

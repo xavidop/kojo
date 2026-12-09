@@ -976,7 +976,7 @@ func testEvidenceReads(t *testing.T, s store.Store) {
 		many[i] = store.NewID("ses")
 	}
 	_, err = s.ListSessionMessagesOf(ctx, many)
-	assert.Error(t, err, "at most 500 sessions at once")
+	assert.ErrorIs(t, err, store.ErrTooManySessions, "at most 500 sessions at once")
 	_, err = s.ListSessionMessagesOf(ctx, many[:500])
 	assert.NoError(t, err)
 

@@ -1658,7 +1658,7 @@ func collectSessionMessages(rows pgx.Rows) ([]store.SessionMessage, error) {
 // ListSessionMessagesOf implements store.Store.
 func (s *Store) ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]store.SessionMessage, error) {
 	if len(sessionIDs) > store.MaxMessageSessions {
-		return nil, fmt.Errorf("store: messages of %d sessions asked for, at most %d at once", len(sessionIDs), store.MaxMessageSessions)
+		return nil, fmt.Errorf("%w: messages of %d sessions asked for, at most %d", store.ErrTooManySessions, len(sessionIDs), store.MaxMessageSessions)
 	}
 	if len(sessionIDs) == 0 {
 		return nil, nil

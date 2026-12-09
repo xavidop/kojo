@@ -1431,6 +1431,7 @@ type Store interface {
 	// status open where they are unset. A flag whose ID is taken returns
 	// ErrConflict.
 	AddFlag(ctx context.Context, f *Flag) error
+	// GetFlag returns a flag, whatever its status, or ErrNotFound.
 	GetFlag(ctx context.Context, id string) (*Flag, error)
 	// ListFlags lists flags newest first.
 	ListFlags(ctx context.Context, f FlagFilter) ([]Flag, error)
@@ -1441,7 +1442,7 @@ type Store interface {
 	// returned.
 	DecideFlags(ctx context.Context, ids []string, status, by, usedBy, reason string) ([]Flag, error)
 	// MarkFlagsRead records curationID as the reader of the named flags
-	// that have none yet.
+	// that have none yet. IDs that do not exist are skipped.
 	MarkFlagsRead(ctx context.Context, ids []string, curationID string) error
 	// ExpireFlags moves the open flags created before before to expired
 	// and returns how many it moved.
@@ -1453,6 +1454,8 @@ type Store interface {
 	// the stored one returns ErrConflict too, as does one that would open a
 	// second proposal of the scope.
 	PutCuration(ctx context.Context, c *Curation) error
+	// GetCuration returns a curator's proposal, whatever its status, or
+	// ErrNotFound.
 	GetCuration(ctx context.Context, id string) (*Curation, error)
 	// ListCurations lists curator's proposals newest first.
 	ListCurations(ctx context.Context, f CurationFilter) ([]Curation, error)
@@ -1545,7 +1548,7 @@ type Store interface {
 	ListSessionMessages(ctx context.Context, sessionID string) ([]SessionMessage, error)
 	// ListSessionMessagesOf returns the messages of several sessions in
 	// one read, ordered by session ID and then Seq. It takes at most
-	// MaxMessageSessions IDs; more is an error.
+	// MaxMessageSessions IDs; more is ErrTooManySessions.
 	ListSessionMessagesOf(ctx context.Context, sessionIDs []string) ([]SessionMessage, error)
 	// UndeliveredMessages returns a session's pending messages, oldest
 	// first: the ones no model of the session has read yet.

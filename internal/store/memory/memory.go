@@ -1191,7 +1191,7 @@ func (s *Store) ListSessionMessages(_ context.Context, sessionID string) ([]stor
 // ListSessionMessagesOf implements store.Store.
 func (s *Store) ListSessionMessagesOf(_ context.Context, sessionIDs []string) ([]store.SessionMessage, error) {
 	if len(sessionIDs) > store.MaxMessageSessions {
-		return nil, fmt.Errorf("store: messages of %d sessions asked for, at most %d at once", len(sessionIDs), store.MaxMessageSessions)
+		return nil, fmt.Errorf("%w: messages of %d sessions asked for, at most %d", store.ErrTooManySessions, len(sessionIDs), store.MaxMessageSessions)
 	}
 	ids := slices.Clone(sessionIDs)
 	slices.Sort(ids)
