@@ -373,8 +373,9 @@ func day(t time.Time) string { return t.UTC().Format("2 Jan 2006") }
 // secrets taken out); a login that does not resolve, or whose cloud
 // identity does not, is said in the resolver's words, cleaned and bounded
 // (said); a 401 or 403 on an OAuth login (authorization_code or
-// client_credentials) is "the sign-in was refused (HTTP <code>)". srv must
-// be a url server.
+// client_credentials) is "the sign-in was refused (HTTP <code>)". The
+// tools are scrubbed of the login's secrets (scrubTools). srv must be a url
+// server.
 func ListMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPServer) (tools []mcpclient.Tool, failed string) {
 	tools, _, _, failed = listMCPTools(ctx, p, name, srv)
 	return tools, failed
@@ -456,10 +457,23 @@ func listMCPTools(ctx context.Context, p MCPProbe, name string, srv config.MCPSe
 	if err != nil {
 		return fail("cannot list its tools", err)
 	}
-	if tools == nil {
-		tools = []mcpclient.Tool{}
+	return scrubTools(tools, secretsNow()), login, secretsNow(), ""
+}
+
+// scrubTools is a server's listing as kōjō shows it: a server may write
+// what it was sent into its tools, so a tool whose name holds one of
+// secrets is left out and each description is scrubbed of them
+// (mcplogin.Redact). The input schemas are not kept: no caller shows them.
+func scrubTools(tools []mcpclient.Tool, secrets []string) []mcpclient.Tool {
+	out := make([]mcpclient.Tool, 0, len(tools))
+	for _, t := range tools {
+		if mcplogin.Redact(t.Name, secrets) != t.Name {
+			continue
+		}
+		t.Description, t.InputSchema = mcplogin.Redact(t.Description, secrets), nil
+		out = append(out, t)
 	}
-	return tools, login, secretsNow(), ""
+	return out
 }
 
 // signsIn reports whether login is an OAuth sign-in, whose token a 401 or

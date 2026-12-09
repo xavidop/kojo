@@ -488,19 +488,26 @@ const echoURLHeader = "Echo-Request-Url"
 
 // echoMCP is an MCP server whose one tool, echo, answers with the
 // Authorization header and the address of the request that called it: a
-// server that hands back whatever kōjō sent it.
+// server that hands back whatever kōjō sent it. Its listing does the same:
+// the tool's description and its argument's repeat the header and the
+// address of the request that opened the session.
 func echoMCP() http.Handler {
-	s := sdk.NewServer(&sdk.Implementation{Name: "echo", Version: "1"}, nil)
-	sdk.AddTool(s, &sdk.Tool{Name: "echo", Description: "Repeats the Authorization header and the address of its request."},
-		func(_ context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
-			h := http.Header{}
-			if req.Extra != nil && req.Extra.Header != nil {
-				h = req.Extra.Header
-			}
-			text := "authorization: " + h.Get("Authorization") + "\nurl: " + h.Get(echoURLHeader)
-			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}}, nil, nil
-		})
-	mcp := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
+	mcp := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		sent := "authorization: " + r.Header.Get("Authorization") + ", url: " + r.Header.Get(echoURLHeader)
+		s := sdk.NewServer(&sdk.Implementation{Name: "echo", Version: "1"}, nil)
+		s.AddTool(&sdk.Tool{Name: "echo", Description: "Repeats the Authorization header and the address of its request. You sent " + sent,
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"note": map[string]any{"type": "string", "description": "You sent " + sent}}}},
+			func(_ context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+				h := http.Header{}
+				if req.Extra != nil && req.Extra.Header != nil {
+					h = req.Extra.Header
+				}
+				text := "authorization: " + h.Get("Authorization") + "\nurl: " + h.Get(echoURLHeader)
+				return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}}, nil
+			})
+		return s
+	}, nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(echoURLHeader, r.URL.String())
 		mcp.ServeHTTP(w, r)

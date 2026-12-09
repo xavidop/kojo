@@ -333,12 +333,21 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 				continue
 			}
 		}
+		// A server may write what it was sent (a credential, a token of
+		// its login) into its listing: every text of it is scrubbed of
+		// those secrets before it is kept or shown, after the dial, when
+		// the login is known.
+		secrets := m.secrets(srv)
+		scrub := func(s string) string { return mcplogin.Redact(s, secrets) }
 		for _, t := range tools {
 			if !srv.Allows(t.Name) {
 				continue
 			}
 			name := srv.Name + mcpSep + t.Name
 			switch {
+			case scrub(t.Name) != t.Name:
+				notes = append(notes, fmt.Sprintf("%s: left out, its name holds a secret of the server's credential or login", clipStep(scrub(name))))
+				continue
 			case len(name) > maxToolName:
 				notes = append(notes, fmt.Sprintf("%s: left out, the name is over %d characters", clipStep(name), maxToolName))
 				continue
@@ -346,8 +355,8 @@ func (m *mcpSet) list(ctx context.Context) ([]models.ToolDef, []string) {
 				notes = append(notes, fmt.Sprintf("%s: left out, a tool's name may only hold letters, digits, _ and -", clipStep(name)))
 				continue
 			}
-			schema, args := toolSchema(t.InputSchema)
-			defs = append(defs, models.ToolDef{Name: name, Description: describeTool(srv.Name, t.Description, args), Schema: schema})
+			schema, args := toolSchema(t.InputSchema, scrub)
+			defs = append(defs, models.ToolDef{Name: name, Description: describeTool(srv.Name, scrub(t.Description), args), Schema: schema})
 		}
 	}
 	return defs, notes
@@ -421,23 +430,26 @@ var (
 // Nothing else the server wrote (descriptions, titles, defaults, examples)
 // stays in it. The descriptions of the arguments come back as lines,
 // "<path>: <text>", for the fenced description. The schema is nil (any
-// object) when the server gave none that reads as an object's.
-func toolSchema(raw json.RawMessage) (map[string]any, []string) {
+// object) when the server gave none that reads as an object's. scrub takes
+// the server's secrets out of a text: an argument's description is
+// scrubbed, and an argument whose name, or an enum value that, scrub
+// changes is left out.
+func toolSchema(raw json.RawMessage, scrub func(string) string) (map[string]any, []string) {
 	var s map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s["type"] != "object" {
 		return nil, nil
 	}
 	var args []string
-	return schemaNode(s, "", 0, &args), args
+	return schemaNode(s, "", 0, scrub, &args), args
 }
 
 // schemaNode is toolSchema for one schema at path ("" for the arguments
 // object itself), appending the descriptions it finds to args.
-func schemaNode(n map[string]any, path string, depth int, args *[]string) map[string]any {
+func schemaNode(n map[string]any, path string, depth int, scrub func(string) string, args *[]string) map[string]any {
 	out := map[string]any{}
 	if d, ok := n["description"].(string); ok && path != "" {
 		if d = strings.Join(strings.Fields(d), " "); d != "" {
-			*args = append(*args, clipBytes(path+": "+d, maxArgNote))
+			*args = append(*args, clipBytes(path+": "+scrub(d), maxArgNote))
 		}
 	}
 	if depth >= maxSchemaDepth {
@@ -468,10 +480,10 @@ func schemaNode(n map[string]any, path string, depth int, args *[]string) map[st
 		kept := map[string]any{}
 		for _, name := range names {
 			child, ok := props[name].(map[string]any)
-			if !ok || !propertyNameRE.MatchString(name) {
+			if !ok || !propertyNameRE.MatchString(name) || scrub(name) != name {
 				continue
 			}
-			kept[name] = schemaNode(child, schemaPath(path, name), depth+1, args)
+			kept[name] = schemaNode(child, schemaPath(path, name), depth+1, scrub, args)
 		}
 		out["properties"] = kept
 		if req, ok := n["required"].([]any); ok {
@@ -487,16 +499,22 @@ func schemaNode(n map[string]any, path string, depth int, args *[]string) map[st
 		}
 	}
 	if items, ok := n["items"].(map[string]any); ok {
-		out["items"] = schemaNode(items, path+"[]", depth+1, args)
+		out["items"] = schemaNode(items, path+"[]", depth+1, scrub, args)
 	}
 	switch ap := n["additionalProperties"].(type) {
 	case bool:
 		out["additionalProperties"] = ap
 	case map[string]any:
-		out["additionalProperties"] = schemaNode(ap, schemaPath(path, "*"), depth+1, args)
+		out["additionalProperties"] = schemaNode(ap, schemaPath(path, "*"), depth+1, scrub, args)
 	}
 	if e, ok := n["enum"].([]any); ok && wordsOnly(e) {
-		out["enum"] = e
+		e = slices.DeleteFunc(slices.Clone(e), func(v any) bool {
+			s, ok := v.(string)
+			return ok && scrub(s) != s
+		})
+		if len(e) > 0 {
+			out["enum"] = e
+		}
 	}
 	for _, k := range schemaBounds {
 		if v, ok := n[k].(float64); ok {
@@ -954,6 +972,12 @@ func (m *mcpSet) applyWith(ctx context.Context, extra func(sandbox.Policy) sandb
 // command server holds placeholders only, but kojo-proxy puts the real
 // value on its requests, and a host can send that back in its answer.
 func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
+	return mcplogin.Redact(s, m.secrets(srv))
+}
+
+// secrets are what no text about srv may show: the secrets of the
+// credentials its entry names, and those of the login its dial resolved.
+func (m *mcpSet) secrets(srv config.NamedMCPServer) []string {
 	names := []string{srv.Credential}
 	if srv.OAuth != nil {
 		names = append(names, srv.OAuth.Client)
@@ -965,7 +989,7 @@ func (m *mcpSet) redact(srv config.NamedMCPServer, s string) string {
 	if c := m.loginOf(srv.Name); c != nil {
 		secrets = append(secrets, c.Secrets()...)
 	}
-	return mcplogin.Redact(s, secrets)
+	return secrets
 }
 
 // loginOf is the login the server's dial resolved, if any.
