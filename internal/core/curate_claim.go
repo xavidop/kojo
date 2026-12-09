@@ -101,7 +101,8 @@ func claimLost(c *store.Curation, token string, now time.Time) error {
 // last wrote, with the claim's time renewed. When someone else wrote the
 // proposal in between, it reads it again and writes again while the
 // proposal is ready and the claim still this approval's; otherwise it
-// returns claimLost's refusal.
+// returns claimLost's refusal. Every store.ErrConflict it returns says why
+// in full, so its callers pass it on as it is (claimFailed).
 func (cl *claim) write(ctx context.Context, change func(c *store.Curation)) error {
 	c := cl.c
 	for try := 0; ; try++ {
@@ -115,8 +116,11 @@ func (cl *claim) write(ctx context.Context, change func(c *store.Curation)) erro
 			cl.c = n
 			return nil
 		}
-		if !errors.Is(err, store.ErrConflict) || try >= 3 {
+		if !errors.Is(err, store.ErrConflict) {
 			return err
+		}
+		if try >= 3 {
+			return fmt.Errorf("%w: the proposal changed while it was being approved: approve it again", store.ErrConflict)
 		}
 		if c, err = cl.e.Store.GetCuration(ctx, n.ID); err != nil {
 			return err
@@ -132,27 +136,28 @@ func (cl *claim) write(ctx context.Context, change func(c *store.Curation)) erro
 // decided or taken over by another approval since its last write, which
 // then makes no more forge calls.
 func (cl *claim) renew(ctx context.Context) error {
-	if err := cl.write(ctx, func(*store.Curation) {}); err != nil {
-		return fmt.Errorf("renew the approval's claim: %w", err)
-	}
-	return nil
+	return claimFailed("renew the approval's claim", cl.write(ctx, func(*store.Curation) {}))
 }
 
 // base records the default branch's head the approval branches from.
 func (cl *claim) base(ctx context.Context, sha string) error {
-	if err := cl.write(ctx, func(c *store.Curation) { c.Approving.BaseSHA = sha }); err != nil {
-		return fmt.Errorf("record the approval's base: %w", err)
-	}
-	return nil
+	return claimFailed("record the approval's base", cl.write(ctx, func(c *store.Curation) { c.Approving.BaseSHA = sha }))
 }
 
 // record records what the approval wrote on the forge: the branch, kōjō's
 // head on it, and the pull request once it opened.
 func (cl *claim) record(ctx context.Context, pr store.CurationPR) error {
-	if err := cl.write(ctx, func(c *store.Curation) { c.PullRequest = &pr }); err != nil {
-		return fmt.Errorf("record the proposal's pull request: %w", err)
+	return claimFailed("record the proposal's pull request", cl.write(ctx, func(c *store.Curation) { c.PullRequest = &pr }))
+}
+
+// claimFailed is the error of a claim's write: a refusal (store.ErrConflict,
+// which says why in full) as it is, so a person reads the store's word
+// once; any other failure with what was being written.
+func claimFailed(what string, err error) error {
+	if err == nil || errors.Is(err, store.ErrConflict) {
+		return err
 	}
-	return nil
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // release gives the proposal back after a failed approval; what it

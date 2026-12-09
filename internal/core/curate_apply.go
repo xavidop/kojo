@@ -171,6 +171,11 @@ func (e *Engine) approve(ctx context.Context, id, by string, sel CurationSelecti
 			return nil, fmt.Errorf("apply the proposal: %w", err)
 		}
 		e.applied(ctx, out, a, edited, by)
+		if a.Status != store.CurationApproved {
+			// Decided without its files: a pull request an earlier
+			// approval opened is not this decision's, and says so.
+			e.knowledgeEnded(ctx, out, "")
+		}
 		return out, nil
 	}
 }

@@ -36,9 +36,10 @@ type knowledgeForge struct {
 	hooks  map[string]func()
 }
 
-// on runs fn once at the next call of method: before OpenPR lands, and
-// after GetPR and ListPullRequests answered. It is what another server
-// does while an approval is at that call.
+// on runs fn once at the next event: "OpenPR" before an OpenPR lands;
+// "OpenPR answered", "CommitFiles answered", "GetPR" and "ListPullRequests"
+// after the call answered. It is what another server, or a person, does
+// while an approval is at that call.
 func (f *knowledgeForge) on(method string, fn func()) {
 	f.hookMu.Lock()
 	defer f.hookMu.Unlock()
@@ -66,7 +67,15 @@ func (f *knowledgeForge) GetPR(ctx context.Context, repo forge.Repo, number int)
 
 func (f *knowledgeForge) OpenPR(ctx context.Context, repo forge.Repo, req forge.PRRequest) (*forge.PullRequest, error) {
 	f.fire("OpenPR")
-	return f.gitForge.OpenPR(ctx, repo, req)
+	pr, err := f.gitForge.OpenPR(ctx, repo, req)
+	f.fire("OpenPR answered")
+	return pr, err
+}
+
+func (f *knowledgeForge) CommitFiles(ctx context.Context, repo forge.Repo, branch, message string, changes []forge.FileChange) (string, error) {
+	sha, err := f.gitForge.CommitFiles(ctx, repo, branch, message, changes)
+	f.fire("CommitFiles answered")
+	return sha, err
 }
 
 func (f *knowledgeForge) ListFiles(ctx context.Context, repo forge.Repo, ref, dir string) ([]string, error) {
@@ -335,9 +344,13 @@ func TestKnowledgePullRequest(t *testing.T) {
 	require.Len(t, commit, 1)
 	assert.True(t, strings.HasPrefix(commit[0].Text, "chore(knowledge): update .factory/memory"), commit[0].Text)
 
-	// The description: the operations, the evidence by kind, who approved
-	// and the proposal's link; no flag's, memory's or file's text.
-	body := req.Body
+	// The pull request opens naming nobody; once its head is kōjō's, the
+	// description: the operations, the evidence by kind, who approved and
+	// the proposal's link; no flag's, memory's or file's text.
+	assert.NotContains(t, req.Body, approver)
+	assert.NotContains(t, req.Body, "O1")
+	require.Len(t, kf.callsOf("UpdatePR"), 1)
+	body := pr.Body
 	assert.True(t, strings.HasPrefix(body, "<!-- kojo:knowledge -->\n"), body)
 	for _, want := range []string{"`deploy.md`", "`old.md`", "O1", "O2", "O3", "O4", "2 flags, 1 memory", approver,
 		"https://kojo.test/memory/proposals/" + k.c.ID} {
@@ -512,9 +525,11 @@ func TestKnowledgePRIsReusedAfterAFailure(t *testing.T) {
 		assert.Equal(t, strings.TrimSpace(deployFile), fx.kf.file(fx.repo, branchOf(k.c), ".factory/memory/deploy.md"))
 		opened := fx.kf.callsOf("OpenPR")
 		require.Len(t, opened, 1)
-		assert.Contains(t, opened[0].PR.Body, "O4")
-		assert.NotContains(t, opened[0].PR.Body, "O5")
-		assert.NotContains(t, opened[0].PR.Body, "extra.md")
+		pr, err := fx.kf.GetPR(context.Background(), fx.repo, opened[0].Number)
+		require.NoError(t, err)
+		assert.Contains(t, pr.Body, "O4")
+		assert.NotContains(t, pr.Body, "O5")
+		assert.NotContains(t, pr.Body, "extra.md")
 	})
 }
 
