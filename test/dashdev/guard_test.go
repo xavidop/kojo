@@ -212,6 +212,35 @@ func TestAConnectAndASaveOfTheSettingsDoNotOverlap(t *testing.T) {
 		assert.Equal(t, http.StatusTeapot, (<-answered).Code)
 		<-saved
 	})
+
+	t.Run("a Connect whose body is still coming holds nothing", func(t *testing.T) {
+		cfg := demoConfig(t, memory.New(), loopback)
+		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+		h, err := fakeAgentAPI(next, cfg, demoBoot, nil, nil)
+		require.NoError(t, err)
+		body, writer := io.Pipe()
+		t.Cleanup(func() { _ = writer.Close() })
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, connectPath, body))
+			answered <- rec
+		}()
+		_, err = writer.Write([]byte(`{"server":`))
+		require.NoError(t, err, "the guard is reading the body")
+		saved := make(chan int, 1)
+		go func() { saved <- send(h, http.MethodPut, "/api/v1/config/object", `{}`).Code }()
+		select {
+		case code := <-saved:
+			assert.Equal(t, http.StatusTeapot, code)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a save waited for a Connect whose body had not all come")
+		}
+		_, err = writer.Write([]byte(`"tracker"}`))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		assert.Equal(t, http.StatusTeapot, (<-answered).Code)
+	})
 }
 
 // The live tool list dials a server of the fake only when its issuer, too,
