@@ -184,3 +184,60 @@ func TestKnowledgeCurate(t *testing.T) {
 	code, _, _ = run(t, "--server", "http://127.0.0.1:1", "--token", "t", "knowledge", "curate")
 	assert.Equal(t, cli.ExitInfra, code)
 }
+
+// A pull request with no number is one an approval has not finished
+// opening; an operation names what it touches, whatever its kind, and its
+// whole text is printed indented under it.
+func TestKnowledgeProposalDetail(t *testing.T) {
+	long := strings.Repeat("word ", 60) + "END\n\u001b[31mnext\u001b[0m line\n- not a row"
+	body, err := json.Marshal(map[string]any{"proposal": map[string]any{
+		"id": "cur_4", "scope": "org", "status": "ready", "git": true,
+		"approving":    map[string]any{"by": "ana", "at": "2026-12-08T10:00:00Z"},
+		"pull_request": map[string]any{"branch": "kojo/memory-\u001b[2Jx"},
+		"operations": []map[string]any{
+			{"id": "o1", "op": "merge", "ids": []string{"mem_1", "mem_2"}, "content": long, "topic": "t", "reason": "dup"},
+			{"id": "o2", "op": "rewrite", "ids": []string{"mem_3"}, "content": "new", "original": "old", "edited_by": "bo"},
+			{"id": "o3", "op": "retire", "ids": []string{"mem_4"}, "reason": "stale"},
+			{"id": "o4", "op": "add", "content": "c", "skill": "fix-bug", "kind": "skill"},
+			{"id": "o5", "op": "note", "server": "linear", "content": "n", "url": "https://x.test"},
+			{"id": "o6", "op": "dismiss", "flag": "flg_dismiss", "reason": "not true"},
+			{"id": "o7", "op": "for_people", "flag": "flg_people", "reason": "ask them"},
+			{"id": "o8", "op": "file", "path": ".factory/memory/build.md", "content": "f"},
+			{"id": "o9", "op": "remove_file", "path": ".factory/memory/old.md"},
+		}}, "memories": map[string]any{}, "flags": map[string]any{}})
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+
+	code, out, errOut := run(t, "--server", srv.URL, "--token", "t", "knowledge", "proposals", "cur_4")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	assert.NotContains(t, out, "#0")
+	assert.Contains(t, out, "not opened yet")
+	assert.Contains(t, out, "kojo/memory-x")
+	assert.Contains(t, out, "is being approved by ana")
+	for _, want := range []string{"mem_1", "mem_2", "mem_3", "mem_4", "fix-bug", "linear", "flg_dismiss", "flg_people",
+		".factory/memory/build.md", ".factory/memory/old.md", "dup", "stale", "not true", "ask them", "https://x.test", "old", "bo"} {
+		assert.Contains(t, out, want)
+	}
+	// The whole text, not a cut one, and nothing from the API starts a line
+	// at the margin.
+	assert.Contains(t, out, "END")
+	assert.NotContains(t, out, "\u001b")
+	inOp := false
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "next line") || strings.Contains(l, "not a row") {
+			assert.True(t, strings.HasPrefix(l, "      "), "unindented line %q", l)
+			inOp = true
+		}
+	}
+	assert.True(t, inOp)
+
+	// With a number the branch is named too.
+	body2 := `{"proposal":{"id":"cur_5","scope":"org","status":"approved","pull_request":{"number":3,"url":"https://f.test/3","branch":"kojo/b"}}}`
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body2)) }))
+	defer srv2.Close()
+	code, out, errOut = run(t, "--server", srv2.URL, "--token", "t", "knowledge", "proposals", "cur_5")
+	require.Equal(t, cli.ExitOK, code, errOut)
+	assert.Contains(t, out, "#3")
+	assert.Contains(t, out, "kojo/b")
+}

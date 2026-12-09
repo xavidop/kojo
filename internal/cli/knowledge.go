@@ -168,9 +168,19 @@ func printProposal(g *globals, p *store.Curation) {
 		g.printf("It is being approved by %s since %s.\n", cell(p.Approving.By, 80), p.Approving.At.Local().Format(time.DateTime))
 	}
 	if pr := p.PullRequest; pr != nil {
-		g.printf("Pull request #%d", pr.Number)
-		if pr.URL != "" {
-			g.printf(": %s", cell(pr.URL, 200))
+		switch {
+		case pr.Number == 0:
+			// An approval that did not finish: the branch exists, the
+			// pull request is not open.
+			g.printf("Pull request not opened yet")
+		default:
+			g.printf("Pull request #%d", pr.Number)
+			if pr.URL != "" {
+				g.printf(": %s", cell(pr.URL, 200))
+			}
+		}
+		if pr.Branch != "" {
+			g.printf(" (branch %s)", cell(pr.Branch, 200))
 		}
 		g.printf("\n")
 	}
@@ -185,18 +195,55 @@ func printProposal(g *globals, p *store.Curation) {
 		g.println("No operations.")
 		return
 	}
-	g.printf("\n")
-	w := tabwriter.NewWriter(g.out, 0, 4, 2, ' ', 0)
-	row(w, "OPERATION\tDECISION\tMEMORIES\tTOPIC\tCONTENT\tNOTE\n")
-	for _, op := range p.Operations {
+	for i, op := range p.Operations {
+		printOperation(g, i+1, op)
+	}
+}
+
+// printOperation prints one operation: what it is and touches, then its
+// text whole. Text from the server is cleaned and indented under the
+// operation, so none of it starts a line that looks like kōjō's own.
+func printOperation(g *globals, n int, op store.CurationOp) {
+	g.printf("\n%d. %s", n, cell(op.Op, 20))
+	if op.ID != "" {
+		g.printf(" (%s)", cell(op.ID, 40))
+	}
+	g.printf(", decision: %s\n", dash(cell(op.Decision, 20)))
+	field := func(label, v string) {
+		if v = cell(v, 300); v != "" {
+			g.printf("      %s: %s\n", label, v)
+		}
+	}
+	if len(op.IDs) > 0 {
 		ids := make([]string, len(op.IDs))
 		for i, id := range op.IDs {
 			ids[i] = cell(id, 40)
 		}
-		row(w, "%s\t%s\t%s\t%s\t%s\t%s\n", cell(op.Op, 20), dash(cell(op.Decision, 20)), dash(strings.Join(ids, ",")),
-			dash(cell(op.Topic, 40)), dash(cell(op.Content, 80)), dash(cell(op.Note, 80)))
+		field("Memories", strings.Join(ids, ", "))
 	}
-	_ = w.Flush()
+	field("Flag", op.Flag)
+	field("File", op.Path)
+	field("Skill", op.Skill)
+	field("Server", op.Server)
+	field("Kind", op.Kind)
+	field("Topic", op.Topic)
+	field("Link", op.URL)
+	field("Reason", op.Reason)
+	field("Edited by", op.EditedBy)
+	field("Note", op.Note)
+	body := func(label, text string) {
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		g.printf("      %s:\n", label)
+		for _, l := range strings.Split(text, "\n") {
+			if l = strings.TrimSpace(plain(l)); l != "" {
+				g.printf("        %s\n", l)
+			}
+		}
+	}
+	body("Text", op.Content)
+	body("Curator's text", op.Original)
 }
 
 func knowledgeCurateCmd(g *globals) *cobra.Command {
