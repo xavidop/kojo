@@ -211,6 +211,14 @@ enable_repo() {
 		--data-binary "$(jq -nc --arg repo "$repo" '{content: {repos: {($repo): {enabled: true}}}, message: "enable the demo repository of the dev stack"}')" ||
 		die "could not enable $repo in kōjō"
 	echo "enabled $repo"
+	# One developer uses this stack under three names: the dashboard's local
+	# admin (dev@localhost), the API token `dev` of the CLI, and the Forgejo
+	# account that writes the mentions. Linked, what a session remembers for
+	# one of them is under "Mine" in the dashboard's Memory page.
+	curl -fsS -o /dev/null -X PUT "$kojo_url/api/v1/config/object?scope=org&object=settings/memory" \
+		-H "Authorization: Bearer $KOJO_ADMIN_TOKEN" -H "Content-Type: application/json" \
+		--data-binary "$(jq -nc --arg user "$FORGEJO_ADMIN_USER" '{content: {identities: [{email: "dev@localhost", logins: ["token:dev", ("forgejo:" + $user)]}]}, message: "one developer: link the accounts of the dev stack"}')" ||
+		die "could not link the dev accounts in kōjō"
 }
 
 summary() {

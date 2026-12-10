@@ -82,6 +82,8 @@ The seed script puts this into Forgejo:
 - An open issue, "mean crashes when it gets no numbers".
 - A webhook that delivers the repository's events to kōjō at `/webhooks/forgejo`.
 
+You use the stack under three names: the dashboard's local admin (`dev@localhost`), the API token `dev` and the Forgejo account `kojo-dev`. The stack links the last two to that email in [`settings/memory`](/docs/manage/objects/#settingsmemory), so the personal memory a session saves for one of them is under **Mine** on the dashboard's Memory page.
+
 In kōjō, the repository's ID is `forgejo/kojo-dev/demo`. The script enables it; on a real install you do that yourself, as [Install](/docs/install/#enable-a-repository) describes. Outside development mode kōjō refuses to enable a repository whose default branch is not protected; `dev: true` skips that check, which is why the unprotected demo repository works here.
 
 The stack's `kojo.yaml` is `deploy/compose/kojo.dev.yaml`. It sets `dev: true`, the Forgejo forge, Slack in HTTP mode against the mock, [Sentry alerts](/docs/surfaces/sentry/) read from the Sentry mock (organization `test-org`), the `docker` driver with the image `alpine/git`, a separate proxy, and the merge policy `draft_only`.
