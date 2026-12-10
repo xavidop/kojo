@@ -2,6 +2,12 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+# [0.8.0](https://github.com/xavidop/kojo/compare/v0.7.0...v0.8.0) (2026-12-10)
+
+### Features
+
+* **site:** one line per kind of work in the landing hero ([#11](https://github.com/xavidop/kojo/issues/11)) ([dfae194](https://github.com/xavidop/kojo/commit/dfae1945b0af4ee2481f462ceb7efb11090ef4e0))
+
 # [0.7.0](https://github.com/xavidop/kojo/compare/v0.6.0...v0.7.0) (2026-12-09)
 
 ### Features
