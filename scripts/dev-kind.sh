@@ -301,8 +301,10 @@ k -n "$ns" rollout status deployment/kojo-proxy --timeout 5m
 repo="forgejo/$FORGEJO_ADMIN_USER/demo"
 echo "==> enable $repo in kōjō"
 # A runtime setting, set through the API as the dashboard does. The API is
-# reached through a port-forward that lives for this one call.
-k -n "$ns" port-forward svc/kojo "$port:8080" >/dev/null 2>&1 &
+# reached through a port-forward that lives for this one call. It is kubectl
+# itself, not the k function: in the background a function runs in a subshell,
+# $! is that subshell, and killing it left kubectl holding the port.
+kubectl --kubeconfig "$kubeconfig" --context "$context" -n "$ns" port-forward svc/kojo "$port:8080" >/dev/null 2>&1 &
 forward=$!
 trap 'kill "$forward" 2>/dev/null || true; rm -rf "$ctx"' EXIT
 ready=""
@@ -315,6 +317,14 @@ curl -fsS -o /dev/null -X PUT "http://localhost:$port/api/v1/config/object?scope
 	-H "Authorization: Bearer $KOJO_ADMIN_TOKEN" -H "Content-Type: application/json" \
 	--data-binary "$(jq -nc --arg repo "$repo" '{content: {repos: {($repo): {enabled: true}}}, message: "enable the demo repository of the dev stack"}')" ||
 	die "could not enable $repo in kōjō"
+# One developer uses this stack under three names: the dashboard's local admin
+# (dev@localhost), the API token `dev` of the CLI, and the Forgejo account
+# that writes the mentions. Linked, what a session remembers for one of them
+# is under "Mine" in the dashboard's Memory page.
+curl -fsS -o /dev/null -X PUT "http://localhost:$port/api/v1/config/object?scope=org&object=settings/memory" \
+	-H "Authorization: Bearer $KOJO_ADMIN_TOKEN" -H "Content-Type: application/json" \
+	--data-binary "$(jq -nc --arg user "$FORGEJO_ADMIN_USER" '{content: {identities: [{email: "dev@localhost", logins: ["token:dev", ("forgejo:" + $user)]}]}, message: "one developer: link the accounts of the dev stack"}')" ||
+	die "could not link the dev accounts in kōjō"
 kill "$forward" 2>/dev/null || true
 
 # Where the stack is, for make e2e. The services are inside the cluster:

@@ -65,7 +65,7 @@ func (a *App) Handler(ctx context.Context) (http.Handler, error) {
 	dash, err := dashboard.New(ctx, dashboard.Deps{
 		Boot: a.Boot, Store: a.Store, Config: a.Config, Skills: a.Skills, Engine: a.Engine, Models: a.Models, Forges: a.Forges,
 		Eval: a.Eval, History: a.Eval, Schemas: schemas.All(), Log: a.Log, Version: version.Version,
-		Doctor: func(ctx context.Context) any { return a.Doctor(ctx, false) },
+		Doctor: func(ctx context.Context, skipProbe bool) any { return a.Doctor(ctx, skipProbe) },
 		Logins: logins,
 	})
 	if err != nil {

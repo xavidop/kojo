@@ -21,6 +21,15 @@ SandboxTemplates may ask for.
 
 RuntimeClasses are cluster-scoped, hence the ClusterRole: read-only, so
 `kojo doctor` can check that sandbox.runtimeClassName exists and isolates.
+
+The one grant outside the sandbox namespace: get on the Deployment
+agent-sandbox-controller in agent-sandbox-system, where the upstream release
+manifest puts the controller. `kojo doctor` reads the Agent Sandbox version
+from its image tag, and says "unknown version" without it. The chart makes
+the grant when it installs Agent Sandbox itself (the namespace is in the
+release) or when rbac.controllerVersion asks for it: with Agent Sandbox
+installed separately the namespace may not exist yet, or may not be the
+installer's to write to, and either would fail the release.
 */ -}}
 {{- if and .Values.rbac.create (eq .Values.sandbox.driver "k8s") }}
 {{- $name := include "kojo.componentName" (dict "root" . "suffix" "sandbox") }}
@@ -101,6 +110,41 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kojo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if or .Values.agentSandbox.install .Values.rbac.controllerVersion }}
+{{- /* A name with the release namespace: two releases can share the controller. */}}
+{{- $versionName := printf "%s-%s-controller-version" .Release.Namespace (include "kojo.fullname" .) | trunc 63 | trimSuffix "-" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $versionName }}
+  namespace: agent-sandbox-system
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["agent-sandbox-controller"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $versionName }}
+  namespace: agent-sandbox-system
+  labels:
+    {{- include "kojo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $versionName }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "kojo.serviceAccountName" . }}

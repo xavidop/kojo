@@ -30,7 +30,9 @@
 // # Guarantees
 //
 //   - Isolation is a microVM. The sandbox has no path to the host Docker
-//     daemon; NeedsDocker starts an engine inside the VM.
+//     daemon; NeedsDocker starts the image's engine inside the VM. sbx
+//     starts the engine an image brings and installs none: an image with
+//     the Docker client only (kōjō's toolchain image) gets no daemon.
 //   - A real credential never enters the sandbox, its kit, its environment or
 //     a command line. The kit names services only. Values are handed to
 //     `sbx secret set --sandbox` on stdin and sbx's host proxy writes them

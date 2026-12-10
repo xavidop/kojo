@@ -521,6 +521,9 @@
         },
         "clusterRole": {
           "type": "boolean"
+        },
+        "controllerVersion": {
+          "type": "boolean"
         }
       }
     },

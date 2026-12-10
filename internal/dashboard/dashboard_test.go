@@ -118,7 +118,7 @@ func newEnvWith(t *testing.T, mutate func(*config.Boot), deps func(*dashboard.De
 	engine.Evals = ev
 	d := dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
 		Forges: forges, Eval: ev, History: ev, Log: log, Version: "test", Schemas: map[string]json.RawMessage{"kit": json.RawMessage(`{"type":"object"}`)},
-		Doctor: func(context.Context) any { return map[string]any{"ok": true} }}
+		Doctor: func(context.Context, bool) any { return map[string]any{"ok": true} }}
 	if deps != nil {
 		deps(&d)
 	}

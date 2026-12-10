@@ -608,5 +608,8 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, bad("doctor is not available in this process"))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.d.Doctor(r.Context()))
+	// ?skip_probe=1 leaves out the probe sandbox (kojo doctor --remote
+	// --skip-probe); any value does, as with ?dry_run.
+	skipProbe := r.URL.Query().Get("skip_probe") != ""
+	writeJSON(w, http.StatusOK, s.d.Doctor(r.Context(), skipProbe))
 }

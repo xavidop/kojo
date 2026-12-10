@@ -150,7 +150,7 @@ func run(listen string) error {
 
 	dash, err := dashboard.New(ctx, dashboard.Deps{Boot: boot, Store: st, Config: cfg, Skills: resolver, Engine: engine, Models: gw,
 		Forges: forges, History: demoHistory{st: st}, Log: log, Version: "dev", Schemas: schemas.All(), Logins: logins,
-		Doctor: func(context.Context) any {
+		Doctor: func(context.Context, bool) any {
 			return map[string]any{"ok": false, "checks": []map[string]string{
 				{"name": "database", "status": "ok", "detail": "in-memory demo store"},
 				{"name": "sandbox isolation", "status": "fail", "detail": "the fake driver does not isolate anything"},

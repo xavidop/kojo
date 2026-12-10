@@ -759,6 +759,8 @@ kojo doctor [flags]
 
 Without `--remote`, `doctor` builds kōjō from `kojo.yaml` in its own process: it connects to the database, creates the driver and, for the egress probe, starts the embedded proxy. It does not apply migrations; it reports pending ones. It writes nothing to the database: on a database that holds no runtime configuration yet, the initial values are left for `kojo serve` to write on its first start. When a server already runs on the same host, the embedded proxy's port is taken: use `--remote`.
 
+With `--remote` the server runs the checks, the test sandbox included unless `--skip-probe` is given. The command waits up to 11 minutes for the answer: a driver may build the image of the test sandbox first.
+
 Each check prints one line with `ok`, `warn`, `FAIL` or `skip`, its name and a detail, followed by a count. `doctor` exits 1 when a check failed. Warnings do not change the exit code. [Install](/docs/install/#run-kojo-doctor) lists the checks.
 
 ```sh

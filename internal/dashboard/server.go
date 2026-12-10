@@ -44,8 +44,9 @@ type EngineEvaluator interface {
 	StartOn(ctx context.Context, skill, draftID, author, engine string) (string, error)
 }
 
-// DoctorFunc runs the doctor checks and returns its report.
-type DoctorFunc func(ctx context.Context) any
+// DoctorFunc runs the doctor checks and returns its report. skipProbe leaves
+// out the check that creates a test sandbox.
+type DoctorFunc func(ctx context.Context, skipProbe bool) any
 
 // Deps is everything the dashboard needs.
 type Deps struct {

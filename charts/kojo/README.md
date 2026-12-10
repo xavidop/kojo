@@ -200,6 +200,8 @@ With `agentSandbox.keepCRDs: true` (the default) the CRDs carry `helm.sh/resourc
 
 The Agent Sandbox controller makes the Sandbox, its pod and its workspace volume, so kōjō creates none of them. `rbac.clusterRole` adds a ClusterRole to read RuntimeClasses (`node.k8s.io`), which are cluster-scoped. `kojo doctor` uses it to check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
 
+One grant is outside the sandbox namespace: get on the Deployment `agent-sandbox-controller` in `agent-sandbox-system`, so `kojo doctor` names the Agent Sandbox version it found instead of "unknown version". The chart adds it with `agentSandbox.install`. With Agent Sandbox installed separately, set `rbac.controllerVersion: true`: the namespace has to exist before the release, and you need the right to create a Role in it.
+
 ### The sandbox namespace
 
 - **Pod Security.** The namespace the chart creates is labelled `pod-security.kubernetes.io/enforce` with `sandbox.podSecurity`: `baseline` by default, `privileged` when `sandbox.runtimeClassName` starts with `kata`. On Kata a kit that needs Docker runs a privileged container inside the pod's own VM, which `baseline` refuses; the admission policy keeps the rest of `baseline` there. `restricted` is not offered: it needs `runAsNonRoot`, and the workspace's init container runs as root, as most kit images do.
@@ -399,6 +401,7 @@ Every value the chart accepts, with its default and what it does.
 | `agentSandbox.keepCRDs` | `true` | Keep the CRDs on `helm uninstall`. |
 | `rbac.create` | `true` | Create the Role and RoleBinding of the k8s driver. |
 | `rbac.clusterRole` | `true` | Create the ClusterRole that reads RuntimeClasses. |
+| `rbac.controllerVersion` | `false` | Let kōjō read the Agent Sandbox controller's Deployment, so doctor names its version. Always on with `agentSandbox.install`. |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for the kōjō, kojo-proxy and Postgres pods. |
 | `networkPolicy.ingressFrom` | `[]` | Peers allowed to kōjō's HTTP port. Empty allows any peer. |
 | `networkPolicy.metricsFrom` | `[]` | Peers allowed to kōjō's metrics port (9090), such as your Prometheus's namespace. Empty allows no peer. |

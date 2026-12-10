@@ -117,6 +117,7 @@ The chart's README lists every value. These are the ones most installs touch:
 | `proxy.upstreamCA.existingSecret` | `""` | A Secret with extra root certificates the proxy trusts (key `ca.crt`): a forge with a private CA. |
 | `agentSandbox.install` | `false` | Install Agent Sandbox v1.0.12 with the release. |
 | `rbac.create`, `rbac.clusterRole` | `true`, `true` | The driver's Role, and the ClusterRole that reads RuntimeClasses. |
+| `rbac.controllerVersion` | `false` | Let kōjō read the Agent Sandbox controller's Deployment, so doctor names its version. Always on with `agentSandbox.install`. |
 | `networkPolicy.sandboxEgress.enabled` | `true` | The lock-down of the sandbox pods. |
 | `networkPolicy.cilium.enabled` | `false` | Also create the equivalent CiliumNetworkPolicy. |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for the kōjō, kojo-proxy and Postgres pods. |
@@ -159,6 +160,8 @@ What the proxy enforces is on [kojo-proxy](/docs/sandboxes/proxy/). To run it ap
 kōjō creates the Agent Sandbox objects at runtime: a SandboxTemplate per skill and kit, a SandboxWarmPool per template and a SandboxClaim per session. The Agent Sandbox controller makes the Sandbox, its pod and its workspace volume. kōjō runs commands in a sandbox through `pods/exec`, and writes the ConfigMap `kojo-proxy-ca` that sandboxes mount. It lists the egress policies to report whether egress is enforced.
 
 `rbac.clusterRole` adds a ClusterRole that reads RuntimeClasses, which are cluster-scoped, so `kojo doctor` can check `sandbox.runtimeClassName`. Turn it off if you may not create cluster-scoped objects; the check is then skipped.
+
+One grant is outside the sandbox namespace: get on the Deployment `agent-sandbox-controller` in `agent-sandbox-system`, so `kojo doctor` names the Agent Sandbox version it found instead of "unknown version". The chart adds it with `agentSandbox.install`. With Agent Sandbox installed separately, set `rbac.controllerVersion: true`: the namespace has to exist before the release, and you need the right to create a Role in it.
 
 ## The sandbox namespace
 

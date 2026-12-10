@@ -582,3 +582,32 @@ func TestSandboxNamespaceWarnings(t *testing.T) {
 		"helm cannot see the cluster's API here, so it says the policy is missing")
 	assert.NotContains(t, installNotes(t, "sandbox.admissionPolicy.enabled=false"), "ValidatingAdmissionPolicy")
 }
+
+// TestKojoReadsTheControllerVersion: `kojo doctor` names the Agent Sandbox
+// version from the image tag of the controller's Deployment, which is in
+// agent-sandbox-system, outside the sandbox namespace. Without a grant there
+// doctor says "unknown version". The grant is one get on that one object.
+// The chart makes it when it installs Agent Sandbox itself (the namespace is
+// in the release then) and otherwise only when asked: the namespace may not
+// exist yet, or may not be the installer's to write to.
+func TestKojoReadsTheControllerVersion(t *testing.T) {
+	const name = "kojo-kojo-controller-version"
+	assert.False(t, has(mustRender(t), "Role", name), "not by default when Agent Sandbox is installed separately")
+
+	for _, set := range []string{"agentSandbox.install=true", "rbac.controllerVersion=true"} {
+		objs := mustRender(t, set)
+		role := find(t, objs, "Role", name)
+		assert.Equal(t, "agent-sandbox-system", get(role, "metadata", "namespace"), set)
+		assert.Equal(t, []any{map[string]any{
+			"apiGroups": []any{"apps"}, "resources": []any{"deployments"},
+			"resourceNames": []any{"agent-sandbox-controller"}, "verbs": []any{"get"},
+		}}, get(role, "rules"), "%s: one object, read-only", set)
+		binding := find(t, objs, "RoleBinding", name)
+		assert.Equal(t, "agent-sandbox-system", get(binding, "metadata", "namespace"), set)
+		assert.Equal(t, name, get(binding, "roleRef", "name"), set)
+		assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "kojo", "namespace": "kojo"}}, get(binding, "subjects"), set)
+	}
+
+	assert.False(t, has(mustRender(t, "agentSandbox.install=true", "rbac.create=false"), "Role", name), "rbac.create=false creates no Role at all")
+	assert.False(t, has(mustRender(t, "rbac.controllerVersion=true", "sandbox.driver=e2b", "proxy.advertiseURL=http://proxy.example:3128"), "Role", name), "only the k8s driver reads it")
+}
