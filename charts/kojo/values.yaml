@@ -359,6 +359,13 @@ rbac:
   # which are cluster-scoped. `kojo doctor` uses it to check that
   # sandbox.runtimeClassName exists and isolates.
   clusterRole: true
+  # -- Also let kōjō read the Agent Sandbox controller's Deployment (get, that
+  # one object, in agent-sandbox-system), so `kojo doctor` names the Agent
+  # Sandbox version instead of "unknown version". With agentSandbox.install
+  # the chart always does. Set it when Agent Sandbox is installed separately:
+  # the namespace must exist before the release, and you must be allowed to
+  # create a Role in it.
+  controllerVersion: false
 
 networkPolicy:
   # -- Create NetworkPolicies for the kōjō pods, the kojo-proxy pods and the

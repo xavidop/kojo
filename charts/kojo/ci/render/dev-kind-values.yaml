@@ -10,6 +10,11 @@
 #
 # It is also linted and rendered by make helm-lint, like the other files of
 # this directory, and never installed by chart-testing.
+rbac:
+  # Agent Sandbox is there before the chart (test/kind/up.sh), so the
+  # namespace of its controller exists: doctor reads the version from it.
+  controllerVersion: true
+
 image:
   # ghcr.io/xavidop/kojo:dev plus testdata/recordings at /recordings, built
   # and loaded into the cluster by scripts/dev-kind.sh.
