@@ -60,41 +60,43 @@ const bounds = [
   },
 ];
 
-// The kinds of work, and the built-in skills that do each (docs/built-in-skills).
+// The kinds of work, each with one phrase and the built-in skills that do it.
+// A row links to the first skill's section of the docs (docs/built-in-skills),
+// where the skills are described in full.
 const work = [
   {
     name: "Build a feature",
-    what: "From an issue or a request to one change: acceptance criteria, a plan, the code, its tests and the docs.",
+    what: "One change, with its tests and docs",
     skills: ["build-feature"],
   },
   {
     name: "Fix a bug",
-    what: "First a failing test that reproduces the report, then a minimal fix that makes it pass.",
+    what: "A failing test first, then the fix",
     skills: ["reproduce-bug", "fix-bug"],
   },
   {
     name: "Port a change across SDKs",
-    what: "A change that landed in one language's SDK, carried over to another the way that language does it, with its tests.",
+    what: "The way the other language does it",
     skills: ["port-sdk"],
   },
   {
     name: "Keep tests and docs in step",
-    what: "On a pull request: tests for the lines it changed that fail without the change, and docs edits that follow from its code.",
+    what: "For what a pull request changed",
     skills: ["write-tests", "docs-sync"],
   },
   {
     name: "Review a pull request",
-    what: "One comment on correctness bugs, missing tests and convention breaks.",
+    what: "Correctness, tests and conventions",
     skills: ["review-pr"],
   },
   {
     name: "Audit for vulnerabilities",
-    what: "Each finding with evidence, impact and a fix, in a report that stays out of public places.",
+    what: "Findings with evidence and a fix",
     skills: ["security-audit"],
   },
   {
     name: "Keep a codebase healthy",
-    what: "On a schedule: safe dependency upgrades, flaky tests, stale issues, upstream releases, a daily digest. New issues get a triage note.",
+    what: "Upgrades, flaky tests, stale issues",
     skills: ["dependency-review", "flaky-test-hunt", "stale-issue-triage", "release-watch", "daily-digest", "triage"],
   },
 ];
@@ -161,21 +163,16 @@ kojo run --repo github/acme/api \\
           {
             work.map((w) => (
               <li class="work__item">
-                <h3>{w.name}</h3>
-                <div>
-                  <p>{w.what}</p>
-                  <p class="work__skills">
-                    {w.skills.map((s) => (
-                      <a href={`${doc("built-in-skills/" + skillPage[s])}#${s}`}>{s}</a>
-                    ))}
-                  </p>
-                </div>
+                <h3>
+                  <a href={`${doc("built-in-skills/" + skillPage[w.skills[0]])}#${w.skills[0]}`}>{w.name}</a>
+                </h3>
+                <p>{w.what}</p>
               </li>
             ))
           }
         </ul>
         <p class="note">
-          These are the fourteen skills in the binary. None runs until someone asks, an operator maps a forge event to
+          Fourteen skills in the binary do this work. None runs until someone asks, an operator maps a forge event to
           it, or a schedule is created. <a href={doc("built-in-skills")}>Built-in skills</a>
         </p>
       </div>
@@ -293,7 +290,6 @@ kojo run --repo github/acme/api \\
     display: grid;
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
     gap: clamp(2rem, 1rem + 4vw, 4.5rem);
-    align-items: start;
   }
   .hero h1 {
     font-size: var(--step-5);
@@ -353,29 +349,62 @@ kojo run --repo github/acme/api \\
   }
 
   /* ---------- the work it takes on ---------- */
+  /* One line per kind of work: its name, then a phrase, in two columns the
+     whole list shares. The name is the link; it covers its row. */
+  .work {
+    display: flex;
+    flex-direction: column;
+  }
+  /* Beside the copy the list is as tall as the copy, and the rows share the
+     height; stacked under it, a row is its text and its padding. */
   .work__list {
+    flex: 1;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-auto-rows: 1fr;
+    column-gap: clamp(1.25rem, 0.5rem + 2vw, 1.75rem);
     margin-top: 0;
   }
-  .work__item {
+  .work__list > .work__item {
+    position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
-    gap: 0.3rem 1.5rem;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-content: center;
+    align-items: baseline;
     padding-block: 0.95rem;
   }
   .work__item h3 {
     font-size: var(--step-1);
     line-height: 1.2;
   }
+  .work__item h3 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
   .work__item p {
     margin: 0;
+    font-size: 0.95rem;
+    line-height: 1.4;
+    transition: color 0.15s var(--ease);
   }
-  .work__item .work__skills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.1rem 0.9rem;
-    margin-top: 0.4rem;
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
+  .work__item:hover h3 a,
+  .work__item h3 a:focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    text-decoration-thickness: 2px;
+  }
+  .work__item:hover p {
+    color: var(--ink);
+  }
+  .work__item h3 a:focus-visible {
+    outline: none;
+  }
+  .work__item:has(a:focus-visible) {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+    border-radius: 2px;
   }
 
   /* ---------- bands ---------- */
@@ -615,9 +644,12 @@ kojo run --repo github/acme/api \\
     }
   }
   @media (max-width: 520px) {
-    .work__item,
+    .work__list,
     .bounds {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .work__list > .work__item {
+      row-gap: 0.2rem;
     }
   }
 </style>
