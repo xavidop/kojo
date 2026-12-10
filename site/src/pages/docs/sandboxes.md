@@ -99,13 +99,15 @@ Whether the request is honoured depends on the driver:
 
 | Driver | `needs_docker` |
 |---|---|
-| `sbx` | Honoured. The engine runs inside the microVM. |
+| `sbx` | Honoured when the kit's image has the Docker engine: sbx starts the engine the image brings, inside the microVM. See the note below. |
 | `k8s` with Kata | Accepted: the sandbox container runs privileged inside the pod's own VM. See the note below. |
 | `k8s` with gVisor | Not available. gVisor cannot run a Docker daemon. |
 | `k8s` with a plain-container RuntimeClass | Not available. |
 | `e2b` | Not available. |
 | `docker` | Not available. The driver never starts a privileged container. |
 | `fake` | Not available. |
+
+On `sbx` the engine comes from the image: Docker's `docker.io/sbx/shell-docker-image` has one. The [default image](#sandbox-images) has the Docker client and no engine, so a sandbox built from it has no Docker daemon. Name an image with the engine in the kit of a skill that needs one.
 
 On `k8s` with Kata the driver grants the privilege and does nothing else. It replaces the image's command with a sleep loop and starts no Docker daemon, so the image must contain the Docker engine and a command in the sandbox must start it.
 
@@ -137,7 +139,7 @@ What an image must contain:
 | `e2b` | A template instead of an image: see [Templates](/docs/sandboxes/e2b/#templates). `/bin/sh`, `id`, `mkdir`, `chown`, `cat`, `mv`, `rm`, `tar`, `tr`, `grep`, `kill` and CA certificates. Commands run as the template's default user. |
 | `docker` | `sh`, `sleep`, `true`, `id`, `chown`, `tar`, `tr`, `grep`, `sed`, `cut`, `kill` (BusyBox or coreutils). Commands run as the image's user. |
 | The egress probe of `kojo doctor` | `curl` or `wget`. Without either, the probe reports a warning instead of a verdict. |
-| `needs_docker` | A docker CLI in the image. On `k8s` with Kata also the Docker engine, which the driver does not start. |
+| `needs_docker` | A docker CLI in the image, and the Docker engine: on `sbx`, which starts the engine of the image, and on `k8s` with Kata, where the driver does not start it. |
 | The skill | Whatever its checks and `setup` commands call: the language toolchain, test runners, linters |
 
 The development compose stack uses `alpine/git`, which is enough for a repository that needs `sh` and `git` only.
