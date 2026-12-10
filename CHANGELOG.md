@@ -2,6 +2,12 @@
 
 All notable changes to kōjō are listed here, newest first. Versions follow [Semantic Versioning](https://semver.org/). Each new release is added at the top, with notes generated from the commit messages.
 
+## [0.8.1](https://github.com/xavidop/kojo/compare/v0.8.0...v0.8.1) (2026-12-10)
+
+### Bug Fixes
+
+* doctor --remote, the dev stacks and the Agent Sandbox version in doctor ([#12](https://github.com/xavidop/kojo/issues/12)) ([3a74ee6](https://github.com/xavidop/kojo/commit/3a74ee605e9de15cc5b05653f6e74206179277b6))
+
 # [0.8.0](https://github.com/xavidop/kojo/compare/v0.7.0...v0.8.0) (2026-12-10)
 
 ### Features
