@@ -301,8 +301,10 @@ k -n "$ns" rollout status deployment/kojo-proxy --timeout 5m
 repo="forgejo/$FORGEJO_ADMIN_USER/demo"
 echo "==> enable $repo in kōjō"
 # A runtime setting, set through the API as the dashboard does. The API is
-# reached through a port-forward that lives for this one call.
-k -n "$ns" port-forward svc/kojo "$port:8080" >/dev/null 2>&1 &
+# reached through a port-forward that lives for this one call. It is kubectl
+# itself, not the k function: in the background a function runs in a subshell,
+# $! is that subshell, and killing it left kubectl holding the port.
+kubectl --kubeconfig "$kubeconfig" --context "$context" -n "$ns" port-forward svc/kojo "$port:8080" >/dev/null 2>&1 &
 forward=$!
 trap 'kill "$forward" 2>/dev/null || true; rm -rf "$ctx"' EXIT
 ready=""
