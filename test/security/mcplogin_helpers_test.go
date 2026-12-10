@@ -774,7 +774,7 @@ func newLoginsDashboard(t *testing.T, i *loginsInstall, f *factory, doctorFn das
 		boot.Server.Auth.Tokens = append(boot.Server.Auth.Tokens, config.APIToken{Name: role, Token: tok, Role: role})
 	}
 	if doctorFn == nil {
-		doctorFn = func(context.Context) any { return map[string]any{"ok": true} }
+		doctorFn = func(context.Context, bool) any { return map[string]any{"ok": true} }
 	}
 	dash, err := dashboard.New(context.Background(), dashboard.Deps{Boot: boot, Store: f.store, Config: f.cfg, Skills: f.engine.Skills,
 		Engine: f.engine, Models: f.model, Forges: f.engine.Forges, Doctor: doctorFn, Log: f.engine.Log, Version: "test",

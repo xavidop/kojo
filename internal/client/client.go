@@ -74,6 +74,16 @@ func IsConflict(err error) bool {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	hc := c.http
+	if isDoctor(path) {
+		// Not the timeout of an ordinary call: see doctorTimeout.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, doctorTimeout)
+		defer cancel()
+		long := *c.http
+		long.Timeout = 0
+		hc = &long
+	}
 	var rd io.Reader
 	contentType := ""
 	switch b := body.(type) {
@@ -99,7 +109,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	req.Header.Set("X-Kojo-Surface", c.surface)
 	req.Header.Set("User-Agent", "kojo-cli")
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach kōjō at %s: %w", c.base, err)
 	}
@@ -420,10 +430,31 @@ func (c *Client) ApplyConfig(ctx context.Context, doc []byte, dryRun bool) (*App
 	return &out, c.do(ctx, http.MethodPost, path, doc, &out)
 }
 
+// doctorTimeout bounds one doctor call, in place of the timeout of an
+// ordinary call. The server's probe creates a sandbox, and a driver may build
+// the image first (105 seconds on a first run with Docker Sandboxes); the
+// server gives the probe up after ten minutes.
+const doctorTimeout = 11 * time.Minute
+
+// isDoctor reports whether path (relative to /api/v1, query included) is the
+// doctor call, whoever makes it: Doctor below, or Call for the MCP server.
+func isDoctor(path string) bool {
+	p, _, _ := strings.Cut(path, "?")
+	return p == "/doctor"
+}
+
 // Doctor runs the server's doctor checks and returns the report as JSON.
-func (c *Client) Doctor(ctx context.Context) (json.RawMessage, error) {
+// skipProbe leaves out the check that creates a test sandbox.
+func (c *Client) Doctor(ctx context.Context, skipProbe bool) (json.RawMessage, error) {
+	path := "/doctor"
+	if skipProbe {
+		path += "?skip_probe=1"
+	}
 	var b []byte
-	return b, c.do(ctx, http.MethodGet, "/doctor", nil, &b)
+	if err := c.do(ctx, http.MethodGet, path, nil, &b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // MinEvalPassRate returns the pass rate the server's activation policy

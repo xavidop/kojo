@@ -135,7 +135,8 @@ protection on enabled repositories, chat tokens, the model gateway, budgets,
 sign-in and the skill activation gate.
 
 Exits 1 when a check fails. With --remote it asks a running server instead of
-building the checks from the local config.`,
+building the checks from the local config; the server then creates the test
+sandbox, unless --skip-probe says not to.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report *doctor.Report
 			if remote {
@@ -143,7 +144,7 @@ building the checks from the local config.`,
 				if err != nil {
 					return err
 				}
-				raw, err := c.Doctor(cmd.Context())
+				raw, err := c.Doctor(cmd.Context(), skipProbe)
 				if err != nil {
 					return remoteErr(err)
 				}

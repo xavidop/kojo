@@ -1097,7 +1097,7 @@ func TestNoSecretAnywhere(t *testing.T) {
 	driver := &copyRecorder{Driver: f.engine.Driver.(*sandboxfake.Driver)}
 	f.engine.Driver = driver
 	boot := i.boot()
-	d := newLoginsDashboard(t, i, f, func(ctx context.Context) any {
+	d := newLoginsDashboard(t, i, f, func(ctx context.Context, _ bool) any {
 		return doctor.Run(ctx, doctor.Deps{Boot: boot, Store: f.store, Config: f.cfg, Models: f.model, Driver: driver,
 			Forges: f.engine.Forges, SkipProbe: true, Skills: f.engine.Skills, Logins: f.engine.Logins})
 	})
