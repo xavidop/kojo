@@ -83,8 +83,8 @@ github.com/emicklei/go-restful/v3 v3.14.0 h1:6V6Ba8/5W1Z7amPinklZeCMlHBMwj53thpf
 github.com/emicklei/go-restful/v3 v3.14.0/go.mod h1:6n3XBCmQQb25CM2LCACGz8ukIrRry+4bhvbpWn3mrbc=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
-github.com/firebase/genkit/go v1.14.0 h1:9aYdGMf9AM3wtdZQgkiycxiEYIs7Y2lAtJQqrncBpx0=
-github.com/firebase/genkit/go v1.14.0/go.mod h1:zmz0UXwzaVw25Ytni+j7zXJmzAXw+URIjG6xqKwVXzQ=
+github.com/firebase/genkit/go v1.15.0 h1:OeXOtEznxdGMGe9ZKsr2lJ4Q+DMCFPso03ADRbgF2kA=
+github.com/firebase/genkit/go v1.15.0/go.mod h1:/c1RI2IqNhSG3mB1EpYKtYvpm7lgGQBKgAAUOy1Yv1Y=
 github.com/fxamacker/cbor/v2 v2.10.0 h1:HVF3T5vYwLqO81ebPirWEPNv2SMrUMD3HLnKgEr6uWE=
 github.com/fxamacker/cbor/v2 v2.10.0/go.mod h1:uSwlToFuT9BZAKRxxVm3qQC8DR4tlWl7D6pf20iRYH4=
 github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
