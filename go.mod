@@ -34,10 +34,10 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/oauth2 v0.38.0
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.37.3
-	k8s.io/streaming v0.37.4
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.37.4
+	k8s.io/streaming v0.38.0
 )
 
 require (
