@@ -120,7 +120,7 @@ postgresql:
     # -- Bundled Postgres image repository. It must ship the pgvector extension.
     repository: pgvector/pgvector
     # -- Bundled Postgres image tag.
-    tag: 0.8.7-pg17
+    tag: 1.0.0-pg17
     # -- Bundled Postgres image digest. When set, the image is pulled as repository:tag@digest.
     digest: sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     # -- Bundled Postgres image pull policy.
@@ -610,7 +610,7 @@ tests:
     # kōjō Service and /healthz on kojo-proxy's admin port.
     repository: curlimages/curl
     # -- Test image tag.
-    tag: "8.23.0"
+    tag: "8.24.0"
     # -- Test image pull policy.
     pullPolicy: IfNotPresent
 
