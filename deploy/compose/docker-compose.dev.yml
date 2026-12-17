@@ -47,7 +47,7 @@ services:
   # Copies a static docker CLI into a volume and exits. The kōjō image is
   # distroless and has none, and the docker driver runs `docker`.
   docker-cli:
-    image: docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
+    image: docker:29.10.1-cli@sha256:960ff7847fdf81be967b26b92fb38d89a2c887452d9c4e235e82b39737183967
     # entrypoint, not command: the image's entrypoint would run `docker cp`.
     entrypoint: ["cp", "/usr/local/bin/docker", "/out/docker"]
     volumes:
@@ -132,7 +132,7 @@ services:
       sandbox: {}
 
   forgejo:
-    image: codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04
+    image: codeberg.org/forgejo/forgejo:17.0.3-rootless@sha256:e35dcbe7539384afe5e90c42bb2a59c03763cfd971c0e4c46691638fc9415bcd
     restart: unless-stopped
     environment:
       # Start installed, on SQLite, with nothing to click through.
