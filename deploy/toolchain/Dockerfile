@@ -27,7 +27,7 @@
 # (Dependabot moves the base; scripts/toolchain-build.sh builds and checks it
 # locally, release.yml builds it for linux/amd64 and linux/arm64). The Debian packages
 # come from the release the base image is a snapshot of.
-FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # Set by buildx: amd64 or arm64.
 ARG TARGETARCH
